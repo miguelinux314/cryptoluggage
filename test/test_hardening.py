@@ -1903,5 +1903,163 @@ class TestMemoryHygiene(unittest.TestCase):
                 os.remove(path)
 
 
+class TestRobustnessNits(unittest.TestCase):
+    """Hardening item 12: four independent robustness fixes.
+
+      1. insert_disk_dir guards against directory symlink cycles.
+      2. import_secret_csv skips (with a warning) malformed rows instead of crashing.
+      3. Luggage.create_new raises FileExistsError instead of print()+sys.exit(1).
+      4. Every sqlite connection Luggage opens runs PRAGMA secure_delete = ON.
+    """
+
+    # --- 1. insert_disk_dir symlink-cycle guard --------------------------------------------
+
+    def test_insert_disk_dir_prunes_symlink_cycle(self):
+        # NOTE on safety of calling this directly (no subprocess/thread timeout wrapper):
+        # the fix under test is a simple, deterministic visited-real-path set that prunes
+        # os.walk's dirnames in place; there is no code path left that could loop forever
+        # short of os.walk itself hanging, which is not something this fix could regress.
+        # If it did regress, pytest would just hang on this one process, no different from
+        # any other accidental infinite loop in this suite - not worth extra machinery for.
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp_dir, "file.txt"), "wb") as f:
+                f.write(b"top level file")
+            subdir = os.path.join(tmp_dir, "subdir")
+            os.mkdir(subdir)
+            with open(os.path.join(subdir, "nested.txt"), "wb") as f:
+                f.write(b"nested file")
+            # Cyclic symlink: subdir/loop -> tmp_dir (an ancestor directory)
+            os.symlink(tmp_dir, os.path.join(subdir, "loop"), target_is_directory=True)
+
+            # insert_disk_dir mirrors the inserted tree under virtual_path/<basename(dir_path)>/...
+            base = os.path.basename(tmp_dir)
+
+            password = _random_password()
+            path = _tmp_lug_path()
+            try:
+                with Luggage.create_new(path=path, passphrase=password) as l:
+                    l.encrypted_fs.insert_disk_dir(virtual_path="/imported", dir_path=tmp_dir)
+
+                    # Real files/dirs were inserted correctly.
+                    self.assertIn(f"/imported/{base}/file.txt", l.encrypted_fs)
+                    self.assertIn(f"/imported/{base}/subdir", l.encrypted_fs)
+                    self.assertIn(f"/imported/{base}/subdir/nested.txt", l.encrypted_fs)
+                    self.assertEqual(l.encrypted_fs[f"/imported/{base}/file.txt"], b"top level file")
+                    self.assertEqual(l.encrypted_fs[f"/imported/{base}/subdir/nested.txt"], b"nested file")
+
+                    # The cyclic symlink itself must not have been inserted as a file or dir.
+                    self.assertNotIn(f"/imported/{base}/subdir/loop", l.encrypted_fs)
+            finally:
+                if os.path.exists(path):
+                    os.remove(path)
+        finally:
+            import shutil
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # --- 2. import_secret_csv skips malformed rows ------------------------------------------
+
+    def test_import_secret_csv_skips_malformed_rows(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
+        os.close(csv_fd)
+        try:
+            with open(csv_path, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["k1", "v1"])
+                writer.writerow([])  # empty row: malformed
+                writer.writerow(["only_one_column"])  # malformed
+                writer.writerow(["k2", "v2"])
+
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                main = Main(luggage=l)
+                # Must not raise.
+                main.import_secret_csv(csv_path)
+
+                self.assertEqual(l.secrets["k1"], "v1")
+                self.assertEqual(l.secrets["k2"], "v2")
+                self.assertEqual(len(dict(l.secrets)), 2)
+                self.assertNotIn("only_one_column", l.secrets)
+                self.assertNotIn("", l.secrets)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(csv_path):
+                os.remove(csv_path)
+
+    def test_import_secret_csv_prints_warning_naming_row_number(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
+        os.close(csv_fd)
+        try:
+            with open(csv_path, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["k1", "v1"])
+                writer.writerow(["only_one_column"])  # row 2: malformed
+
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                main = Main(luggage=l)
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.import_secret_csv(csv_path)
+                printed = "\n".join(str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("2", printed)
+                self.assertEqual(l.secrets["k1"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(csv_path):
+                os.remove(csv_path)
+
+    # --- 3. Luggage.create_new raises FileExistsError ---------------------------------------
+
+    def test_create_new_on_existing_path_raises_file_exists_error(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+
+            with self.assertRaises(FileExistsError):
+                Luggage.create_new(path=path, passphrase=_random_password())
+
+            # The original luggage and its secrets must be completely untouched.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 4. secure_delete PRAGMA on every connection -----------------------------------------
+
+    def test_create_new_enables_secure_delete_pragma(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                cursor = l.db_conn.cursor()
+                cursor.execute("PRAGMA secure_delete")
+                self.assertTrue(cursor.fetchone()[0])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_reopen_enables_secure_delete_pragma(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=password) as l2:
+                cursor = l2.db_conn.cursor()
+                cursor.execute("PRAGMA secure_delete")
+                self.assertTrue(cursor.fetchone()[0])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
 if __name__ == "__main__":
     unittest.main()

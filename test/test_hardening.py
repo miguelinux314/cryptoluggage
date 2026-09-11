@@ -1434,5 +1434,299 @@ class TestJsonSecretsAndTree(unittest.TestCase):
                 os.remove(path)
 
 
+class TestUpgradeFormat(unittest.TestCase):
+    """Hardening item 10: Luggage.upgrade_format (explicit, in-place, same-passphrase v1 -> v2
+    migration). Re-derives key material fresh from the passed-in passphrase, runs entirely
+    inside one sqlite transaction with rollback on any failure, re-serializes secrets/tree
+    from pickle to JSON (item 9), copies file-content rows as raw bytes, and bootstraps the
+    authenticated manifest row (items 6/7) that format_version 1 never had."""
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _set_raw_row(self, path, token_id, token_bytes):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("UPDATE token_store SET token=? WHERE id=?", (token_bytes, token_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _make_v1_with_secrets_and_tree(self, path, password):
+        """Create a format_version 1 Luggage at path with a representative set of secrets
+        (unicode, multiline, empty-string) and a nested directory tree (including an empty
+        file and a binary file), inserted via insert_disk_file. Returns
+        (secrets_dict, {virtual_path: expected_bytes}, tmp_dir_to_clean_up)."""
+        secrets_in = {
+            "unicode": "héllo wörld 日本語 emoji \U0001F600",
+            "multiline": "line1\nline2\r\nline3\ttabbed",
+            "empty": "",
+            "plain": "s3cr3t",
+        }
+        tmp_dir = tempfile.mkdtemp()
+        empty_path = os.path.join(tmp_dir, "empty.bin")
+        with open(empty_path, "wb"):
+            pass
+        binary_path = os.path.join(tmp_dir, "binary.bin")
+        with open(binary_path, "wb") as f:
+            f.write(bytes(range(256)) * 4)
+        text_path = os.path.join(tmp_dir, "text.txt")
+        with open(text_path, "wb") as f:
+            f.write("hello world\n".encode("utf-8"))
+
+        with Luggage.create_new(path=path, passphrase=password) as l:
+            self.assertEqual(l.params.format_version, 1)
+            for k, v in secrets_in.items():
+                l.secrets[k] = v
+            l.encrypted_fs.insert_disk_file("/top.txt", text_path)
+            l.encrypted_fs.insert_disk_file("/a/b/empty.bin", empty_path)
+            l.encrypted_fs.insert_disk_file("/a/c/binary.bin", binary_path)
+
+        expected_files = {}
+        for vpath, disk_path in (("/top.txt", text_path), ("/a/b/empty.bin", empty_path),
+                                 ("/a/c/binary.bin", binary_path)):
+            with open(disk_path, "rb") as f:
+                expected_files[vpath] = f.read()
+        return secrets_in, expected_files, tmp_dir
+
+    def test_full_upgrade_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                l.upgrade_format(password)
+                self.assertEqual(l.params.format_version, 2)
+                # Readable from the still-open object, right after the upgrade.
+                self.assertEqual(dict(l.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    self.assertEqual(l.encrypted_fs[vpath], expected)
+
+            # Readable after closing and reopening from disk.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.params.format_version, 2)
+                self.assertEqual(dict(l2.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    self.assertEqual(l2.encrypted_fs[vpath], expected)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_wrong_passphrase_raises_and_stays_v1(self):
+        password = _random_password()
+        wrong_password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+            params_row_before = self._raw_row(path, Luggage.params_id)
+
+            with Luggage(path=path, passphrase=password) as l:
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    l.upgrade_format(wrong_password)
+                # The still-open object's in-memory state is unaffected.
+                self.assertEqual(l.params.format_version, 1)
+                self.assertEqual(dict(l.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    self.assertEqual(l.encrypted_fs[vpath], expected)
+
+            # On-disk: the transaction really rolled back - params row byte-for-byte
+            # unchanged, and no manifest row was left behind.
+            self.assertEqual(self._raw_row(path, Luggage.params_id), params_row_before)
+            self.assertIsNone(self._raw_row(path, Luggage.manifest_id))
+
+            # A fresh open with the correct passphrase confirms the file is still a fully
+            # intact, readable format_version 1 Luggage.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.params.format_version, 1)
+                self.assertEqual(dict(l2.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    self.assertEqual(l2.encrypted_fs[vpath], expected)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_upgrade_already_v2_raises_and_nothing_changes(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                manifest_before = l._read_manifest()
+                with self.assertRaises(InvalidLuggageParamsError):
+                    l.upgrade_format(password)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l._read_manifest(), manifest_before)
+                self.assertEqual(dict(l.secrets), {"k": "v"})
+                with open(__file__, "rb") as f:
+                    self.assertEqual(l.encrypted_fs["/a.txt"], f.read())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_upgraded_secrets_and_root_rows_are_json_on_disk(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.upgrade_format(password)
+
+                secrets_token = self._raw_row(path, Luggage.secrets_id)
+                root_token = self._raw_row(path, Luggage.root_folder_id)
+                secrets_plaintext = l.decrypt_row(Luggage.secrets_id, secrets_token)
+                root_plaintext = l.decrypt_row(Luggage.root_folder_id, root_token)
+
+                # Must be valid JSON...
+                decoded_secrets = json.loads(secrets_plaintext.decode("utf-8"))
+                decoded_root = json.loads(root_plaintext.decode("utf-8"))
+                self.assertEqual(decoded_secrets, secrets_in)
+                self.assertEqual(decoded_root["type"], "dir")
+
+                # ...and specifically NOT a valid pickle stream.
+                for plaintext in (secrets_plaintext, root_plaintext):
+                    with self.assertRaises(Exception):
+                        pickle.loads(plaintext)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_upgraded_manifest_row_present_and_valid(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.upgrade_format(password)
+                self.assertIsNotNone(self._raw_row(path, Luggage.manifest_id))
+                # Must not raise.
+                l._verify_manifest_matches_disk()
+                manifest = l._read_manifest()
+                content_ids = {l.encrypted_fs.get_node(vpath).token_id for vpath in expected_files}
+                self.assertEqual(set(manifest["file_ids"]), content_ids)
+
+            # Reopening calls _verify_manifest_matches_disk() automatically for
+            # format_version >= 2; it must succeed without raising.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.params.format_version, 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_upgrade_with_argon2id_kdf(self):
+        """Uses TestArgon2idKdf.fast_argon2_kwargs (small/fast params) to keep this test
+        quick, same pattern as the rest of the suite."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.upgrade_format(password, kdf="argon2id", **TestArgon2idKdf.fast_argon2_kwargs)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(dict(l.secrets), secrets_in)
+
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.params.format_version, 2)
+                self.assertEqual(l2.params.kdf, "argon2id")
+                self.assertEqual(dict(l2.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    self.assertEqual(l2.encrypted_fs[vpath], expected)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=_random_password()) as l3:
+                    _ = l3.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_corrupted_row_aborts_and_leaves_v1_intact(self):
+        """Simulate a crash/corruption mid-upgrade by tampering with one file-content token's
+        raw bytes before calling upgrade_format: decrypting it must fail, upgrade_format must
+        raise, and the rollback must leave the Luggage exactly as it was (still format_version
+        1, params row byte-for-byte unchanged, no manifest row, every OTHER row still
+        readable)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        try:
+            secrets_in, expected_files, tmp_dir = self._make_v1_with_secrets_and_tree(path, password)
+
+            with Luggage(path=path, passphrase=password) as l:
+                corrupt_id = l.encrypted_fs.get_node("/a/c/binary.bin").token_id
+
+            corrupt_token_before = self._raw_row(path, corrupt_id)
+            tampered = bytearray(corrupt_token_before)
+            tampered[-1] ^= 0xFF
+            self._set_raw_row(path, corrupt_id, bytes(tampered))
+
+            params_row_before = self._raw_row(path, Luggage.params_id)
+
+            with Luggage(path=path, passphrase=password) as l:
+                # Opening still succeeds: format_version 1's __init__ only verifies the
+                # secrets/root rows, not individual file-content rows.
+                self.assertEqual(l.params.format_version, 1)
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    l.upgrade_format(password)
+                self.assertEqual(l.params.format_version, 1)
+
+            # On-disk: nothing was committed - params row untouched, the corrupted row
+            # untouched (not further mangled), and no manifest row was left behind.
+            self.assertEqual(self._raw_row(path, Luggage.params_id), params_row_before)
+            self.assertEqual(self._raw_row(path, corrupt_id), bytes(tampered))
+            self.assertIsNone(self._raw_row(path, Luggage.manifest_id))
+
+            # Everything else is still fully intact and readable as format_version 1.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.params.format_version, 1)
+                self.assertEqual(dict(l2.secrets), secrets_in)
+                for vpath, expected in expected_files.items():
+                    if vpath == "/a/c/binary.bin":
+                        continue
+                    self.assertEqual(l2.encrypted_fs[vpath], expected)
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    _ = l2.encrypted_fs["/a/c/binary.bin"]
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

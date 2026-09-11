@@ -9,7 +9,9 @@ __date__ = "08/02/2020"
 
 import base64
 import binascii
+import datetime
 import fnmatch
+import hashlib
 import io
 import json
 import os
@@ -142,6 +144,13 @@ class LuggageFernet(cryptography.fernet.Fernet):
     """Adaptation of cryptography's Fernet tweaked for privacy,
      compactness and speed (no going back and forth to and from base64)
      """
+
+    def __init__(self, key, backend=None):
+        super().__init__(key, backend=backend)
+        # The raw (pre-base64) 32-byte master key, mirroring LuggageAEAD.key - lets
+        # format-version-agnostic features (e.g. the signing primitive) derive their own
+        # domain-separated sub-keys via HKDF the same way regardless of format_version.
+        self.raw_key = base64.urlsafe_b64decode(key.encode("utf-8") if isinstance(key, str) else key)
 
     def encrypt_binary(self, data, erase_time=True):
         """Encrypt data and return bytes, without converting to Base64.
@@ -617,6 +626,54 @@ def _write_anchor_atomic(path: str, data: dict) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+# --- General-purpose signing primitive ------------------------------------------------------
+#
+# A stateless primitive: authenticate arbitrary caller-supplied bytes using a key derived
+# from the master secret, chained to the previous signature record's hash so a sequence of
+# signatures is tamper-evident and order-preserving. Symmetric (a keyed MAC via AES-256-GCM,
+# reusing LuggageAEAD rather than adding a separate HMAC code path) - not a non-repudiable
+# signature: verifying a record requires the same master secret that produced it. Works for
+# format_version 1 and 2 alike (unlike the rollback anchor, this needs no manifest/generation
+# counter) and never persists anything itself - the caller owns tracking/storing records.
+
+_SIGNATURE_VERSION = "cryptoluggage-signature-v1"
+_SIGNATURE_KEY_INFO = b"cryptoluggage-signature-v1"
+# Fixed "previous record" value for the first signature in a chain (there is no real
+# previous record to hash yet) - analogous to git's root commit having no parent.
+_SIGNATURE_GENESIS_HASH = hashlib.sha256(b"cryptoluggage-signature-genesis").digest()
+
+
+def _derive_signature_key(raw_master_key: bytes) -> bytes:
+    """HKDF-expand a domain-separated signing key from the raw master key, independent of
+    whichever cipher format_version uses downstream - same pattern as
+    _derive_anchor_key, with its own distinct info string so the two purposes' keys can
+    never collide."""
+    return HKDF(algorithm=hashes.SHA256(), length=LuggageAEAD.key_length_bytes, salt=None,
+                info=_SIGNATURE_KEY_INFO, backend=default_backend()).derive(raw_master_key)
+
+
+def _canonical_record_bytes(record: dict) -> bytes:
+    """Deterministic serialization of a signature record, used only to hash it for
+    chaining (_record_hash) - never sent through the AEAD cipher itself."""
+    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _record_hash(record: dict) -> bytes:
+    return hashlib.sha256(_canonical_record_bytes(record)).digest()
+
+
+def _signature_aad(luggage_id, timestamp: str, prev_record_hash: bytes, message: bytes) -> bytes:
+    """Build the AEAD associated data for one signature record. Each variable-length field
+    is hashed to a fixed 32 bytes before concatenation - never raw-concatenate
+    variable-length strings, which opens a canonicalization-ambiguity hole (e.g.
+    HMAC(k,"ab"+"c") colliding with HMAC(k,"a"+"bc") under naive concatenation)."""
+    return (hashlib.sha256(_SIGNATURE_KEY_INFO).digest()
+            + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
+            + hashlib.sha256(timestamp.encode("utf-8")).digest()
+            + prev_record_hash
+            + hashlib.sha256(message).digest())
 
 
 def _tree_to_jsonable(node):
@@ -1908,6 +1965,86 @@ class Luggage:
 
         return {"format_version": self.params.format_version, "checked_rows": checked,
                 "manifest_verified": manifest_verified}
+
+    def _raw_master_key_bytes(self) -> bytes:
+        """Return this Luggage's raw master key bytes, independent of which cipher
+        (Fernet/AEAD) format_version wraps it in. Used by format-version-agnostic features
+        (the rollback anchor's anchor_key, the signing primitive's signing_key) to derive
+        their own domain-separated sub-keys via HKDF, regardless of format_version."""
+        if self.master_aead is not None:
+            return self.master_aead.key
+        return self.master_fernet.raw_key
+
+    def sign(self, message: "Passphrase", prev_signature: dict = None,
+             timestamp: str = None) -> dict:
+        """Authenticate arbitrary bytes using a key derived from this Luggage's master
+        secret, chained to prev_signature so a sequence of signatures is tamper-evident and
+        order-preserving ("these data were touched by a luggage with this hash"). Stateless:
+        this Luggage never remembers chain position - the caller is responsible for keeping
+        track of, and passing back in, prev_signature.
+
+        This is a symmetric authentication primitive (a keyed MAC via AES-256-GCM, reusing
+        LuggageAEAD), not a non-repudiable signature: anyone who can verify a record (i.e.
+        has this Luggage's passphrase) could equally have forged it. Works for
+        format_version 1 and 2 Luggages alike.
+
+        :param message: the bytes (or str, encoded as UTF-8) to authenticate.
+        :param prev_signature: the record previously returned by sign() to chain onto, or
+          None to start a new chain (this becomes the first record in it).
+        :param timestamp: ISO-8601 string to embed and authenticate. Defaults to the current
+          UTC time if not given.
+        :return: a JSON-serializable dict: {"version", "luggage_id", "timestamp",
+          "prev_record_hash", "message_hash", "tag"}. "prev_record_hash" and "message_hash"
+          are informational/display only - re-derived independently by verify_signature, not
+          trusted from the record itself.
+        """
+        message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+        if timestamp is None:
+            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        prev_hash = (_record_hash(prev_signature) if prev_signature is not None
+                     else _SIGNATURE_GENESIS_HASH)
+        aad = _signature_aad(self.params.luggage_id, timestamp, prev_hash, message)
+        signature_key = _derive_signature_key(self._raw_master_key_bytes())
+        tag = LuggageAEAD(key=signature_key).encrypt_binary(b"", aad=aad)
+
+        return {
+            "version": _SIGNATURE_VERSION,
+            "luggage_id": self.params.luggage_id,
+            "timestamp": timestamp,
+            "prev_record_hash": prev_hash.hex(),
+            "message_hash": hashlib.sha256(message).hexdigest(),
+            "tag": tag.hex(),
+        }
+
+    def verify_signature(self, message: "Passphrase", record: dict,
+                         prev_signature: dict = None) -> bool:
+        """Verify a record produced by sign(). Returns True/False (rather than raising) -
+        unlike decrypt_row, this isn't on this Luggage's own critical open-time path, and
+        callers checking a signature typically want a plain boolean.
+
+        Only the fields independently re-derived here (from message, prev_signature, and
+        this Luggage's own master secret/luggage_id) participate in the decision - record's
+        own "message_hash"/"prev_record_hash" text fields are never trusted as verification
+        inputs, only its "timestamp" (itself part of what was authenticated - a tampered
+        timestamp simply fails to verify) and "tag".
+
+        :param message: the same bytes (or str) originally passed to sign().
+        :param record: the record returned by sign().
+        :param prev_signature: the same prev_signature value (or None) originally passed to
+          the sign() call that produced record - required to confirm chain linkage, not just
+          the record's own standalone authenticity.
+        """
+        try:
+            message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+            prev_hash = (_record_hash(prev_signature) if prev_signature is not None
+                         else _SIGNATURE_GENESIS_HASH)
+            aad = _signature_aad(self.params.luggage_id, record["timestamp"], prev_hash, message)
+            signature_key = _derive_signature_key(self._raw_master_key_bytes())
+            LuggageAEAD(key=signature_key).decrypt_binary(bytes.fromhex(record["tag"]), aad=aad)
+            return True
+        except Exception:
+            return False
 
     @property
     def secrets(self):

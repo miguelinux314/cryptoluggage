@@ -338,6 +338,48 @@ Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
 Backed up to /home/user/backups/test.lug.
 ```
 
+### Sign arbitrary data with an open Luggage
+
+`sign <message> [prev_signature_path]` authenticates `message` (any text) using a key derived from the
+Luggage's master secret, and prints the result as a small JSON record. This is a stateless primitive: the
+Luggage never remembers anything about it - you decide whether and where to save the record. Pass a previously
+saved record's path as `prev_signature_path` to chain onto it (the new record embeds a hash of the entire
+previous one), making a sequence of signatures tamper-evident and order-preserving - drop, reorder, or alter
+any earlier record and every record chained after it fails to verify. Omit it to start a new chain.
+
+`verify-signature <message> <record_path> [prev_signature_path]` checks a record against `message`. Pass the
+same `prev_signature_path` that was used when the record was created to also confirm its position in the
+chain, not just its own standalone authenticity.
+
+`sign` only prints the record (this is the `cl` interactive prompt, not a real shell - there's no `>`
+redirection); copy/save the printed JSON to a file yourself if you want to keep it or chain onto it later.
+
+This is a symmetric authentication primitive (a keyed MAC, not a cryptographic signature in the
+non-repudiation sense): verifying a record requires this Luggage's own passphrase, the same as producing one -
+there's no way for someone without the passphrase to verify a record independently. Works for both format
+version 1 and format version 2 Luggages.
+
+Example:
+
+```
+◐ Luggage ◑ sign "backup taken"
+{
+  "version": "cryptoluggage-signature-v1",
+  "luggage_id": "...",
+  "timestamp": "2026-01-01T12:00:00+00:00",
+  "prev_record_hash": "...",
+  "message_hash": "...",
+  "tag": "..."
+}
+```
+
+(save that JSON to `/tmp/record1.json` yourself, then:)
+
+```
+◐ Luggage ◑ verify-signature "backup taken" /tmp/record1.json
+Valid signature.
+```
+
 ### Export all secrets to an unencrypted CSV file
 
 You can export all secrets stored within an open Luggage to an unencrypted CSV file using the 

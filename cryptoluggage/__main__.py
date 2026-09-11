@@ -8,6 +8,7 @@ import collections
 import csv
 import getpass
 import inspect
+import json
 import os
 import prompt_toolkit
 import prompt_toolkit.auto_suggest
@@ -505,6 +506,41 @@ class Main(AutoFire):
                   f"to overwrite. Nothing was backed up.")
             return
         print(f"Backed up to {dest_path}.")
+
+    @AutoFire.exported_function(["sign"])
+    def sign_data(self, message: str, prev_signature_path: str = None):
+        """Authenticate message using this Luggage's master secret (stateless, chainable -
+        see README). Prints the resulting record as JSON; save it yourself if you want to
+        keep it (e.g. `sign "hello" > record.json`).
+        :param prev_signature_path: path to a JSON record file (previously produced by this
+          command) to chain onto. Omit to start a new chain.
+        """
+        prev_signature = None
+        if prev_signature_path:
+            with open(os.path.expanduser(prev_signature_path), "r") as f:
+                prev_signature = json.load(f)
+        record = self.luggage.sign(message, prev_signature=prev_signature)
+        print(json.dumps(record, indent=2))
+
+    @AutoFire.exported_function(["verify-signature", "verify_signature"])
+    def verify_signature_data(self, message: str, record_path: str,
+                              prev_signature_path: str = None):
+        """Verify a JSON record (produced by `sign`) against message.
+        :param record_path: path to the record's JSON file.
+        :param prev_signature_path: path to the previous record's JSON file, if record was
+          chained onto one - required to confirm chain linkage, not just the record's own
+          standalone authenticity. Omit if record was the first in its chain.
+        """
+        with open(os.path.expanduser(record_path), "r") as f:
+            record = json.load(f)
+        prev_signature = None
+        if prev_signature_path:
+            with open(os.path.expanduser(prev_signature_path), "r") as f:
+                prev_signature = json.load(f)
+        if self.luggage.verify_signature(message, record, prev_signature=prev_signature):
+            print("Valid signature.")
+        else:
+            print("INVALID signature.")
 
     @AutoFire.exported_function(["passgen"])
     def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:

@@ -3,7 +3,9 @@
 Cryptoluggage allows you to store your secrets (for example, passwords)
 and private files encrypted inside a single, portable file.
 
-Cryptoluggage itself has been tested on Linux and, to a lesser extent, on Windows and MacOS.
+Cryptoluggage itself has been tested on Linux and, to a lesser extent, on Windows and MacOS. Linux/POSIX is
+the primary supported platform; Windows support is "last resort" - see the file-permission note below for a
+concrete gap this implies.
 
 ## Installation
 
@@ -181,7 +183,6 @@ You can use the `help` command to get a list of all available commands within an
 These include:
 
 - `srm <secret_name>`: Remove the specified secret.
-- `smv <old_name> <new_name>`: Rename a secret from `<old_name>` to `<new_name>`.
 - `esecrets <output_csv_path>`: Export all secrets to an unencrypted CSV file at `<output_csv_path>`.
 - `isecrets <input_csv_path>`: Import secrets from an unencrypted CSV file at `<input_csv_path>`. Any row with
   fewer than 2 columns is skipped with a warning naming the row number, rather than aborting the whole import.
@@ -425,6 +426,17 @@ Two related, best-effort mitigations - neither is a hard guarantee:
   Docker-sandboxed legacy migration tool). Even when it applies, it cannot reach copies made outside our
   control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
   already paged to disk before the scrub ran.
+
+### File permissions are a POSIX concept
+
+The `.lug` file itself, exported CSVs (`esecrets`), and extracted files (`ecp`) are all created with `0600`
+permissions (owner read/write only, no access for other users on the same machine). This is a real, meaningful
+protection on Linux/MacOS. **On Windows it is effectively a no-op**: Python's `os.chmod`/`os.open` mode bits
+don't implement Unix permission semantics there - at best they can toggle the read-only attribute, which does
+not restrict which other accounts on the machine can read the file. A real equivalent on Windows would need
+explicit ACLs (e.g. via `pywin32`/`icacls`), which cryptoluggage does not currently set. This is an accepted,
+documented limitation rather than a fixed gap, consistent with Windows being a "last resort" platform for this
+project for now.
 
 ### Luggage structure
 

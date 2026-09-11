@@ -326,7 +326,7 @@ class LuggageParams:
                  kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
                  argon2_parallelism=None):
         """
-        :param master_key_salt: salt used for deriving the master key. If none, os.urandom is called
+        :param master_key_salt: salt used for deriving the master key. If none, secrets.token_bytes is called
         :param master_key_iterations: number of iterations used to derive the master key from a
           password when kdf is "pbkdf2".
         :param format_version: on-disk format version. If None, defaults to
@@ -342,7 +342,7 @@ class LuggageParams:
         :raises InvalidLuggageParamsError: if any parameter is missing, malformed, or out of
           the accepted range.
         """
-        self.master_key_salt = os.urandom(self.default_salt_legth_bytes) if master_key_salt is None else master_key_salt
+        self.master_key_salt = secrets.token_bytes(self.default_salt_legth_bytes) if master_key_salt is None else master_key_salt
         if not isinstance(self.master_key_salt, (bytes, bytearray)):
             raise InvalidLuggageParamsError(
                 f"master_key_salt must be bytes, got {type(self.master_key_salt).__name__}")

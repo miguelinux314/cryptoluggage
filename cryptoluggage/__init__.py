@@ -4,6 +4,8 @@ from .luggage import LuggageParams
 from .luggage import LuggageInUseError
 from .luggage import BadPasswordOrCorruptedException
 from .luggage import BadPathException
+from .luggage import InvalidLuggageParamsError
+from .luggage import LuggageIntegrityError
 from . import model
 from .model import Secret
 from .model import Node

@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Regression tests for the hardening work tracked in ROADMAP.md (Hardening items 1-7):
+
+  1. Atomic re-key (Luggage.change_passphrase)
+  2. Missing-path open fix + weakref-based Luggage<->SecretsDict/EncryptedFS cycle break
+  3. CSV export/import + file permissions
+  4. KDF params validation
+  5. --legacy hardening (RestrictedUnpickler for params, DeprecationWarning)
+  6. format_version field on LuggageParams
+  7. v2 authenticated format (AES-256-GCM + id/role-bound AAD + authenticated manifest)
+
+Also includes a "legacy fixture still opens" regression anchor (see bottom of file).
+"""
+
+import csv
+import gc
+import io
+import json
+import os
+import pickle
+import random
+import sqlite3
+import stat
+import string
+import sys
+import tempfile
+import unittest
+import unittest.mock
+import warnings
+import weakref
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import cryptoluggage
+from cryptoluggage import Luggage, LuggageParams
+from cryptoluggage.luggage import (
+    InvalidLuggageParamsError,
+    OverwriteRefuseError,
+    BadPasswordOrCorruptedException,
+    LuggageIntegrityError,
+)
+from cryptoluggage.__main__ import Main, parse_bool_flag
+
+
+def _random_password(length=32):
+    return "".join(random.choices(string.printable, k=length))
+
+
+def _tmp_lug_path():
+    """Return a path suitable for Luggage.create_new (file does not exist)."""
+    fd, path = tempfile.mkstemp(suffix=".lug")
+    os.close(fd)
+    os.remove(path)
+    return path
+
+
+class TestAtomicRekey(unittest.TestCase):
+    """Hardening item 1: change_passphrase is atomic."""
+
+    def test_rekey_round_trip(self):
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password) as l:
+                l.secrets["k1"] = "v1"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=old_password) as l:
+                l.change_passphrase(new_password)
+
+            # Old passphrase must no longer work
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            # New passphrase works and data is preserved
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.secrets["k1"], "v1")
+                with open(__file__, "rb") as f:
+                    self.assertEqual(l.encrypted_fs["/a.txt"], f.read())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rekey_atomic_on_crash(self):
+        """If re-encryption fails partway through, nothing should be committed:
+        reopening with the OLD passphrase must still work and data must be intact."""
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password) as l:
+                l.secrets["k1"] = "v1"
+                l.secrets["k2"] = "v2"
+
+            l = Luggage(path=path, passphrase=old_password)
+            try:
+                # sqlite3.Connection is a C type: its methods can't be monkeypatched on the
+                # class or the instance. Instead, wrap the real connection in a plain-Python
+                # proxy (assignable as a Luggage attribute) whose cursor() starts failing
+                # after a few calls, simulating a crash partway through re-encryption.
+                real_conn = l.db_conn
+                call_count = {"n": 0}
+
+                class FlakyConnProxy:
+                    def cursor(self, *args, **kwargs):
+                        call_count["n"] += 1
+                        # Let the first couple of cursor() calls through (the top-level
+                        # cursor used for the params save + id listing, and the first
+                        # per-token cursor), then blow up mid-loop to simulate a crash.
+                        if call_count["n"] > 2:
+                            raise RuntimeError("simulated crash mid re-key")
+                        return real_conn.cursor(*args, **kwargs)
+
+                    def __getattr__(self, name):
+                        return getattr(real_conn, name)
+
+                l.db_conn = FlakyConnProxy()
+                try:
+                    with self.assertRaises(RuntimeError):
+                        l.change_passphrase(new_password)
+                finally:
+                    l.db_conn = real_conn
+                # Roll back defensively in case the simulated failure left an open
+                # transaction (change_passphrase itself should already have rolled back).
+                try:
+                    l.db_conn.rollback()
+                except Exception:
+                    pass
+            finally:
+                l.close()
+
+            # Reopening with the OLD passphrase must still work, with all data intact.
+            with Luggage(path=path, passphrase=old_password) as l2:
+                self.assertEqual(l2.secrets["k1"], "v1")
+                self.assertEqual(l2.secrets["k2"], "v2")
+
+            # The new passphrase must NOT work, since the rekey never completed.
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=new_password) as l3:
+                    _ = l3.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestMissingPathOpenAndWeakrefs(unittest.TestCase):
+    """Hardening item 2."""
+
+    def test_open_missing_path_raises_and_does_not_create_file(self):
+        path = _tmp_lug_path()
+        self.assertFalse(os.path.exists(path))
+        with self.assertRaises(FileNotFoundError):
+            Luggage(path=path, passphrase="whatever")
+        self.assertFalse(os.path.exists(path), "open() on a missing path must not create a file")
+
+    def test_luggage_collected_by_refcounting_alone(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+
+            gc.disable()
+            try:
+                lug = Luggage(path=path, passphrase=password)
+                # Touch both properties so SecretsDict and EncryptedFS are instantiated and
+                # hold back-references to the Luggage.
+                _ = lug.secrets
+                _ = lug.encrypted_fs
+
+                ref = weakref.ref(lug)
+                del lug
+                self.assertIsNone(ref(), "Luggage should be collected by refcounting alone "
+                                          "(no reference cycle through SecretsDict/EncryptedFS)")
+            finally:
+                gc.enable()
+
+            # The portalocker lock must have been released as part of that collection: a
+            # fresh open of the same file should succeed immediately.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(l2.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_secrets_dict_and_encrypted_fs_luggage_property(self):
+        """.luggage on SecretsDict/EncryptedFS dereferences the weakref while the Luggage
+        is alive, and raises ReferenceError once it is gone."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                pass
+
+            lug = Luggage(path=path, passphrase=password)
+            secrets_dict = lug.secrets
+            efs = lug.encrypted_fs
+            self.assertIs(secrets_dict.luggage, lug)
+            self.assertIs(efs.luggage, lug)
+            lug.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestCsvExportImportAndPermissions(unittest.TestCase):
+    """Hardening item 3."""
+
+    def test_new_lug_file_is_0600(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password):
+                pass
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            self.assertEqual(mode, 0o600)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_csv_export_special_characters_round_trip(self):
+        password = _random_password()
+        lug_path = _tmp_lug_path()
+        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
+        os.close(csv_fd)
+        os.remove(csv_path)
+        try:
+            secrets_in = {
+                "simple": "plainvalue",
+                "with_comma": "a,b,c",
+                "with_quote": 'he said "hi"',
+                "with_both": 'a,"b",c\nmultiline',
+            }
+            with Luggage.create_new(path=lug_path, passphrase=password) as l:
+                for k, v in secrets_in.items():
+                    l.secrets[k] = v
+                main = Main(luggage=l)
+                main.export_secret_csv(csv_path)
+
+            # File must exist and be 0600
+            self.assertTrue(os.path.exists(csv_path))
+            mode = stat.S_IMODE(os.stat(csv_path).st_mode)
+            self.assertEqual(mode, 0o600)
+
+            # Round-trip via csv.reader must recover exact values
+            with open(csv_path, "r", newline="") as f:
+                rows = {name: value for name, value in csv.reader(f)}
+            self.assertEqual(rows, secrets_in)
+
+            # Round-trip through the actual import path into a fresh luggage
+            lug_path2 = _tmp_lug_path()
+            try:
+                with Luggage.create_new(path=lug_path2, passphrase=password) as l2:
+                    main2 = Main(luggage=l2)
+                    main2.import_secret_csv(csv_path)
+                    for k, v in secrets_in.items():
+                        self.assertEqual(l2.secrets[k], v)
+            finally:
+                if os.path.exists(lug_path2):
+                    os.remove(lug_path2)
+        finally:
+            if os.path.exists(lug_path):
+                os.remove(lug_path)
+            if os.path.exists(csv_path):
+                os.remove(csv_path)
+
+    def test_csv_export_refuses_overwrite_by_default(self):
+        password = _random_password()
+        lug_path = _tmp_lug_path()
+        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
+        os.close(csv_fd)
+        try:
+            with open(csv_path, "w") as f:
+                f.write("preexisting content\n")
+
+            with Luggage.create_new(path=lug_path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+                main = Main(luggage=l)
+                # export_secret_csv prints a message and returns rather than raising, but must
+                # not touch the existing file.
+                main.export_secret_csv(csv_path, force=False)
+                with open(csv_path) as f:
+                    self.assertEqual(f.read(), "preexisting content\n")
+
+                # force=True (and various truthy spellings) must allow overwriting.
+                for force_value in (True, "true", "--force"):
+                    main.export_secret_csv(csv_path, force=force_value)
+                    with open(csv_path) as f:
+                        content = f.read()
+                    self.assertIn("k", content)
+                    self.assertNotIn("preexisting content", content)
+                    # reset for next iteration
+                    with open(csv_path, "w") as f:
+                        f.write("preexisting content\n")
+        finally:
+            if os.path.exists(lug_path):
+                os.remove(lug_path)
+            if os.path.exists(csv_path):
+                os.remove(csv_path)
+
+    def test_encrypted_fs_export_refuses_overwrite_and_permissions(self):
+        password = _random_password()
+        lug_path = _tmp_lug_path()
+        out_fd, out_path = tempfile.mkstemp()
+        os.close(out_fd)
+        try:
+            with Luggage.create_new(path=lug_path, passphrase=password) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+
+                with open(out_path, "w") as f:
+                    f.write("preexisting")
+
+                with self.assertRaises(OverwriteRefuseError):
+                    l.encrypted_fs.export("/a.txt", out_path, overwrite=False)
+                with open(out_path) as f:
+                    self.assertEqual(f.read(), "preexisting")
+
+                l.encrypted_fs.export("/a.txt", out_path, overwrite=True)
+                mode = stat.S_IMODE(os.stat(out_path).st_mode)
+                self.assertEqual(mode, 0o600)
+                with open(__file__, "rb") as f:
+                    expected = f.read()
+                with open(out_path, "rb") as f:
+                    self.assertEqual(f.read(), expected)
+        finally:
+            if os.path.exists(lug_path):
+                os.remove(lug_path)
+            if os.path.exists(out_path):
+                os.remove(out_path)
+
+    def test_parse_bool_flag(self):
+        for truthy in (True, "1", "true", "True", "yes", "y", "force", "--force"):
+            self.assertTrue(parse_bool_flag(truthy))
+        for falsy in (False, "0", "false", "no", "", "n", "random"):
+            self.assertFalse(parse_bool_flag(falsy))
+
+
+class TestKdfParamsValidation(unittest.TestCase):
+    """Hardening item 4."""
+
+    def test_valid_params_construct_fine(self):
+        p = LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=1000)
+        self.assertEqual(len(p.master_key_salt), 24)
+        self.assertEqual(p.master_key_iterations, 1000)
+
+        # Default (salt=None) also works.
+        p2 = LuggageParams()
+        self.assertGreaterEqual(len(p2.master_key_salt), 16)
+
+    def test_iterations_zero_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=0)
+
+    def test_iterations_above_max_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=10_000_001)
+
+    def test_iterations_float_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=1000.0)
+
+    def test_iterations_bool_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=True)
+
+    def test_salt_too_short_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(15), master_key_iterations=1000)
+
+    def test_salt_too_long_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(65), master_key_iterations=1000)
+
+    def test_salt_not_bytes_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt="not-bytes", master_key_iterations=1000)
+
+    def test_loads_malformed_json_raises_typed_error(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams.loads(b"not json at all")
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams.loads(b"{}")
+
+    def test_tampered_params_row_raises_quickly_not_hang(self):
+        """Open a .lug file whose params row was tampered to have an out-of-range value:
+        must raise InvalidLuggageParamsError quickly, not hang or silently succeed."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password):
+                pass
+
+            conn = sqlite3.connect(path)
+            try:
+                bad_params_json = (
+                    b'{"master_key_salt": "AAAAAAAAAAAAAAAAAAAAAAAA==", '
+                    b'"master_key_iterations": 999999999}'
+                )
+                conn.execute(
+                    "UPDATE token_store SET token=? WHERE id=?",
+                    (bad_params_json, Luggage.params_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            import time
+            start = time.time()
+            with self.assertRaises(InvalidLuggageParamsError):
+                Luggage(path=path, passphrase=password)
+            elapsed = time.time() - start
+            self.assertLess(elapsed, 5, "opening with tampered params should fail quickly")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestFormatVersion(unittest.TestCase):
+    """Hardening item 6: format_version field on LuggageParams."""
+
+    def test_new_luggage_has_format_version_1_on_disk_and_in_params(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+
+            conn = sqlite3.connect(path)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+                (row,) = cur.fetchone()
+            finally:
+                conn.close()
+            param_dict = json.loads(row)
+            self.assertIn("format_version", param_dict)
+            self.assertEqual(param_dict["format_version"], 1)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_params_blob_missing_format_version_still_opens_as_v1(self):
+        """Old-style params blobs (every real-world .lug file predating this field) have no
+        format_version key at all; opening must still succeed and default to 1."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password):
+                pass
+
+            conn = sqlite3.connect(path)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+                (row,) = cur.fetchone()
+                param_dict = json.loads(row)
+                del param_dict["format_version"]
+                new_row = json.dumps(param_dict).encode("utf-8")
+                conn.execute(
+                    "UPDATE token_store SET token=? WHERE id=?",
+                    (new_row, Luggage.params_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                _ = l.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_unsupported_format_version_rejected(self):
+        # format_version 2 became supported in ROADMAP.md item 7 (AES-256-GCM + authenticated
+        # manifest); 99 remains an unsupported placeholder for this test.
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=1000,
+                          format_version=99)
+
+    def test_format_version_float_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=1000,
+                          format_version=1.0)
+
+    def test_format_version_bool_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(master_key_salt=os.urandom(24), master_key_iterations=1000,
+                          format_version=True)
+
+
+class TestV2AuthenticatedFormat(unittest.TestCase):
+    """Hardening item 7: v2 on-disk format (AES-256-GCM, id/role-bound AAD, authenticated
+    manifest). v1 is a separate code path throughout and must stay completely unaffected -
+    the v1 regression anchor here is the most important test in this class."""
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _set_raw_row(self, path, token_id, token_bytes):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("UPDATE token_store SET token=? WHERE id=?", (token_bytes, token_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _delete_raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("DELETE FROM token_store WHERE id=?", (token_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _all_ids(self, path):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM token_store")
+            return sorted(row[0] for row in cur.fetchall())
+        finally:
+            conn.close()
+
+    # --- v1 regression anchor: create_new()'s default behavior is untouched --------------
+
+    def test_v1_create_reopen_rekey_unaffected_by_v2_work(self):
+        """create_new() with no format_version argument (i.e. every existing call site)
+        must still produce a format_version 1 Luggage, behaving exactly as before: no
+        manifest row, no AEAD, plain create/reopen/re-key round trip."""
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                l.secrets["k1"] = "v1"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            # No manifest row (-4) should exist for a v1 Luggage.
+            self.assertIsNone(self._raw_row(path, Luggage.manifest_id))
+
+            with Luggage(path=path, passphrase=old_password) as l:
+                self.assertEqual(l.secrets["k1"], "v1")
+                with open(__file__, "rb") as f:
+                    self.assertEqual(l.encrypted_fs["/a.txt"], f.read())
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.format_version, 1)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.secrets["k1"], "v1")
+                self.assertEqual(l.params.format_version, 1)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- v2 full lifecycle -----------------------------------------------------------------
+
+    def test_v2_full_lifecycle_round_trip(self):
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2) as l:
+                self.assertEqual(l.params.format_version, 2)
+                l.secrets["k1"] = "v1"
+                l.secrets["k2"] = "v2"
+                del l.secrets["k2"]
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b/c.txt"] = __file__
+                l.encrypted_fs.move("/a.txt", "/moved.txt")
+
+            with Luggage(path=path, passphrase=old_password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+                with open(__file__, "rb") as f:
+                    expected = f.read()
+                self.assertEqual(l.encrypted_fs["/moved.txt"], expected)
+                self.assertEqual(l.encrypted_fs["/b/c.txt"], expected)
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.format_version, 2)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+                with open(__file__, "rb") as f:
+                    expected = f.read()
+                self.assertEqual(l.encrypted_fs["/moved.txt"], expected)
+                self.assertEqual(l.encrypted_fs["/b/c.txt"], expected)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- attack scenarios: token store tampered with write access but not the passphrase ---
+
+    def test_v2_swap_two_file_tokens_raises_bad_password_on_read(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+                id_b = l.encrypted_fs.get_node("/b.txt").token_id
+
+            self.assertNotEqual(id_a, id_b)
+            token_a = self._raw_row(path, id_a)
+            token_b = self._raw_row(path, id_b)
+            # Swap the raw ciphertext blobs between the two file rows. The manifest's set of
+            # ids is unaffected (same ids present), so open() succeeds; only reading the
+            # (now-mismatched) AAD-bound content should fail.
+            self._set_raw_row(path, id_a, token_b)
+            self._set_raw_row(path, id_b, token_a)
+
+            with Luggage(path=path, passphrase=password) as l:
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    _ = l.encrypted_fs["/a.txt"]
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    _ = l.encrypted_fs["/b.txt"]
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v2_deleted_content_row_raises_integrity_error_on_open(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            self._delete_raw_row(path, id_a)
+
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v2_secrets_token_copied_into_file_slot_raises_bad_password(self):
+        """Role confusion: copying the (validly-encrypted) secrets blob into a file row's id
+        must fail AEAD authentication on read, since the AAD's role/id no longer matches."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            secrets_token = self._raw_row(path, Luggage.secrets_id)
+            self._set_raw_row(path, id_a, secrets_token)
+
+            with Luggage(path=path, passphrase=password) as l:
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    _ = l.encrypted_fs["/a.txt"]
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v2_full_file_rollback_opens_without_error(self):
+        """Documented, not-a-bug limitation: replacing the whole .lug file with an older,
+        internally-consistent backup is NOT detected (that's item 16, out of scope here).
+        This pins the current, honest behavior so a future change doesn't silently start
+        claiming protection it doesn't have without a test noticing the behavior changed."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+
+            import shutil
+            shutil.copyfile(path, backup_path)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v2"
+
+            # Roll the whole file back to the earlier, complete, internally-consistent backup.
+            shutil.copyfile(backup_path, path)
+
+            # This is the documented limitation: it opens fine and reads as valid (just stale).
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+
+    # --- manifest bookkeeping ---------------------------------------------------------------
+
+    def test_v2_manifest_generation_and_file_ids_track_mutations(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                manifest0 = l._read_manifest()
+                self.assertEqual(manifest0["generation"], 0)
+                self.assertEqual(manifest0["file_ids"], [])
+
+                l.secrets["k"] = "v"
+                manifest1 = l._read_manifest()
+                self.assertGreater(manifest1["generation"], manifest0["generation"])
+
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+                manifest2 = l._read_manifest()
+                self.assertGreater(manifest2["generation"], manifest1["generation"])
+                self.assertIn(id_a, manifest2["file_ids"])
+
+                l.encrypted_fs["/b.txt"] = __file__
+                id_b = l.encrypted_fs.get_node("/b.txt").token_id
+                manifest3 = l._read_manifest()
+                self.assertGreater(manifest3["generation"], manifest2["generation"])
+                self.assertEqual(set(manifest3["file_ids"]), {id_a, id_b})
+
+                # file_ids must match the actual content-row ids on disk (everything except
+                # params/manifest/secrets/root).
+                actual_content_ids = set(self._all_ids(path)) - {
+                    Luggage.params_id, Luggage.manifest_id,
+                    Luggage.secrets_id, Luggage.root_folder_id}
+                self.assertEqual(set(manifest3["file_ids"]), actual_content_ids)
+
+                del l.encrypted_fs["/a.txt"]
+                manifest4 = l._read_manifest()
+                self.assertGreater(manifest4["generation"], manifest3["generation"])
+                self.assertEqual(manifest4["file_ids"], [id_b])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- change_passphrase / format_version interplay --------------------------------------
+
+    def test_v2_change_passphrase_preserves_format_version(self):
+        password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.format_version, 2)
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v2_change_passphrase_rejects_different_format_version(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                mismatched_params = LuggageParams(format_version=1)
+                with self.assertRaises(InvalidLuggageParamsError):
+                    l.change_passphrase(_random_password(), params=mismatched_params)
+                # And format_version must remain unchanged after the rejected attempt.
+                self.assertEqual(l.params.format_version, 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+def _make_legacy_fixture(password):
+    """Build a "legacy-format" fixture: a normal luggage whose params row (id=-1) has been
+    replaced with a directly-pickled LuggageParams object, mimicking pre-3.1.0 files that
+    stored params via pickle instead of JSON."""
+    path = _tmp_lug_path()
+    with Luggage.create_new(path=path, passphrase=password):
+        pass
+
+    conn = sqlite3.connect(path)
+    try:
+        params = LuggageParams()
+        # Recompute the master fernet's key material based on these (possibly different)
+        # params so the file stays internally consistent: re-derive using the *same* params
+        # that were used originally is simplest, so just read the existing ones out first.
+        cur = conn.cursor()
+        cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+        (existing_json,) = cur.fetchone()
+        existing_params = LuggageParams.loads(existing_json)
+        pickled = pickle.dumps(existing_params)
+        conn.execute(
+            "UPDATE token_store SET token=? WHERE id=?",
+            (pickled, Luggage.params_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+class TestLegacyHardening(unittest.TestCase):
+    """Hardening item 5."""
+
+    def test_normal_open_fails_on_pickled_params(self):
+        password = _random_password()
+        path = _make_legacy_fixture(password)
+        try:
+            with self.assertRaises(InvalidLuggageParamsError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_legacy_open_succeeds_and_migrates_to_json(self):
+        password = _random_password()
+        path = _make_legacy_fixture(password)
+        try:
+            with warnings.catch_warnings(record=True):
+                warnings.simplefilter("always")
+                with Luggage(path=path, passphrase=password, legacy=True) as l:
+                    _ = l.secrets
+
+            # Row should now start with b"{" (JSON), i.e. migrated.
+            conn = sqlite3.connect(path)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+                (row,) = cur.fetchone()
+            finally:
+                conn.close()
+            self.assertTrue(row.startswith(b"{"), f"expected migrated JSON row, got {row[:20]!r}")
+
+            # A subsequent normal (non-legacy) open must now work.
+            with Luggage(path=path, passphrase=password) as l2:
+                _ = l2.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_legacy_open_emits_deprecation_warning(self):
+        password = _random_password()
+        path = _make_legacy_fixture(password)
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                with Luggage(path=path, passphrase=password, legacy=True):
+                    pass
+            self.assertTrue(
+                any(issubclass(w.category, DeprecationWarning) for w in caught),
+                "legacy=True should emit a DeprecationWarning")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_malicious_pickle_payload_rejected(self):
+        """A pickle payload attempting code execution via __reduce__ must be rejected by the
+        RestrictedUnpickler, not executed."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password):
+                pass
+
+            class Evil:
+                def __reduce__(self):
+                    return (eval, ("1+1",))
+
+            malicious_pickle = pickle.dumps(Evil())
+
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute(
+                    "UPDATE token_store SET token=? WHERE id=?",
+                    (malicious_pickle, Luggage.params_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            with self.assertRaises(InvalidLuggageParamsError):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    Luggage(path=path, passphrase=password, legacy=True)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestLegacyRegressionAnchor(unittest.TestCase):
+    """Regression anchor: a "legacy-format" (pre-3.1.0-style, pickled params) fixture must
+    keep opening correctly via legacy=True. This is meant to catch any future change that
+    accidentally breaks backward compatibility with pre-3.1.0 files.
+    """
+
+    def test_legacy_fixture_still_opens(self):
+        password = _random_password()
+        path = _make_legacy_fixture(password)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                with Luggage(path=path, passphrase=password, legacy=True) as l:
+                    l.secrets["k"] = "v"
+                    self.assertEqual(l.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

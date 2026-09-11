@@ -22,7 +22,14 @@ import sys
 import textwrap
 
 import cryptoluggage
-from cryptoluggage.luggage import BadPathException, OverwriteRefuseError
+from cryptoluggage.luggage import BadPathException, OverwriteRefuseError, InvalidLuggageParamsError
+
+
+def parse_bool_flag(value) -> bool:
+    """Interpret a CLI-provided value as a boolean flag (e.g. for a force/overwrite option)."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
 class CommandNotFoundError(Exception):
@@ -236,14 +243,23 @@ class Main(AutoFire):
             self.luggage.secrets[name] = value
 
     @AutoFire.exported_function(["esecrets", "es"])
-    def export_secret_csv(self, csv_path):
+    def export_secret_csv(self, csv_path, force=False):
         """Export all secrets into a unencrypted CSV file.
-        The CSV will have two columns. The first column will contain keys and the second column 
+        The CSV will have two columns. The first column will contain keys and the second column
         will contain their values.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          csv_path. Pass true/--force to allow overwriting.
         """
-        with open(os.path.expanduser(csv_path), "w") as secrets_file:
+        csv_path = os.path.expanduser(csv_path)
+        if not parse_bool_flag(force) and os.path.exists(csv_path):
+            print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
+                  f"to overwrite. Nothing was exported.")
+            return
+        fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", newline="") as secrets_file:
+            writer = csv.writer(secrets_file)
             for name, value in sorted(self.luggage.secrets.items()):
-                secrets_file.write(f'"{name}","{value}"\n')
+                writer.writerow([name, value])
 
     @AutoFire.exported_function(["srm", "rmsecret"])
     def delete_secret(self, secret_key, *args):
@@ -269,16 +285,20 @@ class Main(AutoFire):
         self.luggage.encrypted_fs.print_node_list(filter_string=filter)
 
     @AutoFire.exported_function(["ecp"])
-    def extract_file_or_dir(self, virtual_path, output_path):
+    def extract_file_or_dir(self, virtual_path, output_path, force=False):
         """Extract luggage's file at virtual_path into output_path in the disk.
         This method does not delete_node the file in the luggage.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          output_path. Pass true/--force to allow overwriting.
         """
         try:
             self.luggage.encrypted_fs.export(
-                virtual_path=virtual_path, output_path=output_path)
+                virtual_path=virtual_path, output_path=output_path, overwrite=parse_bool_flag(force))
         except BadPathException:
             print(f"Path {virtual_path!r} not found in the luggage (maybe a typo, or missing the parent folders?). "
                   f"Nothing was extracted.")
+        except OverwriteRefuseError as ex:
+            print(f"{ex} Pass 'true' as the third argument (force) to overwrite.")
 
     @AutoFire.exported_function(["icp"])
     def insert_file_or_dir(self, disk_path, virtual_path):
@@ -331,14 +351,15 @@ class Main(AutoFire):
     @AutoFire.exported_function(["passwd"])
     def change_password(self):
         """Change the luggage's passphrase."""
-        print("You are about to change the luggage's passphrase. "
-              "It is recommended you back up your original luggage first "
-              "(this tool will not do it for you).")
         new_passphrase = getpass.getpass(prompt="New passphrase: ")
         confirm_passphrase = getpass.getpass(prompt="Repeat new passphrase: ")
         if new_passphrase != confirm_passphrase:
             print("Passwords do not match. Try again.")
             return
+
+        backup_path = self.luggage.path + ".bak"
+        shutil.copy2(self.luggage.path, backup_path)
+        print(f"Backed up the current luggage to {backup_path} before re-keying.")
 
         self.luggage.change_passphrase(new_passphrase)
         print("Passphrase changed successfully.")
@@ -391,9 +412,11 @@ def __main__():
     open_parser.add_argument("luggage_path")
     open_parser.add_argument(
         "--legacy", action="store_true", default=False,
-        help="Open a Luggage created with version < 3.1.0. "
-             "UNSAFE! unless you are sure the Luggage has not been tampered with. "
-             "After opening in legacy mode, the Luggage will be upgraded to the new format.")
+        help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. "
+             "Requires typing an explicit confirmation sentence. UNSAFE unless you are sure "
+             "the Luggage has not been tampered with. After opening in legacy mode, the "
+             "Luggage's parameters are immediately rewritten in the new format, so --legacy "
+             "should not be needed again for this file.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
 
@@ -404,6 +427,24 @@ def __main__():
         print("Error: Insufficient commands\n")
         sys.exit(-1)
     elif options.command == "open":
+        if options.legacy:
+            confirmation_sentence = (
+                "I confirm this Luggage was created with cryptoluggage < 3.1.0, "
+                "I am ENTIRELY SURE it has not been tampered with, and I understand "
+                "that opening it in legacy mode is unsafe otherwise")
+            print("--legacy loads this Luggage's stored parameters through a restricted "
+                  "unpickler. This is only safe if the file has not been tampered with by "
+                  "someone without the passphrase. To proceed, type the following sentence "
+                  "exactly:\n")
+            print(f"  {confirmation_sentence}\n")
+            try:
+                typed = input("> ")
+            except KeyboardInterrupt:
+                print()
+                sys.exit(-1)
+            if typed != confirmation_sentence:
+                print("Confirmation sentence did not match. Aborting; nothing was opened.")
+                sys.exit(-1)
         try:
             passphrase = getpass.getpass("Passphrase: ")
         except KeyboardInterrupt:
@@ -420,6 +461,13 @@ def __main__():
         except cryptoluggage.LuggageInUseError:
             print(f"Luggage at {options.luggage_path!r} seems to be already open. "
                   f"Close any other cryptoluggage instances using it and try again.")
+            sys.exit(-1)
+        except FileNotFoundError:
+            print(f"Luggage file {options.luggage_path!r} does not exist. "
+                  f"Use the 'create' command to create a new one.")
+            sys.exit(-1)
+        except InvalidLuggageParamsError as ex:
+            print(f"Cannot open {options.luggage_path!r}: {ex}")
             sys.exit(-1)
     elif options.command == "create":
         passphrase = getpass.getpass("Passphrase: ")

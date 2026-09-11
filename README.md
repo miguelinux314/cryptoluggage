@@ -404,6 +404,27 @@ produce different ciphertexts.
 `cryptography` library's own recommendation to prevent accidental misuse. In general, cryptoluggage avoids
 re-implementing cryptographic schemes, and instead relies on well-tested libraries.
 
+### Memory hygiene
+
+Two related, best-effort mitigations - neither is a hard guarantee:
+
+- **Secrets aren't shown in reprs.** Printing/logging a `SecretsDict` or `model.Secret` (e.g. an uncaught
+  exception, a debugger, an accidental `print`) shows `<SecretsDict: N secrets>` / `contents=<redacted>`
+  rather than the actual plaintext.
+- **Passphrases are captured without ever forming a `str`, where possible.** A Python `str` is immutable -
+  once `getpass.getpass()` returns one, `del` only drops your reference to it; the characters themselves stay
+  in memory until (and even after) garbage collection, with no way to zero them. The `cl` CLI instead reads
+  passphrases via `getpass_bytes()`, which builds them up as a mutable `bytearray` directly from the terminal
+  and is explicitly zeroed right after the passphrase is no longer needed. `Luggage`'s passphrase-accepting
+  methods (`__init__`, `create_new`, `change_passphrase`, `upgrade_format`) accept `bytes`/`bytearray` for
+  exactly this reason, in addition to (still fully supported) plain `str`.
+
+  This is POSIX-only and requires a real terminal; it falls back to the old `str`-based `getpass.getpass()`
+  (without the scrubbing guarantee) on Windows or when stdin isn't a tty (e.g. piped input, as used by the
+  Docker-sandboxed legacy migration tool). Even when it applies, it cannot reach copies made outside our
+  control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
+  already paged to disk before the scrub ran.
+
 ### Luggage structure
 
 Each Luggage is a sqlite3 database with a single table `token_store` containing 2 columns, `id` and `token`.

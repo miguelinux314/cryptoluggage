@@ -32,7 +32,9 @@ class Secret:
         self.last_updated = last_updated
 
     def __repr__(self):
-        return f"Secret(name={repr(self.name)}, contents={repr(self.contents)}, " \
+        # contents is redacted (not shown) so an uncaught exception, log line, or debugger
+        # printing a Secret does not leak its plaintext into stderr/logs/history.
+        return f"Secret(name={repr(self.name)}, contents=<redacted>, " \
                f"tags={self.tags}, last_updated={self.last_updated})"
 
 

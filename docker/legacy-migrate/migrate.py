@@ -7,10 +7,10 @@ script can reach is limited to the single Luggage file mounted into the containe
 network-disabled container - see migrate-legacy.sh for the isolation this relies on.
 """
 
-import getpass
 import sys
 
 import cryptoluggage
+from cryptoluggage.__main__ import getpass_bytes, zero_bytearray
 
 
 def main():
@@ -20,19 +20,22 @@ def main():
 
     path = sys.argv[1]
     try:
-        passphrase = getpass.getpass("Passphrase: ")
+        passphrase = getpass_bytes("Passphrase: ")
     except (KeyboardInterrupt, EOFError):
         print()
         return 1
 
     try:
-        luggage = cryptoluggage.Luggage(path=path, passphrase=passphrase, legacy=True)
-    except cryptoluggage.BadPasswordOrCorruptedException:
-        print(f"Cannot open {path}: wrong passphrase, or the file is corrupted/tampered with.")
-        return 1
-    except cryptoluggage.InvalidLuggageParamsError as ex:
-        print(f"Cannot open {path}: {ex}")
-        return 1
+        try:
+            luggage = cryptoluggage.Luggage(path=path, passphrase=passphrase, legacy=True)
+        except cryptoluggage.BadPasswordOrCorruptedException:
+            print(f"Cannot open {path}: wrong passphrase, or the file is corrupted/tampered with.")
+            return 1
+        except cryptoluggage.InvalidLuggageParamsError as ex:
+            print(f"Cannot open {path}: {ex}")
+            return 1
+    finally:
+        zero_bytearray(passphrase)
 
     luggage.close()
     print(f"{path} has been migrated to the non-legacy (JSON) params format. "

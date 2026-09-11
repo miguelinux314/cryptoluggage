@@ -34,10 +34,70 @@ def parse_bool_flag(value) -> bool:
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
 
+try:
+    import termios
+except ImportError:
+    termios = None
 
-def warn_if_weak_passphrase(passphrase: str):
+
+def getpass_bytes(prompt: str = "Password: ") -> bytearray:
+    """Read a passphrase from the terminal into a mutable bytearray, without ever
+    constructing an immutable Python str for it, so the caller can explicitly zero the
+    buffer (zero_bytearray) once done with it - a plain str cannot be scrubbed: `del` only
+    drops the reference, the original characters stay in memory until (and even after) GC.
+    See README's memory-hygiene notes for the limits of this.
+
+    POSIX only, and only when stdin is a real tty (uses termios to disable echo while reading
+    raw bytes from it). On a platform without termios (e.g. Windows), or when stdin is not a
+    tty (e.g. piped input, as the Docker-sandboxed legacy migration tool supports), falls back
+    to getpass.getpass() and immediately copies its result into a bytearray - that fallback
+    does NOT get the same guarantee, since the str getpass.getpass() returns already exists
+    and cannot itself be scrubbed.
+    """
+    def _fallback():
+        s = getpass.getpass(prompt)
+        buf = bytearray(s.encode("utf-8"))
+        del s
+        return buf
+
+    if termios is None:
+        return _fallback()
+
+    fd = sys.stdin.fileno()
+    try:
+        old_attrs = termios.tcgetattr(fd)
+    except termios.error:
+        # stdin is not a real tty (e.g. piped input) - termios can't disable echo on it.
+        return _fallback()
+    new_attrs = old_attrs[:]
+    new_attrs[3] &= ~termios.ECHO  # lflags: disable echo
+    buf = bytearray()
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        while True:
+            ch = os.read(fd, 1)
+            if not ch or ch in (b"\n", b"\r"):
+                break
+            buf += ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        sys.stderr.write("\n")
+    return buf
+
+
+def zero_bytearray(buf: bytearray):
+    """Overwrite buf in place with zero bytes. Best-effort: the OS may have already paged
+    the underlying memory to disk, and this cannot reach copies made outside our control
+    (e.g. inside the cryptography library's own C-level KDF calls) - see README."""
+    buf[:] = bytes(len(buf))
+
+
+def warn_if_weak_passphrase(passphrase):
     """Print a (non-blocking) warning if passphrase looks short. The KDF (PBKDF2/Argon2id)
-    only slows down guessing a given passphrase - it cannot make a short/guessable one safe."""
+    only slows down guessing a given passphrase - it cannot make a short/guessable one safe.
+    Accepts a str or a bytes-like object (see getpass_bytes)."""
     if len(passphrase) < MIN_RECOMMENDED_PASSPHRASE_LENGTH:
         print(f"Warning: that passphrase is only {len(passphrase)} characters long. "
               f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended - a strong key-derivation "
@@ -364,19 +424,23 @@ class Main(AutoFire):
     @AutoFire.exported_function(["passwd"])
     def change_password(self):
         """Change the luggage's passphrase."""
-        new_passphrase = getpass.getpass(prompt="New passphrase: ")
-        confirm_passphrase = getpass.getpass(prompt="Repeat new passphrase: ")
-        if new_passphrase != confirm_passphrase:
-            print("Passwords do not match. Try again.")
-            return
-        warn_if_weak_passphrase(new_passphrase)
+        new_passphrase = getpass_bytes(prompt="New passphrase: ")
+        confirm_passphrase = getpass_bytes(prompt="Repeat new passphrase: ")
+        try:
+            if new_passphrase != confirm_passphrase:
+                print("Passwords do not match. Try again.")
+                return
+            warn_if_weak_passphrase(new_passphrase)
 
-        backup_path = self.luggage.path + ".bak"
-        shutil.copy2(self.luggage.path, backup_path)
-        print(f"Backed up the current luggage to {backup_path} before re-keying.")
+            backup_path = self.luggage.path + ".bak"
+            shutil.copy2(self.luggage.path, backup_path)
+            print(f"Backed up the current luggage to {backup_path} before re-keying.")
 
-        self.luggage.change_passphrase(new_passphrase)
-        print("Passphrase changed successfully.")
+            self.luggage.change_passphrase(new_passphrase)
+            print("Passphrase changed successfully.")
+        finally:
+            zero_bytearray(new_passphrase)
+            zero_bytearray(confirm_passphrase)
 
     @AutoFire.exported_function(["upgrade-format", "upgrade_format"])
     def upgrade_format(self, kdf: str = None):
@@ -388,18 +452,21 @@ class Main(AutoFire):
                   f"{self.luggage.params.format_version}; nothing to upgrade.")
             return
 
-        passphrase = getpass.getpass(prompt="Current passphrase: ")
-
-        backup_path = self.luggage.path + ".bak"
-        shutil.copy2(self.luggage.path, backup_path)
-        print(f"Backed up the current luggage to {backup_path} before upgrading.")
+        passphrase = getpass_bytes(prompt="Current passphrase: ")
 
         try:
-            self.luggage.upgrade_format(passphrase, kdf=kdf)
-        except cryptoluggage.BadPasswordOrCorruptedException:
-            print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
-            return
-        print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+            backup_path = self.luggage.path + ".bak"
+            shutil.copy2(self.luggage.path, backup_path)
+            print(f"Backed up the current luggage to {backup_path} before upgrading.")
+
+            try:
+                self.luggage.upgrade_format(passphrase, kdf=kdf)
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
+                return
+            print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+        finally:
+            zero_bytearray(passphrase)
 
     @AutoFire.exported_function(["passgen"])
     def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:
@@ -474,7 +541,7 @@ def __main__():
                   "the unpickler cannot reach anything beyond that one file.")
             sys.exit(-1)
         try:
-            passphrase = getpass.getpass("Passphrase: ")
+            passphrase = getpass_bytes("Passphrase: ")
         except KeyboardInterrupt:
             print()
             sys.exit(-1)
@@ -497,17 +564,23 @@ def __main__():
         except InvalidLuggageParamsError as ex:
             print(f"Cannot open {options.luggage_path!r}: {ex}")
             sys.exit(-1)
+        finally:
+            zero_bytearray(passphrase)
     elif options.command == "create":
-        passphrase = getpass.getpass("Passphrase: ")
-        confirmed_passphrase = getpass.getpass("Confirm passphrase: ")
-        if passphrase == confirmed_passphrase:
-            warn_if_weak_passphrase(passphrase)
-            luggage = cryptoluggage.Luggage.create_new(
-                path=os.path.expanduser(options.luggage_path),
-                passphrase=passphrase)
-        else:
-            print("Passwords do not match. Try again.")
-            sys.exit(-1)
+        passphrase = getpass_bytes("Passphrase: ")
+        confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
+        try:
+            if passphrase == confirmed_passphrase:
+                warn_if_weak_passphrase(passphrase)
+                luggage = cryptoluggage.Luggage.create_new(
+                    path=os.path.expanduser(options.luggage_path),
+                    passphrase=passphrase)
+            else:
+                print("Passwords do not match. Try again.")
+                sys.exit(-1)
+        finally:
+            zero_bytearray(passphrase)
+            zero_bytearray(confirmed_passphrase)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

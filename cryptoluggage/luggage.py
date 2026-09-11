@@ -23,6 +23,7 @@ import sys
 import time
 import warnings
 import weakref
+from typing import Union
 # Cryptography specific imports
 import cryptography.fernet
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -36,6 +37,11 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from portalocker.exceptions import AlreadyLocked
 
 from . import model
+
+# A passphrase can be a plain str (as always), or an already-bytes-like buffer (bytes/
+# bytearray) obtained without ever forming an immutable str, so the caller can zero it after
+# use - see README's memory-hygiene notes and cryptoluggage.__main__.getpass_bytes.
+Passphrase = Union[str, bytes, bytearray]
 
 
 class RepeatedNameError(Exception):
@@ -98,10 +104,19 @@ class BadPasswordOrCorruptedException(Exception):
     pass
 
 
-def _derive_master_key_bytes(password: str, luggage_params: "LuggageParams", length: int) -> bytes:
+def _derive_master_key_bytes(password, luggage_params: "LuggageParams", length: int) -> bytes:
     """Derive length raw key bytes from password, using whichever KDF luggage_params.kdf
     selects ("pbkdf2" or "argon2id"). Shared by LuggageFernet and LuggageAEAD so both formats
-    can use either KDF (the two are independent axes - see LuggageParams.kdf)."""
+    can use either KDF (the two are independent axes - see LuggageParams.kdf).
+
+    :param password: a str (encoded to UTF-8 bytes here, as before), or an already-bytes-like
+      object (bytes/bytearray) which is passed straight to the KDF with no extra copy. Passing
+      bytes/bytearray (e.g. from a caller that captured the passphrase without ever forming an
+      immutable str, so it can be explicitly zeroed afterward - see README's memory-hygiene
+      notes) is what makes that zeroing meaningful: encoding a str here would defeat it by
+      creating a fresh, unscrubbable copy anyway.
+    """
+    password_bytes = password.encode("utf-8") if isinstance(password, str) else password
     if luggage_params.kdf == "argon2id":
         kdf = Argon2id(
             salt=luggage_params.master_key_salt,
@@ -116,7 +131,7 @@ def _derive_master_key_bytes(password: str, luggage_params: "LuggageParams", len
             salt=luggage_params.master_key_salt,
             iterations=luggage_params.master_key_iterations,
             backend=default_backend())
-    return kdf.derive(password.encode("utf-8"))
+    return kdf.derive(password_bytes)
 
 
 class LuggageFernet(cryptography.fernet.Fernet):
@@ -169,7 +184,7 @@ class LuggageFernet(cryptography.fernet.Fernet):
         return unpadded
 
     @classmethod
-    def key_from_password(cls, password: str, luggage_params: "LuggageParams") -> bytes:
+    def key_from_password(cls, password: "Passphrase", luggage_params: "LuggageParams") -> bytes:
         return base64.urlsafe_b64encode(_derive_master_key_bytes(password, luggage_params, 32))
 
     def _encrypt_from_parts_no_base64(self, data, current_time, iv):
@@ -241,7 +256,7 @@ class LuggageAEAD:
         return f"{token_id}|{role}|{format_version}".encode("utf-8")
 
     @classmethod
-    def key_from_password(cls, password: str, luggage_params: "LuggageParams") -> bytes:
+    def key_from_password(cls, password: "Passphrase", luggage_params: "LuggageParams") -> bytes:
         return _derive_master_key_bytes(password, luggage_params, cls.key_length_bytes)
 
 
@@ -522,6 +537,15 @@ class SecretsDict(sortedcontainers.SortedDict):
         if luggage is None:
             raise ReferenceError("The Luggage owning this SecretsDict no longer exists.")
         return luggage
+
+    def __repr__(self):
+        # Contents (and even names) are redacted so an uncaught exception, log line, or
+        # debugger printing a SecretsDict does not leak plaintext secrets into stderr/logs/
+        # shell history - sortedcontainers.SortedDict's own __repr__ would otherwise show
+        # every key/value pair verbatim.
+        return f"<SecretsDict: {len(self)} secret{'s' if len(self) != 1 else ''}>"
+
+    __str__ = __repr__
 
     def __setitem__(self, key, value):
         super().__setitem__(key, value)
@@ -1217,7 +1241,7 @@ class Luggage:
                 f"The Luggage may have been tampered with (a row was deleted, added, or "
                 f"swapped) - refusing to open.")
 
-    def __init__(self, path: str, passphrase: str, legacy: bool = False):
+    def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
@@ -1265,7 +1289,7 @@ class Luggage:
                   "You won't need to use the --legacy option again for this Luggage.")
 
     @classmethod
-    def create_new(cls, path, passphrase: str, format_version: int = None, kdf: str = None,
+    def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
                    argon2_parallelism: int = None) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
@@ -1344,7 +1368,7 @@ class Luggage:
         conn.close()
         return Luggage(path=path, passphrase=passphrase)
 
-    def change_passphrase(self, new_passphrase: str, params: LuggageParams = None):
+    def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase
         :param params: if not None, use these luggage parameters for the new passphrase.
@@ -1426,7 +1450,7 @@ class Luggage:
         self.master_fernet = new_master_fernet
         self.master_aead = new_master_aead
 
-    def upgrade_format(self, passphrase: str, new_format_version: int = 2, kdf: str = None,
+    def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2, kdf: str = None,
                        argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
                        argon2_parallelism: int = None):
         """Upgrade this Luggage's on-disk format in place, keeping the same passphrase.
@@ -1560,7 +1584,7 @@ class Luggage:
             self._encrypted_fs = EncryptedFS(luggage=self)
             return self._encrypted_fs
 
-    def _open(self, passphrase: str, legacy: bool = False):
+    def _open(self, passphrase: "Passphrase", legacy: bool = False):
         """Open the database, read the parameters and store the master fernet.
         :param passphrase: master passphrasse for the luggage (utf8 string)
         :param legacy: if True, the Luggage parameters are open using pickle instead of json (unsafe for tampered

@@ -183,7 +183,8 @@ These include:
 - `srm <secret_name>`: Remove the specified secret.
 - `smv <old_name> <new_name>`: Rename a secret from `<old_name>` to `<new_name>`.
 - `esecrets <output_csv_path>`: Export all secrets to an unencrypted CSV file at `<output_csv_path>`.
-- `isecrets <input_csv_path>`: Import secrets from an unencrypted CSV file at `<input_csv_path>`.
+- `isecrets <input_csv_path>`: Import secrets from an unencrypted CSV file at `<input_csv_path>`. Any row with
+  fewer than 2 columns is skipped with a warning naming the row number, rather than aborting the whole import.
 
 ## Using encrypted files within an open Luggage
 

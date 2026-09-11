@@ -778,8 +778,22 @@ class EncryptedFS(model.Dir):
         """Recursively insert an external directory into the luggage.
         """
         dir_path = os.path.abspath(dir_path)
+        # os.walk(followlinks=True) does not itself guard against a directory symlink cycle
+        # (e.g. a/link -> a), which would otherwise make this recurse forever. Track which
+        # real (symlink-resolved) directories have already been visited and prune any
+        # subdirectory that would revisit one.
+        seen_real_dirs = {os.path.realpath(dir_path)}
 
-        for dirpath, _, filenames in os.walk(dir_path, followlinks=True):
+        for dirpath, dirnames, filenames in os.walk(dir_path, followlinks=True):
+            pruned_dirnames = []
+            for name in dirnames:
+                real_subdir = os.path.realpath(os.path.join(dirpath, name))
+                if real_subdir in seen_real_dirs:
+                    continue
+                seen_real_dirs.add(real_subdir)
+                pruned_dirnames.append(name)
+            dirnames[:] = pruned_dirnames
+
             dirpath = os.path.abspath(dirpath)
             target_dir_path = os.path.join(
                 os.sep, virtual_path,
@@ -1305,22 +1319,19 @@ class Luggage:
         :param argon2_parallelism: only used when kdf is "argon2id"; see LuggageParams.
         :return: the newly created Luggage instance
         """
-        if os.path.exists(path):
-            print(f"Luggage file {path} already exists. I refuse to overwrite it. "
-                  f"Delete manually if you want to proceed.")
-            sys.exit(1)
-
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-
         # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
-        # process umask before sqlite3.connect() opens it.
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
+        # existing file, atomically (no separate exists-check/create TOCTOU race).
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            raise FileExistsError(
+                f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
+                f"manually first if you want to proceed.") from None
 
         conn = sqlite3.connect(path)
         c = conn.cursor()
+        c.execute("PRAGMA secure_delete = ON")
         c.execute(r"CREATE TABLE token_store ("
                   r"    id INTEGER PRIMARY KEY, "
                   r"    token BLOB)")
@@ -1602,6 +1613,7 @@ class Luggage:
                 f"Luggage file {self.path} is already in use by another process.") from ex
         conn = sqlite3.connect(self.path)
         c = conn.cursor()
+        c.execute("PRAGMA secure_delete = ON")
 
         # Load public params
         for params_dumps, in c.execute(r"SELECT token FROM token_store"

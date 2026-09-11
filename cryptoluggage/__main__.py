@@ -303,9 +303,17 @@ class Main(AutoFire):
         and the second column must contain their values.
         """
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
-            rows = [r[:2] for r in list(csv.reader(secrets_file))]
+            raw_rows = list(csv.reader(secrets_file))
 
-        secret_dict = {name: value for name, value in rows}
+        rows = []
+        for row_number, row in enumerate(raw_rows, start=1):
+            if len(row) < 2:
+                print(f"Warning: skipping malformed row {row_number} in {csv_path!r} "
+                      f"(expected at least 2 columns, got {len(row)}).")
+                continue
+            rows.append((row[0], row[1]))
+
+        secret_dict = dict(rows)
         existing_secret_count = sum(1 for n in secret_dict.keys() if n in self.luggage.secrets)
         if existing_secret_count:
             if str(existing_secret_count) != prompt_toolkit.prompt(

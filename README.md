@@ -361,9 +361,11 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
   authenticated against its own identity within the Luggage (which entry it is, and what kind of entry) so
   that swapping two entries, or moving one to a different slot, is detected as tampering even though each
   piece of data is individually valid. An additional authenticated record tracks which entries currently
-  exist, so deleting or injecting an entry is detected too. Creating a format version 2 Luggage currently
-  requires the Python API (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a
-  `cl` command for it, nor a way to convert an existing format version 1 Luggage in place.
+  exist, so deleting or injecting an entry is detected too. It also stores your secrets and encrypted file
+  system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters even though
+  decryption is already authenticated. Creating a format version 2 Luggage currently requires the Python API
+  (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a `cl` command for it, nor a
+  way to convert an existing format version 1 Luggage in place.
 
 Both formats share:
 
@@ -441,16 +443,24 @@ IDs `-3`, `-2` and `-1` are always present:
   **Notes**:
     * Attackers with access to this field can infer the total amount of secret information, but not the number of
       secrets, their names or contents.
-    * Internally, pickle is used to store the dictionary of secrets. However,
+    * Format version 1 stores the dictionary of secrets using pickle. However,
         * decryption (and thus pickle.loads) is only performed after successful HMAC verification, so the integrity of
           the data is guaranteed. Thus, an attacker that tampers with this field cannot trigger arbitrary code execution
           without knowing the passphrase or encryption key.
         * From version 3.1.0 onwards, even if the passphrase is compromised, arbitrary code execution is made more
           difficult by using a custom restricted unpickler.
+    * Format version 2 stores this dictionary as JSON instead of pickle, removing the deserialization
+      surface entirely rather than just restricting it. This matters even though decryption is already
+      authenticated (AES-256-GCM): an attacker who recovers your passphrase out-of-band (e.g. offline-cracking
+      a weak one from a stolen copy of the file, without you ever noticing) and plants a tampered copy back
+      for you to reopen would otherwise still get pickle-based code execution in your process, not just
+      access to your secrets. JSON closes that residual gap.
 
 * `-3`: The Luggage's secret file system structure. A tree of Dirs and leaf Files is stored here,
   representing the files and directories in the Luggage. Each File and Directory has a name, and Files have arbitrary
   binary contents. This entry contains only the structure of the file system (i.e., names and hierarchy), while the
   actual contents of each File are stored in separate DB entries (those with positive IDs).
   Encryption of this structure is performed using the master cryptographic key. Each time the structure is altered,
-  a new random IV is generated for encryption.
+  a new random IV is generated for encryption. Like the secrets dict above, format version 1 stores this tree as
+  pickle (integrity-checked before decoding, further restricted via the same unpickler); format version 2 stores
+  it as JSON instead, for the same reason.

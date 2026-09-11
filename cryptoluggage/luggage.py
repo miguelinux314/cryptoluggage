@@ -478,6 +478,36 @@ class LuggageParams:
         return params
 
 
+def _tree_to_jsonable(node):
+    """Recursively convert a model.Dir/model.File tree into a JSON-serializable
+    structure. Used only for format_version >= 2 luggages (v1 keeps pickling
+    the tree forever, via RestrictedUnpickler)."""
+    if isinstance(node, model.Dir):
+        return {"type": "dir", "name": node.name,
+                "children": [_tree_to_jsonable(c) for c in node.children.values()]}
+    else:
+        return {"type": "file", "name": node.name, "token_id": node.token_id}
+
+
+def _tree_from_jsonable(obj, parent=None):
+    """Inverse of _tree_to_jsonable: rebuild a model.Dir/model.File tree (with
+    .parent links) from the JSON structure produced by it."""
+    try:
+        node_type = obj["type"]
+    except (TypeError, KeyError) as ex:
+        raise ValueError("Corrupted tree JSON: missing 'type' field") from ex
+    if node_type == "dir":
+        d = model.Dir(name=obj["name"], parent=parent, children=[])
+        for child_obj in obj["children"]:
+            child = _tree_from_jsonable(child_obj, parent=d)
+            d.children[child.name] = child
+        return d
+    elif node_type == "file":
+        return model.File(name=obj["name"], parent=parent, token_id=obj["token_id"])
+    else:
+        raise ValueError(f"Corrupted tree JSON: unknown node type {node_type!r}")
+
+
 class SecretsDict(sortedcontainers.SortedDict):
     def __init__(self, luggage, *args, **kwargs):
         # Held as a weakref so this back-reference does not form a reference cycle with the
@@ -511,6 +541,14 @@ class SecretsDict(sortedcontainers.SortedDict):
             self.luggage.db_conn.commit()
 
     def dumps(self):
+        # format_version >= 2 luggages store secrets as JSON instead of pickle (item 9):
+        # decrypt_row already authenticates the ciphertext (AES-GCM), but avoiding pickle
+        # for the plaintext payload removes a latent deserialization-RCE surface even in
+        # the residual case where an attacker has recovered the master key out-of-band
+        # (e.g. offline-cracked a weak passphrase) and plants a tampered file back for the
+        # legitimate user to reopen. v1 keeps pickling forever, unconditionally.
+        if self.luggage.params.format_version >= 2:
+            return json.dumps(dict(self)).encode("utf-8")
         return pickle.dumps(dict(self))
 
     @staticmethod
@@ -530,10 +568,19 @@ class SecretsDict(sortedcontainers.SortedDict):
                                              f" WHERE id={luggage.secrets_id:d}"):
             luggage._secrets = SecretsDict(luggage=luggage)
             decrypted = luggage.decrypt_row(luggage.secrets_id, secrets_token)
-            # Only allow dicts to be loaded
-            secrets_dict = restricted_loads(decrypted)
-            if not isinstance(secrets_dict, dict):
-                raise pickle.UnpicklingError("Loaded secrets is not a dict")
+            if luggage.params.format_version >= 2:
+                try:
+                    secrets_dict = json.loads(decrypted.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+                    raise BadPasswordOrCorruptedException(
+                        "Could not JSON-decode the secrets dict.") from ex
+                if not isinstance(secrets_dict, dict):
+                    raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
+            else:
+                # Only allow dicts to be loaded
+                secrets_dict = restricted_loads(decrypted)
+                if not isinstance(secrets_dict, dict):
+                    raise pickle.UnpicklingError("Loaded secrets is not a dict")
             luggage._secrets.update(secrets_dict)
             return luggage._secrets
         else:
@@ -557,7 +604,14 @@ class EncryptedFS(model.Dir):
             for root_node_token, in cursor.execute(r"SELECT token FROM token_store"
                                                    f" WHERE id={self.luggage.root_folder_id:d}"):
                 decrypted = self.luggage.decrypt_row(self.luggage.root_folder_id, root_node_token)
-                root_obj = restricted_loads(decrypted)
+                if self.luggage.params.format_version >= 2:
+                    try:
+                        root_obj = _tree_from_jsonable(json.loads(decrypted.decode("utf-8")))
+                    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as ex:
+                        raise BadPasswordOrCorruptedException(
+                            "Could not JSON-decode the encrypted filesystem tree.") from ex
+                else:
+                    root_obj = restricted_loads(decrypted)
                 if not isinstance(root_obj, model.Dir):
                     raise pickle.UnpicklingError("Loaded root is not a Dir")
                 self.root = root_obj
@@ -849,10 +903,13 @@ class EncryptedFS(model.Dir):
         return target_element
 
     def dumps(self):
-        """Return a pickled string that represents the root node of this encrypted
+        """Return a serialized string that represents the root node of this encrypted
         filesystem. It does not contain encrypted data, only the filesystem structure
-        and pointers to the token database.
+        and pointers to the token database. format_version >= 2 luggages use JSON
+        (item 9); v1 keeps pickling forever, unconditionally.
         """
+        if self.luggage.params.format_version >= 2:
+            return json.dumps(_tree_to_jsonable(self.root)).encode("utf-8")
         return pickle.dumps(self.root)
 
     def split_path(self, virtual_path):
@@ -1264,10 +1321,16 @@ class Luggage:
 
         empty_secrets = {}
         empty_root = model.Dir(name="__root__")
-        for db_id, instance in ((cls.root_folder_id, empty_root),
-                                (cls.secrets_id, empty_secrets)):
+        if luggage_params.format_version >= 2:
+            root_plaintext = json.dumps(_tree_to_jsonable(empty_root)).encode("utf-8")
+            secrets_plaintext = json.dumps(empty_secrets).encode("utf-8")
+        else:
+            root_plaintext = pickle.dumps(empty_root)
+            secrets_plaintext = pickle.dumps(empty_secrets)
+        for db_id, plaintext in ((cls.root_folder_id, root_plaintext),
+                                 (cls.secrets_id, secrets_plaintext)):
             token = cls._crypto_encrypt(luggage_params.format_version, master_fernet, master_aead,
-                                        db_id, pickle.dumps(instance))
+                                        db_id, plaintext)
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
 
         if luggage_params.format_version >= 2:

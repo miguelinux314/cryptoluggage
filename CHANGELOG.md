@@ -1,5 +1,9 @@
 # Changelog for the cryptoluggage3 project
 
+## v4.0.1 - Under development
+
+(nothing shipped yet)
+
 ## v4.0.0 - Under development
 
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major

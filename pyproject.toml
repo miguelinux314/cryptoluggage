@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cryptoluggage"
-version = "4.0.0"
+version = "4.0.1-dev"
 description = "Cryptoluggage allows to keep encrypted secrets (e.g., passwords) and files"
 readme = "README.md"
 authors = [

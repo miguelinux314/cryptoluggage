@@ -591,6 +591,26 @@ def __main__():
         except cryptoluggage.BadPasswordOrCorruptedException:
             print(f"Cannot open {options.luggage_path}. Is the password OK?")
             sys.exit(-1)
+        except cryptoluggage.PossibleRollbackDetected as ex:
+            print(str(ex))
+            print()
+            confirm_text = f"I ACCEPT GENERATION {ex.current_generation}"
+            typed = prompt_toolkit.prompt(
+                "If you are sure this is intentional (e.g. you restored an old backup on "
+                "purpose), type exactly the following to proceed anyway - this becomes the "
+                f"new locally-trusted baseline:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. Refusing to open.")
+                sys.exit(-1)
+            try:
+                luggage = cryptoluggage.Luggage(
+                    path=os.path.expanduser(options.luggage_path),
+                    passphrase=passphrase,
+                    legacy=options.legacy,
+                    accept_rollback=True)
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print(f"Cannot open {options.luggage_path}. Is the password OK?")
+                sys.exit(-1)
         except cryptoluggage.LuggageInUseError:
             print(f"Luggage at {options.luggage_path!r} seems to be already open. "
                   f"Close any other cryptoluggage instances using it and try again.")

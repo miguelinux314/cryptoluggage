@@ -45,6 +45,10 @@ Note: `cl open` on a path that does not exist will raise an error rather than cr
 Luggage there (use `cl create` to create one). This also protects against accidentally creating
 an empty Luggage from a typo'd path.
 
+For a format version 2 Luggage, `cl open` may occasionally show a rollback warning instead of
+opening directly - see "Rollback anchor" under "Security model" below for what this means and
+how to proceed.
+
 ## Using secrets within an open Luggage
 
 Luggages can contain any number of secret texts, each identified by a unique name.
@@ -449,6 +453,45 @@ Two related, best-effort mitigations - neither is a hard guarantee:
   control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
   already paged to disk before the scrub ran.
 
+### Rollback anchor (format version 2 only)
+
+Format version 2's authenticated manifest (see the `-4` entry above) proves internal consistency - it detects
+individual rows being deleted, injected, or swapped - but it cannot by itself detect the *entire* `.lug` file
+being replaced with an older, complete, validly-encrypted backup: that backup was genuinely valid when it was
+made, it's just stale, and nothing inside the file records that a newer version of it ever existed.
+
+To mitigate this, opening (or re-keying) a format version 2 Luggage also checks and updates a small local
+record - the rollback anchor - outside the `.lug` file itself:
+
+- Stored under your OS's local (not roaming/synced) per-user state directory, via
+  [`platformdirs`](https://pypi.org/project/platformdirs/) - e.g. `$XDG_STATE_HOME` on Linux, `~/Library/Application
+  Support` on MacOS, `%LOCALAPPDATA%` on Windows. *Local*, not roaming, matters: a roamed/synced anchor could
+  itself be rolled back by the same kind of attacker (one with write access to synced storage, but not your
+  passphrase) this is meant to catch.
+- Keyed by `luggage_id` (see the `-1` entry above), not by file path, since a path alone isn't a stable
+  identity across renames, syncing, or moving the file between machines.
+- The stored value is `HMAC-SHA256(anchor_key, luggage_id || generation)`, where `anchor_key` is derived via
+  HKDF from the same raw master key already computed from your passphrase, domain-separated from encryption.
+  This means the anchor can only be produced or validated with your current passphrase, and it rotates
+  automatically the moment you change it (`passwd`/`upgrade-format`) - an anchor written under an old
+  passphrase simply stops validating and is transparently replaced, it never blocks a legitimate `passwd`.
+- On open, if the Luggage's current generation is *behind* the highest generation this anchor has recorded
+  before, `cl open` shows the current vs. previously-seen generation and asks you to type an exact confirmation
+  sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate overrides. From
+  the Python API, this is `PossibleRollbackDetected`; pass `accept_rollback=True` to `Luggage(...)` to proceed
+  (this becomes the new locally-trusted baseline).
+- The anchor is updated at open time (and right after a re-key), not on every individual write - so a
+  rollback to a generation between two writes of the same still-open session is only caught on the *next*
+  open, not immediately.
+- This is explicitly a **local trust anchor, not a cryptographic guarantee**: it depends on this local state
+  directory not being inside whatever synced/shared storage an attacker can also reach (true by default with
+  `platformdirs` on every supported platform), and it can only warn about a rollback if this machine has
+  actually opened a newer generation before. Moving a Luggage to a new machine for the first time, or restoring
+  it after clearing local application state, is indistinguishable from "first time seen" - there is nothing to
+  compare against yet.
+- Format version 1 only, or a format version 2 Luggage without a `luggage_id` (predates this feature): no
+  rollback anchor is checked or written. Nothing about opening or using such a Luggage changes.
+
 ### File permissions are a POSIX concept
 
 The `.lug` file itself, exported CSVs (`esecrets`), and extracted files (`ecp`) are all created with `0600`
@@ -494,12 +537,18 @@ IDs `-3`, `-2` and `-1` are always present:
       is not automatically updated when opening an older Luggage.
     * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as
       format version 1.
+    * Format version 2 Luggages also have a `luggage_id`: a random, stable identity for this Luggage,
+      independent of its file path (used by the rollback anchor - see "Security model" below). Generated once
+      and preserved across `change_passphrase`; absent for format version 1 Luggages and for any format
+      version 2 Luggage created before this field existed (until its next `change_passphrase` or
+      `upgrade-format`, which assigns one).
 
 * Format version 2 Luggages only: `-4`. An authenticated record of which entries currently exist in the
-  Luggage (and a counter that increases on every change), used to detect an entry having been deleted or an
-  extra one injected by someone with write access to the file but not the passphrase. This does not protect
-  against the entire Luggage file being replaced with an older, complete backup - if you need that, keep
-  your own backup history outside of any location an untrusted party can write to.
+  Luggage (and a counter, the *generation*, that increases on every change), used to detect an entry having
+  been deleted or an extra one injected by someone with write access to the file but not the passphrase. This
+  alone does not protect against the entire Luggage file being replaced with an older, complete backup (that
+  backup was genuinely valid when it was made, just stale) - see "Rollback anchor" under "Security model"
+  below for the (local, best-effort) mitigation for that specific case.
 
 * `-2`: The Luggage's secret texts. Each secret has a unique name associated with it, and arbitrary UTF-8 contents.
   The `token` field contains an encrypted representation of all secrets, structured as a dictionary indexed by name.

@@ -6,6 +6,7 @@ from .luggage import BadPasswordOrCorruptedException
 from .luggage import BadPathException
 from .luggage import InvalidLuggageParamsError
 from .luggage import LuggageIntegrityError
+from .luggage import PossibleRollbackDetected
 from . import model
 from .model import Secret
 from .model import Node

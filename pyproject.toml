@@ -18,7 +18,8 @@ dependencies = [
     "sortedcontainers",
     "prompt_toolkit",
     "qrcode",
-    "portalocker"
+    "portalocker",
+    "platformdirs"
 ]
 classifiers = [
     "Programming Language :: Python :: 3",

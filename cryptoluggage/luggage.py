@@ -14,13 +14,16 @@ import io
 import json
 import os
 import pickle
+import platformdirs
 import portalocker
+import re
 import secrets
 import sortedcontainers
 import sqlite3
 import struct
 import sys
 import time
+import uuid
 import warnings
 import weakref
 from typing import Union
@@ -29,6 +32,7 @@ import cryptography.fernet
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -226,7 +230,8 @@ class LuggageAEAD:
     def __init__(self, key: bytes):
         if not isinstance(key, (bytes, bytearray)) or len(key) != self.key_length_bytes:
             raise ValueError(f"key must be {self.key_length_bytes} bytes.")
-        self._aesgcm = AESGCM(bytes(key))
+        self.key = bytes(key)
+        self._aesgcm = AESGCM(self.key)
 
     def encrypt_binary(self, data: bytes, aad: bytes) -> bytes:
         """Encrypt data (bytes) authenticated with aad (bytes) and return nonce || ciphertext."""
@@ -265,6 +270,36 @@ class LuggageIntegrityError(Exception):
     Luggage's actual on-disk rows - e.g. a row was deleted, or an extra row was injected,
     by someone with write access to the file but not the passphrase."""
     pass
+
+
+class PossibleRollbackDetected(Exception):
+    """Raised (format_version >= 2 only, and only once this Luggage has a luggage_id - see
+    item 16) when this Luggage's current manifest generation is LOWER than the highest
+    generation previously recorded, on this machine, for this luggage_id under the current
+    passphrase - a local rollback-anchor signal (see _check_and_update_rollback_anchor).
+
+    Unlike LuggageIntegrityError (an in-file authenticated fact - always a hard failure),
+    this is a LOCAL trust anchor, not a cryptographic guarantee: it only catches the whole
+    .lug file being replaced with an older, complete, validly-encrypted backup, and only if
+    this machine has genuinely recorded a newer generation before - which happens at open
+    time (and right after a re-key), not on every write, so a rollback to a generation
+    between two writes of the same still-open session is only caught on the NEXT open, not
+    immediately. There are legitimate reasons to see this (the user intentionally restored an
+    old backup) as well as illegitimate ones (someone with write access to the file, but not
+    the passphrase, rolled it back) - callers that can ask a human should do so (see cl
+    open's confirmation prompt) rather than treating this as unconditionally fatal.
+    """
+
+    def __init__(self, path, current_generation, recorded_generation):
+        super().__init__(
+            f"Possible rollback detected for {path}: this Luggage's current generation "
+            f"({current_generation}) is behind the highest generation previously seen on "
+            f"this machine ({recorded_generation}). This could mean the file was replaced "
+            f"with an older backup - intentionally, or by someone with write access to it "
+            f"but not the passphrase.")
+        self.path = path
+        self.current_generation = current_generation
+        self.recorded_generation = recorded_generation
 
 
 class LuggageParams:
@@ -322,9 +357,15 @@ class LuggageParams:
     min_argon2_parallelism = 1
     max_argon2_parallelism = 8
 
+    # A plain 32-hex-char uuid4().hex - nothing else is accepted, since this value is used to
+    # build a local filesystem path (the rollback-anchor file, item 16); a permissive format
+    # here would open a path-traversal hole for a tampered (unauthenticated - see below)
+    # luggage_id field.
+    luggage_id_pattern = re.compile(r"^[0-9a-f]{32}$")
+
     def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None,
                  kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
-                 argon2_parallelism=None):
+                 argon2_parallelism=None, luggage_id=None):
         """
         :param master_key_salt: salt used for deriving the master key. If none, secrets.token_bytes is called
         :param master_key_iterations: number of iterations used to derive the master key from a
@@ -339,6 +380,13 @@ class LuggageParams:
           is "argon2id"; ignored otherwise.
         :param argon2_parallelism: Argon2id lane count. Only used (and defaulted) when kdf is
           "argon2id"; ignored otherwise.
+        :param luggage_id: a stable identity for this Luggage, independent of its file path
+          (item 16's rollback anchor: a file path alone isn't a stable identity across sync/
+          rename/multi-machine use). None for every Luggage predating this field, and for
+          every format_version 1 Luggage (the rollback anchor is v2-only) - assigned once,
+          automatically, by create_new (format_version >= 2) and by change_passphrase/
+          upgrade_format (which also preserve an existing one across a re-key). If not None,
+          must look like uuid.uuid4().hex - see luggage_id_pattern.
         :raises InvalidLuggageParamsError: if any parameter is missing, malformed, or out of
           the accepted range.
         """
@@ -406,6 +454,12 @@ class LuggageParams:
             self.argon2_time_cost = None
             self.argon2_parallelism = None
 
+        if luggage_id is not None and not self.luggage_id_pattern.match(luggage_id):
+            raise InvalidLuggageParamsError(
+                f"luggage_id must be a 32-character lowercase hex string (uuid4().hex), "
+                f"got {luggage_id!r}.")
+        self.luggage_id = luggage_id
+
     def dumps(self) -> str:
         """Return a serialized, plain-text version of the parameters.
         """
@@ -422,6 +476,8 @@ class LuggageParams:
                 "argon2_time_cost": self.argon2_time_cost,
                 "argon2_parallelism": self.argon2_parallelism,
             })
+        if self.luggage_id is not None:
+            params_dict["luggage_id"] = self.luggage_id
         return json.dumps(params_dict).encode("utf-8")
 
     @staticmethod
@@ -463,6 +519,7 @@ class LuggageParams:
                     # as today.
                     format_version=param_dict.get("format_version"),
                     kdf=param_dict.get("kdf"),
+                    luggage_id=param_dict.get("luggage_id"),
                     **argon2_kwargs,
                 )
             except InvalidLuggageParamsError:
@@ -491,6 +548,75 @@ class LuggageParams:
                 master_key_iterations=legacy_obj.master_key_iterations)
 
         return params
+
+
+# --- Rollback anchor (item 16, format_version >= 2 only) -------------------------------------
+#
+# Even format_version 2's authenticated manifest only proves internal consistency: it cannot
+# detect the WHOLE .lug file being replaced with an older, complete, validly-encrypted backup
+# (that backup was genuinely valid when it was made - just stale). The rollback anchor is a
+# small, local, best-effort mitigation for that specific gap: remember, outside the .lug file
+# itself, the highest manifest generation ever seen for this luggage_id on this machine, and
+# warn if a later open shows a lower one.
+
+_ANCHOR_KEY_INFO = b"cryptoluggage-rollback-anchor-v1"
+
+
+def _anchor_state_dir() -> str:
+    """Local (NOT roaming/synced) per-user state directory for rollback anchors. Local
+    matters: a roamed/synced anchor could itself be rolled back by the same class of
+    attacker (one with write access to synced storage but not the passphrase) this defends
+    against.
+
+    Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
+    non-default location) don't read/write the real per-user state directory."""
+    path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_state_dir(
+        "cryptoluggage", appauthor=False, roaming=False)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _anchor_path_for(luggage_id: str) -> str:
+    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 lowercase hex
+    # chars) before it can ever reach here, so this is never a path-traversal risk even
+    # though luggage_id itself lives in the Luggage's unauthenticated plaintext params.
+    return os.path.join(_anchor_state_dir(), f"anchor-{luggage_id}.json")
+
+
+def _derive_anchor_key(raw_master_key: bytes) -> bytes:
+    """HKDF-expand a domain-separated anchor key from the same raw master key material
+    already derived from the passphrase, so the anchor key is independent of whichever
+    cipher (Fernet/AEAD) the format version uses downstream, yet still requires the current
+    passphrase to produce or validate, and changes automatically whenever the passphrase
+    (and thus the raw master key) does."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_ANCHOR_KEY_INFO,
+                backend=default_backend()).derive(raw_master_key)
+
+
+def _anchor_hmac_hex(anchor_key: bytes, luggage_id: str, generation: int) -> str:
+    h = HMAC(anchor_key, hashes.SHA256(), backend=default_backend())
+    h.update(f"{luggage_id}|{generation}".encode("utf-8"))
+    return h.finalize().hex()
+
+
+def _write_anchor_atomic(path: str, data: dict) -> None:
+    """Write data to path as 0o600 JSON, atomically (write to a sibling temp file, then
+    os.replace) so a crash/interrupt mid-write can never leave a torn/corrupted anchor file
+    behind - it is always either the previous valid content or the new valid content."""
+    tmp_path = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _tree_to_jsonable(node):
@@ -1255,7 +1381,67 @@ class Luggage:
                 f"The Luggage may have been tampered with (a row was deleted, added, or "
                 f"swapped) - refusing to open.")
 
-    def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False):
+    def _check_and_update_rollback_anchor(self, raw_master_key: bytes,
+                                          accept_rollback: bool = False) -> None:
+        """format_version >= 2 only, and only once this Luggage has a luggage_id (item 16;
+        an older v2 file without one simply skips this until its next change_passphrase/
+        upgrade_format assigns it one). See PossibleRollbackDetected for exactly what this
+        does and does not guarantee.
+
+        :param accept_rollback: if a rollback is detected and this is True, do not raise -
+          instead treat the current (lower) generation as the new locally-trusted baseline
+          and rewrite the anchor to match. Only pass True once a human (or an equivalently
+          informed caller) has explicitly confirmed the rollback is intentional.
+        :raises PossibleRollbackDetected: if the current generation is behind the highest one
+          previously recorded locally for this luggage_id under the current passphrase, and
+          accept_rollback is False.
+        """
+        # NOTE on granularity: this runs at __init__ time (and right after a re-key), not on
+        # every individual write - it records the generation seen when the Luggage was
+        # OPENED, not necessarily the latest one reached by writes made during that same
+        # session. A rollback to a generation between two writes of the same still-open
+        # session will not be caught until the NEXT open. This is a deliberate simplicity/
+        # cost tradeoff (avoids an anchor-file write on every secret/file mutation), fits the
+        # "local trust anchor, not a cryptographic guarantee" framing, and is documented in
+        # the README.
+        if self.params.luggage_id is None:
+            return
+
+        anchor_key = _derive_anchor_key(raw_master_key)
+        current_generation = self._read_manifest()["generation"]
+        anchor_path = _anchor_path_for(self.params.luggage_id)
+
+        recorded_generation = None
+        if os.path.exists(anchor_path):
+            try:
+                with open(anchor_path, "r") as f:
+                    anchor = json.load(f)
+                candidate_generation = int(anchor["generation"])
+                expected_hmac = _anchor_hmac_hex(
+                    anchor_key, self.params.luggage_id, candidate_generation)
+                if secrets.compare_digest(expected_hmac, str(anchor["hmac"])):
+                    recorded_generation = candidate_generation
+                # Else: doesn't validate under the CURRENT passphrase-derived key - e.g. the
+                # passphrase was changed since the anchor was last written (expected, and
+                # self-heals via the write below), or the anchor file was modified by
+                # something other than this library. Either way there is nothing reliable to
+                # compare against here; treat it the same as "no anchor recorded yet" rather
+                # than as a rollback signal.
+            except (json.JSONDecodeError, KeyError, ValueError, OSError):
+                recorded_generation = None
+
+        if (recorded_generation is not None and current_generation < recorded_generation
+                and not accept_rollback):
+            raise PossibleRollbackDetected(self.path, current_generation, recorded_generation)
+
+        _write_anchor_atomic(anchor_path, {
+            "luggage_id": self.params.luggage_id,
+            "generation": current_generation,
+            "hmac": _anchor_hmac_hex(anchor_key, self.params.luggage_id, current_generation),
+        })
+
+    def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
+                accept_rollback: bool = False):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
@@ -1265,7 +1451,13 @@ class Luggage:
           tree tokens) and, on a successful open, the parameters are immediately rewritten as
           JSON so this flag is never needed again for that file. Passing legacy=True on an
           already-migrated (JSON) Luggage will raise. New code should not need this parameter.
+        :param accept_rollback: format_version >= 2, luggage_id-bearing Luggages only (item
+          16). If a possible rollback is detected (see PossibleRollbackDetected) and this is
+          False (the default), the open raises. Pass True only once a human (or an
+          equivalently informed caller) has explicitly confirmed an older generation is
+          expected here - this then becomes the new locally-trusted baseline.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
+        :raises PossibleRollbackDetected: see accept_rollback above.
         """
         if legacy:
             warnings.warn(
@@ -1292,7 +1484,10 @@ class Luggage:
             _ = self.encrypted_fs
             if self.params.format_version >= 2:
                 self._verify_manifest_matches_disk()
-        except (BadPasswordOrCorruptedException, LuggageIntegrityError) as ex:
+                self._check_and_update_rollback_anchor(
+                    self.master_aead.key, accept_rollback=accept_rollback)
+        except (BadPasswordOrCorruptedException, LuggageIntegrityError,
+                PossibleRollbackDetected) as ex:
             self.close()
             raise ex
 
@@ -1342,6 +1537,12 @@ class Luggage:
             format_version=format_version, kdf=kdf,
             argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
             argon2_parallelism=argon2_parallelism)
+        if luggage_params.format_version >= 2:
+            # A stable identity for the rollback anchor (item 16), independent of this
+            # Luggage's file path. Self-generated as uuid4().hex, so it is guaranteed to
+            # already match LuggageParams.luggage_id_pattern - no need to re-run it through
+            # the constructor's validation.
+            luggage_params.luggage_id = uuid.uuid4().hex
         cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
         # root and secrets are encrypted
@@ -1406,6 +1607,16 @@ class Luggage:
                 "is not yet supported here). Omit params, or pass one with the same "
                 "format_version as the current Luggage, to re-key without changing format.")
 
+        # luggage_id (item 16's rollback anchor identity) is always preserved across a
+        # re-key, regardless of whether params was passed in explicitly - losing it would
+        # silently break rollback-anchor continuity. Opportunistically assign a fresh one if
+        # this format_version >= 2 Luggage never had one (predates item 16); force None for
+        # format_version 1 (the anchor feature is v2-only).
+        if params.format_version >= 2:
+            params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
+        else:
+            params.luggage_id = None
+
         cursor = self.db_conn.cursor()
         self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
 
@@ -1461,6 +1672,14 @@ class Luggage:
         self.master_fernet = new_master_fernet
         self.master_aead = new_master_aead
 
+        if new_master_aead is not None:
+            # Rewrite the rollback anchor (item 16) under the new passphrase-derived key
+            # right away, rather than waiting for the next open - otherwise it would be left
+            # validating against a now-stale key until then. The generation itself didn't
+            # change (this was a re-key, not a mutation), so this is always a same-generation
+            # rewrite, never a rollback (accept_rollback is irrelevant here).
+            self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
+
     def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2, kdf: str = None,
                        argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
                        argon2_parallelism: int = None):
@@ -1506,6 +1725,11 @@ class Luggage:
             format_version=new_format_version, kdf=kdf,
             argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
             argon2_parallelism=argon2_parallelism)
+        if new_format_version >= 2:
+            # format_version 1 never had a luggage_id (item 16's rollback anchor identity) -
+            # assign a fresh one now, self-generated so it's guaranteed to already match
+            # LuggageParams.luggage_id_pattern.
+            new_params.luggage_id = uuid.uuid4().hex
 
         old_master_fernet = LuggageFernet(
             key=LuggageFernet.key_from_password(password=passphrase, luggage_params=self.params))
@@ -1576,6 +1800,10 @@ class Luggage:
         self.params = new_params
         self.master_fernet = None
         self.master_aead = new_master_aead
+
+        # Record the initial rollback anchor (item 16) for this newly-assigned luggage_id,
+        # right away rather than waiting for the next open.
+        self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
 
     def backup(self, dest_path: str, overwrite: bool = False):
         """Write a consistent copy of this Luggage's on-disk database to dest_path.

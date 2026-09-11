@@ -1190,5 +1190,249 @@ class TestLegacyCliSandboxGuard(unittest.TestCase):
                 os.remove(path)
 
 
+class TestJsonSecretsAndTree(unittest.TestCase):
+    """Hardening item 9: format_version >= 2 Luggages serialize the secrets dict and the
+    encrypted filesystem tree as JSON instead of pickle. format_version 1 (or absent) keeps
+    pickling forever, unconditionally - both directions are pinned here."""
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _set_raw_row(self, path, token_id, token_bytes):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("UPDATE token_store SET token=? WHERE id=?", (token_bytes, token_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    # --- regression for the create_new() initial-write bug fixed alongside item 9 ---------
+
+    def test_v2_fresh_empty_luggage_reopens_correctly(self):
+        """A freshly created v2 Luggage, with no secrets/files ever added, must still close
+        and reopen correctly. create_new()'s initial empty-root/empty-secrets write used to
+        unconditionally pickle those rows regardless of format_version, which would break
+        every fresh v2 Luggage on first open."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                self.assertEqual(l.params.format_version, 2)
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {})
+                self.assertEqual(list(l.encrypted_fs.root.children), [])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- full v2 round trip, including unicode/multiline/empty/binary payloads ------------
+
+    def test_v2_round_trip_secrets_and_tree(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["unicode"] = "héllo wörld 日本語 emoji \U0001F600"
+                l.secrets["multiline"] = "line1\nline2\r\nline3\ttabbed"
+                l.secrets["empty"] = ""
+                l.secrets["plain"] = "s3cr3t"
+
+                binary_dir = tempfile.mkdtemp()
+                try:
+                    empty_path = os.path.join(binary_dir, "empty.bin")
+                    with open(empty_path, "wb") as f:
+                        pass
+                    binary_path = os.path.join(binary_dir, "binary.bin")
+                    with open(binary_path, "wb") as f:
+                        f.write(bytes(range(256)) * 4)
+                    unicode_path = os.path.join(binary_dir, "unicode.txt")
+                    with open(unicode_path, "wb") as f:
+                        f.write("héllo 日本語\nmultiline\n".encode("utf-8"))
+
+                    l.encrypted_fs["/top.txt"] = __file__
+                    l.encrypted_fs["/a/b/c/empty.bin"] = empty_path
+                    l.encrypted_fs["/a/b/binary.bin"] = binary_path
+                    l.encrypted_fs["/a/unicode.txt"] = unicode_path
+                finally:
+                    pass
+
+                with open(empty_path, "rb") as f:
+                    expected_empty = f.read()
+                with open(binary_path, "rb") as f:
+                    expected_binary = f.read()
+                with open(unicode_path, "rb") as f:
+                    expected_unicode = f.read()
+                with open(__file__, "rb") as f:
+                    expected_top = f.read()
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {
+                    "unicode": "héllo wörld 日本語 emoji \U0001F600",
+                    "multiline": "line1\nline2\r\nline3\ttabbed",
+                    "empty": "",
+                    "plain": "s3cr3t",
+                })
+                self.assertEqual(l.encrypted_fs["/top.txt"], expected_top)
+                self.assertEqual(l.encrypted_fs["/a/b/c/empty.bin"], expected_empty)
+                self.assertEqual(l.encrypted_fs["/a/b/binary.bin"], expected_binary)
+                self.assertEqual(l.encrypted_fs["/a/unicode.txt"], expected_unicode)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(binary_dir):
+                import shutil
+                shutil.rmtree(binary_dir, ignore_errors=True)
+
+    # --- on-disk verification: v2 rows are actually JSON, not pickle ----------------------
+
+    def test_v2_secrets_and_root_rows_are_json_on_disk(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                secrets_token = self._raw_row(path, Luggage.secrets_id)
+                root_token = self._raw_row(path, Luggage.root_folder_id)
+
+                secrets_plaintext = l.decrypt_row(Luggage.secrets_id, secrets_token)
+                root_plaintext = l.decrypt_row(Luggage.root_folder_id, root_token)
+
+                # Must be valid JSON...
+                decoded_secrets = json.loads(secrets_plaintext.decode("utf-8"))
+                decoded_root = json.loads(root_plaintext.decode("utf-8"))
+                self.assertEqual(decoded_secrets, {"k": "v"})
+                self.assertEqual(decoded_root["type"], "dir")
+
+                # ...and specifically NOT a valid pickle stream.
+                for plaintext in (secrets_plaintext, root_plaintext):
+                    with self.assertRaises(Exception):
+                        pickle.loads(plaintext)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v1_secrets_and_root_rows_are_still_pickle_on_disk(self):
+        """Explicit pin: v1 behavior is completely unchanged by item 9 - the id=-2/-3 rows,
+        decrypted, are NOT valid JSON (still pickle)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                secrets_token = self._raw_row(path, Luggage.secrets_id)
+                root_token = self._raw_row(path, Luggage.root_folder_id)
+
+                secrets_plaintext = l.decrypt_row(Luggage.secrets_id, secrets_token)
+                root_plaintext = l.decrypt_row(Luggage.root_folder_id, root_token)
+
+                for plaintext in (secrets_plaintext, root_plaintext):
+                    with self.assertRaises((json.JSONDecodeError, UnicodeDecodeError)):
+                        json.loads(plaintext.decode("utf-8"))
+
+                # Still valid pickle, and pickle.loads recovers the original objects.
+                decoded_secrets = pickle.loads(secrets_plaintext)
+                self.assertEqual(dict(decoded_secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- tampered v2 JSON payload must raise BadPasswordOrCorruptedException --------------
+
+    def test_v2_tampered_secrets_json_raises_bad_password(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                secrets_id = Luggage.secrets_id
+                master_aead = l.master_aead
+                from cryptoluggage.luggage import LuggageAEAD
+                good_aad = LuggageAEAD.make_aad(secrets_id, "secrets", l.params.format_version)
+                # Re-encrypt corrupted (non-JSON) plaintext under the correct AAD, so
+                # AES-GCM authentication still passes and the corruption is only caught at
+                # the json.loads() stage.
+                corrupted_token = master_aead.encrypt_binary(b"not valid json {{{", aad=good_aad)
+
+            self._set_raw_row(path, secrets_id, corrupted_token)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v2_tampered_root_json_raises_bad_password(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                root_id = Luggage.root_folder_id
+                master_aead = l.master_aead
+                from cryptoluggage.luggage import LuggageAEAD
+                good_aad = LuggageAEAD.make_aad(root_id, "root", l.params.format_version)
+                corrupted_token = master_aead.encrypt_binary(b"not valid json {{{", aad=good_aad)
+
+            self._set_raw_row(path, root_id, corrupted_token)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- change_passphrase preserves JSON-based secrets/tree -------------------------------
+
+    def test_v2_change_passphrase_preserves_json_secrets_and_tree(self):
+        password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k1"] = "v1"
+                l.secrets["unicode"] = "héllo 日本語"
+                l.encrypted_fs["/a/b.txt"] = __file__
+
+            with open(__file__, "rb") as f:
+                expected = f.read()
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {"k1": "v1", "unicode": "héllo 日本語"})
+                self.assertEqual(l.encrypted_fs["/a/b.txt"], expected)
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {"k1": "v1", "unicode": "héllo 日本語"})
+                self.assertEqual(l.encrypted_fs["/a/b.txt"], expected)
+
+                # The rows are still JSON after re-key (change_passphrase only re-encrypts
+                # opaque bytes; it does not touch dumps()/read_from_db).
+                secrets_token = self._raw_row(path, Luggage.secrets_id)
+                secrets_plaintext = l.decrypt_row(Luggage.secrets_id, secrets_token)
+                json.loads(secrets_plaintext.decode("utf-8"))  # must not raise
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
 if __name__ == "__main__":
     unittest.main()

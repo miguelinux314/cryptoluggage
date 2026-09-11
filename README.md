@@ -7,6 +7,14 @@ Cryptoluggage itself has been tested on Linux and, to a lesser extent, on Window
 the primary supported platform; Windows support is "last resort" - see the file-permission note below for a
 concrete gap this implies.
 
+## What's new in v4.0.0
+
+A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
+pickle, `cl upgrade-format`), opt-in Argon2id, a local rollback-anchor warning, new `check`/`backup` commands,
+and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy` requires
+the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting). Full details in
+[`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
+
 ## Installation
 
 `pip install cryptoluggage`

@@ -1,8 +1,61 @@
 # Changelog for the cryptoluggage3 project
 
-## v3.1.5 - Under development
+## v4.0.0 - Under development
 
-- Moved from os.urandom to secrets.token_bytes for generating random data.
+Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
+version bump: a few of these are breaking behavior changes, called out below.
+
+### Breaking changes
+
+- `Luggage(path)` on a nonexistent path now raises `FileNotFoundError` instead of silently
+  creating a new Luggage there. Use `Luggage.create_new()` explicitly.
+- `cl open --legacy` no longer performs the migration directly: it now always refuses and
+  points at the sandboxed `docker/legacy-migrate/migrate-legacy.sh` tool instead. The Python
+  API's `legacy=True` still works but is deprecated.
+- `Luggage.create_new()` on an existing path now raises `FileExistsError` instead of printing
+  a message and calling `sys.exit()`.
+
+### New: format version 2 (opt-in)
+
+- AES-256-GCM with every token's associated data bound to its row id, role and format
+  version, plus an authenticated manifest - detects a row being deleted, injected, or
+  swapped by someone with write access to the file but not the passphrase.
+  `Luggage.create_new(..., format_version=2)`.
+- Secrets and the encrypted filesystem tree are stored as JSON instead of pickle.
+- New `cl upgrade-format` command / `Luggage.upgrade_format()`: in-place, same-passphrase,
+  atomic migration of an existing format version 1 Luggage to format version 2.
+- New rollback anchor: a small local (per-machine, passphrase-derived) record that warns if a
+  format version 2 Luggage's contents look older than what this machine has seen before -
+  mitigates the whole file being replaced with a stale, complete backup. Local trust anchor,
+  not a cryptographic guarantee - see the README.
+
+### New: Argon2id (opt-in)
+
+- `Luggage.create_new(..., kdf="argon2id")` / `change_passphrase(..., kdf="argon2id")`: a
+  memory-hard alternative to the default PBKDF2, tuned for long-term local secret storage.
+
+### New commands
+
+- `cl check`: decrypts and validates every entry in a Luggage without modifying anything.
+- `cl backup <dest_path>`: writes a consistent snapshot of a Luggage using SQLite's own
+  online backup API (safe even while the Luggage is open), not a raw file copy.
+
+### Hardening (no behavior change for existing usage)
+
+- `change_passphrase` is now atomic (single transaction) and `passwd` backs up first.
+- CSV export/import fixed (proper quoting) and hardened (0600 permissions, refuses to
+  overwrite by default).
+- KDF parameters are now validated with clear errors instead of asserts.
+- `--legacy` unpickling now goes through a restricted unpickler even when used at all.
+- Passphrases can be captured as `bytes`/`bytearray` (in addition to `str`) and explicitly
+  zeroed after use, instead of only ever existing as an unscrubbable Python `str`.
+- `SecretsDict`/`Secret` reprs no longer show plaintext contents.
+- Guarded against a symlink-loop hang in directory import; `esecrets`/`isecrets` handle
+  malformed CSV rows gracefully instead of crashing.
+- Moved from `os.urandom` to `secrets.token_bytes` for salt generation too (IVs/nonces
+  already used it).
+
+See `README.md`'s "Security model" section for the full rationale behind each of these.
 
 ## v3.1.4 - 2025/12/31
 

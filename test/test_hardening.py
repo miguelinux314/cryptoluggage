@@ -22,6 +22,7 @@ import json
 import os
 import pickle
 import random
+import shutil
 import sqlite3
 import stat
 import string
@@ -56,6 +57,9 @@ def _tmp_lug_path():
     os.close(fd)
     os.remove(path)
     return path
+
+
+FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 
 class TestAtomicRekey(unittest.TestCase):
@@ -141,6 +145,60 @@ class TestAtomicRekey(unittest.TestCase):
                 self.assertEqual(l2.secrets["k2"], "v2")
 
             # The new passphrase must NOT work, since the rekey never completed.
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=new_password) as l3:
+                    _ = l3.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rekey_atomic_on_crash_v2(self):
+        """Same as test_rekey_atomic_on_crash, but for a format_version=2 luggage - the
+        manifest/AEAD machinery is extra state change_passphrase must also roll back
+        correctly, not just the token ciphertext."""
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2) as l:
+                l.secrets["k1"] = "v1"
+                l.secrets["k2"] = "v2"
+
+            l = Luggage(path=path, passphrase=old_password)
+            try:
+                real_conn = l.db_conn
+                call_count = {"n": 0}
+
+                class FlakyConnProxy:
+                    def cursor(self, *args, **kwargs):
+                        call_count["n"] += 1
+                        if call_count["n"] > 2:
+                            raise RuntimeError("simulated crash mid re-key")
+                        return real_conn.cursor(*args, **kwargs)
+
+                    def __getattr__(self, name):
+                        return getattr(real_conn, name)
+
+                l.db_conn = FlakyConnProxy()
+                try:
+                    with self.assertRaises(RuntimeError):
+                        l.change_passphrase(new_password)
+                finally:
+                    l.db_conn = real_conn
+                try:
+                    l.db_conn.rollback()
+                except Exception:
+                    pass
+            finally:
+                l.close()
+
+            # Reopening with the OLD passphrase must still work, format_version unchanged,
+            # manifest still valid, data intact.
+            with Luggage(path=path, passphrase=old_password) as l2:
+                self.assertEqual(l2.params.format_version, 2)
+                self.assertEqual(l2.secrets["k1"], "v1")
+                self.assertEqual(l2.secrets["k2"], "v2")
+
             with self.assertRaises(BadPasswordOrCorruptedException):
                 with Luggage(path=path, passphrase=new_password) as l3:
                     _ = l3.secrets
@@ -656,6 +714,33 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_v2_injected_extra_row_raises_integrity_error_on_open(self):
+        """Manifest tampering: an extra row inserted by someone with write access to the
+        file (but not the passphrase) must be detected too, not just deletions/swaps. The
+        injected row doesn't need to be valid ciphertext - the manifest check compares the
+        set of on-disk ids against the authenticated manifest before any decryption is
+        attempted."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute(
+                    "INSERT INTO token_store (id, token) VALUES (?, ?)",
+                    (9999, b"not-a-real-token"))
+                conn.commit()
+            finally:
+                conn.close()
+
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_v2_secrets_token_copied_into_file_slot_raises_bad_password(self):
         """Role confusion: copying the (validly-encrypted) secrets blob into a file row's id
         must fail AEAD authentication on read, since the AAD's role/id no longer matches."""
@@ -1120,6 +1205,93 @@ class TestLegacyRegressionAnchor(unittest.TestCase):
                 with Luggage(path=path, passphrase=password, legacy=True) as l:
                     l.secrets["k"] = "v"
                     self.assertEqual(l.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestRealBinaryFixtures(unittest.TestCase):
+    """Item 14: genuine backward-compatibility fixtures.
+
+    TestLegacyRegressionAnchor above (and the params-tampering tests elsewhere in this file)
+    synthesize their "legacy" fixtures at test time, using the CURRENT code to pickle a
+    CURRENT LuggageParams instance and then unpickle it back. That only self-certifies "the
+    current code round-trips with itself" - it does not prove an actual file produced by an
+    older release still opens, which is the core promise of this whole hardening project
+    ("every .lug file that opens today must keep opening, with the same secrets, forever").
+
+    test/fixtures/legacy_v0_3.0.3.lug and test/fixtures/v1_3.1.0.lug are REAL .lug files,
+    generated once (not regenerated by this test suite) by actually running cryptoluggage
+    3.0.3 and 3.1.0 respectively, checked out via `git worktree` from commits e2c2e48 (3.0.3,
+    the last pre-JSON-params release - pickled params, genuinely the format --legacy exists
+    for) and 011c0f5 (3.1.0, the first JSON-params release - today's format_version 1, which
+    has not changed shape since). Both fixtures contain the same known secrets/file content
+    under a known fixed passphrase.
+
+    IMPORTANT: fixtures are always copied to a temp path before being opened.
+    Luggage(..., legacy=True) rewrites the params row to JSON in place on a successful open
+    - opening the committed fixture directly would silently mutate the checked-in file on
+    the very first test run.
+    """
+
+    KNOWN_SECRETS = {
+        "site1": "user:me\npass:hunter2",
+        "empty": "",
+        "unicode": "héllo wörld 日本語",
+    }
+
+    def _copy_fixture(self, name):
+        src = os.path.join(FIXTURES_DIR, name)
+        fd, dst = tempfile.mkstemp(suffix=".lug")
+        os.close(fd)
+        os.remove(dst)
+        shutil.copy2(src, dst)
+        return dst
+
+    def test_legacy_v0_3_0_3_fixture_opens_and_matches_known_contents(self):
+        path = self._copy_fixture("legacy_v0_3.0.3.lug")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                with Luggage(path=path, passphrase="fixture-test-password-303",
+                            legacy=True) as l:
+                    self.assertEqual(dict(l.secrets), self.KNOWN_SECRETS)
+                    self.assertEqual(
+                        l.encrypted_fs.get_node("/a/local.txt", load_contents=True),
+                        b"hello from 3.0.3 fixture")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v1_3_1_0_fixture_opens_and_matches_known_contents(self):
+        path = self._copy_fixture("v1_3.1.0.lug")
+        try:
+            with Luggage(path=path, passphrase="fixture-test-password-310") as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertEqual(dict(l.secrets), self.KNOWN_SECRETS)
+                self.assertEqual(
+                    l.encrypted_fs.get_node("/a/local.txt", load_contents=True),
+                    b"hello from 3.1.0 fixture")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_v1_3_1_0_fixture_upgrade_format_round_trip(self):
+        """The genuine 3.1.0 fixture can also be upgraded to v2 (item 10) and still reads
+        back correctly afterward."""
+        path = self._copy_fixture("v1_3.1.0.lug")
+        try:
+            with Luggage(path=path, passphrase="fixture-test-password-310") as l:
+                l.upgrade_format("fixture-test-password-310")
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), self.KNOWN_SECRETS)
+                self.assertEqual(
+                    l.encrypted_fs.get_node("/a/local.txt", load_contents=True),
+                    b"hello from 3.1.0 fixture")
+
+            with Luggage(path=path, passphrase="fixture-test-password-310") as l2:
+                self.assertEqual(l2.params.format_version, 2)
+                self.assertEqual(dict(l2.secrets), self.KNOWN_SECRETS)
         finally:
             if os.path.exists(path):
                 os.remove(path)

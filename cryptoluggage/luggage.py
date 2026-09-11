@@ -1620,6 +1620,15 @@ class Luggage:
         exists is decrypted and validated, but a row having been deleted outright cannot be
         detected (there is nothing on disk to compare against).
         """
+        # For format_version >= 2, verify the manifest BEFORE attempting to decrypt
+        # anything - same order Luggage.__init__ uses. This way an injected/unexpected row
+        # id is caught cleanly as LuggageIntegrityError (a set-of-ids mismatch), instead of
+        # falling through to a decrypt attempt on ciphertext that was never meant to exist
+        # and surfacing as a misleading BadPasswordOrCorruptedException.
+        manifest_verified = self.params.format_version >= 2
+        if manifest_verified:
+            self._verify_manifest_matches_disk()
+
         cursor = self.db_conn.cursor()
         ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
         checked = 0
@@ -1668,10 +1677,6 @@ class Luggage:
                     f"Could not parse token id {token_id} (role {role!r}) during check: "
                     f"{ex}") from ex
             checked += 1
-
-        manifest_verified = self.params.format_version >= 2
-        if manifest_verified:
-            self._verify_manifest_matches_disk()
 
         return {"format_version": self.params.format_version, "checked_rows": checked,
                 "manifest_verified": manifest_verified}

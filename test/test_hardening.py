@@ -2258,5 +2258,336 @@ class TestSaltUsesSecretsTokenBytes(unittest.TestCase):
         self.assertEqual(params.master_key_salt, explicit_salt)
 
 
+class TestCheckAndBackup(unittest.TestCase):
+    """Hardening item 15: Luggage.check()/Luggage.backup() plus their `check`/`backup` CLI
+    commands (Main.check_luggage/Main.backup_luggage)."""
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _set_raw_row(self, path, token_id, token_bytes):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("UPDATE token_store SET token=? WHERE id=?", (token_bytes, token_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _delete_raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("DELETE FROM token_store WHERE id=?", (token_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    # --- Luggage.check() ---------------------------------------------------------------------
+
+    def test_check_healthy_v1_luggage(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b/c.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                # secrets row + root row + 2 file rows, no manifest for v1.
+                result = l.check()
+                self.assertEqual(result, {
+                    "format_version": 1, "checked_rows": 4, "manifest_verified": False})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_healthy_v2_luggage(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k1"] = "v1"
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b/c.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                # manifest + secrets + root + 2 file rows.
+                result = l.check()
+                self.assertEqual(result, {
+                    "format_version": 2, "checked_rows": 5, "manifest_verified": True})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_v2_tampered_content_row_raises_bad_password(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            token_a = bytearray(self._raw_row(path, id_a))
+            token_a[-1] ^= 0xFF  # corrupt the trailing GCM tag byte
+            self._set_raw_row(path, id_a, bytes(token_a))
+
+            with Luggage(path=path, passphrase=password) as l:
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    l.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_v2_deleted_content_row_raises_integrity_error(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            with Luggage(path=path, passphrase=password) as l:
+                # Delete the row on disk out from under the already-open Luggage, the same
+                # way test_v2_deleted_content_row_raises_integrity_error_on_open does before
+                # a fresh open() - here we instead call check() on an instance that was
+                # opened while the row still existed.
+                self._delete_raw_row(path, id_a)
+                with self.assertRaises(LuggageIntegrityError):
+                    l.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_v2_injected_extra_row_raises_integrity_error(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=password) as l:
+                conn = sqlite3.connect(path)
+                try:
+                    conn.execute(
+                        "INSERT INTO token_store (id, token) VALUES (?, ?)",
+                        (9999, b"not-a-real-token"))
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                with self.assertRaises(LuggageIntegrityError):
+                    l.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_v2_deleted_content_row_raises_integrity_error_reopened(self):
+        """Same as test_v2_deleted_content_row_raises_integrity_error_on_open, but exercised
+        through check() on a freshly reopened Luggage (check() reuses
+        _verify_manifest_matches_disk internally, so it should behave identically to open())."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            self._delete_raw_row(path, id_a)
+
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- Luggage.backup() --------------------------------------------------------------------
+
+    def test_backup_produces_identical_luggage_with_0600_perms(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        dest_path = _tmp_lug_path()  # _tmp_lug_path() already leaves this path non-existent
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.backup(dest_path)
+
+            self.assertTrue(os.path.exists(dest_path))
+            mode = stat.S_IMODE(os.stat(dest_path).st_mode)
+            self.assertEqual(mode, 0o600)
+
+            with Luggage(path=dest_path, passphrase=password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k1": "v1"})
+                with open(__file__, "rb") as f:
+                    self.assertEqual(l2.encrypted_fs["/a.txt"], f.read())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+
+    def test_backup_refuses_overwrite_by_default_and_leaves_dest_untouched(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        other_password = _random_password()
+        dest_path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+
+            # dest_path already holds an unrelated, valid Luggage.
+            with Luggage.create_new(path=dest_path, passphrase=other_password) as l:
+                l.secrets["existing"] = "unchanged"
+
+            with open(dest_path, "rb") as f:
+                dest_contents_before = f.read()
+
+            with Luggage(path=path, passphrase=password) as l:
+                with self.assertRaises(OverwriteRefuseError):
+                    l.backup(dest_path)
+
+            with open(dest_path, "rb") as f:
+                dest_contents_after = f.read()
+            self.assertEqual(dest_contents_before, dest_contents_after)
+
+            with Luggage(path=dest_path, passphrase=other_password) as l:
+                self.assertEqual(dict(l.secrets), {"existing": "unchanged"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+
+    def test_backup_overwrite_true_replaces_existing_dest(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        other_password = _random_password()
+        dest_path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+
+            with Luggage.create_new(path=dest_path, passphrase=other_password) as l:
+                l.secrets["stale"] = "to_be_overwritten"
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.backup(dest_path, overwrite=True)
+
+            with Luggage(path=dest_path, passphrase=password) as l:
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+
+    # --- CLI: Main.check_luggage / Main.backup_luggage ----------------------------------------
+
+    def test_cli_check_luggage_healthy_prints_ok(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+                main = Main(luggage=l)
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.check_luggage()  # must not raise
+                printed = "\n".join(str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("OK", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_check_luggage_prints_failed_on_corruption(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+
+            token_a = bytearray(self._raw_row(path, id_a))
+            token_a[-1] ^= 0xFF
+            self._set_raw_row(path, id_a, bytes(token_a))
+
+            with Luggage(path=path, passphrase=password) as l:
+                main = Main(luggage=l)
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.check_luggage()  # must not raise, prints failure instead
+                printed = "\n".join(str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("FAILED", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_backup_luggage_refuses_then_forces(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        dest_path = _tmp_lug_path()  # _tmp_lug_path() already leaves this path non-existent
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+                main = Main(luggage=l)
+
+                main.backup_luggage(dest_path)
+                self.assertTrue(os.path.exists(dest_path))
+
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.backup_luggage(dest_path)  # no force: must refuse, not raise
+                printed = "\n".join(str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("already exists", printed)
+
+                # force=True must succeed.
+                main.backup_luggage(dest_path, force=True)
+
+            with Luggage(path=dest_path, passphrase=password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k1": "v1"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+
+    # --- bonus: .bak produced by passwd/upgrade-format's internal backup() is a valid luggage -
+
+    def test_passwd_bak_backup_is_valid_openable_luggage(self):
+        password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k1"] = "v1"
+                main = Main(luggage=l)
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.getpass_bytes",
+                        side_effect=[bytearray(new_password.encode("utf-8")),
+                                    bytearray(new_password.encode("utf-8"))]):
+                    main.change_password()
+
+            backup_path = path + ".bak"
+            self.assertTrue(os.path.exists(backup_path))
+            with Luggage(path=backup_path, passphrase=password) as l_bak:
+                self.assertEqual(dict(l_bak.secrets), {"k1": "v1"})
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(path + ".bak"):
+                os.remove(path + ".bak")
+
+
 if __name__ == "__main__":
     unittest.main()

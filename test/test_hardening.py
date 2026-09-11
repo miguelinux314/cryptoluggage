@@ -36,13 +36,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import cryptoluggage
 from cryptoluggage import Luggage, LuggageParams
+from cryptoluggage import model
 from cryptoluggage.luggage import (
     InvalidLuggageParamsError,
     OverwriteRefuseError,
     BadPasswordOrCorruptedException,
     LuggageIntegrityError,
 )
-from cryptoluggage.__main__ import Main, parse_bool_flag
+from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray
 
 
 def _random_password(length=32):
@@ -1726,6 +1727,180 @@ class TestUpgradeFormat(unittest.TestCase):
             if tmp_dir and os.path.isdir(tmp_dir):
                 import shutil
                 shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class TestMemoryHygiene(unittest.TestCase):
+    """Hardening item 11: redacted reprs (Secret.__repr__, SecretsDict.__repr__/__str__) and
+    passphrase capture as bytes/bytearray instead of str (Passphrase type alias,
+    _derive_master_key_bytes, Luggage.__init__/create_new/change_passphrase/upgrade_format,
+    LuggageFernet/LuggageAEAD.key_from_password, and the CLI's zero_bytearray helper)."""
+
+    def test_secret_repr_redacts_contents_but_keeps_name_and_tags(self):
+        secret_contents = "th1s-is-th3-s3cr3t-c0nt3nt5"
+        secret = model.Secret(name="my secret name", contents=secret_contents,
+                               tags=["tag-one", "tag-two"])
+        r = repr(secret)
+        self.assertNotIn(secret_contents, r)
+        self.assertIn("<redacted>", r)
+        self.assertIn("my secret name", r)
+        self.assertIn("tag-one", r)
+        self.assertIn("tag-two", r)
+
+    def test_secrets_dict_repr_and_str_redact_names_and_values(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            secret_names_and_values = {
+                "very-secret-name": "very-secret-value",
+                "another-secret-name": "another-secret-value",
+            }
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                for k, v in secret_names_and_values.items():
+                    l.secrets[k] = v
+
+                for rendered in (repr(l.secrets), str(l.secrets)):
+                    for name, value in secret_names_and_values.items():
+                        self.assertNotIn(name, rendered)
+                        self.assertNotIn(value, rendered)
+                    self.assertIn(f"<SecretsDict: {len(secret_names_and_values)} secrets>", rendered)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_zero_bytearray_zeroes_in_place(self):
+        buf = bytearray(b"some sensitive bytes here")
+        buf_id = id(buf)
+        zero_bytearray(buf)
+        self.assertEqual(id(buf), buf_id)
+        self.assertEqual(buf, bytes(len(buf)))
+        self.assertTrue(all(b == 0 for b in buf))
+
+    def test_zero_bytearray_empty(self):
+        buf = bytearray()
+        buf_id = id(buf)
+        zero_bytearray(buf)
+        self.assertEqual(id(buf), buf_id)
+        self.assertEqual(buf, bytearray())
+
+    def test_zero_bytearray_length_one(self):
+        buf = bytearray(b"x")
+        buf_id = id(buf)
+        zero_bytearray(buf)
+        self.assertEqual(id(buf), buf_id)
+        self.assertEqual(buf, bytearray(b"\x00"))
+
+    def test_create_new_with_bytearray_passphrase_reopens_with_str_or_bytes(self):
+        str_password = _random_password()
+        bytearray_password = bytearray(str_password.encode("utf-8"))
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=bytearray_password) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=str_password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=bytes(bytearray_password)) as l3:
+                self.assertEqual(dict(l3.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=bytearray(bytearray_password)) as l4:
+                self.assertEqual(dict(l4.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_create_new_with_str_passphrase_reopens_with_bytes_or_bytearray(self):
+        str_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=str_password) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=str_password.encode("utf-8")) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=bytearray(str_password.encode("utf-8"))) as l3:
+                self.assertEqual(dict(l3.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_accepts_bytearray(self):
+        old_password = _random_password()
+        new_str_password = _random_password()
+        new_bytearray_password = bytearray(new_str_password.encode("utf-8"))
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=old_password) as l:
+                l.change_passphrase(new_bytearray_password)
+
+            with Luggage(path=path, passphrase=bytearray(new_bytearray_password)) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=new_str_password) as l3:
+                self.assertEqual(dict(l3.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=new_str_password.encode("utf-8")) as l4:
+                self.assertEqual(dict(l4.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_upgrade_format_accepts_bytearray_passphrase(self):
+        str_password = _random_password()
+        bytearray_password = bytearray(str_password.encode("utf-8"))
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=str_password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=bytearray_password) as l:
+                l.upgrade_format(bytearray_password)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(dict(l.secrets), {"k": "v"})
+
+            with Luggage(path=path, passphrase=str_password) as l2:
+                self.assertEqual(l2.params.format_version, 2)
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_wrong_bytearray_passphrase_raises(self):
+        password = _random_password()
+        wrong_password = bytearray(_random_password().encode("utf-8"))
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=wrong_password) as l2:
+                    _ = l2.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_zeroing_passphrase_after_open_does_not_affect_open_luggage(self):
+        str_password = _random_password()
+        bytearray_password = bytearray(str_password.encode("utf-8"))
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=bytearray_password) as l:
+                zero_bytearray(bytearray_password)
+                l.secrets["k"] = "v"
+                self.assertEqual(dict(l.secrets), {"k": "v"})
+
+            # The luggage is still readable from disk using the original (un-zeroed) password.
+            with Luggage(path=path, passphrase=str_password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 if __name__ == "__main__":

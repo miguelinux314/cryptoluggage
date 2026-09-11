@@ -3,7 +3,17 @@
 Cryptoluggage allows you to store your secrets (for example, passwords)
 and private files encrypted inside a single, portable file.
 
-Cryptoluggage itself has been tested on Linux and, to a lesser extent, on Windows and MacOS.
+Cryptoluggage itself has been tested on Linux and, to a lesser extent, on Windows and MacOS. Linux/POSIX is
+the primary supported platform; Windows support is "last resort" - see the file-permission note below for a
+concrete gap this implies.
+
+## What's new in v4.0.0
+
+A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
+pickle, `cl upgrade-format`), opt-in Argon2id, a local rollback-anchor warning, new `check`/`backup` commands,
+and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy` requires
+the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting). Full details in
+[`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
 
 ## Installation
 
@@ -38,6 +48,14 @@ cl open test.lug
 Passphrase: 
 ◐ Luggage ◑ 
 ```
+
+Note: `cl open` on a path that does not exist will raise an error rather than creating a new
+Luggage there (use `cl create` to create one). This also protects against accidentally creating
+an empty Luggage from a typo'd path.
+
+For a format version 2 Luggage, `cl open` may occasionally show a rollback warning instead of
+opening directly - see "Rollback anchor" under "Security model" below for what this means and
+how to proceed.
 
 ## Using secrets within an open Luggage
 
@@ -177,9 +195,9 @@ You can use the `help` command to get a list of all available commands within an
 These include:
 
 - `srm <secret_name>`: Remove the specified secret.
-- `smv <old_name> <new_name>`: Rename a secret from `<old_name>` to `<new_name>`.
 - `esecrets <output_csv_path>`: Export all secrets to an unencrypted CSV file at `<output_csv_path>`.
-- `isecrets <input_csv_path>`: Import secrets from an unencrypted CSV file at `<input_csv_path>`.
+- `isecrets <input_csv_path>`: Import secrets from an unencrypted CSV file at `<input_csv_path>`. Any row with
+  fewer than 2 columns is skipped with a warning naming the row number, rather than aborting the whole import.
 
 ## Using encrypted files within an open Luggage
 
@@ -256,7 +274,8 @@ Example:
 
 Use `ecp <luggage_source_path> <dest_path>` to extract a file or directory from the opened Luggage.
 The Luggage remains unmodified, and a decrypted copy of the specified file or directory is created at `<dest_path>` 
-on your local disk.
+on your local disk. Extracted files are written with `0600` permissions. `ecp` refuses to overwrite an existing
+file at `<dest_path>` unless you pass `true` as a third argument (`ecp <luggage_source_path> <dest_path> true`).
 
 Example:
 
@@ -282,24 +301,51 @@ These include:
 
 You can change the passphrase protecting an open Luggage using the `passwd` command from the Luggage prompt.
 This command will prompt you to enter a new passphrase, and then it will re-encrypt all data within the Luggage
-(you will need the previous passphrase to open the Luggage, but not to change it).
+(you will need the previous passphrase to open the Luggage, but not to change it). The whole re-key is atomic
+(a single database transaction), so an interruption partway through leaves the Luggage exactly as it was before
+`passwd` was run, never in a half-changed state. `passwd` also copies the Luggage to `<luggage_path>.bak` before
+starting, as an extra precaution.
 
 Example:
 
 ```
 ◐ Luggage ◑ passwd
-You are about to change the luggage's passphrase. It is recommended you back up your original luggage first (this tool will not do it for you).
 New passphrase: 
 Repeat new passphrase: 
+Backed up the current luggage to test.lug.bak before re-keying.
 Passphrase changed successfully.
+```
+
+### Check and back up an open Luggage
+
+- `check`: decrypts and validates every entry in the Luggage, without modifying anything. On a format version 2
+  Luggage this also verifies the authenticated manifest, so a row having been deleted, injected, or swapped by
+  someone with write access to the file (but not the passphrase) is detected here too. Format version 1 has no
+  manifest, so this is a best-effort check on those files - every row that exists is decrypted and validated,
+  but a row having been deleted outright can't be detected (there's nothing left on disk to compare against).
+- `backup <dest_path> [force]`: writes a consistent copy of the Luggage to `<dest_path>`, with `0600`
+  permissions. Refuses to overwrite an existing file at `<dest_path>` unless `force` (`true`) is passed. Uses
+  SQLite's own online backup mechanism rather than a plain file copy, so the snapshot is guaranteed consistent
+  even though the Luggage is open (a raw byte-level copy of a live database file is not guaranteed to avoid
+  landing mid-write on a torn page).
+
+Example:
+
+```
+◐ Luggage ◑ check
+Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
+◐ Luggage ◑ backup ~/backups/test.lug
+Backed up to /home/user/backups/test.lug.
 ```
 
 ### Export all secrets to an unencrypted CSV file
 
 You can export all secrets stored within an open Luggage to an unencrypted CSV file using the 
 `esecrets <output_csv_path>` command from the Luggage prompt. This command 
-will create a headerless CSV file at `<output_csv_path>` containing all secrets, 
-with two columns (secret name and content).
+will create a headerless, properly-quoted CSV file (via Python's `csv` module) at `<output_csv_path>`
+containing all secrets, with two columns (secret name and content), written with `0600` permissions.
+`esecrets` refuses to overwrite an existing file at `<output_csv_path>` unless you pass `true` as a second
+argument (`esecrets <output_csv_path> true`).
 
 You can later import this CSV file into the same or another Luggage using the `isecrets <input_csv_path>` command.
 
@@ -335,12 +381,135 @@ Exporting / into /home/user/tmp/full_file_backup...
 
 ## Security model
 
-Cryptoluggage uses strong encryption (AES-256 in CBC mode) to protect your data.
-The encryption key is derived from your passphrase using PBKDF2 with a high iteration count (1 million by default)
-and a random salt (24 bytes by default). This makes brute-force attacks computationally expensive, and very difficult
-for sufficiently strong passphrases.
-Random IVs are used for each encryption operation to ensure that identical plaintexts
-produce different ciphertexts, further enhancing security.
+Cryptoluggage uses the well-tested [cryptography](https://cryptography.io/) library to protect your
+data, in one of two on-disk formats (see "Luggage structure" below for how the format is chosen):
+
+- **Format version 1** (the default, and the only format prior to this document's revision): AES-128-CBC
+  with a separate HMAC-SHA256 integrity key, both derived from your passphrase via
+  [Fernet](https://cryptography.io/en/latest/fernet/) (Fernet splits its 32-byte input key into a
+  16-byte signing key and a 16-byte encryption key - hence AES-**128**, not AES-256, despite Fernet's key
+  derivation itself producing 32 bytes). The HMAC covers only the token's own bytes: it detects any
+  tampering with that specific piece of data before decryption is attempted, but does not by itself detect
+  a valid, correctly-encrypted piece of data being moved, swapped, or rolled back to an older version - see
+  format version 2 below for that.
+
+- **Format version 2** (opt-in, newer): AES-256-GCM, with each piece of encrypted data additionally
+  authenticated against its own identity within the Luggage (which entry it is, and what kind of entry) so
+  that swapping two entries, or moving one to a different slot, is detected as tampering even though each
+  piece of data is individually valid. An additional authenticated record tracks which entries currently
+  exist, so deleting or injecting an entry is detected too. It also stores your secrets and encrypted file
+  system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters even though
+  decryption is already authenticated. Creating a format version 2 Luggage currently requires the Python API
+  (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a `cl` command for it.
+
+  An existing format version 1 Luggage can be upgraded to format version 2 in place, keeping the same
+  passphrase, with `cl upgrade-format` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API).
+  This takes a `.bak` backup first, then re-encrypts every entry under the new format inside a single
+  transaction - a crash or interrupt partway through leaves the original format version 1 file completely
+  untouched, never a half-upgraded one. This is the *only* thing that changes an existing Luggage's on-disk
+  format; it never happens as a side effect of `open`, `passwd`, or any read. There is currently no downgrade
+  path from format version 2 back to 1. A Luggage created with cryptoluggage < 3.1.0 (see the `-1` notes
+  below) reaches format version 2 via two separate steps - `docker/legacy-migrate/migrate-legacy.sh` first
+  (sandboxed, version 0 → 1), then `cl upgrade-format` (version 1 → 2) - kept as two steps deliberately, so
+  the sandboxed migration stays small and focused on the one thing it needs to do safely.
+
+Both formats share:
+
+- The encryption key is derived from your passphrase using a key derivation function (KDF), independently of
+which format version you use:
+  - **PBKDF2** (the default): PBKDF2-HMAC-SHA256 with a high iteration count (1 million by default) and a
+    random salt (24 bytes by default). Cheap in memory, which also makes it relatively easy to parallelize on
+    GPU/ASIC hardware.
+  - **Argon2id** (opt-in): a memory-hard KDF, meaning brute-forcing it in parallel also requires proportionally
+    more memory per guess, which is expensive to scale on specialized cracking hardware. Not yet available from
+    the `cl` CLI; create one from the Python API with
+    `Luggage.create_new(path, passphrase, kdf="argon2id")`. Defaults to 2 GiB memory / 1 iteration / 4 lanes
+    (RFC 9106's "memory not constrained" recommendation) - deliberately generous, since cryptoluggage is a
+    single local interactive tool with no server-side concurrency budget to protect, and secrets are meant to
+    be stored long-term. **These defaults are not currently tuned for constrained platforms** (Raspberry Pi,
+    embedded devices, phones) - if you need cryptoluggage on such a device, pass explicit
+    `argon2_memory_cost_kib`/`argon2_time_cost`/`argon2_parallelism` values sized to that device's available
+    memory, or use `kdf="pbkdf2"` (the default).
+  - `change_passphrase` preserves your Luggage's current `kdf` (and its Argon2id settings, if any) unless you
+    explicitly pass different parameters.
+
+- Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
+produce different ciphertexts.
+
+**Note**: format version 1's use of Fernet (rather than an AEAD primitive directly) follows the
+`cryptography` library's own recommendation to prevent accidental misuse. In general, cryptoluggage avoids
+re-implementing cryptographic schemes, and instead relies on well-tested libraries.
+
+### Memory hygiene
+
+Two related, best-effort mitigations - neither is a hard guarantee:
+
+- **Secrets aren't shown in reprs.** Printing/logging a `SecretsDict` or `model.Secret` (e.g. an uncaught
+  exception, a debugger, an accidental `print`) shows `<SecretsDict: N secrets>` / `contents=<redacted>`
+  rather than the actual plaintext.
+- **Passphrases are captured without ever forming a `str`, where possible.** A Python `str` is immutable -
+  once `getpass.getpass()` returns one, `del` only drops your reference to it; the characters themselves stay
+  in memory until (and even after) garbage collection, with no way to zero them. The `cl` CLI instead reads
+  passphrases via `getpass_bytes()`, which builds them up as a mutable `bytearray` directly from the terminal
+  and is explicitly zeroed right after the passphrase is no longer needed. `Luggage`'s passphrase-accepting
+  methods (`__init__`, `create_new`, `change_passphrase`, `upgrade_format`) accept `bytes`/`bytearray` for
+  exactly this reason, in addition to (still fully supported) plain `str`.
+
+  This is POSIX-only and requires a real terminal; it falls back to the old `str`-based `getpass.getpass()`
+  (without the scrubbing guarantee) on Windows or when stdin isn't a tty (e.g. piped input, as used by the
+  Docker-sandboxed legacy migration tool). Even when it applies, it cannot reach copies made outside our
+  control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
+  already paged to disk before the scrub ran.
+
+### Rollback anchor (format version 2 only)
+
+Format version 2's authenticated manifest (see the `-4` entry above) proves internal consistency - it detects
+individual rows being deleted, injected, or swapped - but it cannot by itself detect the *entire* `.lug` file
+being replaced with an older, complete, validly-encrypted backup: that backup was genuinely valid when it was
+made, it's just stale, and nothing inside the file records that a newer version of it ever existed.
+
+To mitigate this, opening (or re-keying) a format version 2 Luggage also checks and updates a small local
+record - the rollback anchor - outside the `.lug` file itself:
+
+- Stored under your OS's local (not roaming/synced) per-user state directory, via
+  [`platformdirs`](https://pypi.org/project/platformdirs/) - e.g. `$XDG_STATE_HOME` on Linux, `~/Library/Application
+  Support` on MacOS, `%LOCALAPPDATA%` on Windows. *Local*, not roaming, matters: a roamed/synced anchor could
+  itself be rolled back by the same kind of attacker (one with write access to synced storage, but not your
+  passphrase) this is meant to catch.
+- Keyed by `luggage_id` (see the `-1` entry above), not by file path, since a path alone isn't a stable
+  identity across renames, syncing, or moving the file between machines.
+- The stored value is `HMAC-SHA256(anchor_key, luggage_id || generation)`, where `anchor_key` is derived via
+  HKDF from the same raw master key already computed from your passphrase, domain-separated from encryption.
+  This means the anchor can only be produced or validated with your current passphrase, and it rotates
+  automatically the moment you change it (`passwd`/`upgrade-format`) - an anchor written under an old
+  passphrase simply stops validating and is transparently replaced, it never blocks a legitimate `passwd`.
+- On open, if the Luggage's current generation is *behind* the highest generation this anchor has recorded
+  before, `cl open` shows the current vs. previously-seen generation and asks you to type an exact confirmation
+  sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate overrides. From
+  the Python API, this is `PossibleRollbackDetected`; pass `accept_rollback=True` to `Luggage(...)` to proceed
+  (this becomes the new locally-trusted baseline).
+- The anchor is updated at open time (and right after a re-key), not on every individual write - so a
+  rollback to a generation between two writes of the same still-open session is only caught on the *next*
+  open, not immediately.
+- This is explicitly a **local trust anchor, not a cryptographic guarantee**: it depends on this local state
+  directory not being inside whatever synced/shared storage an attacker can also reach (true by default with
+  `platformdirs` on every supported platform), and it can only warn about a rollback if this machine has
+  actually opened a newer generation before. Moving a Luggage to a new machine for the first time, or restoring
+  it after clearing local application state, is indistinguishable from "first time seen" - there is nothing to
+  compare against yet.
+- Format version 1 only, or a format version 2 Luggage without a `luggage_id` (predates this feature): no
+  rollback anchor is checked or written. Nothing about opening or using such a Luggage changes.
+
+### File permissions are a POSIX concept
+
+The `.lug` file itself, exported CSVs (`esecrets`), and extracted files (`ecp`) are all created with `0600`
+permissions (owner read/write only, no access for other users on the same machine). This is a real, meaningful
+protection on Linux/MacOS. **On Windows it is effectively a no-op**: Python's `os.chmod`/`os.open` mode bits
+don't implement Unix permission semantics there - at best they can toggle the read-only attribute, which does
+not restrict which other accounts on the machine can read the file. A real equivalent on Windows would need
+explicit ACLs (e.g. via `pywin32`/`icacls`), which cryptoluggage does not currently set. This is an accepted,
+documented limitation rather than a fixed gap, consistent with Windows being a "last resort" platform for this
+project for now.
 
 ### Luggage structure
 
@@ -350,19 +519,44 @@ contains the secret data.
 
 IDs `-3`, `-2` and `-1` are always present:
 
-* `-1`: The Luggage's cryptographic parameters. These include a random salt and the number of iterations
-  used to derive the master cryptographic key from the user's passphrase. By default, PBKDF2 with 1 million iterations
-  and a 24-byte random salt are used.
+* `-1`: The Luggage's cryptographic parameters. These include a random salt, which KDF is used and its
+  settings (PBKDF2 iteration count, or Argon2id memory/time/parallelism), and the Luggage's format version
+  (1 or 2, see "Security model" above). By default, PBKDF2 with 1 million iterations and a 24-byte random
+  salt are used; all of these values are validated on load and rejected if out of a sane range.
 
   **Notes**:
     * This entry is the only one not encrypted; these parameters are not secret and they are needed to perform
       decryption.
     * From version 3.1.0 onwards, this field is stored in JSON format. In previous versions,
-      it was stored using pickle, which could be dangerous if the database file was tampered with. You can load Luggages
-      created with older versions using the `--legacy` flag when opening them, but beware of the security implications
-      if the file integrity cannot be guaranteed.
+      it was stored using pickle, which could be dangerous if the database file was tampered with. Loading a
+      Luggage created with an older version requires a one-time migration, which loads the pickle through a
+      restricted unpickler that only allows the specific classes cryptoluggage's own parameters need. This
+      remains unsafe if the file's integrity cannot otherwise be guaranteed, since it is still unpickling
+      attacker-influenced bytes - so this migration is **not** available directly from `cl open --legacy` on
+      your host. Instead, run it sandboxed:
+      ```
+      docker/legacy-migrate/migrate-legacy.sh <path-to-luggage.lug>
+      ```
+      This asks for the same confirmation sentence and your passphrase, then performs the migration inside a
+      network-disabled Docker container that can only reach the one mounted file - a worst-case exploit of
+      the unpickler cannot reach anything else on your machine. It rewrites the entry in the safe JSON format
+      on success, so this should only ever be needed once per Luggage.
     * Versions prior to 3.1.0 used a salt length of 16 bytes, which was deemed safe enough by OWASP. The salt length
       is not automatically updated when opening an older Luggage.
+    * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as
+      format version 1.
+    * Format version 2 Luggages also have a `luggage_id`: a random, stable identity for this Luggage,
+      independent of its file path (used by the rollback anchor - see "Security model" below). Generated once
+      and preserved across `change_passphrase`; absent for format version 1 Luggages and for any format
+      version 2 Luggage created before this field existed (until its next `change_passphrase` or
+      `upgrade-format`, which assigns one).
+
+* Format version 2 Luggages only: `-4`. An authenticated record of which entries currently exist in the
+  Luggage (and a counter, the *generation*, that increases on every change), used to detect an entry having
+  been deleted or an extra one injected by someone with write access to the file but not the passphrase. This
+  alone does not protect against the entire Luggage file being replaced with an older, complete backup (that
+  backup was genuinely valid when it was made, just stale) - see "Rollback anchor" under "Security model"
+  below for the (local, best-effort) mitigation for that specific case.
 
 * `-2`: The Luggage's secret texts. Each secret has a unique name associated with it, and arbitrary UTF-8 contents.
   The `token` field contains an encrypted representation of all secrets, structured as a dictionary indexed by name.
@@ -372,16 +566,24 @@ IDs `-3`, `-2` and `-1` are always present:
   **Notes**:
     * Attackers with access to this field can infer the total amount of secret information, but not the number of
       secrets, their names or contents.
-    * Internally, pickle is used to store the dictionary of secrets. However,
+    * Format version 1 stores the dictionary of secrets using pickle. However,
         * decryption (and thus pickle.loads) is only performed after successful HMAC verification, so the integrity of
           the data is guaranteed. Thus, an attacker that tampers with this field cannot trigger arbitrary code execution
           without knowing the passphrase or encryption key.
         * From version 3.1.0 onwards, even if the passphrase is compromised, arbitrary code execution is made more
           difficult by using a custom restricted unpickler.
+    * Format version 2 stores this dictionary as JSON instead of pickle, removing the deserialization
+      surface entirely rather than just restricting it. This matters even though decryption is already
+      authenticated (AES-256-GCM): an attacker who recovers your passphrase out-of-band (e.g. offline-cracking
+      a weak one from a stolen copy of the file, without you ever noticing) and plants a tampered copy back
+      for you to reopen would otherwise still get pickle-based code execution in your process, not just
+      access to your secrets. JSON closes that residual gap.
 
 * `-3`: The Luggage's secret file system structure. A tree of Dirs and leaf Files is stored here,
   representing the files and directories in the Luggage. Each File and Directory has a name, and Files have arbitrary
   binary contents. This entry contains only the structure of the file system (i.e., names and hierarchy), while the
   actual contents of each File are stored in separate DB entries (those with positive IDs).
   Encryption of this structure is performed using the master cryptographic key. Each time the structure is altered,
-  a new random IV is generated for encryption.
+  a new random IV is generated for encryption. Like the secrets dict above, format version 1 stores this tree as
+  pickle (integrity-checked before decoding, further restricted via the same unpickler); format version 2 stores
+  it as JSON instead, for the same reason.

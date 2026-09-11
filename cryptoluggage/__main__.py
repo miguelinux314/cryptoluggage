@@ -22,7 +22,87 @@ import sys
 import textwrap
 
 import cryptoluggage
-from cryptoluggage.luggage import BadPathException, OverwriteRefuseError
+from cryptoluggage.luggage import BadPathException, OverwriteRefuseError, InvalidLuggageParamsError
+
+
+def parse_bool_flag(value) -> bool:
+    """Interpret a CLI-provided value as a boolean flag (e.g. for a force/overwrite option)."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
+
+
+MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
+
+try:
+    import termios
+except ImportError:
+    termios = None
+
+
+def getpass_bytes(prompt: str = "Password: ") -> bytearray:
+    """Read a passphrase from the terminal into a mutable bytearray, without ever
+    constructing an immutable Python str for it, so the caller can explicitly zero the
+    buffer (zero_bytearray) once done with it - a plain str cannot be scrubbed: `del` only
+    drops the reference, the original characters stay in memory until (and even after) GC.
+    See README's memory-hygiene notes for the limits of this.
+
+    POSIX only, and only when stdin is a real tty (uses termios to disable echo while reading
+    raw bytes from it). On a platform without termios (e.g. Windows), or when stdin is not a
+    tty (e.g. piped input, as the Docker-sandboxed legacy migration tool supports), falls back
+    to getpass.getpass() and immediately copies its result into a bytearray - that fallback
+    does NOT get the same guarantee, since the str getpass.getpass() returns already exists
+    and cannot itself be scrubbed.
+    """
+    def _fallback():
+        s = getpass.getpass(prompt)
+        buf = bytearray(s.encode("utf-8"))
+        del s
+        return buf
+
+    if termios is None:
+        return _fallback()
+
+    fd = sys.stdin.fileno()
+    try:
+        old_attrs = termios.tcgetattr(fd)
+    except termios.error:
+        # stdin is not a real tty (e.g. piped input) - termios can't disable echo on it.
+        return _fallback()
+    new_attrs = old_attrs[:]
+    new_attrs[3] &= ~termios.ECHO  # lflags: disable echo
+    buf = bytearray()
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        while True:
+            ch = os.read(fd, 1)
+            if not ch or ch in (b"\n", b"\r"):
+                break
+            buf += ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        sys.stderr.write("\n")
+    return buf
+
+
+def zero_bytearray(buf: bytearray):
+    """Overwrite buf in place with zero bytes. Best-effort: the OS may have already paged
+    the underlying memory to disk, and this cannot reach copies made outside our control
+    (e.g. inside the cryptography library's own C-level KDF calls) - see README."""
+    buf[:] = bytes(len(buf))
+
+
+def warn_if_weak_passphrase(passphrase):
+    """Print a (non-blocking) warning if passphrase looks short. The KDF (PBKDF2/Argon2id)
+    only slows down guessing a given passphrase - it cannot make a short/guessable one safe.
+    Accepts a str or a bytes-like object (see getpass_bytes)."""
+    if len(passphrase) < MIN_RECOMMENDED_PASSPHRASE_LENGTH:
+        print(f"Warning: that passphrase is only {len(passphrase)} characters long. "
+              f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended - a strong key-derivation "
+              f"function slows down guessing a given passphrase, but cannot make a short or "
+              f"guessable one safe. Consider `passgen` for a strong random one.")
 
 
 class CommandNotFoundError(Exception):
@@ -223,9 +303,17 @@ class Main(AutoFire):
         and the second column must contain their values.
         """
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
-            rows = [r[:2] for r in list(csv.reader(secrets_file))]
+            raw_rows = list(csv.reader(secrets_file))
 
-        secret_dict = {name: value for name, value in rows}
+        rows = []
+        for row_number, row in enumerate(raw_rows, start=1):
+            if len(row) < 2:
+                print(f"Warning: skipping malformed row {row_number} in {csv_path!r} "
+                      f"(expected at least 2 columns, got {len(row)}).")
+                continue
+            rows.append((row[0], row[1]))
+
+        secret_dict = dict(rows)
         existing_secret_count = sum(1 for n in secret_dict.keys() if n in self.luggage.secrets)
         if existing_secret_count:
             if str(existing_secret_count) != prompt_toolkit.prompt(
@@ -236,14 +324,23 @@ class Main(AutoFire):
             self.luggage.secrets[name] = value
 
     @AutoFire.exported_function(["esecrets", "es"])
-    def export_secret_csv(self, csv_path):
+    def export_secret_csv(self, csv_path, force=False):
         """Export all secrets into a unencrypted CSV file.
-        The CSV will have two columns. The first column will contain keys and the second column 
+        The CSV will have two columns. The first column will contain keys and the second column
         will contain their values.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          csv_path. Pass true/--force to allow overwriting.
         """
-        with open(os.path.expanduser(csv_path), "w") as secrets_file:
+        csv_path = os.path.expanduser(csv_path)
+        if not parse_bool_flag(force) and os.path.exists(csv_path):
+            print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
+                  f"to overwrite. Nothing was exported.")
+            return
+        fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", newline="") as secrets_file:
+            writer = csv.writer(secrets_file)
             for name, value in sorted(self.luggage.secrets.items()):
-                secrets_file.write(f'"{name}","{value}"\n')
+                writer.writerow([name, value])
 
     @AutoFire.exported_function(["srm", "rmsecret"])
     def delete_secret(self, secret_key, *args):
@@ -269,16 +366,20 @@ class Main(AutoFire):
         self.luggage.encrypted_fs.print_node_list(filter_string=filter)
 
     @AutoFire.exported_function(["ecp"])
-    def extract_file_or_dir(self, virtual_path, output_path):
+    def extract_file_or_dir(self, virtual_path, output_path, force=False):
         """Extract luggage's file at virtual_path into output_path in the disk.
         This method does not delete_node the file in the luggage.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          output_path. Pass true/--force to allow overwriting.
         """
         try:
             self.luggage.encrypted_fs.export(
-                virtual_path=virtual_path, output_path=output_path)
+                virtual_path=virtual_path, output_path=output_path, overwrite=parse_bool_flag(force))
         except BadPathException:
             print(f"Path {virtual_path!r} not found in the luggage (maybe a typo, or missing the parent folders?). "
                   f"Nothing was extracted.")
+        except OverwriteRefuseError as ex:
+            print(f"{ex} Pass 'true' as the third argument (force) to overwrite.")
 
     @AutoFire.exported_function(["icp"])
     def insert_file_or_dir(self, disk_path, virtual_path):
@@ -331,17 +432,79 @@ class Main(AutoFire):
     @AutoFire.exported_function(["passwd"])
     def change_password(self):
         """Change the luggage's passphrase."""
-        print("You are about to change the luggage's passphrase. "
-              "It is recommended you back up your original luggage first "
-              "(this tool will not do it for you).")
-        new_passphrase = getpass.getpass(prompt="New passphrase: ")
-        confirm_passphrase = getpass.getpass(prompt="Repeat new passphrase: ")
-        if new_passphrase != confirm_passphrase:
-            print("Passwords do not match. Try again.")
+        new_passphrase = getpass_bytes(prompt="New passphrase: ")
+        confirm_passphrase = getpass_bytes(prompt="Repeat new passphrase: ")
+        try:
+            if new_passphrase != confirm_passphrase:
+                print("Passwords do not match. Try again.")
+                return
+            warn_if_weak_passphrase(new_passphrase)
+
+            backup_path = self.luggage.path + ".bak"
+            self.luggage.backup(backup_path, overwrite=True)
+            print(f"Backed up the current luggage to {backup_path} before re-keying.")
+
+            self.luggage.change_passphrase(new_passphrase)
+            print("Passphrase changed successfully.")
+        finally:
+            zero_bytearray(new_passphrase)
+            zero_bytearray(confirm_passphrase)
+
+    @AutoFire.exported_function(["upgrade-format", "upgrade_format"])
+    def upgrade_format(self, kdf: str = None):
+        """Upgrade this Luggage's on-disk format in place (currently: format_version 1 -> 2),
+        keeping the same passphrase. Takes a backup first. Pass kdf='argon2id' to also opt
+        into Argon2id for the upgraded Luggage; omit it to keep using PBKDF2."""
+        if self.luggage.params.format_version != 1:
+            print(f"This Luggage is already at format_version "
+                  f"{self.luggage.params.format_version}; nothing to upgrade.")
             return
 
-        self.luggage.change_passphrase(new_passphrase)
-        print("Passphrase changed successfully.")
+        passphrase = getpass_bytes(prompt="Current passphrase: ")
+
+        try:
+            backup_path = self.luggage.path + ".bak"
+            self.luggage.backup(backup_path, overwrite=True)
+            print(f"Backed up the current luggage to {backup_path} before upgrading.")
+
+            try:
+                self.luggage.upgrade_format(passphrase, kdf=kdf)
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
+                return
+            print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+        finally:
+            zero_bytearray(passphrase)
+
+    @AutoFire.exported_function(["check"])
+    def check_luggage(self):
+        """Decrypt and validate every entry in this Luggage, without modifying anything."""
+        try:
+            result = self.luggage.check()
+        except (cryptoluggage.BadPasswordOrCorruptedException,
+                cryptoluggage.LuggageIntegrityError) as ex:
+            print(f"Check FAILED: {ex}")
+            return
+        manifest_note = (
+            "manifest verified." if result["manifest_verified"] else
+            "format_version 1 has no manifest, so a deleted row cannot be detected this way.")
+        print(f"Check OK: format_version {result['format_version']}, "
+              f"{result['checked_rows']} entries decrypted successfully; {manifest_note}")
+
+    @AutoFire.exported_function(["backup"])
+    def backup_luggage(self, dest_path, force=False):
+        """Write a consistent copy of this Luggage to dest_path.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          dest_path. Pass true/--force to allow overwriting.
+        """
+        dest_path = os.path.expanduser(dest_path)
+        try:
+            self.luggage.backup(dest_path, overwrite=parse_bool_flag(force))
+        except OverwriteRefuseError:
+            print(f"{dest_path!r} already exists. Pass 'true' as the second argument (force) "
+                  f"to overwrite. Nothing was backed up.")
+            return
+        print(f"Backed up to {dest_path}.")
 
     @AutoFire.exported_function(["passgen"])
     def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:
@@ -391,9 +554,9 @@ def __main__():
     open_parser.add_argument("luggage_path")
     open_parser.add_argument(
         "--legacy", action="store_true", default=False,
-        help="Open a Luggage created with version < 3.1.0. "
-             "UNSAFE! unless you are sure the Luggage has not been tampered with. "
-             "After opening in legacy mode, the Luggage will be upgraded to the new format.")
+        help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
+             "available directly here (unpickling attacker-influenced bytes is never fully "
+             "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
 
@@ -404,8 +567,19 @@ def __main__():
         print("Error: Insufficient commands\n")
         sys.exit(-1)
     elif options.command == "open":
+        if options.legacy:
+            print("--legacy is not available directly from this CLI: it loads the Luggage's "
+                  "stored parameters through a restricted unpickler, which is never fully "
+                  "safe against a file tampered with by someone without the passphrase. Run "
+                  "it inside the sandboxed Docker tool instead:\n\n"
+                  "  docker/legacy-migrate/migrate-legacy.sh "
+                  f"{options.luggage_path}\n\n"
+                  "That performs the same one-time migration (and needs your passphrase "
+                  "too), isolated in a network-disabled container so a worst-case exploit of "
+                  "the unpickler cannot reach anything beyond that one file.")
+            sys.exit(-1)
         try:
-            passphrase = getpass.getpass("Passphrase: ")
+            passphrase = getpass_bytes("Passphrase: ")
         except KeyboardInterrupt:
             print()
             sys.exit(-1)
@@ -417,20 +591,58 @@ def __main__():
         except cryptoluggage.BadPasswordOrCorruptedException:
             print(f"Cannot open {options.luggage_path}. Is the password OK?")
             sys.exit(-1)
+        except cryptoluggage.PossibleRollbackDetected as ex:
+            print(str(ex))
+            print()
+            confirm_text = f"I ACCEPT GENERATION {ex.current_generation}"
+            typed = prompt_toolkit.prompt(
+                "If you are sure this is intentional (e.g. you restored an old backup on "
+                "purpose), type exactly the following to proceed anyway - this becomes the "
+                f"new locally-trusted baseline:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. Refusing to open.")
+                sys.exit(-1)
+            try:
+                luggage = cryptoluggage.Luggage(
+                    path=os.path.expanduser(options.luggage_path),
+                    passphrase=passphrase,
+                    legacy=options.legacy,
+                    accept_rollback=True)
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print(f"Cannot open {options.luggage_path}. Is the password OK?")
+                sys.exit(-1)
         except cryptoluggage.LuggageInUseError:
             print(f"Luggage at {options.luggage_path!r} seems to be already open. "
                   f"Close any other cryptoluggage instances using it and try again.")
             sys.exit(-1)
-    elif options.command == "create":
-        passphrase = getpass.getpass("Passphrase: ")
-        confirmed_passphrase = getpass.getpass("Confirm passphrase: ")
-        if passphrase == confirmed_passphrase:
-            luggage = cryptoluggage.Luggage.create_new(
-                path=os.path.expanduser(options.luggage_path),
-                passphrase=passphrase)
-        else:
-            print("Passwords do not match. Try again.")
+        except FileNotFoundError:
+            print(f"Luggage file {options.luggage_path!r} does not exist. "
+                  f"Use the 'create' command to create a new one.")
             sys.exit(-1)
+        except InvalidLuggageParamsError as ex:
+            print(f"Cannot open {options.luggage_path!r}: {ex}")
+            sys.exit(-1)
+        finally:
+            zero_bytearray(passphrase)
+    elif options.command == "create":
+        passphrase = getpass_bytes("Passphrase: ")
+        confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
+        try:
+            if passphrase == confirmed_passphrase:
+                warn_if_weak_passphrase(passphrase)
+                try:
+                    luggage = cryptoluggage.Luggage.create_new(
+                        path=os.path.expanduser(options.luggage_path),
+                        passphrase=passphrase)
+                except FileExistsError as ex:
+                    print(str(ex))
+                    sys.exit(-1)
+            else:
+                print("Passwords do not match. Try again.")
+                sys.exit(-1)
+        finally:
+            zero_bytearray(passphrase)
+            zero_bytearray(confirmed_passphrase)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

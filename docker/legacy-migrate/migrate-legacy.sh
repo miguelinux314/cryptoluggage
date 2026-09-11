@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# One-time, sandboxed migration of a pre-3.1.0 ("--legacy") Luggage to the safe JSON params
+# format. See ROADMAP.md item 17: `cl open --legacy` refuses to run directly on the host
+# because unpickling the params row is never fully safe against a tampered file, even through
+# the restricted unpickler; this script does the same migration inside a network-disabled
+# Docker container instead, so a worst-case exploit is confined to that one mounted file.
+#
+# Usage: docker/legacy-migrate/migrate-legacy.sh <path-to-luggage.lug>
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+    echo "Usage: $0 <path-to-luggage.lug>" >&2
+    exit 2
+fi
+
+LUGGAGE_PATH="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+if [[ ! -f "$LUGGAGE_PATH" ]]; then
+    echo "Error: $LUGGAGE_PATH does not exist or is not a regular file." >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+IMAGE_TAG="cryptoluggage-legacy-migrate"
+
+CONFIRMATION_SENTENCE="I confirm this Luggage was created with cryptoluggage < 3.1.0, I am ENTIRELY SURE it has not been tampered with, and I understand that migrating it is unsafe otherwise"
+
+echo "This loads $LUGGAGE_PATH's stored parameters through a restricted unpickler, inside an"
+echo "isolated, network-disabled Docker container. This is only safe if the file has not been"
+echo "tampered with by someone without the passphrase. To proceed, type the following"
+echo "sentence exactly:"
+echo
+echo "  $CONFIRMATION_SENTENCE"
+echo
+read -r -p "> " TYPED
+if [[ "$TYPED" != "$CONFIRMATION_SENTENCE" ]]; then
+    echo "Confirmation sentence did not match. Aborting; nothing was touched."
+    exit 1
+fi
+
+BACKUP_PATH="${LUGGAGE_PATH}.bak"
+cp -p "$LUGGAGE_PATH" "$BACKUP_PATH"
+echo "Backed up $LUGGAGE_PATH to $BACKUP_PATH before migrating."
+
+docker build -q -f "$SCRIPT_DIR/Dockerfile" -t "$IMAGE_TAG" "$REPO_ROOT" >/dev/null
+
+# --network none: the container cannot reach anything outside itself even in a worst case.
+# Only the single target file is mounted (read-write, since the migration rewrites it in
+# place) - nothing else on the host is reachable from inside the container.
+docker run --rm -i --network none \
+    -v "$LUGGAGE_PATH:/data/luggage.lug" \
+    "$IMAGE_TAG" /data/luggage.lug

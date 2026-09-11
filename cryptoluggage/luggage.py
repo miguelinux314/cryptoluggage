@@ -8,28 +8,44 @@ __author__ = "Miguel Hernández-Cabronero <miguel.hernandez@uab.cat>"
 __date__ = "08/02/2020"
 
 import base64
+import binascii
 import fnmatch
 import io
 import json
 import os
 import pickle
+import platformdirs
 import portalocker
+import re
+import secrets
 import sortedcontainers
 import sqlite3
 import struct
 import sys
 import time
+import uuid
+import warnings
+import weakref
+from typing import Union
 # Cryptography specific imports
 import cryptography.fernet
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hmac import HMAC
 from portalocker.exceptions import AlreadyLocked
 
 from . import model
+
+# A passphrase can be a plain str (as always), or an already-bytes-like buffer (bytes/
+# bytearray) obtained without ever forming an immutable str, so the caller can zero it after
+# use - see README's memory-hygiene notes and cryptoluggage.__main__.getpass_bytes.
+Passphrase = Union[str, bytes, bytearray]
 
 
 class RepeatedNameError(Exception):
@@ -54,6 +70,25 @@ class OverwriteRefuseError(Exception):
         self.name, self.path = name, path
 
 
+def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
+    """Write data to path with 0o600 permissions.
+    :param overwrite: if False (the default) and path already exists, raise
+      OverwriteRefuseError instead of overwriting it.
+    """
+    if not overwrite and os.path.exists(path):
+        raise OverwriteRefuseError(os.path.basename(path), path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as output_file:
+        output_file.write(data)
+
+
+class InvalidLuggageParamsError(Exception):
+    """Raised when a Luggage's stored KDF parameters (salt, iteration count) are missing,
+    malformed, or out of the accepted range."""
+    pass
+
+
 class LuggageInUseError(Exception):
     """A luggage is being accessed, but it is already being
     open by another instance.
@@ -73,6 +108,36 @@ class BadPasswordOrCorruptedException(Exception):
     pass
 
 
+def _derive_master_key_bytes(password, luggage_params: "LuggageParams", length: int) -> bytes:
+    """Derive length raw key bytes from password, using whichever KDF luggage_params.kdf
+    selects ("pbkdf2" or "argon2id"). Shared by LuggageFernet and LuggageAEAD so both formats
+    can use either KDF (the two are independent axes - see LuggageParams.kdf).
+
+    :param password: a str (encoded to UTF-8 bytes here, as before), or an already-bytes-like
+      object (bytes/bytearray) which is passed straight to the KDF with no extra copy. Passing
+      bytes/bytearray (e.g. from a caller that captured the passphrase without ever forming an
+      immutable str, so it can be explicitly zeroed afterward - see README's memory-hygiene
+      notes) is what makes that zeroing meaningful: encoding a str here would defeat it by
+      creating a fresh, unscrubbable copy anyway.
+    """
+    password_bytes = password.encode("utf-8") if isinstance(password, str) else password
+    if luggage_params.kdf == "argon2id":
+        kdf = Argon2id(
+            salt=luggage_params.master_key_salt,
+            length=length,
+            iterations=luggage_params.argon2_time_cost,
+            lanes=luggage_params.argon2_parallelism,
+            memory_cost=luggage_params.argon2_memory_cost_kib)
+    else:
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=length,
+            salt=luggage_params.master_key_salt,
+            iterations=luggage_params.master_key_iterations,
+            backend=default_backend())
+    return kdf.derive(password_bytes)
+
+
 class LuggageFernet(cryptography.fernet.Fernet):
     """Adaptation of cryptography's Fernet tweaked for privacy,
      compactness and speed (no going back and forth to and from base64)
@@ -82,7 +147,7 @@ class LuggageFernet(cryptography.fernet.Fernet):
         """Encrypt data and return bytes, without converting to Base64.
         """
         current_time = time.time() if not erase_time else 0
-        iv = os.urandom(16)
+        iv = secrets.token_bytes(16)
         return self._encrypt_from_parts_no_base64(data, current_time, iv)
 
     def decrypt_binary(self, token):
@@ -123,17 +188,11 @@ class LuggageFernet(cryptography.fernet.Fernet):
         return unpadded
 
     @classmethod
-    def key_from_password(cls, password: str, luggage_params: "LuggageParams") -> bytes:
-        kdf = PBKDF2HMAC(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=luggage_params.master_key_salt,
-            iterations=luggage_params.master_key_iterations,
-            backend=default_backend())
-        return base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
+    def key_from_password(cls, password: "Passphrase", luggage_params: "LuggageParams") -> bytes:
+        return base64.urlsafe_b64encode(_derive_master_key_bytes(password, luggage_params, 32))
 
     def _encrypt_from_parts_no_base64(self, data, current_time, iv):
-        """Copy-and-paste from from fernet.Fernet, save for the return
+        """Copy-and-paste from fernet.Fernet, save for the return
         """
         if not isinstance(data, bytes):
             raise TypeError("data must be bytes.")
@@ -155,28 +214,271 @@ class LuggageFernet(cryptography.fernet.Fernet):
         return basic_parts + hmac
 
 
+class LuggageAEAD:
+    """AES-256-GCM based encryption used by format_version >= 2 Luggages.
+
+    Unlike LuggageFernet (format_version 1), every token is authenticated with associated
+    data (AAD) binding it to the specific row id, role (secrets/root/manifest/file) and
+    format_version it was written for. Decrypting a token under a different id/role/version
+    than the one it was encrypted with fails authentication instead of silently succeeding -
+    this is what stops swap, role-confusion and id-reuse attacks that format_version 1's
+    per-token-only MAC cannot detect (see ROADMAP.md item 7 / SECURITY-REVIEW finding 2).
+    """
+    key_length_bytes = 32
+    nonce_length_bytes = 12
+
+    def __init__(self, key: bytes):
+        if not isinstance(key, (bytes, bytearray)) or len(key) != self.key_length_bytes:
+            raise ValueError(f"key must be {self.key_length_bytes} bytes.")
+        self.key = bytes(key)
+        self._aesgcm = AESGCM(self.key)
+
+    def encrypt_binary(self, data: bytes, aad: bytes) -> bytes:
+        """Encrypt data (bytes) authenticated with aad (bytes) and return nonce || ciphertext."""
+        if not isinstance(data, bytes):
+            raise TypeError("data must be bytes.")
+        nonce = secrets.token_bytes(self.nonce_length_bytes)
+        ciphertext = self._aesgcm.encrypt(nonce, data, aad)
+        return nonce + ciphertext
+
+    def decrypt_binary(self, token: bytes, aad: bytes) -> bytes:
+        """Decrypt a token produced by encrypt_binary, verifying it against aad (bytes).
+        :raises BadPasswordOrCorruptedException: if the token is malformed, the passphrase is
+          wrong, or the token was not encrypted with this exact aad (wrong id/role/version).
+        """
+        if not isinstance(token, bytes):
+            raise TypeError("token must be bytes.")
+        if len(token) < self.nonce_length_bytes:
+            raise BadPasswordOrCorruptedException()
+        nonce, ciphertext = token[:self.nonce_length_bytes], token[self.nonce_length_bytes:]
+        try:
+            return self._aesgcm.decrypt(nonce, ciphertext, aad)
+        except InvalidTag:
+            raise BadPasswordOrCorruptedException()
+
+    @staticmethod
+    def make_aad(token_id: int, role: str, format_version: int) -> bytes:
+        return f"{token_id}|{role}|{format_version}".encode("utf-8")
+
+    @classmethod
+    def key_from_password(cls, password: "Passphrase", luggage_params: "LuggageParams") -> bytes:
+        return _derive_master_key_bytes(password, luggage_params, cls.key_length_bytes)
+
+
+class LuggageIntegrityError(Exception):
+    """Raised (format_version >= 2 only) when the authenticated manifest does not match the
+    Luggage's actual on-disk rows - e.g. a row was deleted, or an extra row was injected,
+    by someone with write access to the file but not the passphrase."""
+    pass
+
+
+class PossibleRollbackDetected(Exception):
+    """Raised (format_version >= 2 only, and only once this Luggage has a luggage_id - see
+    item 16) when this Luggage's current manifest generation is LOWER than the highest
+    generation previously recorded, on this machine, for this luggage_id under the current
+    passphrase - a local rollback-anchor signal (see _check_and_update_rollback_anchor).
+
+    Unlike LuggageIntegrityError (an in-file authenticated fact - always a hard failure),
+    this is a LOCAL trust anchor, not a cryptographic guarantee: it only catches the whole
+    .lug file being replaced with an older, complete, validly-encrypted backup, and only if
+    this machine has genuinely recorded a newer generation before - which happens at open
+    time (and right after a re-key), not on every write, so a rollback to a generation
+    between two writes of the same still-open session is only caught on the NEXT open, not
+    immediately. There are legitimate reasons to see this (the user intentionally restored an
+    old backup) as well as illegitimate ones (someone with write access to the file, but not
+    the passphrase, rolled it back) - callers that can ask a human should do so (see cl
+    open's confirmation prompt) rather than treating this as unconditionally fatal.
+    """
+
+    def __init__(self, path, current_generation, recorded_generation):
+        super().__init__(
+            f"Possible rollback detected for {path}: this Luggage's current generation "
+            f"({current_generation}) is behind the highest generation previously seen on "
+            f"this machine ({recorded_generation}). This could mean the file was replaced "
+            f"with an older backup - intentionally, or by someone with write access to it "
+            f"but not the passphrase.")
+        self.path = path
+        self.current_generation = current_generation
+        self.recorded_generation = recorded_generation
+
+
 class LuggageParams:
     """Parameters employed in a Luggage
     """
     default_salt_legth_bytes = 24
+    min_salt_length_bytes = 16
+    max_salt_length_bytes = 64
+    min_iterations = 1
+    max_iterations = 10_000_000
+    # format_version 1: today's format (Fernet-derived AES-128-CBC+HMAC, no id/role binding,
+    #   pickled secrets/tree). A file with no format_version field at all (every Luggage
+    #   predating this field) is treated as v1 too. This remains the default for create_new
+    #   and the only version change_passphrase will re-key into unless told otherwise, until
+    #   a migration path (ROADMAP.md item 10, `cl upgrade-format`) exists.
+    # format_version 2: AES-256-GCM, every token's AAD binds it to its row id, role and
+    #   format_version, plus an authenticated manifest (row id -4) recording the current
+    #   generation and the set of valid content-row ids - see LuggageAEAD and
+    #   Luggage._verify_manifest_matches_disk.
+    # NOTE: format_version itself, like master_key_salt/master_key_iterations, lives in the
+    # plaintext, unauthenticated params row ("Parameters are public - no password", see
+    # _save_params). For a v2 Luggage this is closed by binding format_version into every
+    # token's AAD (see LuggageAEAD.make_aad): flipping format_version back to 1 on a v2 file's
+    # params row makes every v2 token fail to decrypt (AAD mismatch) rather than silently
+    # falling back to unauthenticated v1 semantics.
+    current_format_version = 1
+    supported_format_versions = (1, 2)
 
-    def __init__(self, master_key_salt=None, master_key_iterations=1000000):
+    # Key derivation function. Independent of format_version (it only affects how the master
+    # key is derived from the passphrase, not how tokens are subsequently encrypted), so an
+    # existing format_version 1 Luggage can move to Argon2id via change_passphrase without
+    # also moving to format_version 2, and vice versa.
+    # "pbkdf2" (absent = every Luggage predating this field): PBKDF2-HMAC-SHA256, time-hard
+    #   only - cheap to parallelize on GPU/ASIC hardware. Kept as the default for now (see
+    #   ROADMAP.md item 8) so create_new's behavior doesn't change until this has had time to
+    #   prove out; opt in explicitly via create_new(..., kdf="argon2id").
+    # "argon2id": memory-hard (see LuggageAEAD/LuggageFernet.key_from_password), resists
+    #   parallel brute force much better. Defaults (2 GiB / t=1 / p=4) follow RFC 9106's
+    #   "first recommended option" (the profile for when memory is not constrained) rather
+    #   than OWASP's Password Storage Cheat Sheet numbers, which are calibrated for a server
+    #   handling many concurrent logins under a bounded RAM budget - cryptoluggage has no such
+    #   constraint (one local, interactive, single operation), and offline attacker resistance
+    #   for long-lived secrets benefits more from higher memory cost than from more iterations.
+    #   Deliberately NOT tuned for constrained platforms (Raspberry Pi, embedded, mobile) right
+    #   now - revisit these defaults if such a platform becomes an actual target.
+    default_kdf = "pbkdf2"
+    supported_kdfs = ("pbkdf2", "argon2id")
+    default_argon2_memory_cost_kib = 2 * 1024 * 1024  # 2 GiB
+    default_argon2_time_cost = 1
+    default_argon2_parallelism = 4
+    min_argon2_memory_cost_kib = 8 * 1024  # 8 MiB: RFC 9106's stated absolute minimum
+    max_argon2_memory_cost_kib = 8 * 1024 * 1024  # 8 GiB: generous ceiling, bounds DoS on open
+    min_argon2_time_cost = 1
+    max_argon2_time_cost = 10
+    min_argon2_parallelism = 1
+    max_argon2_parallelism = 8
+
+    # A plain 32-hex-char uuid4().hex - nothing else is accepted, since this value is used to
+    # build a local filesystem path (the rollback-anchor file, item 16); a permissive format
+    # here would open a path-traversal hole for a tampered (unauthenticated - see below)
+    # luggage_id field.
+    luggage_id_pattern = re.compile(r"^[0-9a-f]{32}$")
+
+    def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None,
+                 kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
+                 argon2_parallelism=None, luggage_id=None):
         """
-        :param master_key_salt: salt used for deriving the master key. If none, os.urandom is called
-        :param master_key_iterations: number of iterations used to derive the master key from a password
+        :param master_key_salt: salt used for deriving the master key. If none, secrets.token_bytes is called
+        :param master_key_iterations: number of iterations used to derive the master key from a
+          password when kdf is "pbkdf2".
+        :param format_version: on-disk format version. If None, defaults to
+          current_format_version (today's format). Only present to let later format changes
+          distinguish old Luggages (format_version absent or 1) from new ones.
+        :param kdf: "pbkdf2" (default) or "argon2id". Independent of format_version.
+        :param argon2_memory_cost_kib: Argon2id memory cost in KiB. Only used (and defaulted)
+          when kdf is "argon2id"; ignored otherwise.
+        :param argon2_time_cost: Argon2id iteration count. Only used (and defaulted) when kdf
+          is "argon2id"; ignored otherwise.
+        :param argon2_parallelism: Argon2id lane count. Only used (and defaulted) when kdf is
+          "argon2id"; ignored otherwise.
+        :param luggage_id: a stable identity for this Luggage, independent of its file path
+          (item 16's rollback anchor: a file path alone isn't a stable identity across sync/
+          rename/multi-machine use). None for every Luggage predating this field, and for
+          every format_version 1 Luggage (the rollback anchor is v2-only) - assigned once,
+          automatically, by create_new (format_version >= 2) and by change_passphrase/
+          upgrade_format (which also preserve an existing one across a re-key). If not None,
+          must look like uuid.uuid4().hex - see luggage_id_pattern.
+        :raises InvalidLuggageParamsError: if any parameter is missing, malformed, or out of
+          the accepted range.
         """
-        self.master_key_salt = os.urandom(self.default_salt_legth_bytes) if master_key_salt is None else master_key_salt
-        assert master_key_iterations > 0
-        self.master_key_iterations = int(master_key_iterations)
+        self.master_key_salt = secrets.token_bytes(self.default_salt_legth_bytes) if master_key_salt is None else master_key_salt
+        if not isinstance(self.master_key_salt, (bytes, bytearray)):
+            raise InvalidLuggageParamsError(
+                f"master_key_salt must be bytes, got {type(self.master_key_salt).__name__}")
+        if not (self.min_salt_length_bytes <= len(self.master_key_salt) <= self.max_salt_length_bytes):
+            raise InvalidLuggageParamsError(
+                f"master_key_salt must be between {self.min_salt_length_bytes} and "
+                f"{self.max_salt_length_bytes} bytes long, got {len(self.master_key_salt)}")
+
+        if not isinstance(master_key_iterations, int) or isinstance(master_key_iterations, bool):
+            raise InvalidLuggageParamsError(
+                f"master_key_iterations must be an int, got {type(master_key_iterations).__name__}")
+        if not (self.min_iterations <= master_key_iterations <= self.max_iterations):
+            raise InvalidLuggageParamsError(
+                f"master_key_iterations must be between {self.min_iterations} and "
+                f"{self.max_iterations}, got {master_key_iterations}")
+        self.master_key_iterations = master_key_iterations
+
+        if format_version is None:
+            format_version = self.current_format_version
+        if not isinstance(format_version, int) or isinstance(format_version, bool):
+            raise InvalidLuggageParamsError(
+                f"format_version must be an int, got {type(format_version).__name__}")
+        if format_version not in self.supported_format_versions:
+            raise InvalidLuggageParamsError(
+                f"Unsupported format_version {format_version!r}. This version of cryptoluggage "
+                f"supports: {self.supported_format_versions}. Upgrade cryptoluggage to open "
+                f"this Luggage.")
+        self.format_version = format_version
+
+        if kdf is None:
+            kdf = self.default_kdf
+        if kdf not in self.supported_kdfs:
+            raise InvalidLuggageParamsError(
+                f"Unsupported kdf {kdf!r}. This version of cryptoluggage supports: "
+                f"{self.supported_kdfs}. Upgrade cryptoluggage to open this Luggage.")
+        self.kdf = kdf
+
+        if self.kdf == "argon2id":
+            if argon2_memory_cost_kib is None:
+                argon2_memory_cost_kib = self.default_argon2_memory_cost_kib
+            if argon2_time_cost is None:
+                argon2_time_cost = self.default_argon2_time_cost
+            if argon2_parallelism is None:
+                argon2_parallelism = self.default_argon2_parallelism
+            for name, value, lo, hi in (
+                    ("argon2_memory_cost_kib", argon2_memory_cost_kib,
+                     self.min_argon2_memory_cost_kib, self.max_argon2_memory_cost_kib),
+                    ("argon2_time_cost", argon2_time_cost,
+                     self.min_argon2_time_cost, self.max_argon2_time_cost),
+                    ("argon2_parallelism", argon2_parallelism,
+                     self.min_argon2_parallelism, self.max_argon2_parallelism)):
+                if not isinstance(value, int) or isinstance(value, bool):
+                    raise InvalidLuggageParamsError(f"{name} must be an int, got {type(value).__name__}")
+                if not (lo <= value <= hi):
+                    raise InvalidLuggageParamsError(f"{name} must be between {lo} and {hi}, got {value}")
+            self.argon2_memory_cost_kib = argon2_memory_cost_kib
+            self.argon2_time_cost = argon2_time_cost
+            self.argon2_parallelism = argon2_parallelism
+        else:
+            self.argon2_memory_cost_kib = None
+            self.argon2_time_cost = None
+            self.argon2_parallelism = None
+
+        if luggage_id is not None and not self.luggage_id_pattern.match(luggage_id):
+            raise InvalidLuggageParamsError(
+                f"luggage_id must be a 32-character lowercase hex string (uuid4().hex), "
+                f"got {luggage_id!r}.")
+        self.luggage_id = luggage_id
 
     def dumps(self) -> str:
         """Return a serialized, plain-text version of the parameters.
         """
-        return json.dumps({
+        params_dict = {
             # Convert the byte string (salt) to a Base64-encoded text string
             "master_key_salt": base64.b64encode(self.master_key_salt).decode("utf-8"),
             "master_key_iterations": self.master_key_iterations,
-        }).encode("utf-8")
+            "format_version": self.format_version,
+            "kdf": self.kdf,
+        }
+        if self.kdf == "argon2id":
+            params_dict.update({
+                "argon2_memory_cost_kib": self.argon2_memory_cost_kib,
+                "argon2_time_cost": self.argon2_time_cost,
+                "argon2_parallelism": self.argon2_parallelism,
+            })
+        if self.luggage_id is not None:
+            params_dict["luggage_id"] = self.luggage_id
+        return json.dumps(params_dict).encode("utf-8")
 
     @staticmethod
     def loads(s: str, legacy: bool = False) -> "LuggageParams":
@@ -188,26 +490,188 @@ class LuggageParams:
         if not legacy:
             try:
                 param_dict = json.loads(s)
-            except (UnicodeDecodeError, json.JSONDecodeError) as ex:
-                print("There was an error decoding the Luggage parameters. "
-                      "If you are opening a Luggage created with version < 3.1.0, "
-                      "and you are ENTIRELY SURE the Luggage file has not been tampered with, "
-                      f"run again the open command with the --legacy option.\n\n\tDebug info: {ex}.")
-                sys.exit(1)
-            params = LuggageParams(
-                master_key_salt=base64.b64decode(param_dict["master_key_salt"]),
-                master_key_iterations=param_dict["master_key_iterations"],
-            )
+                # argon2_* fields are only ever absent legitimately when kdf is not
+                # "argon2id" (every file predating the field, or any pbkdf2 file). If kdf IS
+                # "argon2id", dumps() always wrote them explicitly, so a missing one here means
+                # corruption/tampering, not an old file - require them (KeyError -> the
+                # InvalidLuggageParamsError below) rather than silently substituting a default
+                # that would derive the wrong key and surface as a confusing "wrong password"
+                # failure instead of a clear "corrupted params" one.
+                if param_dict.get("kdf") == "argon2id":
+                    try:
+                        argon2_kwargs = dict(
+                            argon2_memory_cost_kib=param_dict["argon2_memory_cost_kib"],
+                            argon2_time_cost=param_dict["argon2_time_cost"],
+                            argon2_parallelism=param_dict["argon2_parallelism"])
+                    except KeyError as ex:
+                        raise InvalidLuggageParamsError(
+                            f"Luggage parameters declare kdf='argon2id' but are missing "
+                            f"{ex}. The Luggage may be corrupted or tampered with.") from ex
+                else:
+                    argon2_kwargs = dict(
+                        argon2_memory_cost_kib=param_dict.get("argon2_memory_cost_kib"),
+                        argon2_time_cost=param_dict.get("argon2_time_cost"),
+                        argon2_parallelism=param_dict.get("argon2_parallelism"))
+                params = LuggageParams(
+                    master_key_salt=base64.b64decode(param_dict["master_key_salt"]),
+                    master_key_iterations=param_dict["master_key_iterations"],
+                    # Absent on every file predating these fields: treated as v1/pbkdf2, same
+                    # as today.
+                    format_version=param_dict.get("format_version"),
+                    kdf=param_dict.get("kdf"),
+                    luggage_id=param_dict.get("luggage_id"),
+                    **argon2_kwargs,
+                )
+            except InvalidLuggageParamsError:
+                raise
+            except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError,
+                     binascii.Error) as ex:
+                raise InvalidLuggageParamsError(
+                    "Could not decode the Luggage parameters. If you are opening a Luggage "
+                    "created with cryptoluggage < 3.1.0, and you are ENTIRELY SURE the Luggage "
+                    "file has not been tampered with, run again with the --legacy option."
+                ) from ex
         else:
-            params = pickle.loads(s)
+            try:
+                legacy_obj = restricted_loads(s)
+            except (pickle.UnpicklingError, EOFError, AttributeError, ValueError) as ex:
+                raise InvalidLuggageParamsError(
+                    "Could not restricted-unpickle the legacy Luggage parameters.") from ex
+            if not isinstance(legacy_obj, LuggageParams):
+                raise InvalidLuggageParamsError(
+                    f"Legacy params blob did not contain a LuggageParams object "
+                    f"(got {type(legacy_obj).__name__}).")
+            # Re-run through the constructor (rather than trusting the unpickled __dict__
+            # as-is) so the same salt/iteration validation as the JSON path applies here too.
+            params = LuggageParams(
+                master_key_salt=legacy_obj.master_key_salt,
+                master_key_iterations=legacy_obj.master_key_iterations)
 
         return params
 
 
+# --- Rollback anchor (item 16, format_version >= 2 only) -------------------------------------
+#
+# Even format_version 2's authenticated manifest only proves internal consistency: it cannot
+# detect the WHOLE .lug file being replaced with an older, complete, validly-encrypted backup
+# (that backup was genuinely valid when it was made - just stale). The rollback anchor is a
+# small, local, best-effort mitigation for that specific gap: remember, outside the .lug file
+# itself, the highest manifest generation ever seen for this luggage_id on this machine, and
+# warn if a later open shows a lower one.
+
+_ANCHOR_KEY_INFO = b"cryptoluggage-rollback-anchor-v1"
+
+
+def _anchor_state_dir() -> str:
+    """Local (NOT roaming/synced) per-user state directory for rollback anchors. Local
+    matters: a roamed/synced anchor could itself be rolled back by the same class of
+    attacker (one with write access to synced storage but not the passphrase) this defends
+    against.
+
+    Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
+    non-default location) don't read/write the real per-user state directory."""
+    path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_state_dir(
+        "cryptoluggage", appauthor=False, roaming=False)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _anchor_path_for(luggage_id: str) -> str:
+    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 lowercase hex
+    # chars) before it can ever reach here, so this is never a path-traversal risk even
+    # though luggage_id itself lives in the Luggage's unauthenticated plaintext params.
+    return os.path.join(_anchor_state_dir(), f"anchor-{luggage_id}.json")
+
+
+def _derive_anchor_key(raw_master_key: bytes) -> bytes:
+    """HKDF-expand a domain-separated anchor key from the same raw master key material
+    already derived from the passphrase, so the anchor key is independent of whichever
+    cipher (Fernet/AEAD) the format version uses downstream, yet still requires the current
+    passphrase to produce or validate, and changes automatically whenever the passphrase
+    (and thus the raw master key) does."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_ANCHOR_KEY_INFO,
+                backend=default_backend()).derive(raw_master_key)
+
+
+def _anchor_hmac_hex(anchor_key: bytes, luggage_id: str, generation: int) -> str:
+    h = HMAC(anchor_key, hashes.SHA256(), backend=default_backend())
+    h.update(f"{luggage_id}|{generation}".encode("utf-8"))
+    return h.finalize().hex()
+
+
+def _write_anchor_atomic(path: str, data: dict) -> None:
+    """Write data to path as 0o600 JSON, atomically (write to a sibling temp file, then
+    os.replace) so a crash/interrupt mid-write can never leave a torn/corrupted anchor file
+    behind - it is always either the previous valid content or the new valid content."""
+    tmp_path = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _tree_to_jsonable(node):
+    """Recursively convert a model.Dir/model.File tree into a JSON-serializable
+    structure. Used only for format_version >= 2 luggages (v1 keeps pickling
+    the tree forever, via RestrictedUnpickler)."""
+    if isinstance(node, model.Dir):
+        return {"type": "dir", "name": node.name,
+                "children": [_tree_to_jsonable(c) for c in node.children.values()]}
+    else:
+        return {"type": "file", "name": node.name, "token_id": node.token_id}
+
+
+def _tree_from_jsonable(obj, parent=None):
+    """Inverse of _tree_to_jsonable: rebuild a model.Dir/model.File tree (with
+    .parent links) from the JSON structure produced by it."""
+    try:
+        node_type = obj["type"]
+    except (TypeError, KeyError) as ex:
+        raise ValueError("Corrupted tree JSON: missing 'type' field") from ex
+    if node_type == "dir":
+        d = model.Dir(name=obj["name"], parent=parent, children=[])
+        for child_obj in obj["children"]:
+            child = _tree_from_jsonable(child_obj, parent=d)
+            d.children[child.name] = child
+        return d
+    elif node_type == "file":
+        return model.File(name=obj["name"], parent=parent, token_id=obj["token_id"])
+    else:
+        raise ValueError(f"Corrupted tree JSON: unknown node type {node_type!r}")
+
+
 class SecretsDict(sortedcontainers.SortedDict):
     def __init__(self, luggage, *args, **kwargs):
-        self.luggage = luggage
+        # Held as a weakref so this back-reference does not form a reference cycle with the
+        # owning Luggage (which would delay Luggage.__del__/close() until the next cyclic GC
+        # pass instead of running deterministically via refcounting).
+        self._luggage_ref = weakref.ref(luggage)
         super().__init__(*args, **kwargs)
+
+    @property
+    def luggage(self):
+        luggage = self._luggage_ref()
+        if luggage is None:
+            raise ReferenceError("The Luggage owning this SecretsDict no longer exists.")
+        return luggage
+
+    def __repr__(self):
+        # Contents (and even names) are redacted so an uncaught exception, log line, or
+        # debugger printing a SecretsDict does not leak plaintext secrets into stderr/logs/
+        # shell history - sortedcontainers.SortedDict's own __repr__ would otherwise show
+        # every key/value pair verbatim.
+        return f"<SecretsDict: {len(self)} secret{'s' if len(self) != 1 else ''}>"
+
+    __str__ = __repr__
 
     def __setitem__(self, key, value):
         super().__setitem__(key, value)
@@ -218,15 +682,23 @@ class SecretsDict(sortedcontainers.SortedDict):
         self.write_to_db(commit=True)
 
     def write_to_db(self, commit=True):
-        self.luggage.db_conn.cursor().execute(
+        cursor = self.luggage.db_conn.cursor()
+        cursor.execute(
             "REPLACE INTO token_store (id, token) VALUES (?, ?)",
-            (self.luggage.secrets_id,
-             self.luggage.master_fernet.encrypt_binary(
-                 self.dumps())))
+            (self.luggage.secrets_id, self.luggage.encrypt_row(self.luggage.secrets_id, self.dumps())))
+        self.luggage._bump_manifest(cursor)
         if commit:
             self.luggage.db_conn.commit()
 
     def dumps(self):
+        # format_version >= 2 luggages store secrets as JSON instead of pickle (item 9):
+        # decrypt_row already authenticates the ciphertext (AES-GCM), but avoiding pickle
+        # for the plaintext payload removes a latent deserialization-RCE surface even in
+        # the residual case where an attacker has recovered the master key out-of-band
+        # (e.g. offline-cracked a weak passphrase) and plants a tampered file back for the
+        # legitimate user to reopen. v1 keeps pickling forever, unconditionally.
+        if self.luggage.params.format_version >= 2:
+            return json.dumps(dict(self)).encode("utf-8")
         return pickle.dumps(dict(self))
 
     @staticmethod
@@ -245,11 +717,20 @@ class SecretsDict(sortedcontainers.SortedDict):
         for secrets_token, in cursor.execute(r"SELECT token FROM token_store"
                                              f" WHERE id={luggage.secrets_id:d}"):
             luggage._secrets = SecretsDict(luggage=luggage)
-            decrypted = luggage.master_fernet.decrypt_binary(secrets_token)
-            # Only allow dicts to be loaded
-            secrets_dict = restricted_loads(decrypted)
-            if not isinstance(secrets_dict, dict):
-                raise pickle.UnpicklingError("Loaded secrets is not a dict")
+            decrypted = luggage.decrypt_row(luggage.secrets_id, secrets_token)
+            if luggage.params.format_version >= 2:
+                try:
+                    secrets_dict = json.loads(decrypted.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+                    raise BadPasswordOrCorruptedException(
+                        "Could not JSON-decode the secrets dict.") from ex
+                if not isinstance(secrets_dict, dict):
+                    raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
+            else:
+                # Only allow dicts to be loaded
+                secrets_dict = restricted_loads(decrypted)
+                if not isinstance(secrets_dict, dict):
+                    raise pickle.UnpicklingError("Loaded secrets is not a dict")
             luggage._secrets.update(secrets_dict)
             return luggage._secrets
         else:
@@ -266,13 +747,21 @@ class EncryptedFS(model.Dir):
         :param luggage: open luggage
         :param root: root directory for this EncryptedFS
         """
-        self.luggage = luggage
+        # Held as a weakref for the same reason as SecretsDict._luggage_ref above.
+        self._luggage_ref = weakref.ref(luggage)
         cursor = self.luggage.db_conn.cursor()
         if root is None:
             for root_node_token, in cursor.execute(r"SELECT token FROM token_store"
                                                    f" WHERE id={self.luggage.root_folder_id:d}"):
-                decrypted = self.luggage.master_fernet.decrypt_binary(root_node_token)
-                root_obj = restricted_loads(decrypted)
+                decrypted = self.luggage.decrypt_row(self.luggage.root_folder_id, root_node_token)
+                if self.luggage.params.format_version >= 2:
+                    try:
+                        root_obj = _tree_from_jsonable(json.loads(decrypted.decode("utf-8")))
+                    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as ex:
+                        raise BadPasswordOrCorruptedException(
+                            "Could not JSON-decode the encrypted filesystem tree.") from ex
+                else:
+                    root_obj = restricted_loads(decrypted)
                 if not isinstance(root_obj, model.Dir):
                     raise pickle.UnpicklingError("Loaded root is not a Dir")
                 self.root = root_obj
@@ -281,6 +770,13 @@ class EncryptedFS(model.Dir):
                 raise BadPasswordOrCorruptedException(f"Could not find parameter entry id{self.secrets_id}.")
         else:
             self.root = root
+
+    @property
+    def luggage(self):
+        luggage = self._luggage_ref()
+        if luggage is None:
+            raise ReferenceError("The Luggage owning this EncryptedFS no longer exists.")
+        return luggage
 
     @property
     def children(self):
@@ -347,11 +843,15 @@ class EncryptedFS(model.Dir):
             raise BadPathException(f"The target path {file_or_path!r} cannot be read due to permission errors.")
         assert contents is not None
 
-        # Store new token
+        # Store new token. The row id is needed before encryption (it is part of the AAD for
+        # format_version >= 2, see Luggage.encrypt_row), so insert a placeholder first to
+        # claim the id, then overwrite it with the real encrypted token.
         file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
-        file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)",
-                            (self.luggage.master_fernet.encrypt_binary(data=contents),))
-        new_file = model.File(name=target_name, parent=target_dir, token_id=file_cursor.lastrowid)
+        file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)", (b"",))
+        new_token_id = file_cursor.lastrowid
+        file_cursor.execute(r"UPDATE token_store SET token=? WHERE id=?",
+                            (self.luggage.encrypt_row(new_token_id, contents), new_token_id))
+        new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
         target_dir.children[new_file.name] = new_file
         self._replace_root_dumps(cursor=file_cursor, commit=cursor is None)
 
@@ -404,8 +904,22 @@ class EncryptedFS(model.Dir):
         """Recursively insert an external directory into the luggage.
         """
         dir_path = os.path.abspath(dir_path)
+        # os.walk(followlinks=True) does not itself guard against a directory symlink cycle
+        # (e.g. a/link -> a), which would otherwise make this recurse forever. Track which
+        # real (symlink-resolved) directories have already been visited and prune any
+        # subdirectory that would revisit one.
+        seen_real_dirs = {os.path.realpath(dir_path)}
 
-        for dirpath, _, filenames in os.walk(dir_path, followlinks=True):
+        for dirpath, dirnames, filenames in os.walk(dir_path, followlinks=True):
+            pruned_dirnames = []
+            for name in dirnames:
+                real_subdir = os.path.realpath(os.path.join(dirpath, name))
+                if real_subdir in seen_real_dirs:
+                    continue
+                seen_real_dirs.add(real_subdir)
+                pruned_dirnames.append(name)
+            dirnames[:] = pruned_dirnames
+
             dirpath = os.path.abspath(dirpath)
             target_dir_path = os.path.join(
                 os.sep, virtual_path,
@@ -421,7 +935,11 @@ class EncryptedFS(model.Dir):
                 _ = self.dir_from_path(virtual_path=target_dir_path, create=True)
         self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
 
-    def export(self, virtual_path, output_path):
+    def export(self, virtual_path, output_path, overwrite=False):
+        """Export virtual_path (a file or directory) into output_path on disk.
+        :param overwrite: if False (the default), refuse to overwrite any existing plaintext
+          file this export would write to. Written files are created with mode 0o600.
+        """
         output_path = os.path.realpath(os.path.expanduser(output_path))
         while virtual_path and virtual_path[0] == os.sep:
             virtual_path = virtual_path[1:]
@@ -451,17 +969,15 @@ class EncryptedFS(model.Dir):
                     except AttributeError:
                         target = os.path.join(output_path, current_path)
                         os.makedirs(os.path.dirname(target), exist_ok=True)
-                        with open(target, "wb") as output_file:
-                            output_file.write(self[current_element.path])
+                        _write_new_plaintext_file(target, self[current_element.path], overwrite=overwrite)
             else:
                 # Export a file
                 if not os.path.exists(output_path) or os.path.isfile(output_path):
                     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-                    with open(output_path, "wb") as output_file:
-                        output_file.write(contents)
+                    _write_new_plaintext_file(output_path, contents, overwrite=overwrite)
                 elif os.path.isdir(output_path):
-                    with open(os.path.join(output_path, os.path.basename(virtual_path)), "wb") as output_file:
-                        output_file.write(contents)
+                    target = os.path.join(output_path, os.path.basename(virtual_path))
+                    _write_new_plaintext_file(target, contents, overwrite=overwrite)
                 else:
                     raise RuntimeError(f"Unexpected situation {virtual_path} -> {output_path}")
 
@@ -546,15 +1062,18 @@ class EncryptedFS(model.Dir):
                 cursor = self.luggage.db_conn.cursor()
                 for token_data, in cursor.execute("SELECT token FROM token_store "
                                                   f"WHERE id={target_element.token_id:d}"):
-                    return self.luggage.master_fernet.decrypt_binary(token_data)
+                    return self.luggage.decrypt_row(target_element.token_id, token_data)
 
         return target_element
 
     def dumps(self):
-        """Return a pickled string that represents the root node of this encrypted
+        """Return a serialized string that represents the root node of this encrypted
         filesystem. It does not contain encrypted data, only the filesystem structure
-        and pointers to the token database.
+        and pointers to the token database. format_version >= 2 luggages use JSON
+        (item 9); v1 keeps pickling forever, unconditionally.
         """
+        if self.luggage.params.format_version >= 2:
+            return json.dumps(_tree_to_jsonable(self.root)).encode("utf-8")
         return pickle.dumps(self.root)
 
     def split_path(self, virtual_path):
@@ -665,8 +1184,9 @@ class EncryptedFS(model.Dir):
     def _replace_root_dumps(self, cursor, commit=False):
         cursor.execute(r"REPLACE INTO token_store (id, token) VALUES (?, ?)",
                        (self.luggage.root_folder_id,
-                        self.luggage.master_fernet.encrypt_binary(
-                            self.luggage.encrypted_fs.dumps())))
+                        self.luggage.encrypt_row(
+                            self.luggage.root_folder_id, self.luggage.encrypted_fs.dumps())))
+        self.luggage._bump_manifest(cursor)
         if commit:
             self.luggage.db_conn.commit()
 
@@ -758,28 +1278,216 @@ class Luggage:
     """
     # Negative IDs are reserved for special entries. Non-negative IDs are for secret file contents.
     root_folder_id, secrets_id, params_id = range(-3, 0)
+    # format_version >= 2 only: the authenticated manifest row (see LuggageAEAD, _read_manifest).
+    manifest_id = -4
 
-    def __init__(self, path: str, passphrase: str, legacy: bool = False):
-        """Open a luggage for the given passphrase, generating a new one if it does not exist.
+    @staticmethod
+    def _role_for_id(token_id: int) -> str:
+        """Return the AAD role string for token_id (format_version >= 2 only)."""
+        if token_id == Luggage.secrets_id:
+            return "secrets"
+        if token_id == Luggage.root_folder_id:
+            return "root"
+        if token_id == Luggage.manifest_id:
+            return "manifest"
+        if token_id >= 0:
+            return "file"
+        raise ValueError(f"Unknown role for token id {token_id}")
+
+    @staticmethod
+    def _crypto_encrypt(format_version, master_fernet, master_aead, token_id, plaintext: bytes) -> bytes:
+        """Encrypt plaintext for token_id under the given format_version, using whichever of
+        master_fernet (format_version 1) / master_aead (format_version >= 2) applies. A
+        staticmethod (rather than an instance method) so create_new can use it before a
+        Luggage instance exists, and change_passphrase can use it with old/new key material
+        that is not (yet, or any longer) the instance's own self.master_fernet/master_aead."""
+        if format_version == 1:
+            return master_fernet.encrypt_binary(plaintext)
+        aad = LuggageAEAD.make_aad(token_id, Luggage._role_for_id(token_id), format_version)
+        return master_aead.encrypt_binary(plaintext, aad=aad)
+
+    @staticmethod
+    def _crypto_decrypt(format_version, master_fernet, master_aead, token_id, token: bytes) -> bytes:
+        """Inverse of _crypto_encrypt."""
+        if format_version == 1:
+            return master_fernet.decrypt_binary(token)
+        aad = LuggageAEAD.make_aad(token_id, Luggage._role_for_id(token_id), format_version)
+        return master_aead.decrypt_binary(token, aad=aad)
+
+    def encrypt_row(self, token_id: int, plaintext: bytes) -> bytes:
+        """Encrypt plaintext for token_id using this luggage's current format/key material.
+        This is the only method SecretsDict/EncryptedFS should use to encrypt a row - it
+        picks the right scheme (and, for format_version >= 2, the right AAD) automatically."""
+        return self._crypto_encrypt(
+            self.params.format_version, self.master_fernet, self.master_aead, token_id, plaintext)
+
+    def decrypt_row(self, token_id: int, token: bytes) -> bytes:
+        """Inverse of encrypt_row."""
+        return self._crypto_decrypt(
+            self.params.format_version, self.master_fernet, self.master_aead, token_id, token)
+
+    def _read_manifest(self) -> dict:
+        """format_version >= 2 only. Return the authenticated manifest
+        {"generation": int, "file_ids": [int, ...]}."""
+        cursor = self.db_conn.cursor()
+        cursor.execute("SELECT token FROM token_store WHERE id=?", (self.manifest_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError(
+                "This Luggage's format_version claims manifest support, but no manifest row "
+                "is present. The Luggage may be corrupted or tampered with.")
+        try:
+            manifest = json.loads(self.decrypt_row(self.manifest_id, row[0]))
+            return {"generation": int(manifest["generation"]),
+                    "file_ids": [int(i) for i in manifest["file_ids"]]}
+        except BadPasswordOrCorruptedException:
+            raise
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as ex:
+            raise LuggageIntegrityError(f"Could not parse this Luggage's manifest: {ex}") from ex
+
+    def _write_manifest(self, manifest: dict, cursor) -> None:
+        """format_version >= 2 only. Write (but do not commit) the manifest row using cursor."""
+        token = self.encrypt_row(self.manifest_id, json.dumps(manifest).encode("utf-8"))
+        cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                       (self.manifest_id, token))
+
+    def _bump_manifest(self, cursor) -> None:
+        """format_version >= 2 only. Recompute file_ids from the DB's actual current rows
+        (via cursor, same uncommitted transaction) and increment the generation counter.
+        Call this once, using the same cursor, right before every commit that inserts,
+        updates or deletes a secrets/root/content row. No-op for format_version 1."""
+        if self.params.format_version == 1:
+            return
+        manifest = self._read_manifest()
+        actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()}
+        file_ids = sorted(actual_ids - {self.params_id, self.manifest_id,
+                                        self.secrets_id, self.root_folder_id})
+        self._write_manifest({"generation": manifest["generation"] + 1, "file_ids": file_ids}, cursor)
+
+    def _verify_manifest_matches_disk(self) -> None:
+        """format_version >= 2 only. Raise LuggageIntegrityError if the set of ids actually
+        present in token_store does not match the authenticated manifest - this is what
+        detects a row having been deleted or an extra row injected by someone with write
+        access to the file but not the passphrase (see SECURITY-REVIEW finding 2)."""
+        manifest = self._read_manifest()
+        cursor = self.db_conn.cursor()
+        actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()
+                      if row[0] not in (self.params_id, self.manifest_id)}
+        expected_ids = set(manifest["file_ids"]) | {self.secrets_id, self.root_folder_id}
+        if actual_ids != expected_ids:
+            raise LuggageIntegrityError(
+                f"Luggage integrity check failed: on-disk rows {sorted(actual_ids)} do not "
+                f"match the authenticated manifest's expected rows {sorted(expected_ids)}. "
+                f"The Luggage may have been tampered with (a row was deleted, added, or "
+                f"swapped) - refusing to open.")
+
+    def _check_and_update_rollback_anchor(self, raw_master_key: bytes,
+                                          accept_rollback: bool = False) -> None:
+        """format_version >= 2 only, and only once this Luggage has a luggage_id (item 16;
+        an older v2 file without one simply skips this until its next change_passphrase/
+        upgrade_format assigns it one). See PossibleRollbackDetected for exactly what this
+        does and does not guarantee.
+
+        :param accept_rollback: if a rollback is detected and this is True, do not raise -
+          instead treat the current (lower) generation as the new locally-trusted baseline
+          and rewrite the anchor to match. Only pass True once a human (or an equivalently
+          informed caller) has explicitly confirmed the rollback is intentional.
+        :raises PossibleRollbackDetected: if the current generation is behind the highest one
+          previously recorded locally for this luggage_id under the current passphrase, and
+          accept_rollback is False.
+        """
+        # NOTE on granularity: this runs at __init__ time (and right after a re-key), not on
+        # every individual write - it records the generation seen when the Luggage was
+        # OPENED, not necessarily the latest one reached by writes made during that same
+        # session. A rollback to a generation between two writes of the same still-open
+        # session will not be caught until the NEXT open. This is a deliberate simplicity/
+        # cost tradeoff (avoids an anchor-file write on every secret/file mutation), fits the
+        # "local trust anchor, not a cryptographic guarantee" framing, and is documented in
+        # the README.
+        if self.params.luggage_id is None:
+            return
+
+        anchor_key = _derive_anchor_key(raw_master_key)
+        current_generation = self._read_manifest()["generation"]
+        anchor_path = _anchor_path_for(self.params.luggage_id)
+
+        recorded_generation = None
+        if os.path.exists(anchor_path):
+            try:
+                with open(anchor_path, "r") as f:
+                    anchor = json.load(f)
+                candidate_generation = int(anchor["generation"])
+                expected_hmac = _anchor_hmac_hex(
+                    anchor_key, self.params.luggage_id, candidate_generation)
+                if secrets.compare_digest(expected_hmac, str(anchor["hmac"])):
+                    recorded_generation = candidate_generation
+                # Else: doesn't validate under the CURRENT passphrase-derived key - e.g. the
+                # passphrase was changed since the anchor was last written (expected, and
+                # self-heals via the write below), or the anchor file was modified by
+                # something other than this library. Either way there is nothing reliable to
+                # compare against here; treat it the same as "no anchor recorded yet" rather
+                # than as a rollback signal.
+            except (json.JSONDecodeError, KeyError, ValueError, OSError):
+                recorded_generation = None
+
+        if (recorded_generation is not None and current_generation < recorded_generation
+                and not accept_rollback):
+            raise PossibleRollbackDetected(self.path, current_generation, recorded_generation)
+
+        _write_anchor_atomic(anchor_path, {
+            "luggage_id": self.params.luggage_id,
+            "generation": current_generation,
+            "hmac": _anchor_hmac_hex(anchor_key, self.params.luggage_id, current_generation),
+        })
+
+    def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
+                accept_rollback: bool = False):
+        """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
-        :param legacy: if True, the Luggage parameters are open using pickle instead of json (unsafe for tampered
-          Luggages, but needed for Luggages created with cryptoluggage < 3.1.0).
+        :param legacy: DEPRECATED. Only needed once, for a Luggage created with
+          cryptoluggage < 3.1.0 whose parameters are still pickled instead of JSON-encoded.
+          The pickle is loaded through a RestrictedUnpickler (same allowlist used for secrets/
+          tree tokens) and, on a successful open, the parameters are immediately rewritten as
+          JSON so this flag is never needed again for that file. Passing legacy=True on an
+          already-migrated (JSON) Luggage will raise. New code should not need this parameter.
+        :param accept_rollback: format_version >= 2, luggage_id-bearing Luggages only (item
+          16). If a possible rollback is detected (see PossibleRollbackDetected) and this is
+          False (the default), the open raises. Pass True only once a human (or an
+          equivalently informed caller) has explicitly confirmed an older generation is
+          expected here - this then becomes the new locally-trusted baseline.
+        :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
+        :raises PossibleRollbackDetected: see accept_rollback above.
         """
+        if legacy:
+            warnings.warn(
+                "legacy=True is deprecated: it is only meant for a one-time migration of a "
+                "Luggage created with cryptoluggage < 3.1.0. The file will be upgraded to the "
+                "non-legacy format immediately upon a successful open, and legacy=True should "
+                "not be needed again for it.", DeprecationWarning, stacklevel=2)
+
         self.path = path
         if not os.path.exists(self.path):
-            if legacy:
-                print("Creating a new Luggage with the legacy format is not supported.")
-                sys.exit(1)
-            self.create_new(path=self.path, passphrase=passphrase)
+            raise FileNotFoundError(
+                f"Luggage file {self.path} does not exist. Use Luggage.create_new() to create one.")
 
-        self.db_conn, self.master_fernet = self._open(passphrase=passphrase, legacy=legacy)
-        
         try:
-            # Ensure the secrets and the fs can be decrypted with the provided password 
+            self.db_conn, self.master_fernet, self.master_aead = self._open(
+                passphrase=passphrase, legacy=legacy)
+        except InvalidLuggageParamsError as ex:
+            self.close()
+            raise ex
+
+        try:
+            # Ensure the secrets and the fs can be decrypted with the provided password
             _ = self.secrets
             _ = self.encrypted_fs
-        except BadPasswordOrCorruptedException as ex:
+            if self.params.format_version >= 2:
+                self._verify_manifest_matches_disk()
+                self._check_and_update_rollback_anchor(
+                    self.master_aead.key, accept_rollback=accept_rollback)
+        except (BadPasswordOrCorruptedException, LuggageIntegrityError,
+                PossibleRollbackDetected) as ex:
             self.close()
             raise ex
 
@@ -790,90 +1498,416 @@ class Luggage:
                   "You won't need to use the --legacy option again for this Luggage.")
 
     @classmethod
-    def create_new(cls, path, passphrase: str) -> "Luggage":
+    def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
+                   argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                   argon2_parallelism: int = None) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
+        :param format_version: on-disk format to create. Defaults to
+          LuggageParams.current_format_version (today: 1, for maximum compatibility). Pass 2
+          to opt into the AES-256-GCM + authenticated-manifest format (see LuggageAEAD);
+          there is not yet a supported way to convert an existing format_version 1 Luggage to
+          format_version 2 in place (see ROADMAP.md item 10).
+        :param kdf: "pbkdf2" (default, for maximum compatibility) or "argon2id" (memory-hard,
+          see LuggageParams.kdf). Independent of format_version.
+        :param argon2_memory_cost_kib: only used when kdf is "argon2id"; see LuggageParams.
+        :param argon2_time_cost: only used when kdf is "argon2id"; see LuggageParams.
+        :param argon2_parallelism: only used when kdf is "argon2id"; see LuggageParams.
         :return: the newly created Luggage instance
         """
-        if os.path.exists(path):
-            print(f"Luggage file {path} already exists. I refuse to overwrite it. "
-                  f"Delete manually if you want to proceed.")
-            sys.exit(1)
-
+        # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
+        # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
+        # existing file, atomically (no separate exists-check/create TOCTOU race).
         try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            raise FileExistsError(
+                f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
+                f"manually first if you want to proceed.") from None
 
         conn = sqlite3.connect(path)
         c = conn.cursor()
+        c.execute("PRAGMA secure_delete = ON")
         c.execute(r"CREATE TABLE token_store ("
                   r"    id INTEGER PRIMARY KEY, "
                   r"    token BLOB)")
         c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
 
         # Parameters are public - no password
-        luggage_params = LuggageParams()
+        luggage_params = LuggageParams(
+            format_version=format_version, kdf=kdf,
+            argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
+            argon2_parallelism=argon2_parallelism)
+        if luggage_params.format_version >= 2:
+            # A stable identity for the rollback anchor (item 16), independent of this
+            # Luggage's file path. Self-generated as uuid4().hex, so it is guaranteed to
+            # already match LuggageParams.luggage_id_pattern - no need to re-run it through
+            # the constructor's validation.
+            luggage_params.luggage_id = uuid.uuid4().hex
         cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
         # root and secrets are encrypted
-        master_fernet = LuggageFernet(
-            key=LuggageFernet.key_from_password(password=passphrase, luggage_params=luggage_params))
-        secrets = {}
+        if luggage_params.format_version == 1:
+            master_fernet = LuggageFernet(
+                key=LuggageFernet.key_from_password(password=passphrase, luggage_params=luggage_params))
+            master_aead = None
+        else:
+            master_fernet = None
+            master_aead = LuggageAEAD(
+                key=LuggageAEAD.key_from_password(password=passphrase, luggage_params=luggage_params))
+
+        empty_secrets = {}
         empty_root = model.Dir(name="__root__")
-        for db_id, instance in ((cls.root_folder_id, empty_root),
-                                (cls.secrets_id, secrets)):
+        if luggage_params.format_version >= 2:
+            root_plaintext = json.dumps(_tree_to_jsonable(empty_root)).encode("utf-8")
+            secrets_plaintext = json.dumps(empty_secrets).encode("utf-8")
+        else:
+            root_plaintext = pickle.dumps(empty_root)
+            secrets_plaintext = pickle.dumps(empty_secrets)
+        for db_id, plaintext in ((cls.root_folder_id, root_plaintext),
+                                 (cls.secrets_id, secrets_plaintext)):
+            token = cls._crypto_encrypt(luggage_params.format_version, master_fernet, master_aead,
+                                        db_id, plaintext)
+            c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
+
+        if luggage_params.format_version >= 2:
+            manifest_token = cls._crypto_encrypt(
+                luggage_params.format_version, master_fernet, master_aead, cls.manifest_id,
+                json.dumps({"generation": 0, "file_ids": []}).encode("utf-8"))
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)",
-                      (db_id, master_fernet.encrypt_binary(pickle.dumps(instance))))
+                      (cls.manifest_id, manifest_token))
 
         conn.commit()
+        conn.close()
         return Luggage(path=path, passphrase=passphrase)
 
-    def change_passphrase(self, new_passphrase: str, params: LuggageParams = None):
+    def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase
         :param params: if not None, use these luggage parameters for the new passphrase.
-          Otherwise, the default parameters are used.
+          Otherwise, a fresh salt (and, for "argon2id", a fresh Argon2id derivation) is
+          generated while preserving this Luggage's current format_version and kdf (and its
+          argon2_* settings, if any). Changing format_version via this method is not supported
+          (see ROADMAP.md item 10 for a real v1->v2 migration path); passing params with a
+          different format_version than the current one raises.
         """
-        # Update the params
+        # Update the params and re-encrypt every token inside a single transaction, so that a
+        # crash/interrupt between the two never leaves new params committed with old
+        # ciphertext (or vice versa): either both land on disk, or neither does.
         if params is None:
-            params = LuggageParams()
-        self._save_params(luggage_params=params, db_conn=self.db_conn)
+            # Preserve the current format_version/kdf across a re-key; only the salt (and,
+            # for pbkdf2, iteration count defaults) actually change.
+            params = LuggageParams(
+                format_version=self.params.format_version, kdf=self.params.kdf,
+                argon2_memory_cost_kib=self.params.argon2_memory_cost_kib,
+                argon2_time_cost=self.params.argon2_time_cost,
+                argon2_parallelism=self.params.argon2_parallelism)
+        elif params.format_version != self.params.format_version:
+            raise InvalidLuggageParamsError(
+                "change_passphrase cannot change format_version (migrating between formats "
+                "is not yet supported here). Omit params, or pass one with the same "
+                "format_version as the current Luggage, to re-key without changing format.")
 
-        old_master_fernet = self.master_fernet
-        new_master_fernet = LuggageFernet(
-            key=LuggageFernet.key_from_password(password=new_passphrase, luggage_params=params))
+        # luggage_id (item 16's rollback anchor identity) is always preserved across a
+        # re-key, regardless of whether params was passed in explicitly - losing it would
+        # silently break rollback-anchor continuity. Opportunistically assign a fresh one if
+        # this format_version >= 2 Luggage never had one (predates item 16); force None for
+        # format_version 1 (the anchor feature is v2-only).
+        if params.format_version >= 2:
+            params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
+        else:
+            params.luggage_id = None
+
+        cursor = self.db_conn.cursor()
+        self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
+
+        old_format_version = self.params.format_version
+        old_master_fernet, old_master_aead = self.master_fernet, self.master_aead
+        if params.format_version == 1:
+            new_master_fernet = LuggageFernet(
+                key=LuggageFernet.key_from_password(password=new_passphrase, luggage_params=params))
+            new_master_aead = None
+        else:
+            new_master_fernet = None
+            new_master_aead = LuggageAEAD(
+                key=LuggageAEAD.key_from_password(password=new_passphrase, luggage_params=params))
 
         # Re-encrypt all entries except for the params_id (which is stored in plain text)
+        try:
+            ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+            for token_id in ids:
+                if token_id == self.params_id:
+                    continue
+
+                # Load existing blob
+                cur = self.db_conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+                row = cur.fetchone()
+                if row is None:
+                    continue
+                old_blob = row[0]
+
+                # Decrypt with the old key material
+                try:
+                    decrypted = self._crypto_decrypt(
+                        old_format_version, old_master_fernet, old_master_aead, token_id, old_blob)
+                except Exception as ex:
+                    # If decryption fails, surface a clear error
+                    raise BadPasswordOrCorruptedException(f"Failed to decrypt token id {token_id}: {ex}")
+
+                # Encrypt with the new key material
+                new_blob = self._crypto_encrypt(
+                    params.format_version, new_master_fernet, new_master_aead, token_id, decrypted)
+
+                # Update the token in the DB
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
+        except Exception:
+            # Nothing has been committed yet: roll back so the params write above is undone
+            # too, leaving the luggage exactly as it was before this call.
+            self.db_conn.rollback()
+            raise
+
+        # Commit all updates and switch to the new key material
+        self.db_conn.commit()
+        self.params = params
+        self.master_fernet = new_master_fernet
+        self.master_aead = new_master_aead
+
+        if new_master_aead is not None:
+            # Rewrite the rollback anchor (item 16) under the new passphrase-derived key
+            # right away, rather than waiting for the next open - otherwise it would be left
+            # validating against a now-stale key until then. The generation itself didn't
+            # change (this was a re-key, not a mutation), so this is always a same-generation
+            # rewrite, never a rollback (accept_rollback is irrelevant here).
+            self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
+
+    def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2, kdf: str = None,
+                       argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                       argon2_parallelism: int = None):
+        """Upgrade this Luggage's on-disk format in place, keeping the same passphrase.
+
+        This is the only supported way an existing Luggage's on-disk format changes - it
+        never happens as a side effect of open(), change_passphrase(), or any read. Only
+        format_version 1 -> 2 is currently supported (see ROADMAP.md item 10). Re-encrypts
+        every row under the new format (AES-256-GCM + AAD instead of Fernet, JSON instead of
+        pickle for the secrets dict and filesystem tree - see items 7/9), and adds the
+        authenticated manifest row (item 6/7) that format_version 1 never had. Wrapped in a
+        single sqlite transaction with rollback on any failure, so a crash/interrupt midway
+        leaves the original format_version 1 file completely intact.
+
+        :param passphrase: this Luggage's current (unchanged) passphrase. Re-deriving the old
+          key material from it here - rather than trusting self.master_fernet from whenever
+          this Luggage was opened - means a wrong/mistyped passphrase fails cleanly with
+          BadPasswordOrCorruptedException on the first row, before anything is written (the
+          whole operation is one transaction), instead of silently upgrading under the wrong
+          key. Unlike change_passphrase's new_passphrase, no double-entry confirmation is
+          needed here: a wrong value simply aborts safely and can be retried, it never risks
+          locking the Luggage under a passphrase the user didn't intend.
+        :param new_format_version: target format_version. Only 2 is currently accepted, and
+          only when this Luggage is currently at format_version 1.
+        :param kdf, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism: same meaning
+          as in LuggageParams/create_new for the upgraded Luggage; default to "pbkdf2" unless
+          "argon2id" is explicitly requested. A fresh salt is always generated.
+        :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1, or
+          new_format_version is not a supported upgrade target.
+        :raises BadPasswordOrCorruptedException: if passphrase does not match this Luggage.
+        """
+        if self.params.format_version != 1:
+            raise InvalidLuggageParamsError(
+                f"upgrade_format only supports migrating from format_version 1; this Luggage "
+                f"is already at format_version {self.params.format_version}.")
+        if (new_format_version not in LuggageParams.supported_format_versions
+                or new_format_version <= self.params.format_version):
+            raise InvalidLuggageParamsError(
+                f"Unsupported upgrade target format_version {new_format_version!r}. Currently "
+                f"only upgrading format_version 1 -> 2 is supported.")
+
+        new_params = LuggageParams(
+            format_version=new_format_version, kdf=kdf,
+            argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
+            argon2_parallelism=argon2_parallelism)
+        if new_format_version >= 2:
+            # format_version 1 never had a luggage_id (item 16's rollback anchor identity) -
+            # assign a fresh one now, self-generated so it's guaranteed to already match
+            # LuggageParams.luggage_id_pattern.
+            new_params.luggage_id = uuid.uuid4().hex
+
+        old_master_fernet = LuggageFernet(
+            key=LuggageFernet.key_from_password(password=passphrase, luggage_params=self.params))
+        new_master_aead = LuggageAEAD(
+            key=LuggageAEAD.key_from_password(password=passphrase, luggage_params=new_params))
+
+        cursor = self.db_conn.cursor()
+        self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
+
+        try:
+            ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+            for token_id in ids:
+                if token_id == self.params_id:
+                    continue
+
+                cur = self.db_conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+                row = cur.fetchone()
+                if row is None:
+                    continue
+                old_blob = row[0]
+
+                try:
+                    decrypted = self._crypto_decrypt(
+                        1, old_master_fernet, None, token_id, old_blob)
+                except Exception as ex:
+                    raise BadPasswordOrCorruptedException(
+                        f"Failed to decrypt token id {token_id} - is the passphrase correct? "
+                        f"({ex})")
+
+                role = self._role_for_id(token_id)
+                if role == "secrets":
+                    # format_version 1 stored this pickled; re-serialize as JSON (item 9).
+                    secrets_dict = restricted_loads(decrypted)
+                    if not isinstance(secrets_dict, dict):
+                        raise BadPasswordOrCorruptedException(
+                            f"Loaded secrets (id {token_id}) is not a dict")
+                    plaintext = json.dumps(secrets_dict).encode("utf-8")
+                elif role == "root":
+                    root_obj = restricted_loads(decrypted)
+                    if not isinstance(root_obj, model.Dir):
+                        raise BadPasswordOrCorruptedException(
+                            f"Loaded root (id {token_id}) is not a Dir")
+                    plaintext = json.dumps(_tree_to_jsonable(root_obj)).encode("utf-8")
+                else:
+                    # File content rows are stored as raw bytes in every format - copy as-is.
+                    plaintext = decrypted
+
+                new_blob = self._crypto_encrypt(
+                    new_format_version, None, new_master_aead, token_id, plaintext)
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
+
+            # format_version >= 2 needs an authenticated manifest row that format_version 1
+            # never had.
+            file_ids = sorted(set(ids) - {self.params_id, self.secrets_id, self.root_folder_id})
+            manifest_token = self._crypto_encrypt(
+                new_format_version, None, new_master_aead, self.manifest_id,
+                json.dumps({"generation": 0, "file_ids": file_ids}).encode("utf-8"))
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                           (self.manifest_id, manifest_token))
+        except Exception:
+            # Nothing has been committed yet: roll back so the params write above is undone
+            # too, leaving the original format_version 1 Luggage exactly as it was.
+            self.db_conn.rollback()
+            raise
+
+        self.db_conn.commit()
+        self.params = new_params
+        self.master_fernet = None
+        self.master_aead = new_master_aead
+
+        # Record the initial rollback anchor (item 16) for this newly-assigned luggage_id,
+        # right away rather than waiting for the next open.
+        self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
+
+    def backup(self, dest_path: str, overwrite: bool = False):
+        """Write a consistent copy of this Luggage's on-disk database to dest_path.
+
+        Uses sqlite3's own online backup API (Connection.backup()) rather than a raw file
+        copy (e.g. shutil.copy2): a byte-level copy of a database file that is open - even by
+        this same process, even between commands, with no pending write - is not guaranteed
+        consistent (it could land mid-write, on a torn page, if anything touches the file
+        during the copy). The backup API is built specifically to produce a correct,
+        point-in-time-consistent snapshot of a live connection.
+
+        :param overwrite: if False (the default), refuse to overwrite an existing file at
+          dest_path.
+        :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
+        """
+        if not overwrite and os.path.exists(dest_path):
+            raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
+        try:
+            os.remove(dest_path)
+        except FileNotFoundError:
+            pass
+        # Pre-create with 0o600 for the same reason create_new does: never briefly world/
+        # group-readable under the process umask before sqlite3.connect() opens it.
+        os.close(os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        dest_conn = sqlite3.connect(dest_path)
+        try:
+            self.db_conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+
+    def check(self) -> dict:
+        """Decrypt and validate every entry in this Luggage, without modifying anything.
+
+        :return: {"format_version": int, "checked_rows": int, "manifest_verified": bool}
+        :raises BadPasswordOrCorruptedException: if any row fails to decrypt or parse.
+        :raises LuggageIntegrityError: format_version >= 2 only - if the manifest doesn't
+          match the on-disk rows (a row was deleted, injected, or swapped).
+
+        format_version >= 2 gets a full guarantee via the authenticated manifest (detects
+        any deleted/injected/swapped row, even ones nothing else currently reads).
+        format_version 1 has no manifest, so this is a best-effort check: every row that
+        exists is decrypted and validated, but a row having been deleted outright cannot be
+        detected (there is nothing on disk to compare against).
+        """
+        # For format_version >= 2, verify the manifest BEFORE attempting to decrypt
+        # anything - same order Luggage.__init__ uses. This way an injected/unexpected row
+        # id is caught cleanly as LuggageIntegrityError (a set-of-ids mismatch), instead of
+        # falling through to a decrypt attempt on ciphertext that was never meant to exist
+        # and surfacing as a misleading BadPasswordOrCorruptedException.
+        manifest_verified = self.params.format_version >= 2
+        if manifest_verified:
+            self._verify_manifest_matches_disk()
+
         cursor = self.db_conn.cursor()
         ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+        checked = 0
         for token_id in ids:
             if token_id == self.params_id:
                 continue
-
-            # Load existing blob
             cur = self.db_conn.cursor()
             cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
             row = cur.fetchone()
             if row is None:
                 continue
-            old_blob = row[0]
 
-            # Decrypt with old master fernet
             try:
-                decrypted = old_master_fernet.decrypt_binary(old_blob)
+                decrypted = self.decrypt_row(token_id, row[0])
             except Exception as ex:
-                # If decryption fails, surface a clear error
-                raise BadPasswordOrCorruptedException(f"Failed to decrypt token id {token_id}: {ex}")
+                raise BadPasswordOrCorruptedException(
+                    f"Failed to decrypt token id {token_id} during check: {ex}")
 
-            # Encrypt with the new master fernet
-            new_blob = new_master_fernet.encrypt_binary(decrypted)
+            role = self._role_for_id(token_id)
+            try:
+                if role == "secrets":
+                    if self.params.format_version >= 2:
+                        secrets_dict = json.loads(decrypted)
+                    else:
+                        secrets_dict = restricted_loads(decrypted)
+                    if not isinstance(secrets_dict, dict):
+                        raise BadPasswordOrCorruptedException(
+                            f"Secrets row (id {token_id}) is not a dict")
+                elif role == "root":
+                    if self.params.format_version >= 2:
+                        root_obj = _tree_from_jsonable(json.loads(decrypted))
+                    else:
+                        root_obj = restricted_loads(decrypted)
+                    if not isinstance(root_obj, model.Dir):
+                        raise BadPasswordOrCorruptedException(
+                            f"Root row (id {token_id}) is not a Dir")
+                elif role == "manifest":
+                    json.loads(decrypted)
+                # File rows (role == "file") are raw bytes in every format - successful
+                # decryption is the only check needed.
+            except BadPasswordOrCorruptedException:
+                raise
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError,
+                    pickle.UnpicklingError, EOFError, AttributeError) as ex:
+                raise BadPasswordOrCorruptedException(
+                    f"Could not parse token id {token_id} (role {role!r}) during check: "
+                    f"{ex}") from ex
+            checked += 1
 
-            # Update the token in the DB
-            cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
-
-        # Commit all updates and switch to the new master fernet
-        self.db_conn.commit()
-        self.master_fernet = new_master_fernet
+        return {"format_version": self.params.format_version, "checked_rows": checked,
+                "manifest_verified": manifest_verified}
 
     @property
     def secrets(self):
@@ -893,13 +1927,14 @@ class Luggage:
             self._encrypted_fs = EncryptedFS(luggage=self)
             return self._encrypted_fs
 
-    def _open(self, passphrase: str, legacy: bool = False):
+    def _open(self, passphrase: "Passphrase", legacy: bool = False):
         """Open the database, read the parameters and store the master fernet.
         :param passphrase: master passphrasse for the luggage (utf8 string)
         :param legacy: if True, the Luggage parameters are open using pickle instead of json (unsafe for tampered
           Luggages, but needed for Luggages created with cryptoluggage < 3.1.0).
-        :return: (conn, fernet), where conn is the database connection and fernet
-          is the master fernet to be used to decrypt the database.
+        :return: (conn, master_fernet, master_aead) - conn is the database connection;
+          exactly one of master_fernet (format_version 1) / master_aead (format_version >= 2)
+          is not None, matching self.params.format_version.
         """
         assert not hasattr(self, "lock")
         self.lock = portalocker.Lock(filename=self.path, mode="r")
@@ -910,6 +1945,7 @@ class Luggage:
                 f"Luggage file {self.path} is already in use by another process.") from ex
         conn = sqlite3.connect(self.path)
         c = conn.cursor()
+        c.execute("PRAGMA secure_delete = ON")
 
         # Load public params
         for params_dumps, in c.execute(r"SELECT token FROM token_store"
@@ -920,10 +1956,16 @@ class Luggage:
             raise ValueError(f"Could not find parameter entry id {self.params_id}. "
                              f"The luggage file may be corrupted.")
 
-        # Make master fernet
-        master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
-            password=passphrase, luggage_params=self.params))
-        return conn, master_fernet
+        # Make the master crypto object matching this Luggage's format_version
+        if self.params.format_version == 1:
+            master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
+                password=passphrase, luggage_params=self.params))
+            master_aead = None
+        else:
+            master_fernet = None
+            master_aead = LuggageAEAD(key=LuggageAEAD.key_from_password(
+                password=passphrase, luggage_params=self.params))
+        return conn, master_fernet, master_aead
 
     @classmethod
     def _save_params(cls,
@@ -945,7 +1987,7 @@ class Luggage:
     def close(self):
         if hasattr(self, "db_conn"):
             self.db_conn and self.db_conn.close()
-        self.db_conn, self.master_fernet = None, None
+        self.db_conn, self.master_fernet, self.master_aead = None, None, None
         if hasattr(self, "lock"):
             self.lock.release()
             del self.lock
@@ -975,6 +2017,7 @@ class RestrictedUnpickler(pickle.Unpickler):
     passphrase or key are compromised."""
     allowed_classes = {
         "SecretsDict": "cryptoluggage.luggage",
+        "LuggageParams": "cryptoluggage.luggage",
         "Dir": "cryptoluggage.model",
         "File": "cryptoluggage.model",
         "dict": "builtins",
@@ -992,6 +2035,8 @@ class RestrictedUnpickler(pickle.Unpickler):
             # Only allow explicitly whitelisted classes
             if module == 'cryptoluggage.luggage' and name == 'SecretsDict':
                 return SecretsDict
+            if module == 'cryptoluggage.luggage' and name == 'LuggageParams':
+                return LuggageParams
             if module == 'cryptoluggage.model' and name == 'Dir':
                 return model.Dir
             if module == 'cryptoluggage.model' and name == 'File':

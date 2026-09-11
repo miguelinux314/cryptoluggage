@@ -630,9 +630,13 @@ def __main__():
         try:
             if passphrase == confirmed_passphrase:
                 warn_if_weak_passphrase(passphrase)
-                luggage = cryptoluggage.Luggage.create_new(
-                    path=os.path.expanduser(options.luggage_path),
-                    passphrase=passphrase)
+                try:
+                    luggage = cryptoluggage.Luggage.create_new(
+                        path=os.path.expanduser(options.luggage_path),
+                        passphrase=passphrase)
+                except FileExistsError as ex:
+                    print(str(ex))
+                    sys.exit(-1)
             else:
                 print("Passwords do not match. Try again.")
                 sys.exit(-1)

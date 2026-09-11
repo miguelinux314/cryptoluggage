@@ -27,6 +27,7 @@ import weakref
 import cryptography.fernet
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -97,6 +98,27 @@ class BadPasswordOrCorruptedException(Exception):
     pass
 
 
+def _derive_master_key_bytes(password: str, luggage_params: "LuggageParams", length: int) -> bytes:
+    """Derive length raw key bytes from password, using whichever KDF luggage_params.kdf
+    selects ("pbkdf2" or "argon2id"). Shared by LuggageFernet and LuggageAEAD so both formats
+    can use either KDF (the two are independent axes - see LuggageParams.kdf)."""
+    if luggage_params.kdf == "argon2id":
+        kdf = Argon2id(
+            salt=luggage_params.master_key_salt,
+            length=length,
+            iterations=luggage_params.argon2_time_cost,
+            lanes=luggage_params.argon2_parallelism,
+            memory_cost=luggage_params.argon2_memory_cost_kib)
+    else:
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=length,
+            salt=luggage_params.master_key_salt,
+            iterations=luggage_params.master_key_iterations,
+            backend=default_backend())
+    return kdf.derive(password.encode("utf-8"))
+
+
 class LuggageFernet(cryptography.fernet.Fernet):
     """Adaptation of cryptography's Fernet tweaked for privacy,
      compactness and speed (no going back and forth to and from base64)
@@ -148,13 +170,7 @@ class LuggageFernet(cryptography.fernet.Fernet):
 
     @classmethod
     def key_from_password(cls, password: str, luggage_params: "LuggageParams") -> bytes:
-        kdf = PBKDF2HMAC(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=luggage_params.master_key_salt,
-            iterations=luggage_params.master_key_iterations,
-            backend=default_backend())
-        return base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
+        return base64.urlsafe_b64encode(_derive_master_key_bytes(password, luggage_params, 32))
 
     def _encrypt_from_parts_no_base64(self, data, current_time, iv):
         """Copy-and-paste from fernet.Fernet, save for the return
@@ -226,13 +242,7 @@ class LuggageAEAD:
 
     @classmethod
     def key_from_password(cls, password: str, luggage_params: "LuggageParams") -> bytes:
-        kdf = PBKDF2HMAC(
-            algorithm=hashes.SHA256(),
-            length=cls.key_length_bytes,
-            salt=luggage_params.master_key_salt,
-            iterations=luggage_params.master_key_iterations,
-            backend=default_backend())
-        return kdf.derive(password.encode("utf-8"))
+        return _derive_master_key_bytes(password, luggage_params, cls.key_length_bytes)
 
 
 class LuggageIntegrityError(Exception):
@@ -268,15 +278,54 @@ class LuggageParams:
     current_format_version = 1
     supported_format_versions = (1, 2)
 
-    def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None):
+    # Key derivation function. Independent of format_version (it only affects how the master
+    # key is derived from the passphrase, not how tokens are subsequently encrypted), so an
+    # existing format_version 1 Luggage can move to Argon2id via change_passphrase without
+    # also moving to format_version 2, and vice versa.
+    # "pbkdf2" (absent = every Luggage predating this field): PBKDF2-HMAC-SHA256, time-hard
+    #   only - cheap to parallelize on GPU/ASIC hardware. Kept as the default for now (see
+    #   ROADMAP.md item 8) so create_new's behavior doesn't change until this has had time to
+    #   prove out; opt in explicitly via create_new(..., kdf="argon2id").
+    # "argon2id": memory-hard (see LuggageAEAD/LuggageFernet.key_from_password), resists
+    #   parallel brute force much better. Defaults (2 GiB / t=1 / p=4) follow RFC 9106's
+    #   "first recommended option" (the profile for when memory is not constrained) rather
+    #   than OWASP's Password Storage Cheat Sheet numbers, which are calibrated for a server
+    #   handling many concurrent logins under a bounded RAM budget - cryptoluggage has no such
+    #   constraint (one local, interactive, single operation), and offline attacker resistance
+    #   for long-lived secrets benefits more from higher memory cost than from more iterations.
+    #   Deliberately NOT tuned for constrained platforms (Raspberry Pi, embedded, mobile) right
+    #   now - revisit these defaults if such a platform becomes an actual target.
+    default_kdf = "pbkdf2"
+    supported_kdfs = ("pbkdf2", "argon2id")
+    default_argon2_memory_cost_kib = 2 * 1024 * 1024  # 2 GiB
+    default_argon2_time_cost = 1
+    default_argon2_parallelism = 4
+    min_argon2_memory_cost_kib = 8 * 1024  # 8 MiB: RFC 9106's stated absolute minimum
+    max_argon2_memory_cost_kib = 8 * 1024 * 1024  # 8 GiB: generous ceiling, bounds DoS on open
+    min_argon2_time_cost = 1
+    max_argon2_time_cost = 10
+    min_argon2_parallelism = 1
+    max_argon2_parallelism = 8
+
+    def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None,
+                 kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
+                 argon2_parallelism=None):
         """
         :param master_key_salt: salt used for deriving the master key. If none, os.urandom is called
-        :param master_key_iterations: number of iterations used to derive the master key from a password
+        :param master_key_iterations: number of iterations used to derive the master key from a
+          password when kdf is "pbkdf2".
         :param format_version: on-disk format version. If None, defaults to
           current_format_version (today's format). Only present to let later format changes
           distinguish old Luggages (format_version absent or 1) from new ones.
-        :raises InvalidLuggageParamsError: if master_key_salt, master_key_iterations or
-          format_version are missing, malformed, or out of the accepted range.
+        :param kdf: "pbkdf2" (default) or "argon2id". Independent of format_version.
+        :param argon2_memory_cost_kib: Argon2id memory cost in KiB. Only used (and defaulted)
+          when kdf is "argon2id"; ignored otherwise.
+        :param argon2_time_cost: Argon2id iteration count. Only used (and defaulted) when kdf
+          is "argon2id"; ignored otherwise.
+        :param argon2_parallelism: Argon2id lane count. Only used (and defaulted) when kdf is
+          "argon2id"; ignored otherwise.
+        :raises InvalidLuggageParamsError: if any parameter is missing, malformed, or out of
+          the accepted range.
         """
         self.master_key_salt = os.urandom(self.default_salt_legth_bytes) if master_key_salt is None else master_key_salt
         if not isinstance(self.master_key_salt, (bytes, bytearray)):
@@ -308,15 +357,57 @@ class LuggageParams:
                 f"this Luggage.")
         self.format_version = format_version
 
+        if kdf is None:
+            kdf = self.default_kdf
+        if kdf not in self.supported_kdfs:
+            raise InvalidLuggageParamsError(
+                f"Unsupported kdf {kdf!r}. This version of cryptoluggage supports: "
+                f"{self.supported_kdfs}. Upgrade cryptoluggage to open this Luggage.")
+        self.kdf = kdf
+
+        if self.kdf == "argon2id":
+            if argon2_memory_cost_kib is None:
+                argon2_memory_cost_kib = self.default_argon2_memory_cost_kib
+            if argon2_time_cost is None:
+                argon2_time_cost = self.default_argon2_time_cost
+            if argon2_parallelism is None:
+                argon2_parallelism = self.default_argon2_parallelism
+            for name, value, lo, hi in (
+                    ("argon2_memory_cost_kib", argon2_memory_cost_kib,
+                     self.min_argon2_memory_cost_kib, self.max_argon2_memory_cost_kib),
+                    ("argon2_time_cost", argon2_time_cost,
+                     self.min_argon2_time_cost, self.max_argon2_time_cost),
+                    ("argon2_parallelism", argon2_parallelism,
+                     self.min_argon2_parallelism, self.max_argon2_parallelism)):
+                if not isinstance(value, int) or isinstance(value, bool):
+                    raise InvalidLuggageParamsError(f"{name} must be an int, got {type(value).__name__}")
+                if not (lo <= value <= hi):
+                    raise InvalidLuggageParamsError(f"{name} must be between {lo} and {hi}, got {value}")
+            self.argon2_memory_cost_kib = argon2_memory_cost_kib
+            self.argon2_time_cost = argon2_time_cost
+            self.argon2_parallelism = argon2_parallelism
+        else:
+            self.argon2_memory_cost_kib = None
+            self.argon2_time_cost = None
+            self.argon2_parallelism = None
+
     def dumps(self) -> str:
         """Return a serialized, plain-text version of the parameters.
         """
-        return json.dumps({
+        params_dict = {
             # Convert the byte string (salt) to a Base64-encoded text string
             "master_key_salt": base64.b64encode(self.master_key_salt).decode("utf-8"),
             "master_key_iterations": self.master_key_iterations,
             "format_version": self.format_version,
-        }).encode("utf-8")
+            "kdf": self.kdf,
+        }
+        if self.kdf == "argon2id":
+            params_dict.update({
+                "argon2_memory_cost_kib": self.argon2_memory_cost_kib,
+                "argon2_time_cost": self.argon2_time_cost,
+                "argon2_parallelism": self.argon2_parallelism,
+            })
+        return json.dumps(params_dict).encode("utf-8")
 
     @staticmethod
     def loads(s: str, legacy: bool = False) -> "LuggageParams":
@@ -331,8 +422,13 @@ class LuggageParams:
                 params = LuggageParams(
                     master_key_salt=base64.b64decode(param_dict["master_key_salt"]),
                     master_key_iterations=param_dict["master_key_iterations"],
-                    # Absent on every file predating this field: treated as v1, same as today.
+                    # Absent on every file predating these fields: treated as v1/pbkdf2, same
+                    # as today.
                     format_version=param_dict.get("format_version"),
+                    kdf=param_dict.get("kdf"),
+                    argon2_memory_cost_kib=param_dict.get("argon2_memory_cost_kib"),
+                    argon2_time_cost=param_dict.get("argon2_time_cost"),
+                    argon2_parallelism=param_dict.get("argon2_parallelism"),
                 )
             except InvalidLuggageParamsError:
                 raise
@@ -1092,13 +1188,20 @@ class Luggage:
                   "You won't need to use the --legacy option again for this Luggage.")
 
     @classmethod
-    def create_new(cls, path, passphrase: str, format_version: int = None) -> "Luggage":
+    def create_new(cls, path, passphrase: str, format_version: int = None, kdf: str = None,
+                   argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                   argon2_parallelism: int = None) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
         :param format_version: on-disk format to create. Defaults to
           LuggageParams.current_format_version (today: 1, for maximum compatibility). Pass 2
           to opt into the AES-256-GCM + authenticated-manifest format (see LuggageAEAD);
           there is not yet a supported way to convert an existing format_version 1 Luggage to
           format_version 2 in place (see ROADMAP.md item 10).
+        :param kdf: "pbkdf2" (default, for maximum compatibility) or "argon2id" (memory-hard,
+          see LuggageParams.kdf). Independent of format_version.
+        :param argon2_memory_cost_kib: only used when kdf is "argon2id"; see LuggageParams.
+        :param argon2_time_cost: only used when kdf is "argon2id"; see LuggageParams.
+        :param argon2_parallelism: only used when kdf is "argon2id"; see LuggageParams.
         :return: the newly created Luggage instance
         """
         if os.path.exists(path):
@@ -1123,7 +1226,10 @@ class Luggage:
         c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
 
         # Parameters are public - no password
-        luggage_params = LuggageParams(format_version=format_version)
+        luggage_params = LuggageParams(
+            format_version=format_version, kdf=kdf,
+            argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
+            argon2_parallelism=argon2_parallelism)
         cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
         # root and secrets are encrypted
@@ -1159,18 +1265,23 @@ class Luggage:
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase
         :param params: if not None, use these luggage parameters for the new passphrase.
-          Otherwise, the current salt/iterations are regenerated (fresh LuggageParams()),
-          preserving this Luggage's current format_version. Changing format_version via this
-          method is not supported (see ROADMAP.md item 10 for a real v1->v2 migration path);
-          passing params with a different format_version than the current one raises.
+          Otherwise, a fresh salt (and, for "argon2id", a fresh Argon2id derivation) is
+          generated while preserving this Luggage's current format_version and kdf (and its
+          argon2_* settings, if any). Changing format_version via this method is not supported
+          (see ROADMAP.md item 10 for a real v1->v2 migration path); passing params with a
+          different format_version than the current one raises.
         """
         # Update the params and re-encrypt every token inside a single transaction, so that a
         # crash/interrupt between the two never leaves new params committed with old
         # ciphertext (or vice versa): either both land on disk, or neither does.
         if params is None:
-            # Preserve the current format_version across a re-key; only the salt/iterations
-            # (and thus the derived key) actually change.
-            params = LuggageParams(format_version=self.params.format_version)
+            # Preserve the current format_version/kdf across a re-key; only the salt (and,
+            # for pbkdf2, iteration count defaults) actually change.
+            params = LuggageParams(
+                format_version=self.params.format_version, kdf=self.params.kdf,
+                argon2_memory_cost_kib=self.params.argon2_memory_cost_kib,
+                argon2_time_cost=self.params.argon2_time_cost,
+                argon2_parallelism=self.params.argon2_parallelism)
         elif params.format_version != self.params.format_version:
             raise InvalidLuggageParamsError(
                 "change_passphrase cannot change format_version (migrating between formats "

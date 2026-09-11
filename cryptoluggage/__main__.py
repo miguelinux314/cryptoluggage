@@ -32,6 +32,19 @@ def parse_bool_flag(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
+MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
+
+
+def warn_if_weak_passphrase(passphrase: str):
+    """Print a (non-blocking) warning if passphrase looks short. The KDF (PBKDF2/Argon2id)
+    only slows down guessing a given passphrase - it cannot make a short/guessable one safe."""
+    if len(passphrase) < MIN_RECOMMENDED_PASSPHRASE_LENGTH:
+        print(f"Warning: that passphrase is only {len(passphrase)} characters long. "
+              f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended - a strong key-derivation "
+              f"function slows down guessing a given passphrase, but cannot make a short or "
+              f"guessable one safe. Consider `passgen` for a strong random one.")
+
+
 class CommandNotFoundError(Exception):
     pass
 
@@ -356,6 +369,7 @@ class Main(AutoFire):
         if new_passphrase != confirm_passphrase:
             print("Passwords do not match. Try again.")
             return
+        warn_if_weak_passphrase(new_passphrase)
 
         backup_path = self.luggage.path + ".bak"
         shutil.copy2(self.luggage.path, backup_path)
@@ -464,6 +478,7 @@ def __main__():
         passphrase = getpass.getpass("Passphrase: ")
         confirmed_passphrase = getpass.getpass("Confirm passphrase: ")
         if passphrase == confirmed_passphrase:
+            warn_if_weak_passphrase(passphrase)
             luggage = cryptoluggage.Luggage.create_new(
                 path=os.path.expanduser(options.luggage_path),
                 passphrase=passphrase)

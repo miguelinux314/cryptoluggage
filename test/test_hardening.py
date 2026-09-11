@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Regression tests for the hardening work tracked in ROADMAP.md (Hardening items 1-7):
+"""Regression tests for the hardening work tracked in ROADMAP.md (Hardening items 1-7, 17):
 
   1. Atomic re-key (Luggage.change_passphrase)
   2. Missing-path open fix + weakref-based Luggage<->SecretsDict/EncryptedFS cycle break
@@ -9,6 +9,7 @@
   5. --legacy hardening (RestrictedUnpickler for params, DeprecationWarning)
   6. format_version field on LuggageParams
   7. v2 authenticated format (AES-256-GCM + id/role-bound AAD + authenticated manifest)
+  17. --legacy sandboxed in Docker, forbidden directly on the host (CLI-only change)
 
 Also includes a "legacy fixture still opens" regression anchor (see bottom of file).
 """
@@ -912,6 +913,72 @@ class TestLegacyRegressionAnchor(unittest.TestCase):
                 with Luggage(path=path, passphrase=password, legacy=True) as l:
                     l.secrets["k"] = "v"
                     self.assertEqual(l.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestLegacyCliSandboxGuard(unittest.TestCase):
+    """Hardening item 17: `cl open --legacy` is refused directly on the host (CLI-only
+    change, __main__.py). It's mostly not unit-testable (the real fix is running the
+    migration in a network-disabled Docker container - verified manually, not here), but
+    two things are worth pinning as regression tests:
+
+      (a) the underlying Python API, Luggage(..., legacy=True), is untouched by this item
+          and still works exactly as covered by TestLegacyHardening/TestLegacyRegressionAnchor
+          above;
+      (b) the CLI's `open` subparser still accepts a `--legacy` flag (so scripts/docs
+          referencing it don't start erroring at argument-parsing time), and passing it
+          makes __main__() exit immediately (sys.exit(-1)) without ever prompting for a
+          passphrase or touching the filesystem.
+    """
+
+    def test_legacy_python_api_still_works_underneath_the_cli_guard(self):
+        """(a) above: re-confirm the Python API path this CLI guard sits on top of is
+        unaffected. (Largely redundant with TestLegacyRegressionAnchor; kept here as an
+        explicit "item 17 didn't touch luggage.py" pin.)"""
+        password = _random_password()
+        path = _make_legacy_fixture(password)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                with Luggage(path=path, passphrase=password, legacy=True) as l:
+                    _ = l.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_open_legacy_flag_still_accepted_by_argparse(self):
+        """The --legacy flag must still be a valid argument to `open` (store_true) - only
+        its handler changed, not the parser."""
+        import cryptoluggage.__main__ as main_module
+
+        with unittest.mock.patch.object(sys, "argv", ["cl", "open", "/nonexistent/path.lug", "--legacy"]):
+            with unittest.mock.patch("getpass.getpass",
+                                     side_effect=AssertionError(
+                                         "getpass.getpass() must not be called when --legacy "
+                                         "is passed: the CLI should refuse before prompting")):
+                with self.assertRaises(SystemExit) as cm:
+                    main_module.__main__()
+                self.assertEqual(cm.exception.code, -1)
+
+    def test_cli_open_legacy_exits_before_touching_filesystem(self):
+        """--legacy must be refused before Luggage() is ever constructed - no file should
+        be touched, existent or not."""
+        import cryptoluggage.__main__ as main_module
+
+        path = _tmp_lug_path()  # guaranteed not to exist
+        self.assertFalse(os.path.exists(path))
+        try:
+            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path, "--legacy"]):
+                with unittest.mock.patch.object(
+                        main_module.cryptoluggage, "Luggage",
+                        side_effect=AssertionError("Luggage(...) must not be constructed "
+                                                    "when --legacy is refused at the CLI")):
+                    with self.assertRaises(SystemExit) as cm:
+                        main_module.__main__()
+                    self.assertEqual(cm.exception.code, -1)
+            self.assertFalse(os.path.exists(path))
         finally:
             if os.path.exists(path):
                 os.remove(path)

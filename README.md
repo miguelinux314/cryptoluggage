@@ -367,9 +367,23 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
 
 Both formats share:
 
-- The encryption key is derived from your passphrase using PBKDF2 with a high iteration count (1 million by default)
-and a random salt (24 bytes by default). This makes brute-force attacks computationally expensive, and very difficult
-for sufficiently strong passphrases.
+- The encryption key is derived from your passphrase using a key derivation function (KDF), independently of
+which format version you use:
+  - **PBKDF2** (the default): PBKDF2-HMAC-SHA256 with a high iteration count (1 million by default) and a
+    random salt (24 bytes by default). Cheap in memory, which also makes it relatively easy to parallelize on
+    GPU/ASIC hardware.
+  - **Argon2id** (opt-in): a memory-hard KDF, meaning brute-forcing it in parallel also requires proportionally
+    more memory per guess, which is expensive to scale on specialized cracking hardware. Not yet available from
+    the `cl` CLI; create one from the Python API with
+    `Luggage.create_new(path, passphrase, kdf="argon2id")`. Defaults to 2 GiB memory / 1 iteration / 4 lanes
+    (RFC 9106's "memory not constrained" recommendation) - deliberately generous, since cryptoluggage is a
+    single local interactive tool with no server-side concurrency budget to protect, and secrets are meant to
+    be stored long-term. **These defaults are not currently tuned for constrained platforms** (Raspberry Pi,
+    embedded devices, phones) - if you need cryptoluggage on such a device, pass explicit
+    `argon2_memory_cost_kib`/`argon2_time_cost`/`argon2_parallelism` values sized to that device's available
+    memory, or use `kdf="pbkdf2"` (the default).
+  - `change_passphrase` preserves your Luggage's current `kdf` (and its Argon2id settings, if any) unless you
+    explicitly pass different parameters.
 
 - Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
 produce different ciphertexts.
@@ -386,10 +400,10 @@ contains the secret data.
 
 IDs `-3`, `-2` and `-1` are always present:
 
-* `-1`: The Luggage's cryptographic parameters. These include a random salt, the number of iterations
-  used to derive the master cryptographic key from the user's passphrase, and the Luggage's format version
+* `-1`: The Luggage's cryptographic parameters. These include a random salt, which KDF is used and its
+  settings (PBKDF2 iteration count, or Argon2id memory/time/parallelism), and the Luggage's format version
   (1 or 2, see "Security model" above). By default, PBKDF2 with 1 million iterations and a 24-byte random
-  salt are used; iteration count and salt length are validated on load and rejected if out of a sane range.
+  salt are used; all of these values are validated on load and rejected if out of a sane range.
 
   **Notes**:
     * This entry is the only one not encrypted; these parameters are not secret and they are needed to perform

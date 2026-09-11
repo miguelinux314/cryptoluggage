@@ -22,6 +22,7 @@ import json
 import os
 import pickle
 import random
+import re
 import shutil
 import sqlite3
 import stat
@@ -30,10 +31,27 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import uuid
 import warnings
 import weakref
 
+import platformdirs
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Item 16 (rollback anchor) reads/writes real files under the OS's per-user state directory
+# via platformdirs UNLESS CRYPTOLUGGAGE_ANCHOR_DIR is set. Every test in this module that
+# creates/opens a format_version=2 Luggage would otherwise leak anchor files into the
+# developer's actual local state directory. Set this once, at import time, for the whole
+# suite - before any test class (including ones that predate item 16 and know nothing about
+# this) gets a chance to create a v2 Luggage. Individual tests (see TestRollbackAnchor) may
+# still temporarily override this further for their own per-test isolation; they restore this
+# module-level value afterward, so the real per-user directory is never touched by anything
+# in this file, no matter how it's invoked.
+import atexit
+_MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-anchors-")
+os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _MODULE_ANCHOR_DIR
+atexit.register(shutil.rmtree, _MODULE_ANCHOR_DIR, True)
 
 import cryptoluggage
 from cryptoluggage import Luggage, LuggageParams
@@ -43,6 +61,9 @@ from cryptoluggage.luggage import (
     OverwriteRefuseError,
     BadPasswordOrCorruptedException,
     LuggageIntegrityError,
+    PossibleRollbackDetected,
+    _anchor_state_dir,
+    _anchor_path_for,
 )
 from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray
 
@@ -2587,6 +2608,349 @@ class TestCheckAndBackup(unittest.TestCase):
                 os.remove(path)
             if os.path.exists(path + ".bak"):
                 os.remove(path + ".bak")
+
+
+class TestRollbackAnchor(unittest.TestCase):
+    """Hardening item 16: external rollback-anchor file (format_version >= 2 only). Closes
+    item 7's honest limitation that a whole-file replacement with an older, internally
+    consistent backup passes every in-file check (it genuinely was valid, just stale) - see
+    test_v2_full_file_rollback_opens_without_error in TestV2AuthenticatedFormat for that
+    still-current, honest limitation of item 7 alone. Item 16 adds a local, best-effort
+    warning on top (PossibleRollbackDetected) - it never silently blocks; opening always
+    either succeeds or raises something the caller can act on.
+
+    Every test here uses a fresh CRYPTOLUGGAGE_ANCHOR_DIR (see setUp/tearDown) so nothing
+    touches the real per-user state directory (platformdirs.user_state_dir(...)) - see
+    test_anchor_dir_env_var_actually_redirects_away_from_real_state_dir below for an explicit
+    check that the override takes effect.
+    """
+
+    def setUp(self):
+        self._anchor_tmp_dir = tempfile.mkdtemp()
+        self._old_anchor_env = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
+        os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._anchor_tmp_dir
+
+    def tearDown(self):
+        if self._old_anchor_env is None:
+            os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
+        else:
+            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._old_anchor_env
+        shutil.rmtree(self._anchor_tmp_dir, ignore_errors=True)
+
+    # --- test isolation sanity check ---------------------------------------------------------
+
+    def test_anchor_dir_env_var_actually_redirects_away_from_real_state_dir(self):
+        """Confirm the CRYPTOLUGGAGE_ANCHOR_DIR override genuinely takes effect: anchor files
+        for a v2 Luggage created/opened during this test land under this test's temp dir, not
+        under the real platformdirs.user_state_dir(...) path."""
+        real_state_dir = platformdirs.user_state_dir("cryptoluggage", appauthor=False, roaming=False)
+        self.assertNotEqual(os.path.realpath(real_state_dir), os.path.realpath(self._anchor_tmp_dir))
+
+        real_state_dir_files_before = (
+            set(os.listdir(real_state_dir)) if os.path.isdir(real_state_dir) else set())
+
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                self.assertIsNotNone(luggage_id)
+
+            # _anchor_state_dir() (used internally by luggage.py) must resolve to this test's
+            # temp dir, and the anchor file for this luggage_id must actually be there.
+            self.assertEqual(os.path.realpath(_anchor_state_dir()),
+                              os.path.realpath(self._anchor_tmp_dir))
+            anchor_path = _anchor_path_for(luggage_id)
+            self.assertTrue(anchor_path.startswith(os.path.realpath(self._anchor_tmp_dir))
+                             or anchor_path.startswith(self._anchor_tmp_dir))
+            self.assertTrue(os.path.exists(anchor_path))
+
+            # And the real per-user state directory must be untouched by this test.
+            real_state_dir_files_after = (
+                set(os.listdir(real_state_dir)) if os.path.isdir(real_state_dir) else set())
+            self.assertEqual(real_state_dir_files_before, real_state_dir_files_after)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- luggage_id assignment ----------------------------------------------------------------
+
+    def test_fresh_v2_luggage_gets_luggage_id(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                self.assertIsNotNone(l.params.luggage_id)
+                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_fresh_v1_luggage_has_no_luggage_id(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertIsNone(l.params.luggage_id)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- rollback detection round trip ---------------------------------------------------------
+
+    def test_rollback_detection_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+            # Anchor now reflects the generation as of this close.
+
+            shutil.copyfile(path, backup_path)
+
+            # Advance the anchor further with a couple more full open+write+close cycles
+            # (each reopen's __init__ updates the anchor to the then-current generation).
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v2"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v3"
+
+            # Roll the whole file back to the earlier, closed-and-anchored backup.
+            shutil.copyfile(backup_path, path)
+
+            with self.assertRaises(PossibleRollbackDetected) as cm:
+                Luggage(path=path, passphrase=password)
+            self.assertEqual(cm.exception.path, path)
+            self.assertLess(cm.exception.current_generation, cm.exception.recorded_generation)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+
+    def test_accept_rollback_becomes_new_baseline(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+            shutil.copyfile(path, backup_path)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v2"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v3"
+
+            shutil.copyfile(backup_path, path)
+
+            with self.assertRaises(PossibleRollbackDetected):
+                Luggage(path=path, passphrase=password)
+
+            # accept_rollback=True must succeed, reading back whatever was actually in the
+            # older backup ("v1"), and becomes the new locally-trusted baseline.
+            with Luggage(path=path, passphrase=password, accept_rollback=True) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+
+            # A subsequent normal reopen must no longer raise: the lower generation is now
+            # the baseline.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+
+    def test_no_false_positive_on_sequential_opens(self):
+        """Normal sequential open/write/close cycles of a v2 Luggage must never raise
+        PossibleRollbackDetected, no matter how many times it's reopened."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v0"
+
+            for i in range(1, 6):
+                with Luggage(path=path, passphrase=password) as l:
+                    self.assertEqual(l.secrets["k"], f"v{i - 1}")
+                    l.secrets["k"] = f"v{i}"
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v5")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- change_passphrase interplay ------------------------------------------------------------
+
+    def test_change_passphrase_rotates_anchor_eagerly_no_stale_report(self):
+        """Reopening immediately after change_passphrase with the NEW passphrase must not
+        raise PossibleRollbackDetected (the anchor was rewritten under the new key right
+        after the rekey, not left stale). Reopening with the OLD passphrase must still fail
+        with BadPasswordOrCorruptedException (unrelated to rollback), and the two failure
+        modes must not interfere with each other."""
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+                l.change_passphrase(new_password)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_preserves_luggage_id(self):
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2) as l:
+                original_luggage_id = l.params.luggage_id
+                self.assertIsNotNone(original_luggage_id)
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.luggage_id, original_luggage_id)
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.params.luggage_id, original_luggage_id)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- upgrade_format interplay ---------------------------------------------------------------
+
+    def test_upgrade_format_assigns_luggage_id_and_anchor_usable_immediately(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertIsNone(l.params.luggage_id)
+                l.secrets["k"] = "v1"
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.upgrade_format(passphrase=password)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertIsNotNone(l.params.luggage_id)
+                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
+
+            # Reopening right after the upgrade with the same passphrase must not raise
+            # PossibleRollbackDetected: the anchor was written/usable immediately, not left
+            # for the next open to bootstrap.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- luggage_id validation -------------------------------------------------------------------
+
+    def test_luggage_id_validation(self):
+        for bad_id in (
+                "not-a-valid-id",
+                "../../etc/passwd",
+                "a" * 31,   # too short
+                "a" * 33,   # too long
+                "A" * 32,   # uppercase not accepted
+                "g" * 32,   # non-hex character
+                "",
+        ):
+            with self.assertRaises(InvalidLuggageParamsError):
+                LuggageParams(luggage_id=bad_id)
+
+        valid_id = uuid.uuid4().hex
+        params = LuggageParams(luggage_id=valid_id)
+        self.assertEqual(params.luggage_id, valid_id)
+
+    # --- CLI-level rollback confirmation flow -----------------------------------------------------
+
+    def test_cli_open_rollback_confirmation_flow(self):
+        """cl open's rollback-confirmation flow (__main__.py): on PossibleRollbackDetected,
+        the CLI prompts (via prompt_toolkit.prompt) for a typed confirmation sentence
+        embedding the current generation, refuses to proceed if it doesn't match exactly, and
+        reopens with accept_rollback=True (succeeding) if it does. Follows the same
+        sys.argv/getpass.getpass mocking pattern already used for CLI-level tests in
+        TestLegacyCliSandboxGuard above; the interactive post-open REPL loop is exited
+        immediately by making the (separate) PromptSession.prompt raise EOFError, which
+        Main.exit_luggage() turns into a clean SystemExit(0)."""
+        import cryptoluggage.__main__ as main_module
+
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+            shutil.copyfile(path, backup_path)
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v2"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v3"
+            shutil.copyfile(backup_path, path)
+
+            def _extract_confirm_text(prompt_text, *args, **kwargs):
+                match = re.search(r"(I ACCEPT GENERATION \d+)", prompt_text)
+                self.assertIsNotNone(match, f"Could not find confirm sentence in: {prompt_text!r}")
+                return match.group(1)
+
+            # (a) Wrong confirmation text: must refuse (sys.exit(-1)) and never reach the
+            # interactive loop / accept the rollback.
+            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path]):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.getpass_bytes",
+                        return_value=bytearray(password.encode("utf-8"))):
+                    with unittest.mock.patch(
+                            "cryptoluggage.__main__.prompt_toolkit.prompt",
+                            return_value="definitely not the right confirmation text"):
+                        with self.assertRaises(SystemExit) as cm:
+                            main_module.__main__()
+                        self.assertEqual(cm.exception.code, -1)
+
+            # The rollback must still be detected on a subsequent open (nothing was accepted).
+            with self.assertRaises(PossibleRollbackDetected):
+                Luggage(path=path, passphrase=password)
+
+            # (b) Correct confirmation text (echoing back the sentence embedded in the
+            # prompt): must accept the rollback and successfully open.
+            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path]):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.getpass_bytes",
+                        return_value=bytearray(password.encode("utf-8"))):
+                    with unittest.mock.patch(
+                            "cryptoluggage.__main__.prompt_toolkit.prompt",
+                            side_effect=_extract_confirm_text):
+                        with unittest.mock.patch.object(
+                                main_module.prompt_toolkit.PromptSession, "prompt",
+                                side_effect=EOFError):
+                            with self.assertRaises(SystemExit) as cm:
+                                main_module.__main__()
+                            self.assertEqual(cm.exception.code, 0)
+
+            # And the rollback is now the accepted baseline: a normal reopen no longer raises.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,10 @@ Passphrase:
 ◐ Luggage ◑ 
 ```
 
+Note: `cl open` on a path that does not exist will raise an error rather than creating a new
+Luggage there (use `cl create` to create one). This also protects against accidentally creating
+an empty Luggage from a typo'd path.
+
 ## Using secrets within an open Luggage
 
 Luggages can contain any number of secret texts, each identified by a unique name.
@@ -256,7 +260,8 @@ Example:
 
 Use `ecp <luggage_source_path> <dest_path>` to extract a file or directory from the opened Luggage.
 The Luggage remains unmodified, and a decrypted copy of the specified file or directory is created at `<dest_path>` 
-on your local disk.
+on your local disk. Extracted files are written with `0600` permissions. `ecp` refuses to overwrite an existing
+file at `<dest_path>` unless you pass `true` as a third argument (`ecp <luggage_source_path> <dest_path> true`).
 
 Example:
 
@@ -282,15 +287,18 @@ These include:
 
 You can change the passphrase protecting an open Luggage using the `passwd` command from the Luggage prompt.
 This command will prompt you to enter a new passphrase, and then it will re-encrypt all data within the Luggage
-(you will need the previous passphrase to open the Luggage, but not to change it).
+(you will need the previous passphrase to open the Luggage, but not to change it). The whole re-key is atomic
+(a single database transaction), so an interruption partway through leaves the Luggage exactly as it was before
+`passwd` was run, never in a half-changed state. `passwd` also copies the Luggage to `<luggage_path>.bak` before
+starting, as an extra precaution.
 
 Example:
 
 ```
 ◐ Luggage ◑ passwd
-You are about to change the luggage's passphrase. It is recommended you back up your original luggage first (this tool will not do it for you).
 New passphrase: 
 Repeat new passphrase: 
+Backed up the current luggage to test.lug.bak before re-keying.
 Passphrase changed successfully.
 ```
 
@@ -298,8 +306,10 @@ Passphrase changed successfully.
 
 You can export all secrets stored within an open Luggage to an unencrypted CSV file using the 
 `esecrets <output_csv_path>` command from the Luggage prompt. This command 
-will create a headerless CSV file at `<output_csv_path>` containing all secrets, 
-with two columns (secret name and content).
+will create a headerless, properly-quoted CSV file (via Python's `csv` module) at `<output_csv_path>`
+containing all secrets, with two columns (secret name and content), written with `0600` permissions.
+`esecrets` refuses to overwrite an existing file at `<output_csv_path>` unless you pass `true` as a second
+argument (`esecrets <output_csv_path> true`).
 
 You can later import this CSV file into the same or another Luggage using the `isecrets <input_csv_path>` command.
 
@@ -335,25 +345,38 @@ Exporting / into /home/user/tmp/full_file_backup...
 
 ## Security model
 
-Cryptoluggage uses strong encryption based on AES-256-CBC 
-and the well-tested [cryptography](https://cryptography.io/) library to protect your data:
+Cryptoluggage uses the well-tested [cryptography](https://cryptography.io/) library to protect your
+data, in one of two on-disk formats (see "Luggage structure" below for how the format is chosen):
+
+- **Format version 1** (the default, and the only format prior to this document's revision): AES-128-CBC
+  with a separate HMAC-SHA256 integrity key, both derived from your passphrase via
+  [Fernet](https://cryptography.io/en/latest/fernet/) (Fernet splits its 32-byte input key into a
+  16-byte signing key and a 16-byte encryption key - hence AES-**128**, not AES-256, despite Fernet's key
+  derivation itself producing 32 bytes). The HMAC covers only the token's own bytes: it detects any
+  tampering with that specific piece of data before decryption is attempted, but does not by itself detect
+  a valid, correctly-encrypted piece of data being moved, swapped, or rolled back to an older version - see
+  format version 2 below for that.
+
+- **Format version 2** (opt-in, newer): AES-256-GCM, with each piece of encrypted data additionally
+  authenticated against its own identity within the Luggage (which entry it is, and what kind of entry) so
+  that swapping two entries, or moving one to a different slot, is detected as tampering even though each
+  piece of data is individually valid. An additional authenticated record tracks which entries currently
+  exist, so deleting or injecting an entry is detected too. Creating a format version 2 Luggage currently
+  requires the Python API (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a
+  `cl` command for it, nor a way to convert an existing format version 1 Luggage in place.
+
+Both formats share:
 
 - The encryption key is derived from your passphrase using PBKDF2 with a high iteration count (1 million by default)
 and a random salt (24 bytes by default). This makes brute-force attacks computationally expensive, and very difficult
-for sufficiently strong passphrases. 
+for sufficiently strong passphrases.
 
-- An integrity key is also derived from the passphrase, and used to "sign" all encrypted data.
-This allows detection of any tampering with the encrypted data before decryption is attempted.
-This is done with Python's cryptography [Fernet](https://cryptography.io/en/latest/fernet/).
+- Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
+produce different ciphertexts.
 
-- Random IVs are used for each encryption operation to ensure that identical plaintexts
-produce different ciphertexts. Even though extremely unlikely, IV reuse is not as severe an issue 
-as other AEAD encryption schemes (e.g., AES-GCM or ChaCha20-Poly1305):
-disclosing only XOR relations of the first block of plaintexts.
-
-**Note**: cryptography's Fernet is preferred over AEAD primitives to prevent accidental misuse,
-as recommended by the library's documentation. In general, cryptoluggage avoids re-implementing 
-cryptographic schemes, and instead relies on well-tested libraries.
+**Note**: format version 1's use of Fernet (rather than an AEAD primitive directly) follows the
+`cryptography` library's own recommendation to prevent accidental misuse. In general, cryptoluggage avoids
+re-implementing cryptographic schemes, and instead relies on well-tested libraries.
 
 ### Luggage structure
 
@@ -363,19 +386,32 @@ contains the secret data.
 
 IDs `-3`, `-2` and `-1` are always present:
 
-* `-1`: The Luggage's cryptographic parameters. These include a random salt and the number of iterations
-  used to derive the master cryptographic key from the user's passphrase. By default, PBKDF2 with 1 million iterations
-  and a 24-byte random salt are used.
+* `-1`: The Luggage's cryptographic parameters. These include a random salt, the number of iterations
+  used to derive the master cryptographic key from the user's passphrase, and the Luggage's format version
+  (1 or 2, see "Security model" above). By default, PBKDF2 with 1 million iterations and a 24-byte random
+  salt are used; iteration count and salt length are validated on load and rejected if out of a sane range.
 
   **Notes**:
     * This entry is the only one not encrypted; these parameters are not secret and they are needed to perform
       decryption.
     * From version 3.1.0 onwards, this field is stored in JSON format. In previous versions,
-      it was stored using pickle, which could be dangerous if the database file was tampered with. You can load Luggages
-      created with older versions using the `--legacy` flag when opening them, but beware of the security implications
-      if the file integrity cannot be guaranteed.
+      it was stored using pickle, which could be dangerous if the database file was tampered with. You can load
+      Luggages created with older versions using the `--legacy` flag when opening them: you will be asked to
+      type an explicit confirmation sentence first, and the pickle is then loaded through a restricted
+      unpickler that only allows the specific classes cryptoluggage's own parameters need - but this remains
+      unsafe if the file's integrity cannot otherwise be guaranteed, since it is still unpickling
+      attacker-influenced bytes. A successful `--legacy` open immediately rewrites this entry in the safe JSON
+      format, so `--legacy` should only ever be needed once per Luggage.
     * Versions prior to 3.1.0 used a salt length of 16 bytes, which was deemed safe enough by OWASP. The salt length
       is not automatically updated when opening an older Luggage.
+    * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as
+      format version 1.
+
+* Format version 2 Luggages only: `-4`. An authenticated record of which entries currently exist in the
+  Luggage (and a counter that increases on every change), used to detect an entry having been deleted or an
+  extra one injected by someone with write access to the file but not the passphrase. This does not protect
+  against the entire Luggage file being replaced with an older, complete backup - if you need that, keep
+  your own backup history outside of any location an untrusted party can write to.
 
 * `-2`: The Luggage's secret texts. Each secret has a unique name associated with it, and arbitrary UTF-8 contents.
   The `token` field contains an encrypted representation of all secrets, structured as a dictionary indexed by name.

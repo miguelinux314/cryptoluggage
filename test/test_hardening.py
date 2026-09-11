@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Regression tests for the hardening work tracked in ROADMAP.md (Hardening items 1-7, 17):
+"""Regression tests for the hardening work tracked in ROADMAP.md (Hardening items 1-8, 17):
 
   1. Atomic re-key (Luggage.change_passphrase)
   2. Missing-path open fix + weakref-based Luggage<->SecretsDict/EncryptedFS cycle break
@@ -9,6 +9,7 @@
   5. --legacy hardening (RestrictedUnpickler for params, DeprecationWarning)
   6. format_version field on LuggageParams
   7. v2 authenticated format (AES-256-GCM + id/role-bound AAD + authenticated manifest)
+  8. Opt-in Argon2id KDF (LuggageParams.kdf), independent of format_version
   17. --legacy sandboxed in Docker, forbidden directly on the host (CLI-only change)
 
 Also includes a "legacy fixture still opens" regression anchor (see bottom of file).
@@ -778,6 +779,211 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
                     l.change_passphrase(_random_password(), params=mismatched_params)
                 # And format_version must remain unchanged after the rejected attempt.
                 self.assertEqual(l.params.format_version, 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestArgon2idKdf(unittest.TestCase):
+    """Hardening item 8: opt-in Argon2id KDF (LuggageParams.kdf), independent of
+    format_version. Uses a small argon2_memory_cost_kib (the RFC 9106 minimum, 8192 KiB)
+    everywhere except the one test that specifically checks the real default value, to keep
+    the suite fast."""
+
+    # Small enough to make Argon2id derivation near-instant in tests.
+    fast_argon2_kwargs = dict(argon2_memory_cost_kib=8192, argon2_time_cost=1, argon2_parallelism=1)
+
+    def test_v1_pbkdf2_default_unaffected(self):
+        """Regression anchor: create_new() with no kdf argument (every existing call site)
+        must still produce kdf == 'pbkdf2', with the argon2_* fields left None."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.kdf, "pbkdf2")
+                self.assertIsNone(l.params.argon2_memory_cost_kib)
+                self.assertIsNone(l.params.argon2_time_cost)
+                self.assertIsNone(l.params.argon2_parallelism)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_default_argon2_params_match_documented_values(self):
+        """The one test allowed to use the real (slow-ish, ~1s) default: confirms the
+        documented default argon2 parameters (2 GiB / t=1 / p=4)."""
+        p = LuggageParams(kdf="argon2id")
+        self.assertEqual(p.argon2_memory_cost_kib, 2 * 1024 * 1024)
+        self.assertEqual(p.argon2_time_cost, 1)
+        self.assertEqual(p.argon2_parallelism, 4)
+
+    def test_argon2id_create_write_reopen_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+                                    **self.fast_argon2_kwargs) as l:
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(l.params.argon2_memory_cost_kib, 8192)
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(l.secrets["k"], "v")
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=_random_password()) as l:
+                    _ = l.secrets
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_preserves_argon2id_kdf_and_settings(self):
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, kdf="argon2id",
+                                    **self.fast_argon2_kwargs) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=old_password) as l:
+                l.change_passphrase(new_password)
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(l.params.argon2_memory_cost_kib, 8192)
+                self.assertEqual(l.params.argon2_time_cost, 1)
+                self.assertEqual(l.params.argon2_parallelism, 1)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(l.secrets["k"], "v")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_format_version_2_and_argon2id_combo_works(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.params.kdf, "argon2id")
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.params.kdf, "argon2id")
+                self.assertEqual(l.secrets["k"], "v")
+                with open(__file__, "rb") as f:
+                    self.assertEqual(l.encrypted_fs["/a.txt"], f.read())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_unsupported_kdf_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="scrypt")
+
+    def test_argon2_memory_cost_too_low_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8 * 1024 - 1,
+                          argon2_time_cost=1, argon2_parallelism=1)
+
+    def test_argon2_memory_cost_too_high_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8 * 1024 * 1024 + 1,
+                          argon2_time_cost=1, argon2_parallelism=1)
+
+    def test_argon2_time_cost_too_low_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8192,
+                          argon2_time_cost=0, argon2_parallelism=1)
+
+    def test_argon2_time_cost_too_high_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8192,
+                          argon2_time_cost=11, argon2_parallelism=1)
+
+    def test_argon2_parallelism_too_low_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8192,
+                          argon2_time_cost=1, argon2_parallelism=0)
+
+    def test_argon2_parallelism_too_high_rejected(self):
+        with self.assertRaises(InvalidLuggageParamsError):
+            LuggageParams(kdf="argon2id", argon2_memory_cost_kib=8192,
+                          argon2_time_cost=1, argon2_parallelism=9)
+
+    def test_tampered_argon2_field_fails_cleanly_not_hang(self):
+        """A params row claiming kdf='argon2id' but with a garbage (wrong-typed) argon2
+        field must raise InvalidLuggageParamsError quickly, not hang or crash unexpectedly."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+                                    **self.fast_argon2_kwargs):
+                pass
+
+            conn = sqlite3.connect(path)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+                (row,) = cur.fetchone()
+                param_dict = json.loads(row)
+                # Corrupt the time cost field with a non-numeric, non-range-checkable value.
+                param_dict["argon2_time_cost"] = "not-a-number"
+                new_row = json.dumps(param_dict).encode("utf-8")
+                conn.execute("UPDATE token_store SET token=? WHERE id=?",
+                            (new_row, Luggage.params_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            import time
+            start = time.time()
+            with self.assertRaises(InvalidLuggageParamsError):
+                Luggage(path=path, passphrase=password)
+            elapsed = time.time() - start
+            self.assertLess(elapsed, 5, "opening with a tampered argon2 field should fail quickly")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_tampered_missing_argon2_field_raises_invalid_params(self):
+        """A params row claiming kdf='argon2id' with an argon2 field removed entirely is
+        rejected as corrupted/tampered params, not silently defaulted: unlike
+        format_version/kdf themselves (where "absent" is a legitimate state meaning "an old
+        file predating this field"), dumps() always writes the argon2_* fields whenever
+        kdf=="argon2id", so a missing one here can only mean corruption or tampering. loads()
+        requires them (not param_dict.get(...)) specifically when kdf=="argon2id"."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+                                    **self.fast_argon2_kwargs):
+                pass
+
+            conn = sqlite3.connect(path)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,))
+                (row,) = cur.fetchone()
+                param_dict = json.loads(row)
+                del param_dict["argon2_parallelism"]
+                new_row = json.dumps(param_dict).encode("utf-8")
+                conn.execute("UPDATE token_store SET token=? WHERE id=?",
+                            (new_row, Luggage.params_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            with self.assertRaises(InvalidLuggageParamsError):
+                Luggage(path=path, passphrase=password)
         finally:
             if os.path.exists(path):
                 os.remove(path)

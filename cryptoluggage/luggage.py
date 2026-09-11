@@ -419,6 +419,28 @@ class LuggageParams:
         if not legacy:
             try:
                 param_dict = json.loads(s)
+                # argon2_* fields are only ever absent legitimately when kdf is not
+                # "argon2id" (every file predating the field, or any pbkdf2 file). If kdf IS
+                # "argon2id", dumps() always wrote them explicitly, so a missing one here means
+                # corruption/tampering, not an old file - require them (KeyError -> the
+                # InvalidLuggageParamsError below) rather than silently substituting a default
+                # that would derive the wrong key and surface as a confusing "wrong password"
+                # failure instead of a clear "corrupted params" one.
+                if param_dict.get("kdf") == "argon2id":
+                    try:
+                        argon2_kwargs = dict(
+                            argon2_memory_cost_kib=param_dict["argon2_memory_cost_kib"],
+                            argon2_time_cost=param_dict["argon2_time_cost"],
+                            argon2_parallelism=param_dict["argon2_parallelism"])
+                    except KeyError as ex:
+                        raise InvalidLuggageParamsError(
+                            f"Luggage parameters declare kdf='argon2id' but are missing "
+                            f"{ex}. The Luggage may be corrupted or tampered with.") from ex
+                else:
+                    argon2_kwargs = dict(
+                        argon2_memory_cost_kib=param_dict.get("argon2_memory_cost_kib"),
+                        argon2_time_cost=param_dict.get("argon2_time_cost"),
+                        argon2_parallelism=param_dict.get("argon2_parallelism"))
                 params = LuggageParams(
                     master_key_salt=base64.b64decode(param_dict["master_key_salt"]),
                     master_key_iterations=param_dict["master_key_iterations"],
@@ -426,9 +448,7 @@ class LuggageParams:
                     # as today.
                     format_version=param_dict.get("format_version"),
                     kdf=param_dict.get("kdf"),
-                    argon2_memory_cost_kib=param_dict.get("argon2_memory_cost_kib"),
-                    argon2_time_cost=param_dict.get("argon2_time_cost"),
-                    argon2_parallelism=param_dict.get("argon2_parallelism"),
+                    **argon2_kwargs,
                 )
             except InvalidLuggageParamsError:
                 raise

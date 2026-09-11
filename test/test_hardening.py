@@ -62,8 +62,11 @@ from cryptoluggage.luggage import (
     BadPasswordOrCorruptedException,
     LuggageIntegrityError,
     PossibleRollbackDetected,
+    LuggageAEAD,
     _anchor_state_dir,
     _anchor_path_for,
+    _signing_state_path_for,
+    _next_local_signing_nonce,
 )
 from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray
 
@@ -3205,6 +3208,451 @@ class TestSigningPrimitive(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+
+class TestCounterBasedNonces(unittest.TestCase):
+    """Counter-based nonces for signing and core v2 content encryption (commit aac9c78,
+    ROADMAP.md 'Counter-based nonces for signing and core v2 content encryption'):
+
+      - Core v2 content encryption (encrypt_row) now uses a deterministic nonce built from
+        an authenticated 'nonce_counter' manifest field, incremented once per individual
+        encrypt_row call, instead of a random nonce.
+      - _read_manifest/_write_manifest/_bump_manifest now preserve unrecognized manifest
+        fields instead of silently dropping them on every rewrite.
+      - create_new(format_version=2)/change_passphrase/upgrade_format(1->2) all bootstrap a
+        fresh nonce_counter sequence for their (new/rotated) key.
+      - _check_and_update_rollback_anchor folds a large random jump into nonce_counter, but
+        only at the exact moment a rollback is actually detected AND accepted.
+      - Luggage.sign() (format_version >= 2 only) now uses a local, per-device
+        deterministic nonce (device_id || operation_counter) instead of a random one;
+        format_version 1 is unaffected.
+      - LuggageAEAD.encrypt_binary gained an optional explicit nonce parameter.
+
+    Every v2 Luggage created/opened here uses a fresh, isolated CRYPTOLUGGAGE_ANCHOR_DIR (see
+    setUp/tearDown), following the same pattern as TestRollbackAnchor above, so nothing here
+    touches the developer's real per-user state directory.
+    """
+
+    def setUp(self):
+        self._anchor_tmp_dir = tempfile.mkdtemp()
+        self._old_anchor_env = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
+        os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._anchor_tmp_dir
+
+    def tearDown(self):
+        if self._old_anchor_env is None:
+            os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
+        else:
+            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._old_anchor_env
+        shutil.rmtree(self._anchor_tmp_dir, ignore_errors=True)
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    # --- 1. Content-row nonces are counter-derived, strictly increasing, all distinct -------
+
+    def test_content_encryption_nonce_counter_strictly_increases_and_nonces_are_distinct(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                seen_nonces = []
+                counters_after_each_operation = []
+
+                def _snapshot_rows(*row_ids):
+                    for row_id in row_ids:
+                        token = self._raw_row(path, row_id)
+                        seen_nonces.append(token[:12])
+                    counters_after_each_operation.append(l._read_manifest()["nonce_counter"])
+
+                l.secrets["k1"] = "v1"
+                _snapshot_rows(Luggage.secrets_id)
+
+                l.secrets["k2"] = "v2"
+                _snapshot_rows(Luggage.secrets_id)
+
+                l.encrypted_fs["/a.txt"] = __file__
+                id_a = l.encrypted_fs.get_node("/a.txt").token_id
+                _snapshot_rows(Luggage.root_folder_id, id_a)
+
+                l.encrypted_fs["/b.txt"] = __file__
+                id_b = l.encrypted_fs.get_node("/b.txt").token_id
+                _snapshot_rows(Luggage.root_folder_id, id_b)
+
+                # Every individual row-encryption's nonce (the token's first 12 bytes) must
+                # be distinct across all rows and all writes.
+                self.assertEqual(len(seen_nonces), len(set(seen_nonces)))
+                # The manifest's nonce_counter must strictly increase across every one of
+                # these higher-level operations.
+                self.assertEqual(
+                    counters_after_each_operation, sorted(set(counters_after_each_operation)))
+                self.assertEqual(
+                    len(counters_after_each_operation), len(set(counters_after_each_operation)))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 2. insert_disk_file consumes two counter values in one operation --------------------
+
+    def test_insert_disk_file_consumes_two_counter_values(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                counter_before = l._read_manifest()["nonce_counter"]
+                l.encrypted_fs["/a.txt"] = __file__
+                counter_after = l._read_manifest()["nonce_counter"]
+                # One value for the file-content row, one for the re-encrypted root row - the
+                # manifest row's own re-encryption (via _write_manifest) is on top of that,
+                # but _next_nonce_counter (not _write_manifest) is what content rows draw
+                # from, so only the two content-row reservations count here.
+                content_row_reservations = 0
+                # Reconstruct how many _next_nonce_counter calls happened by checking that
+                # exactly two new content rows worth of nonce values were reserved: the file
+                # row and the root row. We can't observe _next_nonce_counter calls directly,
+                # but we know the counter only moves forward by (calls to _next_nonce_counter)
+                # + (calls to _write_manifest, one per _next_nonce_counter call plus one final
+                # one from _bump_manifest) - so assert the counter advanced by exactly the
+                # amount consistent with two content-row reservations plus their manifest
+                # writes plus the final _bump_manifest write.
+                # Each _next_nonce_counter call reserves 1 value for the content row AND
+                # triggers one _write_manifest call (+1 more). _bump_manifest triggers one
+                # final _write_manifest call (+1 more). Two content rows -> 2*(1+1) + 1 = 5.
+                self.assertEqual(counter_after - counter_before, 5)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 3. _bump_manifest / _read_manifest preserve an unrecognized field -------------------
+
+    def test_bump_manifest_preserves_unrecognized_field_across_rewrite_and_reopen(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                manifest = l._read_manifest()
+                manifest["a_field_this_code_does_not_know_about"] = "please-preserve-me"
+                cursor = l.db_conn.cursor()
+                l._write_manifest(manifest, cursor)
+                l.db_conn.commit()
+
+                self.assertEqual(
+                    l._read_manifest()["a_field_this_code_does_not_know_about"],
+                    "please-preserve-me")
+
+                # A normal write triggers _bump_manifest (via SecretsDict.write_to_db) - the
+                # unrecognized field must survive it.
+                l.secrets["k"] = "v"
+                self.assertEqual(
+                    l._read_manifest()["a_field_this_code_does_not_know_about"],
+                    "please-preserve-me")
+
+            # And it must survive a full close + reopen.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(
+                    l2._read_manifest()["a_field_this_code_does_not_know_about"],
+                    "please-preserve-me")
+                self.assertEqual(l2.secrets["k"], "v")
+
+                # One more write after reopening must still preserve it.
+                l2.secrets["k2"] = "v2"
+                self.assertEqual(
+                    l2._read_manifest()["a_field_this_code_does_not_know_about"],
+                    "please-preserve-me")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 4. create_new/change_passphrase/upgrade_format all bootstrap a fresh nonce_counter ---
+
+    def test_create_new_v2_bootstraps_fresh_small_nonce_counter(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                manifest = l._read_manifest()
+                self.assertIn("nonce_counter", manifest)
+                self.assertGreater(manifest["nonce_counter"], 0)
+                self.assertLess(manifest["nonce_counter"], 10)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_on_v2_bootstraps_fresh_small_nonce_counter(self):
+        password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                # Advance nonce_counter well beyond create_new's own initial small value,
+                # so a post-rekey small value can only be explained by a fresh bootstrap,
+                # never by coincidence.
+                for i in range(5):
+                    l.secrets[f"k{i}"] = f"v{i}"
+                pre_rekey_counter = l._read_manifest()["nonce_counter"]
+                self.assertGreater(pre_rekey_counter, 10)
+
+                l.change_passphrase(new_password)
+                manifest = l._read_manifest()
+                self.assertIn("nonce_counter", manifest)
+                self.assertGreater(manifest["nonce_counter"], 0)
+                self.assertLess(manifest["nonce_counter"], 10)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_upgrade_format_v1_to_v2_bootstraps_fresh_small_nonce_counter(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=1) as l:
+                l.secrets["k"] = "v"
+                l.encrypted_fs["/a.txt"] = __file__
+                l.upgrade_format(passphrase=password)
+                self.assertEqual(l.params.format_version, 2)
+                manifest = l._read_manifest()
+                self.assertIn("nonce_counter", manifest)
+                self.assertGreater(manifest["nonce_counter"], 0)
+                self.assertLess(manifest["nonce_counter"], 10)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 5/6. Rollback-accept nonce_counter jump ----------------------------------------------
+
+    def test_rollback_accept_jumps_nonce_counter_far_beyond_anything_previously_used(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+            # This is the stale backup we will roll back to.
+            shutil.copyfile(path, backup_path)
+            with Luggage(path=path, passphrase=password) as l:
+                backup_counter = l._read_manifest()["nonce_counter"]
+
+            # Advance generation and nonce_counter further, on the "real" (to-be-abandoned)
+            # branch.
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v2"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v3"
+                highest_seen_counter = l._read_manifest()["nonce_counter"]
+            self.assertGreater(highest_seen_counter, backup_counter)
+
+            # Roll back: restore the stale backup.
+            shutil.copyfile(backup_path, path)
+
+            with self.assertRaises(PossibleRollbackDetected):
+                Luggage(path=path, passphrase=password)
+
+            with Luggage(path=path, passphrase=password, accept_rollback=True) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+                jumped_counter = l._read_manifest()["nonce_counter"]
+
+            # The jump must be dramatic (a random 64-bit value folded in), not just +1 -
+            # comfortably clear of anything the abandoned, higher-generation branch used.
+            self.assertGreater(jumped_counter, highest_seen_counter + 1_000_000)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+
+    def test_no_jump_on_normal_open_without_actual_rollback(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+                counter_before = l._read_manifest()["nonce_counter"]
+
+            # Normal reopen, no rollback: nonce_counter must be exactly whatever the last
+            # operation left it at.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l._read_manifest()["nonce_counter"], counter_before)
+
+            # Passing accept_rollback=True with nothing to actually roll back from must not
+            # trigger a jump either.
+            with Luggage(path=path, passphrase=password, accept_rollback=True) as l:
+                self.assertEqual(l._read_manifest()["nonce_counter"], counter_before)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 7. Signing: same local device shares a device-id prefix, increments its counter -----
+
+    def test_signing_same_luggage_shares_device_id_prefix_and_increments_counter(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                record1 = l.sign("m1")
+                record2 = l.sign("m2", prev_signature=record1)
+                record3 = l.sign("m3", prev_signature=record2)
+
+                def _nonce(record):
+                    return bytes.fromhex(record["tag"])[:12]
+
+                n1, n2, n3 = _nonce(record1), _nonce(record2), _nonce(record3)
+                self.assertEqual(n1[:8], n2[:8])
+                self.assertEqual(n2[:8], n3[:8])
+
+                c1 = int.from_bytes(n1[8:12], "big")
+                c2 = int.from_bytes(n2[8:12], "big")
+                c3 = int.from_bytes(n3[8:12], "big")
+                self.assertLess(c1, c2)
+                self.assertLess(c2, c3)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 8. Signing: independent local devices get different ids, never collide --------------
+
+    def test_signing_independent_devices_get_disjoint_nonce_prefixes(self):
+        luggage_id = uuid.uuid4().hex
+        device_a_dir = tempfile.mkdtemp()
+        device_b_dir = tempfile.mkdtemp()
+        old_anchor_dir = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
+        try:
+            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = device_a_dir
+            nonce_a1 = _next_local_signing_nonce(luggage_id)
+            nonce_a2 = _next_local_signing_nonce(luggage_id)
+
+            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = device_b_dir
+            nonce_b1 = _next_local_signing_nonce(luggage_id)
+            nonce_b2 = _next_local_signing_nonce(luggage_id)
+
+            device_id_a = nonce_a1[:8]
+            device_id_b = nonce_b1[:8]
+
+            # Same device (a) -> same device-id prefix, across two reservations.
+            self.assertEqual(nonce_a2[:8], device_id_a)
+            # Same device (b) -> same device-id prefix, across two reservations.
+            self.assertEqual(nonce_b2[:8], device_id_b)
+            # Different (independently created) devices -> different device-id prefixes.
+            self.assertNotEqual(device_id_a, device_id_b)
+
+            # And, as a direct consequence, no nonce collides across devices.
+            self.assertEqual(
+                len({nonce_a1, nonce_a2, nonce_b1, nonce_b2}), 4)
+        finally:
+            if old_anchor_dir is None:
+                os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
+            else:
+                os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = old_anchor_dir
+            shutil.rmtree(device_a_dir, ignore_errors=True)
+            shutil.rmtree(device_b_dir, ignore_errors=True)
+
+    # --- 9. Signing on format_version 1 still uses the old random-nonce construction ---------
+
+    def test_signing_on_format_version_1_still_uses_random_nonce_unaffected(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=1) as l:
+                self.assertIsNone(l.params.luggage_id)
+
+                record1 = l.sign("m1", timestamp="2024-01-01T00:00:00+00:00")
+                record2 = l.sign("m1", timestamp="2024-01-01T00:00:00+00:00")
+
+                def _nonce(record):
+                    return bytes.fromhex(record["tag"])[:12]
+
+                n1, n2 = _nonce(record1), _nonce(record2)
+                # A random nonce for identical (message, timestamp) inputs: the two must
+                # differ, and in particular must NOT share a common 8-byte "device-id"
+                # prefix the way format_version >= 2's deterministic construction would (a
+                # collision here would be astronomically unlikely for a genuinely random
+                # nonce, but is exactly what would happen if this had been accidentally
+                # switched to the local per-device counter construction, since sign() would
+                # then be reusing this same process's device-id for both calls).
+                self.assertNotEqual(n1, n2)
+                self.assertNotEqual(n1[:8], n2[:8])
+
+                # No local per-device signing-state file should ever be created for a
+                # format_version 1 Luggage (it has no luggage_id to key one by).
+                self.assertEqual(
+                    [f for f in os.listdir(self._anchor_tmp_dir) if f.startswith("signing-state-")],
+                    [])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 10. The frozen pre-fix v2 fixture opens and transitions transparently ----------------
+
+    def test_pre_nonce_fix_fixture_opens_and_transitions_transparently(self):
+        """test/fixtures/v2_pre_nonce_fix.lug is a real v2 Luggage generated by the pre-fix
+        code: its manifest has no nonce_counter field, and its rows were encrypted with
+        random nonces. It must still open and decrypt correctly under the new code, and
+        transition to having a nonce_counter transparently on its first new write."""
+        src = os.path.join(FIXTURES_DIR, "v2_pre_nonce_fix.lug")
+        fd, path = tempfile.mkstemp(suffix=".lug")
+        os.close(fd)
+        os.remove(path)
+        shutil.copy2(src, path)
+        try:
+            with Luggage(path=path, passphrase="fixture-test-password-prenoncefix") as l:
+                self.assertEqual(l.params.format_version, 2)
+
+                manifest_before = l._read_manifest()
+                self.assertNotIn("nonce_counter", manifest_before)
+
+                self.assertEqual(dict(l.secrets), {
+                    "site1": "user:me\npass:hunter2",
+                    "empty": "",
+                    "unicode": "héllo wörld 日本語",
+                })
+                self.assertEqual(
+                    l.encrypted_fs.get_node("/a/local.txt", load_contents=True),
+                    b"hello from pre-nonce-fix v2 fixture")
+
+                # A new write must transition the manifest to having a (small, freshly
+                # started) nonce_counter, transparently.
+                l.secrets["added_after_fix"] = "new value"
+                manifest_after = l._read_manifest()
+                self.assertIn("nonce_counter", manifest_after)
+                self.assertGreater(manifest_after["nonce_counter"], 0)
+
+            with Luggage(path=path, passphrase="fixture-test-password-prenoncefix") as l2:
+                self.assertEqual(l2.secrets["added_after_fix"], "new value")
+                self.assertEqual(
+                    l2.encrypted_fs.get_node("/a/local.txt", load_contents=True),
+                    b"hello from pre-nonce-fix v2 fixture")
+                self.assertIn("nonce_counter", l2._read_manifest())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 11. LuggageAEAD.encrypt_binary's new explicit nonce parameter ------------------------
+
+    def test_encrypt_binary_explicit_nonce_vs_random_default(self):
+        aead = LuggageAEAD(key=os.urandom(LuggageAEAD.key_length_bytes))
+        explicit_nonce = os.urandom(LuggageAEAD.nonce_length_bytes)
+
+        token = aead.encrypt_binary(b"some data", aad=b"some aad", nonce=explicit_nonce)
+        self.assertEqual(token[:LuggageAEAD.nonce_length_bytes], explicit_nonce)
+        self.assertEqual(
+            aead.decrypt_binary(token, aad=b"some aad"), b"some data")
+
+        # nonce=None (the default, and omitting it entirely) must still generate a random
+        # nonce, exactly as before this parameter existed.
+        token_random_1 = aead.encrypt_binary(b"some data", aad=b"some aad", nonce=None)
+        token_random_2 = aead.encrypt_binary(b"some data", aad=b"some aad")
+        self.assertNotEqual(
+            token_random_1[:LuggageAEAD.nonce_length_bytes],
+            token_random_2[:LuggageAEAD.nonce_length_bytes])
+        self.assertNotEqual(
+            token_random_1[:LuggageAEAD.nonce_length_bytes], explicit_nonce)
 
 
 if __name__ == "__main__":

@@ -2953,5 +2953,259 @@ class TestRollbackAnchor(unittest.TestCase):
                 os.remove(backup_path)
 
 
+class TestSigningPrimitive(unittest.TestCase):
+    """General-purpose signing primitive (ROADMAP.md, 'General-purpose signing primitive'
+    section): Luggage.sign()/verify_signature(), and the `cl sign`/`cl verify-signature` CLI
+    pair on top of it."""
+
+    # --- 1. Basic round trip -----------------------------------------------------------------
+
+    def test_sign_verify_round_trip_and_tamper_detection(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                record = l.sign("hello world")
+                self.assertTrue(l.verify_signature("hello world", record))
+
+                # Different message must fail.
+                self.assertFalse(l.verify_signature("goodbye world", record))
+
+                # Tampered tag must fail.
+                tampered = dict(record)
+                tag = bytearray(bytes.fromhex(tampered["tag"]))
+                tag[-1] ^= 0xFF
+                tampered["tag"] = bytes(tag).hex()
+                self.assertFalse(l.verify_signature("hello world", tampered))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 2. Chaining round trip --------------------------------------------------------------
+
+    def test_chaining_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                record_a = l.sign("message A")
+                record_b = l.sign("message B", prev_signature=record_a)
+
+                self.assertTrue(l.verify_signature("message B", record_b, prev_signature=record_a))
+
+                # Claiming genesis (no prev_signature) when it was actually chained: fails.
+                self.assertFalse(l.verify_signature("message B", record_b, prev_signature=None))
+
+                # Wrong previous record: fails.
+                other_record = l.sign("some other message")
+                self.assertFalse(
+                    l.verify_signature("message B", record_b, prev_signature=other_record))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 3. Random-nonce non-determinism -------------------------------------------------------
+
+    def test_signing_same_message_twice_yields_different_but_valid_tags(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                record1 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
+                record2 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
+
+                self.assertNotEqual(record1["tag"], record2["tag"])
+                self.assertTrue(l.verify_signature("repeat me", record1))
+                self.assertTrue(l.verify_signature("repeat me", record2))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 4. Cross-luggage rejection -----------------------------------------------------------
+
+    def test_record_does_not_verify_against_different_luggage(self):
+        password1 = _random_password()
+        password2 = _random_password()
+        path1 = _tmp_lug_path()
+        path2 = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path1, passphrase=password1) as l1, \
+                    Luggage.create_new(path=path2, passphrase=password2) as l2:
+                record = l1.sign("shared message")
+                self.assertTrue(l1.verify_signature("shared message", record))
+                self.assertFalse(l2.verify_signature("shared message", record))
+        finally:
+            if os.path.exists(path1):
+                os.remove(path1)
+            if os.path.exists(path2):
+                os.remove(path2)
+
+    # --- 5. format_version 1 support ------------------------------------------------------------
+
+    def test_signing_works_on_format_version_1(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=1) as l:
+                self.assertIsNone(l.params.luggage_id)
+
+                record_a = l.sign("v1 message A")
+                self.assertIsNone(record_a["luggage_id"])
+                self.assertTrue(l.verify_signature("v1 message A", record_a))
+
+                record_b = l.sign("v1 message B", prev_signature=record_a)
+                self.assertTrue(
+                    l.verify_signature("v1 message B", record_b, prev_signature=record_a))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 6. format_version 2 support ------------------------------------------------------------
+
+    def test_signing_works_on_format_version_2_and_includes_luggage_id(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                self.assertIsNotNone(l.params.luggage_id)
+                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
+
+                record = l.sign("v2 message")
+                self.assertEqual(record["luggage_id"], l.params.luggage_id)
+                self.assertTrue(l.verify_signature("v2 message", record))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 7. message as str vs bytes --------------------------------------------------------------
+
+    def test_message_str_and_utf8_bytes_are_equivalent(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                message_str = "café étude"  # non-ASCII, to exercise UTF-8 encoding
+                record = l.sign(message_str)
+                # sign()/verify_signature() both do
+                # `message.encode("utf-8") if isinstance(message, str) else bytes(message)`,
+                # so the UTF-8-encoded bytes form of the same string is treated identically.
+                self.assertTrue(l.verify_signature(message_str.encode("utf-8"), record))
+                self.assertTrue(l.verify_signature(message_str, record))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 8. Tampered timestamp fails verification -----------------------------------------------
+
+    def test_tampered_timestamp_fails_verification(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                record = l.sign("time sensitive message")
+                tampered = dict(record)
+                tampered["timestamp"] = "1999-01-01T00:00:00+00:00"
+                self.assertFalse(l.verify_signature("time sensitive message", tampered))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 9. message_hash/prev_record_hash are display-only, not verification inputs -------------
+
+    def test_tampered_message_hash_field_does_not_affect_verification_decision(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                record = l.sign("authentic message")
+                tampered = dict(record)
+                tampered["message_hash"] = "0" * 64  # obviously wrong, but not consulted
+
+                # Verification still succeeds because the caller supplies the real message
+                # directly; message_hash is never itself an input to the decision.
+                self.assertTrue(l.verify_signature("authentic message", tampered))
+
+                # Likewise for prev_record_hash, chained off a genesis record.
+                record_a = l.sign("genesis")
+                record_b = l.sign("second", prev_signature=record_a)
+                tampered_b = dict(record_b)
+                tampered_b["prev_record_hash"] = "f" * 64
+                self.assertTrue(
+                    l.verify_signature("second", tampered_b, prev_signature=record_a))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 10. CLI: sign_data / verify_signature_data --------------------------------------------
+
+    def test_cli_sign_and_verify_signature_round_trip_and_chaining(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        record_path = None
+        record2_path = None
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                main = Main(luggage=l)
+
+                record_a = l.sign("cli message A")
+                fd, record_path = tempfile.mkstemp(suffix=".json")
+                with os.fdopen(fd, "w") as f:
+                    json.dump(record_a, f)
+
+                record_b = l.sign("cli message B", prev_signature=record_a)
+                fd2, record2_path = tempfile.mkstemp(suffix=".json")
+                with os.fdopen(fd2, "w") as f:
+                    json.dump(record_b, f)
+
+                # Verify record A (no prev_signature_path: it's a genesis record).
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.verify_signature_data("cli message A", record_path)
+                printed = "\n".join(
+                    str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("Valid signature.", printed)
+
+                # Verify record B, chained onto record A via prev_signature_path.
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.verify_signature_data(
+                        "cli message B", record2_path, prev_signature_path=record_path)
+                printed = "\n".join(
+                    str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("Valid signature.", printed)
+
+                # Wrong message: prints INVALID.
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.verify_signature_data("wrong message", record_path)
+                printed = "\n".join(
+                    str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+                self.assertIn("INVALID signature.", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if record_path and os.path.exists(record_path):
+                os.remove(record_path)
+            if record2_path and os.path.exists(record2_path):
+                os.remove(record2_path)
+
+    def test_cli_sign_data_prints_json_record(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                main = Main(luggage=l)
+                with unittest.mock.patch("builtins.print") as mock_print:
+                    main.sign_data("printed message")
+                self.assertEqual(len(mock_print.call_args_list), 1)
+                printed = mock_print.call_args_list[0].args[0]
+                record = json.loads(printed)
+                self.assertEqual(
+                    set(record.keys()),
+                    {"version", "luggage_id", "timestamp", "prev_record_hash",
+                     "message_hash", "tag"})
+                self.assertTrue(l.verify_signature("printed message", record))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
 if __name__ == "__main__":
     unittest.main()

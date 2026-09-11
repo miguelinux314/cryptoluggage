@@ -1426,6 +1426,122 @@ class Luggage:
         self.master_fernet = new_master_fernet
         self.master_aead = new_master_aead
 
+    def upgrade_format(self, passphrase: str, new_format_version: int = 2, kdf: str = None,
+                       argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                       argon2_parallelism: int = None):
+        """Upgrade this Luggage's on-disk format in place, keeping the same passphrase.
+
+        This is the only supported way an existing Luggage's on-disk format changes - it
+        never happens as a side effect of open(), change_passphrase(), or any read. Only
+        format_version 1 -> 2 is currently supported (see ROADMAP.md item 10). Re-encrypts
+        every row under the new format (AES-256-GCM + AAD instead of Fernet, JSON instead of
+        pickle for the secrets dict and filesystem tree - see items 7/9), and adds the
+        authenticated manifest row (item 6/7) that format_version 1 never had. Wrapped in a
+        single sqlite transaction with rollback on any failure, so a crash/interrupt midway
+        leaves the original format_version 1 file completely intact.
+
+        :param passphrase: this Luggage's current (unchanged) passphrase. Re-deriving the old
+          key material from it here - rather than trusting self.master_fernet from whenever
+          this Luggage was opened - means a wrong/mistyped passphrase fails cleanly with
+          BadPasswordOrCorruptedException on the first row, before anything is written (the
+          whole operation is one transaction), instead of silently upgrading under the wrong
+          key. Unlike change_passphrase's new_passphrase, no double-entry confirmation is
+          needed here: a wrong value simply aborts safely and can be retried, it never risks
+          locking the Luggage under a passphrase the user didn't intend.
+        :param new_format_version: target format_version. Only 2 is currently accepted, and
+          only when this Luggage is currently at format_version 1.
+        :param kdf, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism: same meaning
+          as in LuggageParams/create_new for the upgraded Luggage; default to "pbkdf2" unless
+          "argon2id" is explicitly requested. A fresh salt is always generated.
+        :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1, or
+          new_format_version is not a supported upgrade target.
+        :raises BadPasswordOrCorruptedException: if passphrase does not match this Luggage.
+        """
+        if self.params.format_version != 1:
+            raise InvalidLuggageParamsError(
+                f"upgrade_format only supports migrating from format_version 1; this Luggage "
+                f"is already at format_version {self.params.format_version}.")
+        if (new_format_version not in LuggageParams.supported_format_versions
+                or new_format_version <= self.params.format_version):
+            raise InvalidLuggageParamsError(
+                f"Unsupported upgrade target format_version {new_format_version!r}. Currently "
+                f"only upgrading format_version 1 -> 2 is supported.")
+
+        new_params = LuggageParams(
+            format_version=new_format_version, kdf=kdf,
+            argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
+            argon2_parallelism=argon2_parallelism)
+
+        old_master_fernet = LuggageFernet(
+            key=LuggageFernet.key_from_password(password=passphrase, luggage_params=self.params))
+        new_master_aead = LuggageAEAD(
+            key=LuggageAEAD.key_from_password(password=passphrase, luggage_params=new_params))
+
+        cursor = self.db_conn.cursor()
+        self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
+
+        try:
+            ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+            for token_id in ids:
+                if token_id == self.params_id:
+                    continue
+
+                cur = self.db_conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+                row = cur.fetchone()
+                if row is None:
+                    continue
+                old_blob = row[0]
+
+                try:
+                    decrypted = self._crypto_decrypt(
+                        1, old_master_fernet, None, token_id, old_blob)
+                except Exception as ex:
+                    raise BadPasswordOrCorruptedException(
+                        f"Failed to decrypt token id {token_id} - is the passphrase correct? "
+                        f"({ex})")
+
+                role = self._role_for_id(token_id)
+                if role == "secrets":
+                    # format_version 1 stored this pickled; re-serialize as JSON (item 9).
+                    secrets_dict = restricted_loads(decrypted)
+                    if not isinstance(secrets_dict, dict):
+                        raise BadPasswordOrCorruptedException(
+                            f"Loaded secrets (id {token_id}) is not a dict")
+                    plaintext = json.dumps(secrets_dict).encode("utf-8")
+                elif role == "root":
+                    root_obj = restricted_loads(decrypted)
+                    if not isinstance(root_obj, model.Dir):
+                        raise BadPasswordOrCorruptedException(
+                            f"Loaded root (id {token_id}) is not a Dir")
+                    plaintext = json.dumps(_tree_to_jsonable(root_obj)).encode("utf-8")
+                else:
+                    # File content rows are stored as raw bytes in every format - copy as-is.
+                    plaintext = decrypted
+
+                new_blob = self._crypto_encrypt(
+                    new_format_version, None, new_master_aead, token_id, plaintext)
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
+
+            # format_version >= 2 needs an authenticated manifest row that format_version 1
+            # never had.
+            file_ids = sorted(set(ids) - {self.params_id, self.secrets_id, self.root_folder_id})
+            manifest_token = self._crypto_encrypt(
+                new_format_version, None, new_master_aead, self.manifest_id,
+                json.dumps({"generation": 0, "file_ids": file_ids}).encode("utf-8"))
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                           (self.manifest_id, manifest_token))
+        except Exception:
+            # Nothing has been committed yet: roll back so the params write above is undone
+            # too, leaving the original format_version 1 Luggage exactly as it was.
+            self.db_conn.rollback()
+            raise
+
+        self.db_conn.commit()
+        self.params = new_params
+        self.master_fernet = None
+        self.master_aead = new_master_aead
+
     @property
     def secrets(self):
         try:

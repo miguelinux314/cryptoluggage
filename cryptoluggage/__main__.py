@@ -378,6 +378,29 @@ class Main(AutoFire):
         self.luggage.change_passphrase(new_passphrase)
         print("Passphrase changed successfully.")
 
+    @AutoFire.exported_function(["upgrade-format", "upgrade_format"])
+    def upgrade_format(self, kdf: str = None):
+        """Upgrade this Luggage's on-disk format in place (currently: format_version 1 -> 2),
+        keeping the same passphrase. Takes a backup first. Pass kdf='argon2id' to also opt
+        into Argon2id for the upgraded Luggage; omit it to keep using PBKDF2."""
+        if self.luggage.params.format_version != 1:
+            print(f"This Luggage is already at format_version "
+                  f"{self.luggage.params.format_version}; nothing to upgrade.")
+            return
+
+        passphrase = getpass.getpass(prompt="Current passphrase: ")
+
+        backup_path = self.luggage.path + ".bak"
+        shutil.copy2(self.luggage.path, backup_path)
+        print(f"Backed up the current luggage to {backup_path} before upgrading.")
+
+        try:
+            self.luggage.upgrade_format(passphrase, kdf=kdf)
+        except cryptoluggage.BadPasswordOrCorruptedException:
+            print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
+            return
+        print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+
     @AutoFire.exported_function(["passgen"])
     def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:
         """Generate and print a random password of given length and type.

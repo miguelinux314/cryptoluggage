@@ -364,8 +364,18 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
   exist, so deleting or injecting an entry is detected too. It also stores your secrets and encrypted file
   system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters even though
   decryption is already authenticated. Creating a format version 2 Luggage currently requires the Python API
-  (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a `cl` command for it, nor a
-  way to convert an existing format version 1 Luggage in place.
+  (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a `cl` command for it.
+
+  An existing format version 1 Luggage can be upgraded to format version 2 in place, keeping the same
+  passphrase, with `cl upgrade-format` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API).
+  This takes a `.bak` backup first, then re-encrypts every entry under the new format inside a single
+  transaction - a crash or interrupt partway through leaves the original format version 1 file completely
+  untouched, never a half-upgraded one. This is the *only* thing that changes an existing Luggage's on-disk
+  format; it never happens as a side effect of `open`, `passwd`, or any read. There is currently no downgrade
+  path from format version 2 back to 1. A Luggage created with cryptoluggage < 3.1.0 (see the `-1` notes
+  below) reaches format version 2 via two separate steps - `docker/legacy-migrate/migrate-legacy.sh` first
+  (sandboxed, version 0 → 1), then `cl upgrade-format` (version 1 → 2) - kept as two steps deliberately, so
+  the sandboxed migration stays small and focused on the one thing it needs to do safely.
 
 Both formats share:
 

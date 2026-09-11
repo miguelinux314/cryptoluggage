@@ -2061,5 +2061,30 @@ class TestRobustnessNits(unittest.TestCase):
                 os.remove(path)
 
 
+class TestSaltUsesSecretsTokenBytes(unittest.TestCase):
+    """Item 13: master_key_salt generation now uses secrets.token_bytes (like IVs/nonces
+    already did) instead of os.urandom - a consistency fix, not a behavior/format change."""
+
+    def test_default_salt_generated_via_secrets_token_bytes(self):
+        import unittest.mock
+        with unittest.mock.patch(
+                "cryptoluggage.luggage.secrets.token_bytes",
+                wraps=__import__("secrets").token_bytes) as mocked:
+            params = LuggageParams()
+        mocked.assert_called_once_with(LuggageParams.default_salt_legth_bytes)
+        self.assertEqual(len(params.master_key_salt), LuggageParams.default_salt_legth_bytes)
+
+    def test_os_urandom_no_longer_used_for_default_salt(self):
+        import unittest.mock
+        with unittest.mock.patch("cryptoluggage.luggage.os.urandom") as mocked:
+            LuggageParams()
+        mocked.assert_not_called()
+
+    def test_explicit_salt_still_respected(self):
+        explicit_salt = b"x" * 24
+        params = LuggageParams(master_key_salt=explicit_salt)
+        self.assertEqual(params.master_key_salt, explicit_salt)
+
+
 if __name__ == "__main__":
     unittest.main()

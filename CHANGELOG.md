@@ -2,7 +2,12 @@
 
 ## v4.0.1 - Under development
 
-(nothing shipped yet)
+- Added a stateless, chainable signing primitive: `Luggage.sign()`/`verify_signature()`,
+  `cl sign`/`cl verify-signature`.
+- Replaced random AES-GCM nonces (for the signing primitive and the core v2 cipher alike)
+  with deterministic, never-repeating counters, removing the ~2^32-encryptions-per-key
+  volume ceiling random nonces carry. Purely internal - no format or API changes, no effect
+  on existing files.
 
 ## v4.0.0 - Under development
 

@@ -242,11 +242,22 @@ class LuggageAEAD:
         self.key = bytes(key)
         self._aesgcm = AESGCM(self.key)
 
-    def encrypt_binary(self, data: bytes, aad: bytes) -> bytes:
-        """Encrypt data (bytes) authenticated with aad (bytes) and return nonce || ciphertext."""
+    def encrypt_binary(self, data: bytes, aad: bytes, nonce: bytes = None) -> bytes:
+        """Encrypt data (bytes) authenticated with aad (bytes) and return nonce || ciphertext.
+
+        :param nonce: if None (the default), a fresh random nonce is generated - safe as long
+          as this key is not used for an extremely large number of encryptions (see
+          ROADMAP.md's nonce-safety item). Callers that maintain their own never-repeating,
+          durably-persisted counter for this key (core content encryption, the signing
+          primitive) should pass an explicit nonce derived from it instead, removing the
+          random-nonce volume ceiling entirely for that use. Never reuse a (key, nonce) pair.
+        """
         if not isinstance(data, bytes):
             raise TypeError("data must be bytes.")
-        nonce = secrets.token_bytes(self.nonce_length_bytes)
+        if nonce is None:
+            nonce = secrets.token_bytes(self.nonce_length_bytes)
+        elif len(nonce) != self.nonce_length_bytes:
+            raise ValueError(f"nonce must be {self.nonce_length_bytes} bytes, got {len(nonce)}.")
         ciphertext = self._aesgcm.encrypt(nonce, data, aad)
         return nonce + ciphertext
 
@@ -634,15 +645,69 @@ def _write_anchor_atomic(path: str, data: dict) -> None:
 # from the master secret, chained to the previous signature record's hash so a sequence of
 # signatures is tamper-evident and order-preserving. Symmetric (a keyed MAC via AES-256-GCM,
 # reusing LuggageAEAD rather than adding a separate HMAC code path) - not a non-repudiable
-# signature: verifying a record requires the same master secret that produced it. Works for
-# format_version 1 and 2 alike (unlike the rollback anchor, this needs no manifest/generation
-# counter) and never persists anything itself - the caller owns tracking/storing records.
+# signature: verifying a record requires the same master secret that produced it. The
+# caller owns tracking/storing signature records (chaining is stateless from this Luggage's
+# point of view) - but for format_version >= 2 Luggages (which have a luggage_id, item 16),
+# this DOES persist a small amount of local, per-device nonce-safety state (device id +
+# operation counter - see _next_local_signing_nonce) so the shipped AEAD nonce never repeats
+# even across a very large number of signatures. format_version 1 (no luggage_id to key that
+# local state by) keeps the original random-nonce construction, unchanged.
 
 _SIGNATURE_VERSION = "cryptoluggage-signature-v1"
 _SIGNATURE_KEY_INFO = b"cryptoluggage-signature-v1"
 # Fixed "previous record" value for the first signature in a chain (there is no real
 # previous record to hash yet) - analogous to git's root commit having no parent.
 _SIGNATURE_GENESIS_HASH = hashlib.sha256(b"cryptoluggage-signature-genesis").digest()
+
+
+def _signing_state_path_for(luggage_id: str) -> str:
+    return os.path.join(_anchor_state_dir(), f"signing-state-{luggage_id}.json")
+
+
+def _next_local_signing_nonce(luggage_id: str) -> bytes:
+    """Reserve and durably persist the next nonce for THIS local device/installation's
+    signing operations under luggage_id, then return it - see ROADMAP.md's nonce-safety
+    item. The nonce is device_id (8 random bytes, generated once per local installation and
+    persisted forever) || operation_counter (4 bytes, strictly monotonic per device, never
+    reset). Two different devices occupy disjoint slices of the 96-bit nonce space by
+    construction - neither needs to coordinate with or trust the other, since they can't
+    communicate anyway, and the signing key they share is identical (both derived from the
+    same master secret).
+
+    Persisted (and durable - fsync'd, via _write_anchor_atomic) *before* this returns, so a
+    crash between reserving this value and actually using it to sign only wastes that one
+    counter value (a harmless gap), never reuses one on the next attempt.
+
+    Known residual limitation, not solved here (documented, same standard as the rollback
+    anchor's own limitations): restoring the local machine itself from an OS-level snapshot
+    could revert this file to a stale value - a much narrower, rarer scenario than the
+    file-level backup/restore case _check_and_update_rollback_anchor explicitly patches for
+    core content encryption.
+    """
+    path = _signing_state_path_for(luggage_id)
+    device_id = None
+    counter = 0
+    if os.path.exists(path):
+        try:
+            with open(path, "r") as f:
+                state = json.load(f)
+            candidate_device_id = bytes.fromhex(state["device_id"])
+            if len(candidate_device_id) == 8:
+                device_id = candidate_device_id
+                counter = int(state.get("operation_counter", 0))
+        except (json.JSONDecodeError, KeyError, ValueError, OSError):
+            device_id = None
+    if device_id is None:
+        device_id = secrets.token_bytes(8)
+        counter = 0
+
+    counter += 1
+    _write_anchor_atomic(path, {
+        "luggage_id": luggage_id,
+        "device_id": device_id.hex(),
+        "operation_counter": counter,
+    })
+    return device_id + counter.to_bytes(4, "big")
 
 
 def _derive_signature_key(raw_master_key: bytes) -> bytes:
@@ -1352,16 +1417,22 @@ class Luggage:
         raise ValueError(f"Unknown role for token id {token_id}")
 
     @staticmethod
-    def _crypto_encrypt(format_version, master_fernet, master_aead, token_id, plaintext: bytes) -> bytes:
+    def _crypto_encrypt(format_version, master_fernet, master_aead, token_id, plaintext: bytes,
+                        nonce: bytes = None) -> bytes:
         """Encrypt plaintext for token_id under the given format_version, using whichever of
         master_fernet (format_version 1) / master_aead (format_version >= 2) applies. A
         staticmethod (rather than an instance method) so create_new can use it before a
         Luggage instance exists, and change_passphrase can use it with old/new key material
-        that is not (yet, or any longer) the instance's own self.master_fernet/master_aead."""
+        that is not (yet, or any longer) the instance's own self.master_fernet/master_aead.
+
+        :param nonce: format_version >= 2 only - an explicit 12-byte nonce (see
+          LuggageAEAD.encrypt_binary); None generates a random one. format_version 1 (Fernet)
+          does not support an explicit nonce/IV - always None for format_version 1.
+        """
         if format_version == 1:
             return master_fernet.encrypt_binary(plaintext)
         aad = LuggageAEAD.make_aad(token_id, Luggage._role_for_id(token_id), format_version)
-        return master_aead.encrypt_binary(plaintext, aad=aad)
+        return master_aead.encrypt_binary(plaintext, aad=aad, nonce=nonce)
 
     @staticmethod
     def _crypto_decrypt(format_version, master_fernet, master_aead, token_id, token: bytes) -> bytes:
@@ -1371,12 +1442,26 @@ class Luggage:
         aad = LuggageAEAD.make_aad(token_id, Luggage._role_for_id(token_id), format_version)
         return master_aead.decrypt_binary(token, aad=aad)
 
-    def encrypt_row(self, token_id: int, plaintext: bytes) -> bytes:
+    def encrypt_row(self, token_id: int, plaintext: bytes, cursor=None) -> bytes:
         """Encrypt plaintext for token_id using this luggage's current format/key material.
         This is the only method SecretsDict/EncryptedFS should use to encrypt a row - it
-        picks the right scheme (and, for format_version >= 2, the right AAD) automatically."""
+        picks the right scheme (and, for format_version >= 2, the right AAD and nonce)
+        automatically.
+
+        :param cursor: format_version >= 2 only. A cursor on this Luggage's own db_conn,
+          reused (not a separate connection) so the nonce-counter reservation below and the
+          eventual row write land in the same transaction - pass the cursor already in hand
+          at the call site if there is one, or omit it to have one created here. Never pass a
+          cursor from a different connection.
+        """
+        nonce = None
+        if self.params.format_version >= 2:
+            if cursor is None:
+                cursor = self.db_conn.cursor()
+            nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
         return self._crypto_encrypt(
-            self.params.format_version, self.master_fernet, self.master_aead, token_id, plaintext)
+            self.params.format_version, self.master_fernet, self.master_aead, token_id,
+            plaintext, nonce=nonce)
 
     def decrypt_row(self, token_id: int, token: bytes) -> bytes:
         """Inverse of encrypt_row."""
@@ -1384,8 +1469,21 @@ class Luggage:
             self.params.format_version, self.master_fernet, self.master_aead, token_id, token)
 
     def _read_manifest(self) -> dict:
-        """format_version >= 2 only. Return the authenticated manifest
-        {"generation": int, "file_ids": [int, ...]}."""
+        """format_version >= 2 only. Return the authenticated manifest: at minimum
+        {"generation": int, "file_ids": [int, ...]}, plus "nonce_counter": int once this
+        Luggage has adopted the nonce-safety item (absent on any manifest predating it -
+        callers must treat that as 0, nothing reserved yet, never as an error), plus
+        whatever else a future field might add.
+
+        Unlike an earlier version of this method (and of _bump_manifest), which each
+        reconstructed a fresh dict containing only the fields they explicitly knew about,
+        this preserves every key actually present in the decrypted JSON, validating/coercing
+        only the ones this code currently understands. Silently dropping an unrecognized key
+        at read time would defeat any attempt to preserve it on the next write (see
+        _bump_manifest) - the same field would look "absent" again on the very next read,
+        indistinguishable from a Luggage that never had it, which is exactly the hazard that
+        made an unannounced nonce_counter unsafe to blindly reinitialize to 0.
+        """
         cursor = self.db_conn.cursor()
         cursor.execute("SELECT token FROM token_store WHERE id=?", (self.manifest_id,))
         row = cursor.fetchone()
@@ -1395,22 +1493,68 @@ class Luggage:
                 "is present. The Luggage may be corrupted or tampered with.")
         try:
             manifest = json.loads(self.decrypt_row(self.manifest_id, row[0]))
-            return {"generation": int(manifest["generation"]),
-                    "file_ids": [int(i) for i in manifest["file_ids"]]}
+            if not isinstance(manifest, dict):
+                raise ValueError(f"manifest is not a JSON object (got {type(manifest).__name__})")
+            manifest["generation"] = int(manifest["generation"])
+            manifest["file_ids"] = [int(i) for i in manifest["file_ids"]]
+            if "nonce_counter" in manifest:
+                manifest["nonce_counter"] = int(manifest["nonce_counter"])
+            return manifest
         except BadPasswordOrCorruptedException:
             raise
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as ex:
             raise LuggageIntegrityError(f"Could not parse this Luggage's manifest: {ex}") from ex
 
     def _write_manifest(self, manifest: dict, cursor) -> None:
-        """format_version >= 2 only. Write (but do not commit) the manifest row using cursor."""
-        token = self.encrypt_row(self.manifest_id, json.dumps(manifest).encode("utf-8"))
+        """format_version >= 2 only. Write (but do not commit) the manifest row using cursor.
+
+        Every single encrypt_binary call made under this Luggage's key - content rows via
+        _next_nonce_counter below, and the manifest row's own re-encryption right here - draws
+        the next value from one shared, monotonically-increasing nonce_counter, never a
+        randomly-generated nonce (see ROADMAP.md's nonce-safety item). This method always
+        reserves and persists one further value for its OWN encryption on top of whatever the
+        caller already reserved for a content row (if any) - so two manifest writes within the
+        same higher-level operation (e.g. _next_nonce_counter's own provisional write,
+        followed by _bump_manifest's final one) never reuse a nonce even though they target
+        the same row id.
+        """
+        manifest = dict(manifest)
+        manifest["nonce_counter"] = manifest.get("nonce_counter", 0) + 1
+        nonce = manifest["nonce_counter"].to_bytes(12, "big")
+        aad = LuggageAEAD.make_aad(self.manifest_id, "manifest", self.params.format_version)
+        token = self.master_aead.encrypt_binary(
+            json.dumps(manifest).encode("utf-8"), aad=aad, nonce=nonce)
         cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
                        (self.manifest_id, token))
 
+    def _next_nonce_counter(self, cursor) -> int:
+        """format_version >= 2 only. Atomically reserve the next nonce_counter value for a
+        CONTENT row (secrets/root/file - never the manifest row itself, which reserves its
+        own via _write_manifest), persisting the reservation into the manifest immediately
+        (within the same uncommitted transaction as cursor), then return it for the caller to
+        use as that row's nonce. Crash safety: since this write and the eventual content-row
+        write both live in the same transaction as everything else in the calling operation
+        (which only ever commits as a whole via db_conn.commit()), an interrupted operation
+        simply never commits at all - there is no partial state where a reserved value was
+        used without also being durably persisted, or vice versa.
+        """
+        manifest = self._read_manifest()
+        next_value = manifest.get("nonce_counter", 0) + 1
+        new_manifest = dict(manifest)
+        new_manifest["nonce_counter"] = next_value
+        self._write_manifest(new_manifest, cursor)
+        return next_value
+
     def _bump_manifest(self, cursor) -> None:
         """format_version >= 2 only. Recompute file_ids from the DB's actual current rows
-        (via cursor, same uncommitted transaction) and increment the generation counter.
+        (via cursor, same uncommitted transaction) and increment the generation counter,
+        preserving any other fields already in the manifest (e.g. nonce_counter) instead of
+        rewriting it from scratch - an earlier version of this method reconstructed the
+        manifest as exactly {"generation", "file_ids"}, which silently dropped any other
+        field on every write; that is a genuine backward-compatibility hazard for any field
+        whose safety depends on never appearing to reset to absent (nonce_counter's ever
+        having been dropped and reintroduced as absent would look identical to "never
+        migrated", and be reinitialized to 0, reusing already-used nonces).
         Call this once, using the same cursor, right before every commit that inserts,
         updates or deletes a secrets/root/content row. No-op for format_version 1."""
         if self.params.format_version == 1:
@@ -1419,7 +1563,10 @@ class Luggage:
         actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()}
         file_ids = sorted(actual_ids - {self.params_id, self.manifest_id,
                                         self.secrets_id, self.root_folder_id})
-        self._write_manifest({"generation": manifest["generation"] + 1, "file_ids": file_ids}, cursor)
+        new_manifest = dict(manifest)
+        new_manifest["generation"] = manifest["generation"] + 1
+        new_manifest["file_ids"] = file_ids
+        self._write_manifest(new_manifest, cursor)
 
     def _verify_manifest_matches_disk(self) -> None:
         """format_version >= 2 only. Raise LuggageIntegrityError if the set of ids actually
@@ -1487,9 +1634,26 @@ class Luggage:
             except (json.JSONDecodeError, KeyError, ValueError, OSError):
                 recorded_generation = None
 
-        if (recorded_generation is not None and current_generation < recorded_generation
-                and not accept_rollback):
-            raise PossibleRollbackDetected(self.path, current_generation, recorded_generation)
+        if recorded_generation is not None and current_generation < recorded_generation:
+            if not accept_rollback:
+                raise PossibleRollbackDetected(self.path, current_generation, recorded_generation)
+            # Accepted: this exact moment is the one place two branches sharing this
+            # Luggage's nonce_counter sequence (see ROADMAP.md's nonce-safety item) could end
+            # up coexisting - the discarded, higher-generation branch this rollback moved
+            # away from might still exist somewhere (another backup, synced version history),
+            # already having used nonce_counter values beyond what this (restored, lower-
+            # generation) copy currently records. Fold in a large random jump here, once, so
+            # this branch's future nonce_counter values don't overlap whatever the discarded
+            # branch already used - not general-purpose randomization, just a patch at this
+            # one detectable seam.
+            manifest = self._read_manifest()
+            jumped_counter = (manifest.get("nonce_counter", 0) + 1
+                             + int.from_bytes(secrets.token_bytes(8), "big"))
+            new_manifest = dict(manifest)
+            new_manifest["nonce_counter"] = jumped_counter
+            jump_cursor = self.db_conn.cursor()
+            self._write_manifest(new_manifest, jump_cursor)
+            self.db_conn.commit()
 
         _write_anchor_atomic(anchor_path, {
             "luggage_id": self.params.luggage_id,
@@ -1620,16 +1784,28 @@ class Luggage:
         else:
             root_plaintext = pickle.dumps(empty_root)
             secrets_plaintext = pickle.dumps(empty_secrets)
+        # For format_version >= 2, every single encrypt_binary call under this Luggage's key
+        # - content rows and the manifest row's own re-encryption alike - draws the next
+        # value from one shared, monotonically-increasing nonce_counter (see ROADMAP.md's
+        # nonce-safety item), never a randomly-generated nonce. A fresh Luggage starts this
+        # sequence at 1.
+        nonce_counter = 0
         for db_id, plaintext in ((cls.root_folder_id, root_plaintext),
                                  (cls.secrets_id, secrets_plaintext)):
+            nonce = None
+            if luggage_params.format_version >= 2:
+                nonce_counter += 1
+                nonce = nonce_counter.to_bytes(12, "big")
             token = cls._crypto_encrypt(luggage_params.format_version, master_fernet, master_aead,
-                                        db_id, plaintext)
+                                        db_id, plaintext, nonce=nonce)
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
 
         if luggage_params.format_version >= 2:
+            nonce_counter += 1
             manifest_token = cls._crypto_encrypt(
                 luggage_params.format_version, master_fernet, master_aead, cls.manifest_id,
-                json.dumps({"generation": 0, "file_ids": []}).encode("utf-8"))
+                json.dumps({"generation": 0, "file_ids": [], "nonce_counter": nonce_counter}).encode("utf-8"),
+                nonce=nonce_counter.to_bytes(12, "big"))
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)",
                       (cls.manifest_id, manifest_token))
 
@@ -1679,6 +1855,10 @@ class Luggage:
 
         old_format_version = self.params.format_version
         old_master_fernet, old_master_aead = self.master_fernet, self.master_aead
+        # change_passphrase never changes format_version (enforced above), so this is also
+        # params.format_version - captured under the OLD key/instance state, before anything
+        # here is updated, since generation/file_ids need to survive the re-key unchanged.
+        old_manifest = self._read_manifest() if old_format_version >= 2 else None
         if params.format_version == 1:
             new_master_fernet = LuggageFernet(
                 key=LuggageFernet.key_from_password(password=new_passphrase, luggage_params=params))
@@ -1688,11 +1868,15 @@ class Luggage:
             new_master_aead = LuggageAEAD(
                 key=LuggageAEAD.key_from_password(password=new_passphrase, luggage_params=params))
 
-        # Re-encrypt all entries except for the params_id (which is stored in plain text)
+        # Re-encrypt all entries except for the params_id (stored in plain text) and the
+        # manifest_id (handled separately below, once the final nonce_counter is known - see
+        # ROADMAP.md's nonce-safety item). A fresh key means a fresh nonce_counter sequence,
+        # starting at 1, exactly like create_new/upgrade_format do for their own fresh keys.
+        nonce_counter = 0
         try:
             ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
             for token_id in ids:
-                if token_id == self.params_id:
+                if token_id in (self.params_id, self.manifest_id):
                     continue
 
                 # Load existing blob
@@ -1712,11 +1896,27 @@ class Luggage:
                     raise BadPasswordOrCorruptedException(f"Failed to decrypt token id {token_id}: {ex}")
 
                 # Encrypt with the new key material
+                nonce = None
+                if params.format_version >= 2:
+                    nonce_counter += 1
+                    nonce = nonce_counter.to_bytes(12, "big")
                 new_blob = self._crypto_encrypt(
-                    params.format_version, new_master_fernet, new_master_aead, token_id, decrypted)
+                    params.format_version, new_master_fernet, new_master_aead, token_id, decrypted,
+                    nonce=nonce)
 
                 # Update the token in the DB
                 cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
+
+            if params.format_version >= 2:
+                nonce_counter += 1
+                new_manifest = {"generation": old_manifest["generation"],
+                                "file_ids": old_manifest["file_ids"],
+                                "nonce_counter": nonce_counter}
+                manifest_token = self._crypto_encrypt(
+                    params.format_version, None, new_master_aead, self.manifest_id,
+                    json.dumps(new_manifest).encode("utf-8"), nonce=nonce_counter.to_bytes(12, "big"))
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?",
+                              (manifest_token, self.manifest_id))
         except Exception:
             # Nothing has been committed yet: roll back so the params write above is undone
             # too, leaving the luggage exactly as it was before this call.
@@ -1797,6 +1997,12 @@ class Luggage:
         self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
 
         try:
+            # Fresh format, fresh key - the nonce_counter sequence starts at 1 here, exactly
+            # as create_new does for a brand-new v2 Luggage (see ROADMAP.md's nonce-safety
+            # item). Every encrypt_binary call under new_master_aead below - one per
+            # surviving content row, plus one more for the manifest row's own encryption -
+            # draws the next value from this local counter.
+            nonce_counter = 0
             ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
             for token_id in ids:
                 if token_id == self.params_id:
@@ -1835,16 +2041,21 @@ class Luggage:
                     # File content rows are stored as raw bytes in every format - copy as-is.
                     plaintext = decrypted
 
+                nonce_counter += 1
                 new_blob = self._crypto_encrypt(
-                    new_format_version, None, new_master_aead, token_id, plaintext)
+                    new_format_version, None, new_master_aead, token_id, plaintext,
+                    nonce=nonce_counter.to_bytes(12, "big"))
                 cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
 
             # format_version >= 2 needs an authenticated manifest row that format_version 1
             # never had.
+            nonce_counter += 1
             file_ids = sorted(set(ids) - {self.params_id, self.secrets_id, self.root_folder_id})
             manifest_token = self._crypto_encrypt(
                 new_format_version, None, new_master_aead, self.manifest_id,
-                json.dumps({"generation": 0, "file_ids": file_ids}).encode("utf-8"))
+                json.dumps({"generation": 0, "file_ids": file_ids,
+                           "nonce_counter": nonce_counter}).encode("utf-8"),
+                nonce=nonce_counter.to_bytes(12, "big"))
             cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
                            (self.manifest_id, manifest_token))
         except Exception:
@@ -1979,9 +2190,12 @@ class Luggage:
              timestamp: str = None) -> dict:
         """Authenticate arbitrary bytes using a key derived from this Luggage's master
         secret, chained to prev_signature so a sequence of signatures is tamper-evident and
-        order-preserving ("these data were touched by a luggage with this hash"). Stateless:
-        this Luggage never remembers chain position - the caller is responsible for keeping
-        track of, and passing back in, prev_signature.
+        order-preserving ("these data were touched by a luggage with this hash"). Stateless
+        with respect to chain position: this Luggage never remembers it - the caller is
+        responsible for keeping track of, and passing back in, prev_signature. (format_version
+        >= 2 only: a small amount of local, per-device state - a device id and an operation
+        counter, see _next_local_signing_nonce - IS persisted, purely for nonce-safety, not
+        for chaining; format_version 1 has none.)
 
         This is a symmetric authentication primitive (a keyed MAC via AES-256-GCM, reusing
         LuggageAEAD), not a non-repudiable signature: anyone who can verify a record (i.e.
@@ -2006,7 +2220,12 @@ class Luggage:
                      else _SIGNATURE_GENESIS_HASH)
         aad = _signature_aad(self.params.luggage_id, timestamp, prev_hash, message)
         signature_key = _derive_signature_key(self._raw_master_key_bytes())
-        tag = LuggageAEAD(key=signature_key).encrypt_binary(b"", aad=aad)
+        # format_version >= 2 (has a luggage_id): a local, per-device nonce, never repeating
+        # and never randomly generated (see _next_local_signing_nonce). format_version 1 (no
+        # luggage_id to key that local state by) keeps the original random-nonce construction.
+        nonce = (_next_local_signing_nonce(self.params.luggage_id)
+                if self.params.luggage_id is not None else None)
+        tag = LuggageAEAD(key=signature_key).encrypt_binary(b"", aad=aad, nonce=nonce)
 
         return {
             "version": _SIGNATURE_VERSION,

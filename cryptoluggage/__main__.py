@@ -441,7 +441,7 @@ class Main(AutoFire):
             warn_if_weak_passphrase(new_passphrase)
 
             backup_path = self.luggage.path + ".bak"
-            shutil.copy2(self.luggage.path, backup_path)
+            self.luggage.backup(backup_path, overwrite=True)
             print(f"Backed up the current luggage to {backup_path} before re-keying.")
 
             self.luggage.change_passphrase(new_passphrase)
@@ -464,7 +464,7 @@ class Main(AutoFire):
 
         try:
             backup_path = self.luggage.path + ".bak"
-            shutil.copy2(self.luggage.path, backup_path)
+            self.luggage.backup(backup_path, overwrite=True)
             print(f"Backed up the current luggage to {backup_path} before upgrading.")
 
             try:
@@ -475,6 +475,36 @@ class Main(AutoFire):
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
         finally:
             zero_bytearray(passphrase)
+
+    @AutoFire.exported_function(["check"])
+    def check_luggage(self):
+        """Decrypt and validate every entry in this Luggage, without modifying anything."""
+        try:
+            result = self.luggage.check()
+        except (cryptoluggage.BadPasswordOrCorruptedException,
+                cryptoluggage.LuggageIntegrityError) as ex:
+            print(f"Check FAILED: {ex}")
+            return
+        manifest_note = (
+            "manifest verified." if result["manifest_verified"] else
+            "format_version 1 has no manifest, so a deleted row cannot be detected this way.")
+        print(f"Check OK: format_version {result['format_version']}, "
+              f"{result['checked_rows']} entries decrypted successfully; {manifest_note}")
+
+    @AutoFire.exported_function(["backup"])
+    def backup_luggage(self, dest_path, force=False):
+        """Write a consistent copy of this Luggage to dest_path.
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          dest_path. Pass true/--force to allow overwriting.
+        """
+        dest_path = os.path.expanduser(dest_path)
+        try:
+            self.luggage.backup(dest_path, overwrite=parse_bool_flag(force))
+        except OverwriteRefuseError:
+            print(f"{dest_path!r} already exists. Pass 'true' as the second argument (force) "
+                  f"to overwrite. Nothing was backed up.")
+            return
+        print(f"Backed up to {dest_path}.")
 
     @AutoFire.exported_function(["passgen"])
     def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:

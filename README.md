@@ -304,6 +304,28 @@ Backed up the current luggage to test.lug.bak before re-keying.
 Passphrase changed successfully.
 ```
 
+### Check and back up an open Luggage
+
+- `check`: decrypts and validates every entry in the Luggage, without modifying anything. On a format version 2
+  Luggage this also verifies the authenticated manifest, so a row having been deleted, injected, or swapped by
+  someone with write access to the file (but not the passphrase) is detected here too. Format version 1 has no
+  manifest, so this is a best-effort check on those files - every row that exists is decrypted and validated,
+  but a row having been deleted outright can't be detected (there's nothing left on disk to compare against).
+- `backup <dest_path> [force]`: writes a consistent copy of the Luggage to `<dest_path>`, with `0600`
+  permissions. Refuses to overwrite an existing file at `<dest_path>` unless `force` (`true`) is passed. Uses
+  SQLite's own online backup mechanism rather than a plain file copy, so the snapshot is guaranteed consistent
+  even though the Luggage is open (a raw byte-level copy of a live database file is not guaranteed to avoid
+  landing mid-write on a torn page).
+
+Example:
+
+```
+◐ Luggage ◑ check
+Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
+◐ Luggage ◑ backup ~/backups/test.lug
+Backed up to /home/user/backups/test.lug.
+```
+
 ### Export all secrets to an unencrypted CSV file
 
 You can export all secrets stored within an open Luggage to an unencrypted CSV file using the 

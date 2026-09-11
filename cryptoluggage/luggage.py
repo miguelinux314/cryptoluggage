@@ -1577,6 +1577,105 @@ class Luggage:
         self.master_fernet = None
         self.master_aead = new_master_aead
 
+    def backup(self, dest_path: str, overwrite: bool = False):
+        """Write a consistent copy of this Luggage's on-disk database to dest_path.
+
+        Uses sqlite3's own online backup API (Connection.backup()) rather than a raw file
+        copy (e.g. shutil.copy2): a byte-level copy of a database file that is open - even by
+        this same process, even between commands, with no pending write - is not guaranteed
+        consistent (it could land mid-write, on a torn page, if anything touches the file
+        during the copy). The backup API is built specifically to produce a correct,
+        point-in-time-consistent snapshot of a live connection.
+
+        :param overwrite: if False (the default), refuse to overwrite an existing file at
+          dest_path.
+        :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
+        """
+        if not overwrite and os.path.exists(dest_path):
+            raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
+        try:
+            os.remove(dest_path)
+        except FileNotFoundError:
+            pass
+        # Pre-create with 0o600 for the same reason create_new does: never briefly world/
+        # group-readable under the process umask before sqlite3.connect() opens it.
+        os.close(os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        dest_conn = sqlite3.connect(dest_path)
+        try:
+            self.db_conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+
+    def check(self) -> dict:
+        """Decrypt and validate every entry in this Luggage, without modifying anything.
+
+        :return: {"format_version": int, "checked_rows": int, "manifest_verified": bool}
+        :raises BadPasswordOrCorruptedException: if any row fails to decrypt or parse.
+        :raises LuggageIntegrityError: format_version >= 2 only - if the manifest doesn't
+          match the on-disk rows (a row was deleted, injected, or swapped).
+
+        format_version >= 2 gets a full guarantee via the authenticated manifest (detects
+        any deleted/injected/swapped row, even ones nothing else currently reads).
+        format_version 1 has no manifest, so this is a best-effort check: every row that
+        exists is decrypted and validated, but a row having been deleted outright cannot be
+        detected (there is nothing on disk to compare against).
+        """
+        cursor = self.db_conn.cursor()
+        ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+        checked = 0
+        for token_id in ids:
+            if token_id == self.params_id:
+                continue
+            cur = self.db_conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            if row is None:
+                continue
+
+            try:
+                decrypted = self.decrypt_row(token_id, row[0])
+            except Exception as ex:
+                raise BadPasswordOrCorruptedException(
+                    f"Failed to decrypt token id {token_id} during check: {ex}")
+
+            role = self._role_for_id(token_id)
+            try:
+                if role == "secrets":
+                    if self.params.format_version >= 2:
+                        secrets_dict = json.loads(decrypted)
+                    else:
+                        secrets_dict = restricted_loads(decrypted)
+                    if not isinstance(secrets_dict, dict):
+                        raise BadPasswordOrCorruptedException(
+                            f"Secrets row (id {token_id}) is not a dict")
+                elif role == "root":
+                    if self.params.format_version >= 2:
+                        root_obj = _tree_from_jsonable(json.loads(decrypted))
+                    else:
+                        root_obj = restricted_loads(decrypted)
+                    if not isinstance(root_obj, model.Dir):
+                        raise BadPasswordOrCorruptedException(
+                            f"Root row (id {token_id}) is not a Dir")
+                elif role == "manifest":
+                    json.loads(decrypted)
+                # File rows (role == "file") are raw bytes in every format - successful
+                # decryption is the only check needed.
+            except BadPasswordOrCorruptedException:
+                raise
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError,
+                    pickle.UnpicklingError, EOFError, AttributeError) as ex:
+                raise BadPasswordOrCorruptedException(
+                    f"Could not parse token id {token_id} (role {role!r}) during check: "
+                    f"{ex}") from ex
+            checked += 1
+
+        manifest_verified = self.params.format_version >= 2
+        if manifest_verified:
+            self._verify_manifest_matches_disk()
+
+        return {"format_version": self.params.format_version, "checked_rows": checked,
+                "manifest_verified": manifest_verified}
+
     @property
     def secrets(self):
         try:

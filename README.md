@@ -395,13 +395,19 @@ IDs `-3`, `-2` and `-1` are always present:
     * This entry is the only one not encrypted; these parameters are not secret and they are needed to perform
       decryption.
     * From version 3.1.0 onwards, this field is stored in JSON format. In previous versions,
-      it was stored using pickle, which could be dangerous if the database file was tampered with. You can load
-      Luggages created with older versions using the `--legacy` flag when opening them: you will be asked to
-      type an explicit confirmation sentence first, and the pickle is then loaded through a restricted
-      unpickler that only allows the specific classes cryptoluggage's own parameters need - but this remains
-      unsafe if the file's integrity cannot otherwise be guaranteed, since it is still unpickling
-      attacker-influenced bytes. A successful `--legacy` open immediately rewrites this entry in the safe JSON
-      format, so `--legacy` should only ever be needed once per Luggage.
+      it was stored using pickle, which could be dangerous if the database file was tampered with. Loading a
+      Luggage created with an older version requires a one-time migration, which loads the pickle through a
+      restricted unpickler that only allows the specific classes cryptoluggage's own parameters need. This
+      remains unsafe if the file's integrity cannot otherwise be guaranteed, since it is still unpickling
+      attacker-influenced bytes - so this migration is **not** available directly from `cl open --legacy` on
+      your host. Instead, run it sandboxed:
+      ```
+      docker/legacy-migrate/migrate-legacy.sh <path-to-luggage.lug>
+      ```
+      This asks for the same confirmation sentence and your passphrase, then performs the migration inside a
+      network-disabled Docker container that can only reach the one mounted file - a worst-case exploit of
+      the unpickler cannot reach anything else on your machine. It rewrites the entry in the safe JSON format
+      on success, so this should only ever be needed once per Luggage.
     * Versions prior to 3.1.0 used a salt length of 16 bytes, which was deemed safe enough by OWASP. The salt length
       is not automatically updated when opening an older Luggage.
     * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as

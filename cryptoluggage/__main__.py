@@ -412,11 +412,9 @@ def __main__():
     open_parser.add_argument("luggage_path")
     open_parser.add_argument(
         "--legacy", action="store_true", default=False,
-        help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. "
-             "Requires typing an explicit confirmation sentence. UNSAFE unless you are sure "
-             "the Luggage has not been tampered with. After opening in legacy mode, the "
-             "Luggage's parameters are immediately rewritten in the new format, so --legacy "
-             "should not be needed again for this file.")
+        help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
+             "available directly here (unpickling attacker-influenced bytes is never fully "
+             "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
 
@@ -428,23 +426,16 @@ def __main__():
         sys.exit(-1)
     elif options.command == "open":
         if options.legacy:
-            confirmation_sentence = (
-                "I confirm this Luggage was created with cryptoluggage < 3.1.0, "
-                "I am ENTIRELY SURE it has not been tampered with, and I understand "
-                "that opening it in legacy mode is unsafe otherwise")
-            print("--legacy loads this Luggage's stored parameters through a restricted "
-                  "unpickler. This is only safe if the file has not been tampered with by "
-                  "someone without the passphrase. To proceed, type the following sentence "
-                  "exactly:\n")
-            print(f"  {confirmation_sentence}\n")
-            try:
-                typed = input("> ")
-            except KeyboardInterrupt:
-                print()
-                sys.exit(-1)
-            if typed != confirmation_sentence:
-                print("Confirmation sentence did not match. Aborting; nothing was opened.")
-                sys.exit(-1)
+            print("--legacy is not available directly from this CLI: it loads the Luggage's "
+                  "stored parameters through a restricted unpickler, which is never fully "
+                  "safe against a file tampered with by someone without the passphrase. Run "
+                  "it inside the sandboxed Docker tool instead:\n\n"
+                  "  docker/legacy-migrate/migrate-legacy.sh "
+                  f"{options.luggage_path}\n\n"
+                  "That performs the same one-time migration (and needs your passphrase "
+                  "too), isolated in a network-disabled container so a worst-case exploit of "
+                  "the unpickler cannot reach anything beyond that one file.")
+            sys.exit(-1)
         try:
             passphrase = getpass.getpass("Passphrase: ")
         except KeyboardInterrupt:

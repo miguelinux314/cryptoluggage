@@ -52,18 +52,49 @@ def _system_info_rows() -> list:
             ("Hostname", socket.gethostname())]
 
 
+# Same restrained gold/gray palette the interactive Luggage prompt already uses (see the
+# animated "◐ Luggage ◑" prompt in __main__()) - one accent color for structure (borders,
+# the title), muted gray for labels, plain/bold for values, so `cl info`'s output reads as
+# part of the same tool rather than a different, louder style bolted on. prompt_toolkit
+# itself decides whether the terminal actually supports these colors (and cleanly renders
+# plain, uncolored text - confirmed via manual testing - when output isn't a real terminal,
+# e.g. piped or redirected), so this never breaks scripting/piping cl info's output.
+_BOX_BORDER_STYLE = "#ffe37d bold"
+_BOX_TITLE_STYLE = "#ffe37d bold"
+_BOX_LABEL_STYLE = "#aaaaaa bold"
+_BOX_VALUE_STYLE = ""
+
+
 def _print_box(title: str, rows: list) -> None:
-    """Print rows (a list of (label, value) tuples) as a simple bordered box with a title."""
+    """Print rows (a list of (label, value) tuples) as a sober, styled box - real Unicode
+    box-drawing characters and a restrained accent color via prompt_toolkit, rather than a
+    plain ASCII +/- box."""
     label_width = max((len(label) for label, _ in rows), default=0)
-    line_texts = [f"{label.ljust(label_width)} : {value}" for label, value in rows]
-    content_width = max([len(title)] + [len(t) for t in line_texts])
-    border = "+" + "-" * (content_width + 2) + "+"
-    print(border)
-    print(f"| {title.ljust(content_width)} |")
-    print(border)
-    for text in line_texts:
-        print(f"| {text.ljust(content_width)} |")
-    print(border)
+    value_width = max((len(value) for _, value in rows), default=0)
+    content_width = max(len(title), label_width + 3 + value_width)
+    value_width = content_width - label_width - 3
+
+    fragments = [
+        (_BOX_BORDER_STYLE, "┌" + "─" * (content_width + 2) + "┐\n"),
+        (_BOX_BORDER_STYLE, "│ "),
+        (_BOX_TITLE_STYLE, title.ljust(content_width)),
+        (_BOX_BORDER_STYLE, " │\n"),
+        (_BOX_BORDER_STYLE, "├" + "─" * (content_width + 2) + "┤\n"),
+    ]
+    for label, value in rows:
+        fragments.append((_BOX_BORDER_STYLE, "│ "))
+        fragments.append((_BOX_LABEL_STYLE, label.ljust(label_width)))
+        fragments.append((_BOX_BORDER_STYLE, " : "))
+        fragments.append((_BOX_VALUE_STYLE, value.ljust(value_width)))
+        fragments.append((_BOX_BORDER_STYLE, " │\n"))
+    fragments.append((_BOX_BORDER_STYLE, "└" + "─" * (content_width + 2) + "┘"))
+
+    # file=sys.stdout is explicit on purpose: print_formatted_text's default output target
+    # is a singleton cached the first time anything in the process calls it, bound to
+    # whatever sys.stdout was AT THAT TIME - later reassigning sys.stdout (e.g. redirecting
+    # it) would otherwise silently stop being respected. Passing file= makes this box always
+    # write to the current sys.stdout, which is the behavior a CLI tool should have anyway.
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
 def print_luggage_info(info: dict = None, as_json: bool = False) -> None:

@@ -15,6 +15,7 @@
 Also includes a "legacy fixture still opens" regression anchor (see bottom of file).
 """
 
+import contextlib
 import csv
 import gc
 import io
@@ -24,6 +25,7 @@ import pickle
 import random
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import string
@@ -71,7 +73,15 @@ from cryptoluggage.luggage import (
     _next_local_signing_nonce,
     _signature_chain_path_for,
 )
-from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray, print_luggage_info
+from cryptoluggage.__main__ import (
+    Main,
+    parse_bool_flag,
+    zero_bytearray,
+    print_luggage_info,
+    _format_size_human,
+    _print_box,
+    _system_info_rows,
+)
 
 
 def _random_password(length=32):
@@ -4197,9 +4207,10 @@ class TestLuggageInfo(unittest.TestCase):
             with Luggage.create_new(path=path, passphrase=password) as l:
                 pass
             info = Luggage.inspect(path)
-            with unittest.mock.patch("builtins.print") as mock_print:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
                 print_luggage_info(info)
-            printed = self._printed_text(mock_print)
+            printed = buf.getvalue()
             self.assertIn(path, printed)
             self.assertIn("1", printed)
             self.assertIn("pbkdf2", printed)
@@ -4215,9 +4226,10 @@ class TestLuggageInfo(unittest.TestCase):
                                     kdf="argon2id", **self.fast_argon2_kwargs) as l:
                 pass
             info = Luggage.inspect(path)
-            with unittest.mock.patch("builtins.print") as mock_print:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
                 print_luggage_info(info)
-            printed = self._printed_text(mock_print)
+            printed = buf.getvalue()
             self.assertIn("argon2id", printed)
             self.assertIn(info["luggage_id"], printed)
             self.assertIn(str(self.fast_argon2_kwargs["argon2_memory_cost_kib"]), printed)
@@ -4227,9 +4239,10 @@ class TestLuggageInfo(unittest.TestCase):
 
     def test_print_luggage_info_error_only(self):
         info = {"path": "/some/fake/path.lug", "file_size_bytes": 5, "error": "boom"}
-        with unittest.mock.patch("builtins.print") as mock_print:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
             print_luggage_info(info)  # must not raise/KeyError
-        printed = self._printed_text(mock_print)
+        printed = buf.getvalue()
         self.assertIn("boom", printed)
 
     def test_print_luggage_info_params_error_only(self):
@@ -4240,9 +4253,10 @@ class TestLuggageInfo(unittest.TestCase):
             "file_row_count": 0,
             "params_error": "could not parse params",
         }
-        with unittest.mock.patch("builtins.print") as mock_print:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
             print_luggage_info(info)  # must not raise/KeyError
-        printed = self._printed_text(mock_print)
+        printed = buf.getvalue()
         self.assertIn("could not parse params", printed)
 
     # --- End-to-end CLI wiring ("cl info <path>") --------------------------------------------
@@ -4269,6 +4283,213 @@ class TestLuggageInfo(unittest.TestCase):
             [sys.executable, "-m", "cryptoluggage", "info", path],
             capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+
+
+class TestLuggageInfoBoxesAndJson(unittest.TestCase):
+    """Coverage for the `cl info` refinement in commit 41d8faf on top of the earlier,
+    flatter TestLuggageInfo coverage: the optional `info` param on print_luggage_info,
+    the "System info" / "Luggage info" box split, the human-readable Size field, and the
+    no-path CLI invocation.
+    """
+
+    fast_argon2_kwargs = TestArgon2idKdf.fast_argon2_kwargs
+
+    def _capture(self, fun, *args, **kwargs):
+        """Call fun(*args, **kwargs) capturing everything written to stdout - including via
+        prompt_toolkit's print_formatted_text (used by _print_box for styling), which does
+        NOT go through the builtins.print used elsewhere in this file, so mocking print alone
+        would miss it. Verified (manually, outside this suite) that print_formatted_text
+        renders as plain, unstyled text with no ANSI escape codes when stdout isn't a real
+        terminal - exactly the case here - so plain substring/line assertions on the
+        captured text remain valid."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fun(*args, **kwargs)
+        return buf.getvalue()
+
+    def _printed_lines(self, text):
+        # print_formatted_text emits "\r\n" line endings even when redirected to a
+        # non-terminal stream (confirmed manually) - strip the trailing \r so line content
+        # comparisons (e.g. exact startswith/endswith on box-drawing characters) aren't
+        # thrown off by it.
+        return [line.rstrip("\r") for line in text.split("\n") if line.strip("\r") != ""]
+
+    # --- _format_size_human() ----------------------------------------------------------------
+
+    def test_format_size_human_boundaries(self):
+        self.assertEqual(_format_size_human(0), "0 B")
+        self.assertEqual(_format_size_human(1), "1 B")
+        self.assertEqual(_format_size_human(1023), "1023 B")
+        self.assertEqual(_format_size_human(1024), "1.0 KiB")
+        self.assertEqual(_format_size_human(1536), "1.5 KiB")
+        self.assertEqual(_format_size_human(1024 * 1024), "1.0 MiB")
+        self.assertEqual(_format_size_human(1024 * 1024 - 1), "1024.0 KiB")
+        self.assertEqual(_format_size_human(3 * 1024 * 1024 * 1024), "3.0 GiB")
+        self.assertEqual(_format_size_human(1024 ** 4), "1.0 TiB")
+        self.assertEqual(_format_size_human(5 * 1024 ** 5), "5.0 PiB")
+        # Absurdly large values stay in PiB (last unit) rather than raising/overflowing.
+        self.assertTrue(_format_size_human(1024 ** 6).endswith("PiB"))
+
+    # --- _print_box() --------------------------------------------------------------------------
+
+    def test_print_box_lines_all_same_length(self):
+        text = self._capture(
+            _print_box, "System info",
+            [("cryptoluggage version", "1.2.3"),
+             ("Hostname", "some-very-long-hostname.example.com")])
+        lines = self._printed_lines(text)
+        self.assertGreaterEqual(len(lines), 4)  # border, title, border, >=1 rows, border
+        lengths = {len(line) for line in lines}
+        self.assertEqual(len(lengths), 1, msg=f"Inconsistent line lengths: {lines!r}")
+        # First/last lines are borders made of Unicode box-drawing characters, not
+        # plain ASCII - this is a real, styled box (see _print_box), not the old +/- one.
+        self.assertTrue(lines[0].startswith("┌") and lines[0].endswith("┐"))
+        self.assertTrue(lines[-1].startswith("└") and lines[-1].endswith("┘"))
+        self.assertTrue(set(lines[0]) <= {"┌", "┐", "─"})
+        self.assertTrue(set(lines[-1]) <= {"└", "┘", "─"})
+        # Title and content lines are wrapped in "│ ... │".
+        self.assertTrue(lines[1].startswith("│ ") and lines[1].endswith(" │"))
+        self.assertIn("System info", lines[1])
+
+    def test_print_box_row_content(self):
+        text = self._capture(_print_box, "Title", [("A", "1"), ("Longer label", "2")])
+        lines = self._printed_lines(text)
+        content_lines = lines[3:-1]
+        self.assertEqual(len(content_lines), 2)
+        self.assertIn("A", content_lines[0])
+        self.assertIn(": 1", content_lines[0])
+        self.assertIn("Longer label", content_lines[1])
+        self.assertIn(": 2", content_lines[1])
+
+    # --- print_luggage_info(None) --------------------------------------------------------------
+
+    def test_print_luggage_info_none_shows_only_system_box_and_usage(self):
+        printed = self._capture(print_luggage_info, None)
+        self.assertIn("System info", printed)
+        self.assertIn(cryptoluggage.__version__, printed)
+        self.assertIn(socket.gethostname(), printed)
+        self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.", printed)
+        self.assertNotIn("Luggage info", printed)
+        self.assertNotIn("Path :", printed)
+
+    def test_print_luggage_info_none_as_json_true_has_no_effect(self):
+        printed_a = self._capture(print_luggage_info, None, as_json=False)
+        printed_b = self._capture(print_luggage_info, None, as_json=True)
+        self.assertEqual(printed_a, printed_b)
+        self.assertIn("System info", printed_b)
+        self.assertNotIn("Luggage info", printed_b)
+        self.assertNotIn("{", printed_b)  # not JSON at all
+
+    # --- print_luggage_info(info, as_json=True) --------------------------------------------------
+
+    def test_print_luggage_info_json_is_pure_info_dict(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            info = Luggage.inspect(path)
+            with unittest.mock.patch("builtins.print") as mock_print:
+                print_luggage_info(info, as_json=True)
+            # Exactly one print() call, of the JSON text - the JSON path never touches
+            # _print_box/print_formatted_text at all.
+            self.assertEqual(mock_print.call_count, 1)
+            printed = str(mock_print.call_args_list[0].args[0])
+            round_tripped = json.loads(printed)
+            self.assertEqual(round_tripped, info)
+            self.assertNotIn("cryptoluggage version", printed)
+            self.assertNotIn("System info", printed)
+            self.assertNotIn(socket.gethostname(), printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- print_luggage_info(info) (default, not JSON) ---------------------------------------
+
+    def test_print_luggage_info_default_shows_both_boxes_in_order(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                pass
+            info = Luggage.inspect(path)
+            printed = self._capture(print_luggage_info, info)
+
+            system_idx = printed.index("System info")
+            luggage_idx = printed.index("Luggage info")
+            self.assertLess(system_idx, luggage_idx)
+
+            size_bytes = info["file_size_bytes"]
+            self.assertIn(f"{size_bytes} bytes", printed)
+            human = _format_size_human(size_bytes)
+            self.assertIn(human, printed)
+            self.assertRegex(printed, r"\d+ bytes \([^)]*(B|KiB|MiB|GiB|TiB|PiB)\)")
+
+            self.assertIn("cryptoluggage version", printed)
+            # "cryptoluggage version" must appear only in the System info box, not duplicated
+            # inside the Luggage info box's content.
+            self.assertEqual(printed.count("cryptoluggage version"), 1)
+            luggage_box_text = printed[luggage_idx:]
+            self.assertNotIn("cryptoluggage version", luggage_box_text)
+            self.assertIn(cryptoluggage.__version__, printed[:luggage_idx])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- CLI end-to-end -----------------------------------------------------------------------
+
+    def _run_cli_info(self, args, cwd=None):
+        return subprocess.run(
+            [sys.executable, "-m", "cryptoluggage", "info"] + args,
+            capture_output=True, text=True, cwd=cwd)
+
+    def test_cli_info_no_path_shows_system_box_and_usage_only(self):
+        empty_dir = tempfile.mkdtemp(prefix="cryptoluggage-test-empty-")
+        try:
+            self.assertEqual(
+                [f for f in os.listdir(empty_dir) if f.endswith(".lug")], [])
+            result = self._run_cli_info([], cwd=empty_dir)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("System info", result.stdout)
+            self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
+                          result.stdout)
+            self.assertNotIn("Luggage info", result.stdout)
+            self.assertNotIn("FileNotFoundError", result.stdout + result.stderr)
+            self.assertNotIn("No such file or directory", result.stdout + result.stderr)
+        finally:
+            shutil.rmtree(empty_dir, ignore_errors=True)
+
+    def test_cli_info_path_and_json_is_pure_json(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            result = self._run_cli_info([path, "--json"])
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            parsed = json.loads(result.stdout)
+            self.assertEqual(parsed["path"], path)
+            self.assertNotIn("cryptoluggage version", result.stdout)
+            self.assertNotIn("System info", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_no_path_with_json_flag_behaves_like_without(self):
+        empty_dir = tempfile.mkdtemp(prefix="cryptoluggage-test-empty-")
+        try:
+            result = self._run_cli_info(["--json"], cwd=empty_dir)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("System info", result.stdout)
+            self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
+                          result.stdout)
+            self.assertNotIn("Luggage info", result.stdout)
+            # Not parseable as a bare JSON document (it's the box + usage text, not JSON).
+            with self.assertRaises(json.JSONDecodeError):
+                json.loads(result.stdout)
+        finally:
+            shutil.rmtree(empty_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

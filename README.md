@@ -53,9 +53,32 @@ Note: `cl open` on a path that does not exist will raise an error rather than cr
 Luggage there (use `cl create` to create one). This also protects against accidentally creating
 an empty Luggage from a typo'd path.
 
-For a format version 2 Luggage, `cl open` may occasionally show a rollback warning instead of
-opening directly - see "Rollback anchor" under "Security model" below for what this means and
-how to proceed.
+For a format version 2 Luggage, `cl open` may occasionally show a rollback or signature-chain
+warning instead of opening directly - see "Rollback anchor" and "Automatic open chain" under
+"Security model" below for what these mean and how to proceed.
+
+### Inspect a Luggage without opening it
+
+`cl info <luggage_path>` prints publicly-visible information about a Luggage - **without asking
+for a passphrase**, since everything it shows comes from the file's plaintext parameters entry
+(salt, KDF choice, format version) and the raw structure of its storage, never anything
+encrypted: format version, KDF (and its Argon2id settings, if used), how many rows exist and how
+many of those are files (not their names, sizes, or contents), and the Luggage's `luggage_id`
+(format version 2 only). Safe to run on any file, including ones you're not sure are even a
+Luggage, or an untrusted/corrupted one - it never unpickles anything, even to recognize a
+pre-3.1.0 legacy file (that's inferred only from the parameters not parsing as JSON).
+
+Example:
+
+```
+cl info test.lug
+Path: test.lug
+Size: 12288 bytes
+Rows: 4 total, 1 file(s) stored
+Format version: 2
+KDF: pbkdf2
+Luggage ID: 3991b98c70524983a2509c60092fac03
+```
 
 ## Using secrets within an open Luggage
 

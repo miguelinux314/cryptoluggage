@@ -33,6 +33,28 @@ def parse_bool_flag(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
+def print_luggage_info(info: dict) -> None:
+    """Print a human-readable summary of the dict returned by Luggage.inspect() - see there
+    for exactly which keys can be present and when."""
+    print(f"Path: {info['path']}")
+    print(f"Size: {info['file_size_bytes']} bytes")
+    if "error" in info:
+        print(f"Error: {info['error']}")
+        return
+    print(f"Rows: {len(info['row_ids'])} total, {info['file_row_count']} file(s) stored")
+    if "params_error" in info:
+        print(f"Parameters: could not be read - {info['params_error']}")
+        return
+    print(f"Format version: {info['format_version']}")
+    print(f"KDF: {info['kdf']}")
+    if info["kdf"] == "argon2id":
+        print(f"  Argon2id memory cost: {info['argon2_memory_cost_kib']} KiB")
+        print(f"  Argon2id time cost: {info['argon2_time_cost']}")
+        print(f"  Argon2id parallelism: {info['argon2_parallelism']}")
+    if info["format_version"] >= 2:
+        print(f"Luggage ID: {info.get('luggage_id') or '(none - predates item 16)'}")
+
+
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
 
 try:
@@ -602,6 +624,8 @@ def __main__():
              "behavior.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
+    info_parser = invocation_subparsers.add_parser("info")
+    info_parser.add_argument("luggage_path")
 
     options = invocation_parser.parse_args()
     if options.command is None:
@@ -708,6 +732,14 @@ def __main__():
         finally:
             zero_bytearray(passphrase)
             zero_bytearray(confirmed_passphrase)
+    elif options.command == "info":
+        try:
+            info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))
+        except FileNotFoundError as ex:
+            print(str(ex))
+            sys.exit(-1)
+        print_luggage_info(info)
+        sys.exit(1 if ("error" in info or "params_error" in info) else 0)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

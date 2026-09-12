@@ -13,6 +13,9 @@
   fresh one) and with an optional `--require-signature-chain` / `require_signature_chain=True`
   strict mode. `Luggage(...)` gained `accept_new_chain`/`require_signature_chain` kwargs and
   can raise `SignatureChainNotEstablished`.
+- Added `cl info <path>` / `Luggage.inspect(path)`: prints publicly-visible information
+  (format version, KDF, luggage_id, row counts) about a Luggage without asking for a
+  passphrase.
 
 ## v4.0.0 - Under development
 

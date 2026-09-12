@@ -2242,6 +2242,69 @@ class Luggage:
         finally:
             dest_conn.close()
 
+    @classmethod
+    def inspect(cls, path: str) -> dict:
+        """Return publicly-visible information about the Luggage at path, without needing
+        (or asking for) a passphrase - everything here comes from the plaintext parameters
+        row (id=-1, "Parameters are public - no password" - see create_new) and the raw
+        structure of the sqlite token_store table, never from anything encrypted. Safe to
+        call on an untrusted or corrupted file: never unpickles anything, even to recognize
+        a legacy (pre-3.1.0) file - that's inferred only from the params row failing to
+        parse as JSON (LuggageParams.loads(..., legacy=False)'s own error already explains
+        this possibility), without ever attempting to unpickle it.
+
+        :return: a dict, always containing "path" and "file_size_bytes". If the file could
+          not even be read as a token_store database, adds "error" (str) and stops there.
+          Otherwise adds "row_ids" (sorted list of every id present) and "file_row_count"
+          (how many of those are >= 0, i.e. how many files are stored - not their names,
+          sizes, or contents). If the params row is missing, or present but doesn't parse/
+          validate, adds "params_error" (str) and stops there. Otherwise adds
+          "format_version", "kdf", and (kdf == "argon2id" only) "argon2_memory_cost_kib"/
+          "argon2_time_cost"/"argon2_parallelism", plus "luggage_id" (format_version >= 2
+          only - may be None on a v2 file predating item 16).
+        :raises FileNotFoundError: if path does not exist.
+        """
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Luggage file {path} does not exist.")
+
+        info = {"path": path, "file_size_bytes": os.path.getsize(path)}
+        conn = sqlite3.connect(path)
+        try:
+            cursor = conn.cursor()
+            try:
+                row_ids = sorted(row[0] for row in
+                                 cursor.execute("SELECT id FROM token_store").fetchall())
+            except sqlite3.DatabaseError as ex:
+                info["error"] = f"Could not read this file as a cryptoluggage database: {ex}"
+                return info
+            info["row_ids"] = row_ids
+            info["file_row_count"] = sum(1 for i in row_ids if i >= 0)
+
+            cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.params_id,))
+            row = cursor.fetchone()
+            if row is None:
+                info["params_error"] = ("No parameters entry found - not a valid "
+                                        "cryptoluggage file.")
+                return info
+
+            try:
+                params = LuggageParams.loads(row[0], legacy=False)
+            except InvalidLuggageParamsError as ex:
+                info["params_error"] = str(ex)
+                return info
+
+            info["format_version"] = params.format_version
+            info["kdf"] = params.kdf
+            if params.kdf == "argon2id":
+                info["argon2_memory_cost_kib"] = params.argon2_memory_cost_kib
+                info["argon2_time_cost"] = params.argon2_time_cost
+                info["argon2_parallelism"] = params.argon2_parallelism
+            if params.format_version >= 2:
+                info["luggage_id"] = params.luggage_id
+            return info
+        finally:
+            conn.close()
+
     def check(self) -> dict:
         """Decrypt and validate every entry in this Luggage, without modifying anything.
 

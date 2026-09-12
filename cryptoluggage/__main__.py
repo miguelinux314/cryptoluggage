@@ -18,6 +18,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import string
 import sys
 import textwrap
@@ -33,26 +34,85 @@ def parse_bool_flag(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
-def print_luggage_info(info: dict) -> None:
-    """Print a human-readable summary of the dict returned by Luggage.inspect() - see there
-    for exactly which keys can be present and when."""
-    print(f"Path: {info['path']}")
-    print(f"Size: {info['file_size_bytes']} bytes")
+def _format_size_human(num_bytes: int) -> str:
+    """Return a human-readable size string like '12.0 KiB' for num_bytes (binary/IEC units).
+    """
+    size = float(num_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if size < 1024 or unit == "PiB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def _system_info_rows() -> list:
+    """Rows describing the currently-running environment, not any particular Luggage file -
+    shown in its own box, separate from (and never mixed into) a Luggage's own info or its
+    --json output."""
+    return [("cryptoluggage version", cryptoluggage.__version__),
+            ("Hostname", socket.gethostname())]
+
+
+def _print_box(title: str, rows: list) -> None:
+    """Print rows (a list of (label, value) tuples) as a simple bordered box with a title."""
+    label_width = max((len(label) for label, _ in rows), default=0)
+    line_texts = [f"{label.ljust(label_width)} : {value}" for label, value in rows]
+    content_width = max([len(title)] + [len(t) for t in line_texts])
+    border = "+" + "-" * (content_width + 2) + "+"
+    print(border)
+    print(f"| {title.ljust(content_width)} |")
+    print(border)
+    for text in line_texts:
+        print(f"| {text.ljust(content_width)} |")
+    print(border)
+
+
+def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
+    """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
+    be present and when - as one box, alongside a separate "System info" box describing the
+    currently-running environment (never mixed into the Luggage's own info or its --json
+    output, since that's not something about the file).
+
+    :param info: the dict from Luggage.inspect(), or None if no luggage_path was given - in
+      that case only the system info box is shown, plus a usage reminder (regardless of
+      as_json, since there is no Luggage to describe as JSON without a path).
+    :param as_json: if True (and info is not None), print info itself as JSON instead of a
+      box - only the Luggage's own public information.
+    """
+    if info is None:
+        _print_box("System info", _system_info_rows())
+        print()
+        print("Usage: cl info <luggage_path> to inspect a specific Luggage file.")
+        return
+
+    if as_json:
+        print(json.dumps(info, indent=2))
+        return
+
+    _print_box("System info", _system_info_rows())
+    print()
+
+    rows = [("Path", info["path"]),
+            ("Size", f"{info['file_size_bytes']} bytes "
+                     f"({_format_size_human(info['file_size_bytes'])})")]
     if "error" in info:
-        print(f"Error: {info['error']}")
-        return
-    print(f"Rows: {len(info['row_ids'])} total, {info['file_row_count']} file(s) stored")
-    if "params_error" in info:
-        print(f"Parameters: could not be read - {info['params_error']}")
-        return
-    print(f"Format version: {info['format_version']}")
-    print(f"KDF: {info['kdf']}")
-    if info["kdf"] == "argon2id":
-        print(f"  Argon2id memory cost: {info['argon2_memory_cost_kib']} KiB")
-        print(f"  Argon2id time cost: {info['argon2_time_cost']}")
-        print(f"  Argon2id parallelism: {info['argon2_parallelism']}")
-    if info["format_version"] >= 2:
-        print(f"Luggage ID: {info.get('luggage_id') or '(none - predates item 16)'}")
+        rows.append(("Error", info["error"]))
+    else:
+        rows.append(("Rows", f"{len(info['row_ids'])} total, "
+                             f"{info['file_row_count']} file(s) stored"))
+        if "params_error" in info:
+            rows.append(("Parameters", f"could not be read - {info['params_error']}"))
+        else:
+            rows.append(("Format version", str(info["format_version"])))
+            rows.append(("KDF", info["kdf"]))
+            if info["kdf"] == "argon2id":
+                rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
+                rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
+                rows.append(("  Argon2id parallelism", str(info["argon2_parallelism"])))
+            if info["format_version"] >= 2:
+                rows.append(("Luggage ID",
+                             info.get("luggage_id") or "(none - predates item 16)"))
+
+    _print_box("Luggage info", rows)
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
@@ -625,7 +685,12 @@ def __main__():
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
     info_parser = invocation_subparsers.add_parser("info")
-    info_parser.add_argument("luggage_path")
+    info_parser.add_argument("luggage_path", nargs="?", default=None)
+    info_parser.add_argument(
+        "--json", action="store_true", default=False,
+        help="Print machine-readable JSON instead of a table - only the Luggage's own "
+             "public information, without the currently-running cryptoluggage version the "
+             "table view also shows for convenience.")
 
     options = invocation_parser.parse_args()
     if options.command is None:
@@ -733,12 +798,15 @@ def __main__():
             zero_bytearray(passphrase)
             zero_bytearray(confirmed_passphrase)
     elif options.command == "info":
+        if options.luggage_path is None:
+            print_luggage_info(None, as_json=options.json)
+            sys.exit(0)
         try:
             info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))
         except FileNotFoundError as ex:
             print(str(ex))
             sys.exit(-1)
-        print_luggage_info(info)
+        print_luggage_info(info, as_json=options.json)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")

@@ -160,7 +160,9 @@ class LuggageFernet(cryptography.fernet.Fernet):
         return self._encrypt_from_parts_no_base64(data, current_time, iv)
 
     def decrypt_binary(self, token):
-        """Decrypt bytes and return the compressed data as a string
+        """Decrypt token and return the plaintext bytes. Nothing in this class compresses
+        data before encrypting it - "compressed" here was stale/inaccurate wording left over
+        from elsewhere; there is no compression step in this path at all.
         """
         if not isinstance(token, bytes):
             raise TypeError("token must be bytes.")

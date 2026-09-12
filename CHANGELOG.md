@@ -15,7 +15,11 @@
   can raise `SignatureChainNotEstablished`.
 - Added `cl info <path>` / `Luggage.inspect(path)`: prints publicly-visible information
   (format version, KDF, luggage_id, row counts) about a Luggage without asking for a
-  passphrase.
+  passphrase. Shows a "System info" box (cryptoluggage version, hostname) plus a "Luggage
+  info" box; `<path>` is optional (system info only); `--json` prints only the Luggage's
+  own info as JSON.
+- Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
+  top-level package.
 
 ## v4.0.0 - Under development
 

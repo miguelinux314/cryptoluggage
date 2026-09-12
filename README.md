@@ -68,17 +68,38 @@ many of those are files (not their names, sizes, or contents), and the Luggage's
 Luggage, or an untrusted/corrupted one - it never unpickles anything, even to recognize a
 pre-3.1.0 legacy file (that's inferred only from the parameters not parsing as JSON).
 
+By default this prints two small boxes: a **System info** box (the currently-running
+`cryptoluggage` version and this machine's hostname - about the environment, not the file) and,
+if a path was given, a **Luggage info** box with everything described above. `<luggage_path>` is
+optional - omit it to see just the System info box plus a reminder of this command's syntax.
+Pass `--json` to print only the Luggage info as machine-readable JSON instead (never the system
+box - that's not something about the file, so it's deliberately excluded from `--json`'s output).
+
 Example:
 
 ```
 cl info test.lug
-Path: test.lug
-Size: 12288 bytes
-Rows: 4 total, 1 file(s) stored
-Format version: 2
-KDF: pbkdf2
-Luggage ID: 3991b98c70524983a2509c60092fac03
++------------------------------------+
+| System info                        |
++------------------------------------+
+| cryptoluggage version : 4.0.1.dev0 |
+| Hostname              : mymachine  |
++------------------------------------+
+
++---------------------------------------------------+
+| Luggage info                                      |
++---------------------------------------------------+
+| Path           : test.lug                         |
+| Size           : 12288 bytes (12.0 KiB)           |
+| Rows           : 4 total, 0 file(s) stored        |
+| Format version : 2                                |
+| KDF            : pbkdf2                           |
+| Luggage ID     : eca6b7a1fa6a49839128c4f8ad7535eb |
++---------------------------------------------------+
 ```
+
+Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
+meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in.
 
 ## Using secrets within an open Luggage
 

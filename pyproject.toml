@@ -31,3 +31,6 @@ Homepage = "https://github.com/miguelinux314/cryptoluggage"
 
 [project.scripts]
 cl = "cryptoluggage.__main__:__main__"
+
+[tool.setuptools]
+packages = ["cryptoluggage"]

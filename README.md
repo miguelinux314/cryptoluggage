@@ -68,40 +68,41 @@ many of those are files (not their names, sizes, or contents), and the Luggage's
 Luggage, or an untrusted/corrupted one - it never unpickles anything, even to recognize a
 pre-3.1.0 legacy file (that's inferred only from the parameters not parsing as JSON).
 
-By default this prints two small, styled boxes (drawn with `prompt_toolkit`, the same TUI
-library used for the rest of the CLI's interactive prompts): a **System info** box (the
-currently-running `cryptoluggage` version and this machine's hostname - about the
-environment, not the file) and, if a path was given, a **Luggage info** box with everything
-described above. `<luggage_path>` is optional - omit it to see just the System info box plus
-a reminder of this command's syntax. Pass `--json` to print only the Luggage info as
-machine-readable JSON instead (never the system box - that's not something about the file, so
-it's deliberately excluded from `--json`'s output).
+By default this prints one small, styled box (drawn with `prompt_toolkit`, the same TUI
+library used for the rest of the CLI's interactive prompts): a **System info** section (this
+machine's hostname, the currently-running `cryptoluggage`/Python/`cryptography` versions -
+about the environment, not the file) and, if a path was given, a **Luggage info** section
+with everything described above, separated from System info by a blank line inside the same
+box. `<luggage_path>` is optional - omit it to see just the System info section plus a
+reminder of this command's syntax. Pass `--json` to print only the Luggage info as
+machine-readable JSON instead (never the system section - that's not something about the
+file, so it's deliberately excluded from `--json`'s output).
 
 Example:
 
 ```
 cl info test.lug
-╭────────────────────────────────────╮
-│            System info             │
-│ cryptoluggage version : 4.0.1.dev0 │
-│              Hostname : mymachine  │
-╰────────────────────────────────────╯
-
-╭───────────────────────────────────────────────────╮
-│                    Luggage info                   │
-│           Path : test.lug                         │
-│           Size : 12288 bytes (12.0 KiB)           │
-│           Rows : 4 total, 0 file(s) stored        │
-│ Format version : 2 (>= v4.0.0)                    │
-│            KDF : pbkdf2                           │
-│     Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
-╰───────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────╮
+│                       System info                        │
+│              Hostname : mymachine                        │
+│ cryptoluggage version : 4.0.1.dev0                       │
+│        Python version : 3.12.0                           │
+│  cryptography version : 50.0.0                           │
+│                                                          │
+│                       Luggage info                       │
+│                  Path : test.lug                         │
+│                  Size : 12288 bytes (12.0 KiB)           │
+│                  Rows : 4 total, 0 file(s) stored        │
+│        Format version : 2 (luggage >= v4.0.0)            │
+│                   KDF : pbkdf2                           │
+│            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
+╰──────────────────────────────────────────────────────────╯
 ```
 
-Boxes use rounded corners, centered titles, and right-aligned labels; the System info box is
-shown in the project's orange accent, Luggage info in a complementary deep purple.
+The box uses rounded corners, a centered title per section, and right-aligned labels, all in
+the project's established orange accent.
 
-Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
+Omit the path (`cl info`) to see only the System info section plus a usage reminder. Pass `--json` (only
 meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in.
 
 ## Using secrets within an open Luggage

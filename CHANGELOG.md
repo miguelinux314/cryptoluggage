@@ -15,15 +15,14 @@
   can raise `SignatureChainNotEstablished`.
 - Added `cl info <path>` / `Luggage.inspect(path)`: prints publicly-visible information
   (format version, KDF, luggage_id, row counts) about a Luggage without asking for a
-  passphrase. Shows a "System info" box (cryptoluggage version, hostname) plus a "Luggage
-  info" box, styled with `prompt_toolkit` (the same TUI library used elsewhere in the CLI);
-  `<path>` is optional (system info only); `--json` prints only the Luggage's own info as
-  JSON. The format version is shown alongside the release range that introduced it (e.g.
-  "2 (>= v4.0.0)"). Boxes use rounded corners, a centered title, right-aligned labels, and no
-  divider line between title and rows; System info renders in the project's established
-  orange accent, Luggage info in a complementary deep purple. Fixed a real stdout-buffering
-  bug where the blank line separating the two boxes could land after both of them instead of
-  between them once output was piped/redirected (not just to a real terminal).
+  passphrase. Shows a single box, styled with `prompt_toolkit` (the same TUI library used
+  elsewhere in the CLI), with a "System info" section (hostname, cryptoluggage/Python/
+  cryptography versions) and, if a path was given, a "Luggage info" section, the two
+  separated by a blank line inside the box; `<path>` is optional (system info only);
+  `--json` prints only the Luggage's own info as JSON. The format version is shown alongside
+  the release it's supported since (e.g. "2 (luggage >= v4.0.0)"). The box uses rounded
+  corners, a centered title per section, right-aligned labels, no divider line between a
+  title and its rows, and the project's established orange accent throughout.
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

@@ -4249,12 +4249,12 @@ class TestLuggageInfo(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v1))
-            self.assertIn("1 (>= v0.0.1)", buf.getvalue())
+            self.assertIn("1 (luggage >= v0.0.1)", buf.getvalue())
 
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v2))
-            self.assertIn("2 (>= v4.0.0)", buf.getvalue())
+            self.assertIn("2 (luggage >= v4.0.0)", buf.getvalue())
         finally:
             for path in (path_v1, path_v2):
                 if os.path.exists(path):
@@ -4357,11 +4357,12 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
 
     def test_print_box_lines_all_same_length(self):
         text = self._capture(
-            _print_box, "System info",
-            [("cryptoluggage version", "1.2.3"),
-             ("Hostname", "some-very-long-hostname.example.com")])
+            _print_box,
+            [("System info",
+              [("cryptoluggage version", "1.2.3"),
+               ("Hostname", "some-very-long-hostname.example.com")])])
         lines = self._printed_lines(text)
-        self.assertGreaterEqual(len(lines), 4)  # border, title, border, >=1 rows, border
+        self.assertGreaterEqual(len(lines), 4)  # border, title, >=1 rows, border
         lengths = {len(line) for line in lines}
         self.assertEqual(len(lengths), 1, msg=f"Inconsistent line lengths: {lines!r}")
         # First/last lines are rounded-corner borders made of Unicode box-drawing
@@ -4377,7 +4378,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertEqual(len(lines), 5)  # border, title, 2 rows, border - no divider
 
     def test_print_box_row_content(self):
-        text = self._capture(_print_box, "Title", [("A", "1"), ("Longer label", "2")])
+        text = self._capture(_print_box, [("Title", [("A", "1"), ("Longer label", "2")])])
         lines = self._printed_lines(text)
         content_lines = lines[2:-1]
         self.assertEqual(len(content_lines), 2)
@@ -4393,6 +4394,26 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertEqual(len(label_field_a), len(label_field_longer))
         self.assertTrue(label_field_a.endswith("A"))
         self.assertTrue(label_field_a.startswith(" "))
+
+    def test_print_box_multiple_sections_separated_by_blank_line(self):
+        text = self._capture(
+            _print_box,
+            [("Section one", [("A", "1")]), ("Section two", [("B", "2")])])
+        lines = self._printed_lines(text)
+        lengths = {len(line) for line in lines}
+        self.assertEqual(len(lengths), 1, msg=f"Inconsistent line lengths: {lines!r}")
+        # Single box: only one top and one bottom border, no matter how many sections.
+        self.assertEqual(sum(1 for line in lines if line.startswith("╭")), 1)
+        self.assertEqual(sum(1 for line in lines if line.startswith("╰")), 1)
+        title_one_idx = next(i for i, l in enumerate(lines) if "Section one" in l)
+        title_two_idx = next(i for i, l in enumerate(lines) if "Section two" in l)
+        # Exactly one blank ("│ ... │" with nothing but spaces inside) content line
+        # separates the two sections - not a divider border, and not just Python's
+        # ordinary text blank line, since this all lives inside one box.
+        blank_line = lines[title_two_idx - 1]
+        self.assertTrue(blank_line.startswith("│") and blank_line.endswith("│"))
+        self.assertEqual(blank_line.strip("│"), " " * (len(blank_line) - 2))
+        self.assertNotEqual(title_one_idx, title_two_idx)
 
     # --- print_luggage_info(None) --------------------------------------------------------------
 
@@ -4509,12 +4530,11 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_info_boxes_separated_by_blank_line_when_piped(self):
-        # Regression test: print_formatted_text's writes bypass Python's regular stdout
-        # buffer, so an unflushed plain print() blank-line separator could land AFTER both
-        # boxes once stdout is piped (block-buffered) rather than a TTY (line-buffered) -
-        # subprocess.run's capture_output is exactly this piped case, unlike the in-process
-        # contextlib.redirect_stdout captures used elsewhere in this test class.
+    def test_cli_info_single_box_with_both_sections_when_piped(self):
+        # System info and Luggage info are rendered as two sections of one single box (one
+        # print_formatted_text call), so - unlike the old two-separate-boxes design - there
+        # is no cross-call stdout-buffering ordering risk here; still worth locking in via
+        # a real subprocess (piped, not a TTY), which is what actually matters for scripting.
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -4524,9 +4544,16 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             lines = result.stdout.splitlines()
             box_starts = [i for i, line in enumerate(lines) if line.startswith("╭")]
-            self.assertEqual(len(box_starts), 2, msg=f"Expected 2 boxes, got: {lines!r}")
-            self.assertEqual(lines[box_starts[1] - 1], "",
-                             msg="Blank line must separate the two boxes, not trail after them")
+            box_ends = [i for i, line in enumerate(lines) if line.startswith("╰")]
+            self.assertEqual(len(box_starts), 1, msg=f"Expected a single box, got: {lines!r}")
+            self.assertEqual(len(box_ends), 1, msg=f"Expected a single box, got: {lines!r}")
+            title_one_idx = next(i for i, l in enumerate(lines) if "System info" in l)
+            title_two_idx = next(i for i, l in enumerate(lines) if "Luggage info" in l)
+            self.assertLess(box_starts[0], title_one_idx)
+            self.assertLess(title_one_idx, title_two_idx)
+            self.assertLess(title_two_idx, box_ends[0])
+            self.assertEqual(lines[title_two_idx - 1].strip("│ "), "",
+                             msg="A blank content line must separate the two sections")
             self.assertNotEqual(lines[-1].strip(), "",
                                msg="Output must not end with a stray trailing blank line")
         finally:

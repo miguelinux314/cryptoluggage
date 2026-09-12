@@ -20,7 +20,7 @@
   cryptography versions) and, if a path was given, a "Luggage info" section, the two
   separated by a blank line inside the box; `<path>` is optional (system info only);
   `--json` prints only the Luggage's own info as JSON. The format version is shown alongside
-  the release it's supported since (e.g. "2 (luggage >= v4.0.0)"). The box uses rounded
+  the release it's supported since (e.g. "2 (cryptoluggage >= v4.0.0)"). The box uses rounded
   corners, a centered title per section, right-aligned labels, no divider line between a
   title and its rows, and the project's established orange accent throughout.
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second

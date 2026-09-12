@@ -115,13 +115,13 @@ _FORMAT_VERSION_SINCE_VERSION = {
 
 
 def _format_version_label(format_version: int) -> str:
-    """Return e.g. '2 (luggage >= v4.0.0)' for display, falling back gracefully for an
+    """Return e.g. '2 (cryptoluggage >= v4.0.0)' for display, falling back gracefully for an
     unknown (future) format_version this running version doesn't know the introduction
     version of."""
     since_version = _FORMAT_VERSION_SINCE_VERSION.get(format_version)
     if since_version is None:
         return str(format_version)
-    return f"{format_version} (luggage >= v{since_version})"
+    return f"{format_version} (cryptoluggage >= v{since_version})"
 
 
 def print_luggage_info(info: dict = None, as_json: bool = False) -> None:

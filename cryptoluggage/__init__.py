@@ -7,7 +7,6 @@ from .luggage import BadPathException
 from .luggage import InvalidLuggageParamsError
 from .luggage import LuggageIntegrityError
 from .luggage import PossibleRollbackDetected
-from .luggage import SignatureChainNotEstablished
 from . import model
 from .model import Secret
 from .model import Node

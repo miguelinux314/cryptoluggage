@@ -23,6 +23,8 @@ import socket
 import string
 import sys
 import textwrap
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -52,7 +54,7 @@ def _format_size_human(num_bytes: int) -> str:
         size /= 1024
 
 
-# PyPI JSON API lookup timeout for --check-updates - short, since this is a "nice to have"
+# PyPI JSON API lookup timeout for -v - short, since this is a "nice to have"
 # check a caller explicitly opted into, not something cl info should ever hang or feel slow
 # waiting on. Any failure (offline, timeout, PyPI down, unexpected response shape) degrades
 # to "unknown", never an error - see _fetch_latest_pypi_version.
@@ -62,7 +64,7 @@ _PYPI_VERSION_CHECK_TIMEOUT_SECONDS = 2.0
 def _fetch_latest_pypi_version(package_name: str) -> str:
     """Best-effort lookup of package_name's latest released version on PyPI. Returns None
     on ANY failure (offline, timeout, non-200, unexpected JSON shape) - never raises, since
-    this is only ever used for a purely informational, opt-in display (--check-updates), not
+    this is only ever used for a purely informational, opt-in display (-v), not
     anything cl info's correctness depends on."""
     try:
         with urllib.request.urlopen(
@@ -81,9 +83,12 @@ def _system_info_rows(check_updates: bool = False) -> list:
 
     :param check_updates: if True, also query PyPI (network access - see
       _fetch_latest_pypi_version) for the latest released cryptoluggage/cryptography
-      versions and color each row OK (up to date) or WARN (a newer release exists) - or
-      leave it unstyled if the lookup failed (e.g. offline). False (the default) never
-      touches the network - cl info otherwise never does either.
+      versions and color each row OK (green, up to date), WARN (amber, a newer release
+      exists), or "dev" (magenta, installed is numerically AHEAD of the latest published
+      release - a dev/pre-release build, not something to warn about but worth signaling
+      distinctly from exactly-latest) - or leave it unstyled if the lookup failed (e.g.
+      offline). False (the default) never touches the network - cl info otherwise never
+      does either.
     """
     rows = [("Hostname", socket.gethostname()),
             ("Python version", platform.python_version())]
@@ -103,14 +108,20 @@ def _system_info_rows(check_updates: bool = False) -> list:
         try:
             # PEP 440-aware comparison, not a string one: a dev/pre-release version (e.g.
             # "4.0.1.dev0") can be numerically AHEAD of the latest published release (e.g.
-            # "3.1.4") without that being anything to warn about - only a genuinely older
-            # installed version should show WARN.
-            outdated = parse_version(installed) < parse_version(latest)
+            # "3.1.4") without that being anything to warn about - shown as its own distinct
+            # "dev" state (magenta) rather than either WARN (genuinely older) or OK
+            # (indistinguishable from exactly-latest).
+            installed_parsed, latest_parsed = parse_version(installed), parse_version(latest)
         except InvalidVersion:
             rows.append((label, f"{installed} (latest: {latest})"))
             continue
-        rows.append((label, f"{installed} (latest: {latest})",
-                    _BOX_WARN_STYLE if outdated else _BOX_OK_STYLE))
+        if installed_parsed < latest_parsed:
+            style = _BOX_WARN_STYLE
+        elif installed_parsed > latest_parsed:
+            style = _BOX_DEV_STYLE
+        else:
+            style = _BOX_OK_STYLE
+        rows.append((label, f"{installed} (latest: {latest})", style))
     return rows
 
 
@@ -128,20 +139,38 @@ _BOX_LABEL_STYLE = "#aaaaaa bold"
 _BOX_VALUE_STYLE = ""
 _BOX_OK_STYLE = "#33cc66 bold"
 _BOX_WARN_STYLE = "#ffcc00 bold"
+# A dev/pre-release install running numerically AHEAD of the latest published release (e.g.
+# "4.0.1.dev0" vs. a published "4.0.0") isn't "outdated" (WARN) or indistinguishable from
+# exactly-latest (OK) - it's its own third state worth signaling at a glance. Same muted
+# saturation as the rest of the palette, not neon.
+_BOX_DEV_STYLE = "#cc66cc bold"
 
 
-def _print_box(sections: list) -> None:
+def _box_widths(sections: list) -> tuple:
+    """(label_width, content_width) computed across every row of `sections`. Factored out of
+    _print_box so several separately-printed boxes (one per section - see print_luggage_info)
+    can still share one column alignment, exactly as if they were one combined box."""
+    all_rows = [row for _, rows in sections for row in rows]
+    label_width = max((len(row[0]) for row in all_rows), default=0)
+    value_width = max((len(row[1]) for row in all_rows), default=0)
+    content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
+    return label_width, content_width
+
+
+def _print_box(sections: list, widths: tuple = None) -> None:
     """Print sections (a list of (title, rows) tuples) as a single sober, styled box - real
     Unicode box-drawing characters (rounded corners) and the project's orange accent via
     prompt_toolkit, rather than a plain ASCII +/- box. Each row is (label, value) or
     (label, value, value_style) to override _BOX_VALUE_STYLE for just that row (e.g. OK/WARN
     coloring). Multiple sections share one box, each with its own centered title, separated
     from each other by one blank line inside the box; labels are right-aligned so every
-    row's ":" lines up; there is no line separating a section's title from its rows."""
-    all_rows = [row for _, rows in sections for row in rows]
-    label_width = max((len(row[0]) for row in all_rows), default=0)
-    value_width = max((len(row[1]) for row in all_rows), default=0)
-    content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
+    row's ":" lines up; there is no line separating a section's title from its rows.
+
+    :param widths: optional (label_width, content_width) pair, typically from _box_widths()
+      computed over a larger set of sections than just these - lets this box's columns line
+      up with another box printed separately. Computed from just `sections` if omitted.
+    """
+    label_width, content_width = widths if widths is not None else _box_widths(sections)
     value_width = content_width - label_width - 3
     # Center titles on the ":" column (label_width + 1 within content), not on the whole
     # line - the ":" is what visually anchors every row, so that's where a title centered
@@ -204,7 +233,9 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
     be present and when - and a "System info" section describing the currently-running
     environment (never mixed into the Luggage's own info or its --json output, since that's
-    not something about the file) as two blank-line-separated sections of one single box.
+    not something about the file) as two separate boxes, one per section, printed one after
+    the other. Both boxes share one column width (see _box_widths) computed across both
+    sections' rows, so they still line up with each other exactly as if they were one box.
 
     :param info: the dict from Luggage.inspect(), or None if no luggage_path was given - in
       that case only the System info section is shown, plus a usage reminder (regardless of
@@ -258,16 +289,51 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
-                if "signature_chain_confirmed" in info:
-                    rows.append(("Signature chain",
-                                 "confirmed latest" if info["signature_chain_confirmed"]
-                                 else "NOT confirmed (new machine, cleared local state, or "
-                                      "passphrase changed since)"))
+            # Rollback check is shown for every format_version, not just >= 2, so its absence
+            # for v1 (which has no manifest/generation counter to check against - see
+            # ROADMAP.md's rollback-detector item) reads as an explicit "not applicable", not
+            # as a row that silently vanished. Presence (does this machine have any local
+            # rollback-detector record at all) needs no passphrase - see Luggage.inspect()/
+            # rollback_record_present. --check folds the actual comparison (which does need
+            # the passphrase - v2 only, the CLI's --check handling below silently no-ops for
+            # v1) into the SAME row rather than a second one: WARN (amber) only for an
+            # ACTUALLY detected rollback (with the two generation numbers), OK (green) for a
+            # verified, un-rolled-back record, and colorless for "no local record to compare"
+            # - a missing record is an ordinary, human-explainable situation (new machine,
+            # cleared local state), not something to warn about.
+            if info["format_version"] < 2:
+                rows.append(("Rollback check", "N/A (format v1)"))
+            else:
+                rollback_check = info.get("rollback_check")
+                if rollback_check is not None:
+                    if rollback_check["rollback_detected"]:
+                        value = (f"POSSIBLE ROLLBACK (current generation "
+                                f"{rollback_check['current_generation']}, previously saw "
+                                f"generation {rollback_check['recorded_generation']})")
+                        rows.append(("Rollback check", value, _BOX_WARN_STYLE))
+                    elif rollback_check["recorded_generation"] is not None:
+                        value = f"no rollback detected (generation {rollback_check['current_generation']})"
+                        rows.append(("Rollback check", value, _BOX_OK_STYLE))
+                    else:
+                        rows.append(("Rollback check", "no local record"))
                 else:
-                    rows.append(("Signature chain", "run with --check to verify"))
+                    present = bool(info.get("rollback_record_present"))
+                    rows.append(("Rollback check", "present" if present else "not present"))
 
-    _print_box([("System info", _system_info_rows(check_updates=check_updates)),
-               ("Luggage info", rows)])
+    # Lead with identity/trust at a glance (owner's request) - Name, then Format version and
+    # Rollback check if present (they won't be if the file couldn't even be read, or its
+    # params didn't parse) - everything else (Size, SHA-256, Files/Error/Parameters, KDF and
+    # its Argon2id sub-rows, Luggage ID) follows in its existing relative order.
+    _lead_labels = ("Name", "Format version", "Rollback check")
+    rows = ([row for label in _lead_labels for row in rows if row[0] == label]
+           + [row for row in rows if row[0] not in _lead_labels])
+
+    system_section = ("System info", _system_info_rows(check_updates=check_updates))
+    luggage_section = ("Luggage info", rows)
+    widths = _box_widths([system_section, luggage_section])
+    _print_box([system_section], widths=widths)
+    print(flush=True)
+    _print_box([luggage_section], widths=widths)
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
@@ -341,6 +407,73 @@ def warn_if_weak_passphrase(passphrase):
               f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended - a strong key-derivation "
               f"function slows down guessing a given passphrase, but cannot make a short or "
               f"guessable one safe. Consider `passgen` for a strong random one.")
+
+
+_SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_SPINNER_INTERVAL_SECONDS = 0.08
+
+
+def _run_with_spinner(fn, label):
+    """Run fn() on a background thread while animating a small spinner (sober accent color,
+    same palette as the info boxes) on the current line - a multi-second blocking call with
+    no feedback at all reads as a hang. The line is cleared once fn() returns.
+    :return: fn()'s return value.
+    """
+    result = {}
+
+    def worker():
+        result["value"] = fn()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    frame_index = 0
+    line_width = 0
+    while thread.is_alive():
+        frame = _SPINNER_FRAMES[frame_index % len(_SPINNER_FRAMES)]
+        line = f"{frame} {label}"
+        line_width = max(line_width, len(line))
+        print_formatted_text(
+            prompt_toolkit.formatted_text.FormattedText(
+                [(_BOX_ACCENT_STYLE, "\r" + line)]),
+            end="", file=sys.stdout)
+        frame_index += 1
+        time.sleep(_SPINNER_INTERVAL_SECONDS)
+    thread.join()
+    print("\r" + " " * line_width + "\r", end="")
+    return result["value"]
+
+
+def print_upgrade_recommendation_if_needed(luggage):
+    """After opening/creating a Luggage, print a brief, sober-colored recommendation to
+    upgrade if it is not yet on the strongest format_version/kdf this cryptoluggage version
+    supports (never for a freshly created one - create_new's own defaults already are that).
+    Non-blocking (beyond the spinner-covered benchmark itself), informational only - never
+    raises, never changes anything.
+
+    Backed by a concrete, just-measured benchmark of how long deriving a key with the current
+    strongest Argon2id settings takes on THIS machine right now
+    (LuggageParams.benchmark_argon2id_seconds, shown with a spinner while it runs since it can
+    take a few real seconds) - a real number for the decision, not an abstract "this may be
+    slow" - particularly relevant on a memory-constrained device where the default 2 GiB
+    memory cost could be a lot more than that.
+    """
+    best_format_version = max(LuggageParams.supported_format_versions)
+    if luggage.params.format_version >= best_format_version and luggage.params.kdf == "argon2id":
+        return
+    benchmark_seconds = _run_with_spinner(
+        LuggageParams.benchmark_argon2id_seconds, "Benchmarking Argon2id on this machine...")
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
+        (_BOX_WARN_STYLE, "⚠ Not fully upgraded "),
+        (_BOX_LABEL_STYLE,
+         f"(format_version {luggage.params.format_version}, kdf {luggage.params.kdf!r}). "
+         f"Argon2id here: "),
+        (_BOX_WARN_STYLE, f"{benchmark_seconds:.1f}s"),
+        (_BOX_LABEL_STYLE, ". Upgrade: "),
+        (_BOX_ACCENT_STYLE, "passwd"),
+        (_BOX_LABEL_STYLE, " or "),
+        (_BOX_ACCENT_STYLE, "upgrade-format"),
+    ]), file=sys.stdout)
+    print()
 
 
 class CommandNotFoundError(Exception):
@@ -668,14 +801,45 @@ class Main(AutoFire):
             print("Typed text did not match. (Nothing was deleted)")
 
     @AutoFire.exported_function(["passwd"])
-    def change_password(self):
-        """Change the luggage's passphrase."""
+    def change_password(self) -> bool:
+        """Change the luggage's passphrase. Also resets the kdf/argon2 settings to this
+        cryptoluggage version's current strongest (Argon2id by default) regardless of what
+        this Luggage used before - a routine passphrase change is also an opportunity to
+        bring an old/weaker kdf up to today's best. If this Luggage is not yet at the latest
+        format_version this cryptoluggage version supports, passwd now ALSO upgrades it there
+        as part of the same action (a structural, one-way change - requires typing an
+        explicit confirmation sentence first, separate from the passphrase itself). Only via
+        this CLI command: the Python API's change_passphrase()/upgrade_format() stay two
+        separate calls, each with their own existing constraints unchanged.
+
+        :return: True if the passphrase (and, if applicable, the format) was actually
+          changed; False if the command was aborted for any reason (declined confirmation,
+          mismatched passphrases) - used by the top-level `cl repass` command to report an
+          accurate exit code; ignored by the interactive shell.
+        """
+        best_format_version = max(LuggageParams.supported_format_versions)
+        needs_format_upgrade = self.luggage.params.format_version < best_format_version
+        if needs_format_upgrade:
+            confirm_text = (f"I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION "
+                            f"{self.luggage.params.format_version} TO {best_format_version}")
+            typed = prompt_toolkit.prompt(
+                f"This Luggage is at format_version {self.luggage.params.format_version}; "
+                f"changing its passphrase will also upgrade it to format_version "
+                f"{_format_version_label(best_format_version)} - a structural, one-way "
+                "change (see 'Security model' in the README: AES-256-GCM, an authenticated "
+                "manifest, JSON instead of pickle for secrets/files - there is no downgrade "
+                "path back). A full backup is taken first regardless. Type exactly the "
+                f"following to proceed:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. Passphrase unchanged.")
+                return False
+
         new_passphrase = getpass_bytes(prompt="New passphrase: ")
         confirm_passphrase = getpass_bytes(prompt="Repeat new passphrase: ")
         try:
             if new_passphrase != confirm_passphrase:
                 print("Passwords do not match. Try again.")
-                return
+                return False
             warn_if_weak_passphrase(new_passphrase)
 
             backup_path = self.luggage.path + ".bak"
@@ -683,20 +847,38 @@ class Main(AutoFire):
             print(f"Backed up the current luggage to {backup_path} before re-keying.")
 
             self.luggage.change_passphrase(new_passphrase)
-            print("Passphrase changed successfully.")
+            if needs_format_upgrade:
+                # Re-derives from new_passphrase (already the Luggage's current passphrase,
+                # set just above) rather than asking for it a second time - see docstring.
+                self.luggage.upgrade_format(new_passphrase)
+                print(f"Passphrase changed and format upgraded to format_version "
+                      f"{self.luggage.params.format_version} successfully.")
+            else:
+                print("Passphrase changed successfully.")
+            return True
         finally:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
 
     @AutoFire.exported_function(["upgrade-format", "upgrade_format"])
-    def upgrade_format(self, kdf: str = None):
+    def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place (currently: format_version 1 -> 2),
-        keeping the same passphrase. Takes a backup first. Pass kdf='argon2id' to also opt
-        into Argon2id for the upgraded Luggage; omit it to keep using PBKDF2."""
+        keeping the same passphrase. Takes a backup first. Also resets kdf/argon2 settings to
+        this cryptoluggage version's current strongest (Argon2id by default) regardless of
+        what this Luggage used before - same reasoning as passwd. kdf="pbkdf2" is deprecated
+        and refused (use the Python API's allow_pbkdf2=True if you specifically need it).
+
+        :return: True if the format is at (or was just brought to) the latest supported
+          format_version - includes the idempotent "already there, nothing to do" case, same
+          convention as e.g. `git pull` already being up to date. False only if the command
+          was actually aborted (wrong passphrase, invalid kdf) - used by the top-level
+          `cl upgrade` command to report an accurate exit code; ignored by the interactive
+          shell.
+        """
         if self.luggage.params.format_version != 1:
             print(f"This Luggage is already at format_version "
                   f"{self.luggage.params.format_version}; nothing to upgrade.")
-            return
+            return True
 
         passphrase = getpass_bytes(prompt="Current passphrase: ")
 
@@ -709,10 +891,25 @@ class Main(AutoFire):
                 self.luggage.upgrade_format(passphrase, kdf=kdf)
             except cryptoluggage.BadPasswordOrCorruptedException:
                 print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
-                return
+                return False
+            except InvalidLuggageParamsError as ex:
+                print(f"Cannot upgrade: {ex}")
+                return False
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+            return True
         finally:
             zero_bytearray(passphrase)
+
+    @AutoFire.exported_function(["info"])
+    def print_info(self):
+        """Show information about this open Luggage (and the running environment) - the same
+        System info/Luggage info boxes `cl info <path>` prints, plus the Rollback check's
+        actual comparison result (format_version >= 2 only) automatically, without an extra
+        passphrase prompt (`cl info --check` needs one; this session already is one)."""
+        info = cryptoluggage.Luggage.inspect(self.luggage.path)
+        if info.get("format_version", 0) >= 2:
+            info["rollback_check"] = self.luggage.check_rollback_detector()
+        print_luggage_info(info)
 
     @AutoFire.exported_function(["check"])
     def check_luggage(self):
@@ -820,6 +1017,76 @@ class Main(AutoFire):
         return param
 
 
+def _open_luggage_or_exit(luggage_path, legacy=False):
+    """Shared by the open/repass/upgrade top-level commands: prompts for the passphrase, opens
+    the Luggage, and handles the rollback typed-confirmation flow identically everywhere it
+    can come up - factored out so repass/upgrade don't have to duplicate (or drift from)
+    open's own handling of it.
+
+    :return: the opened Luggage. Never returns on failure - every failure mode prints a
+      message and calls sys.exit(-1) (or raises SystemExit via a declined confirmation)
+      instead.
+    """
+    if legacy:
+        print("--legacy is not available directly from this CLI: it loads the Luggage's "
+              "stored parameters through a restricted unpickler, which is never fully "
+              "safe against a file tampered with by someone without the passphrase. Run "
+              "it inside the sandboxed Docker tool instead:\n\n"
+              "  docker/legacy-migrate/migrate-legacy.sh "
+              f"{luggage_path}\n\n"
+              "That performs the same one-time migration (and needs your passphrase "
+              "too), isolated in a network-disabled container so a worst-case exploit of "
+              "the unpickler cannot reach anything beyond that one file.")
+        sys.exit(-1)
+    try:
+        passphrase = getpass_bytes("Passphrase: ")
+    except KeyboardInterrupt:
+        print()
+        sys.exit(-1)
+    try:
+        luggage = cryptoluggage.Luggage(
+            path=os.path.expanduser(luggage_path),
+            passphrase=passphrase,
+            legacy=legacy)
+    except cryptoluggage.BadPasswordOrCorruptedException:
+        print(f"Cannot open {luggage_path}. Is the password OK?")
+        sys.exit(-1)
+    except cryptoluggage.PossibleRollbackDetected as ex:
+        print(str(ex))
+        print()
+        confirm_text = f"I ACCEPT GENERATION {ex.current_generation}"
+        typed = prompt_toolkit.prompt(
+            "If you are sure this is intentional (e.g. you restored an old backup on "
+            "purpose), type exactly the following to proceed anyway - this becomes the "
+            f"new locally-trusted baseline:\n{confirm_text}\n> ")
+        if typed != confirm_text:
+            print("Typed text did not match. Refusing to open.")
+            sys.exit(-1)
+        try:
+            luggage = cryptoluggage.Luggage(
+                path=os.path.expanduser(luggage_path),
+                passphrase=passphrase,
+                legacy=legacy,
+                accept_rollback=True)
+        except cryptoluggage.BadPasswordOrCorruptedException:
+            print(f"Cannot open {luggage_path}. Is the password OK?")
+            sys.exit(-1)
+    except cryptoluggage.LuggageInUseError:
+        print(f"Luggage at {luggage_path!r} seems to be already open. "
+              f"Close any other cryptoluggage instances using it and try again.")
+        sys.exit(-1)
+    except FileNotFoundError:
+        print(f"Luggage file {luggage_path!r} does not exist. "
+              f"Use the 'create' command to create a new one.")
+        sys.exit(-1)
+    except InvalidLuggageParamsError as ex:
+        print(f"Cannot open {luggage_path!r}: {ex}")
+        sys.exit(-1)
+    finally:
+        zero_bytearray(passphrase)
+    return luggage
+
+
 def __main__():
     invocation_parser = argparse.ArgumentParser()
     invocation_subparsers = invocation_parser.add_subparsers(dest="command")
@@ -830,15 +1097,17 @@ def __main__():
         help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
              "available directly here (unpickling attacker-influenced bytes is never fully "
              "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
-    open_parser.add_argument(
-        "--require-signature-chain", action="store_true", default=False,
-        help="format_version >= 2 only: refuse to open unless this machine already has a "
-             "verified local record of this Luggage's automatic open-signature chain - no "
-             "'start a new chain' confirmation prompt is offered at all. For callers that "
-             "want a hard guarantee rather than the default tolerant-of-a-new-machine "
-             "behavior.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
+    repass_parser = invocation_subparsers.add_parser(
+        "repass", help="Change a Luggage's passphrase without entering the interactive "
+                        "shell - one-shot equivalent of `cl open` + `passwd` + `quit`.")
+    repass_parser.add_argument("luggage_path")
+    upgrade_parser = invocation_subparsers.add_parser(
+        "upgrade", help="Upgrade a Luggage's on-disk format in place without entering the "
+                         "interactive shell - one-shot equivalent of `cl open` + "
+                         "`upgrade-format` + `quit`.")
+    upgrade_parser.add_argument("luggage_path")
     info_parser = invocation_subparsers.add_parser("info")
     info_parser.add_argument("luggage_path", nargs="?", default=None)
     info_parser.add_argument(
@@ -848,12 +1117,13 @@ def __main__():
              "table view also shows for convenience.")
     info_parser.add_argument(
         "--check", action="store_true", default=False,
-        help="format_version >= 2 only: also report whether this machine's local signature "
-             "chain confirms it has already seen this Luggage's current state. Requires the "
-             "passphrase (prompted) - cl info never asks for one otherwise, so this is opt-in "
-             "and, unlike a regular open, never writes to the local chain.")
+        help="format_version >= 2 only: also report whether this machine's local "
+             "rollback-detector record confirms this Luggage's current state (and detect an "
+             "actual rollback, with generation numbers, if not). Requires the passphrase "
+             "(prompted) - cl info never asks for one otherwise, so this is opt-in and, "
+             "unlike a regular open, never writes to the local record.")
     info_parser.add_argument(
-        "--check-updates", action="store_true", default=False,
+        "-v", action="store_true", default=False, dest="check_updates",
         help="Query PyPI for the latest released cryptoluggage/cryptography versions and "
              "color those rows OK/WARN accordingly. The only case where cl info touches the "
              "network at all - off by default. Degrades to 'unknown' (not an error) if "
@@ -866,85 +1136,17 @@ def __main__():
         print("Error: Insufficient commands\n")
         sys.exit(-1)
     elif options.command == "open":
-        if options.legacy:
-            print("--legacy is not available directly from this CLI: it loads the Luggage's "
-                  "stored parameters through a restricted unpickler, which is never fully "
-                  "safe against a file tampered with by someone without the passphrase. Run "
-                  "it inside the sandboxed Docker tool instead:\n\n"
-                  "  docker/legacy-migrate/migrate-legacy.sh "
-                  f"{options.luggage_path}\n\n"
-                  "That performs the same one-time migration (and needs your passphrase "
-                  "too), isolated in a network-disabled container so a worst-case exploit of "
-                  "the unpickler cannot reach anything beyond that one file.")
-            sys.exit(-1)
-        try:
-            passphrase = getpass_bytes("Passphrase: ")
-        except KeyboardInterrupt:
-            print()
-            sys.exit(-1)
-        try:
-            luggage = cryptoluggage.Luggage(
-                path=os.path.expanduser(options.luggage_path),
-                passphrase=passphrase,
-                legacy=options.legacy,
-                require_signature_chain=options.require_signature_chain)
-        except cryptoluggage.BadPasswordOrCorruptedException:
-            print(f"Cannot open {options.luggage_path}. Is the password OK?")
-            sys.exit(-1)
-        except cryptoluggage.PossibleRollbackDetected as ex:
-            print(str(ex))
-            print()
-            confirm_text = f"I ACCEPT GENERATION {ex.current_generation}"
-            typed = prompt_toolkit.prompt(
-                "If you are sure this is intentional (e.g. you restored an old backup on "
-                "purpose), type exactly the following to proceed anyway - this becomes the "
-                f"new locally-trusted baseline:\n{confirm_text}\n> ")
-            if typed != confirm_text:
-                print("Typed text did not match. Refusing to open.")
-                sys.exit(-1)
-            try:
-                luggage = cryptoluggage.Luggage(
-                    path=os.path.expanduser(options.luggage_path),
-                    passphrase=passphrase,
-                    legacy=options.legacy,
-                    accept_rollback=True,
-                    require_signature_chain=options.require_signature_chain)
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                print(f"Cannot open {options.luggage_path}. Is the password OK?")
-                sys.exit(-1)
-        except cryptoluggage.SignatureChainNotEstablished as ex:
-            print(str(ex))
-            print()
-            confirm_text = "I ACCEPT A NEW CHAIN"
-            typed = prompt_toolkit.prompt(
-                "If you are sure this is expected (e.g. this really is a new machine, or you "
-                "cleared local application state on purpose), type exactly the following to "
-                f"start a fresh chain here:\n{confirm_text}\n> ")
-            if typed != confirm_text:
-                print("Typed text did not match. Refusing to open.")
-                sys.exit(-1)
-            try:
-                luggage = cryptoluggage.Luggage(
-                    path=os.path.expanduser(options.luggage_path),
-                    passphrase=passphrase,
-                    legacy=options.legacy,
-                    accept_new_chain=True)
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                print(f"Cannot open {options.luggage_path}. Is the password OK?")
-                sys.exit(-1)
-        except cryptoluggage.LuggageInUseError:
-            print(f"Luggage at {options.luggage_path!r} seems to be already open. "
-                  f"Close any other cryptoluggage instances using it and try again.")
-            sys.exit(-1)
-        except FileNotFoundError:
-            print(f"Luggage file {options.luggage_path!r} does not exist. "
-                  f"Use the 'create' command to create a new one.")
-            sys.exit(-1)
-        except InvalidLuggageParamsError as ex:
-            print(f"Cannot open {options.luggage_path!r}: {ex}")
-            sys.exit(-1)
-        finally:
-            zero_bytearray(passphrase)
+        luggage = _open_luggage_or_exit(options.luggage_path, legacy=options.legacy)
+    elif options.command == "repass":
+        luggage = _open_luggage_or_exit(options.luggage_path)
+        success = Main(luggage=luggage).change_password()
+        luggage.close()
+        sys.exit(0 if success else -1)
+    elif options.command == "upgrade":
+        luggage = _open_luggage_or_exit(options.luggage_path)
+        success = Main(luggage=luggage).upgrade_format()
+        luggage.close()
+        sys.exit(0 if success else -1)
     elif options.command == "create":
         passphrase = getpass_bytes("Passphrase: ")
         confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
@@ -952,6 +1154,14 @@ def __main__():
             if passphrase == confirmed_passphrase:
                 warn_if_weak_passphrase(passphrase)
                 try:
+                    # No explicit format_version/kdf here: Luggage.create_new()'s own
+                    # defaults (LuggageParams.current_format_version/default_kdf) already are
+                    # the strongest this cryptoluggage version supports - see ROADMAP.md's
+                    # backward-compatibility strategy. That guarantee is about a file created
+                    # today always staying readable in the future (permanent read/write
+                    # support for every format_version ever shipped, gated only by
+                    # supported_format_versions), never about create_new's own default
+                    # staying pinned to whatever the newest format was when it first shipped.
                     luggage = cryptoluggage.Luggage.create_new(
                         path=os.path.expanduser(options.luggage_path),
                         passphrase=passphrase)
@@ -979,16 +1189,13 @@ def __main__():
                 luggage = cryptoluggage.Luggage(
                     path=os.path.expanduser(options.luggage_path),
                     passphrase=passphrase,
-                    extend_signature_chain=False)
+                    update_rollback_detector=False)
                 try:
-                    info["signature_chain_confirmed"] = luggage.check_signature_chain()
+                    info["rollback_check"] = luggage.check_rollback_detector()
                 finally:
                     luggage.close()
             except cryptoluggage.BadPasswordOrCorruptedException:
                 print(f"Cannot check {options.luggage_path}. Is the password OK?")
-                sys.exit(-1)
-            except cryptoluggage.PossibleRollbackDetected as ex:
-                print(str(ex))
                 sys.exit(-1)
             finally:
                 zero_bytearray(passphrase)
@@ -1002,6 +1209,12 @@ def __main__():
     speed = 1
     session = prompt_toolkit.PromptSession()
     main = Main(luggage=luggage)
+    # Show the same System info/Luggage info boxes `info` prints, once, right as the
+    # interactive session starts - immediate context (format version, KDF, size, signature
+    # chain...) about the Luggage just opened/created, without the user having to ask.
+    main.print_info()
+    print()
+    print_upgrade_recommendation_if_needed(luggage)
     while True:
         try:
             prompt = "Luggage"

@@ -296,9 +296,10 @@ class LuggageIntegrityError(Exception):
 
 class PossibleRollbackDetected(Exception):
     """Raised (format_version >= 2 only, and only once this Luggage has a luggage_id - see
-    item 16) when this Luggage's current manifest generation is LOWER than the highest
-    generation previously recorded, on this machine, for this luggage_id under the current
-    passphrase - a local rollback-anchor signal (see _check_and_update_rollback_anchor).
+    item 16) when this Luggage's current manifest generation is LOWER than the generation
+    recorded in this machine's local, signed rollback-detector record for this luggage_id
+    (see _check_and_update_rollback_detector) - and that record still verifies under the
+    current passphrase.
 
     Unlike LuggageIntegrityError (an in-file authenticated fact - always a hard failure),
     this is a LOCAL trust anchor, not a cryptographic guarantee: it only catches the whole
@@ -306,51 +307,26 @@ class PossibleRollbackDetected(Exception):
     this machine has genuinely recorded a newer generation before - which happens at open
     time (and right after a re-key), not on every write, so a rollback to a generation
     between two writes of the same still-open session is only caught on the NEXT open, not
-    immediately. There are legitimate reasons to see this (the user intentionally restored an
-    old backup) as well as illegitimate ones (someone with write access to the file, but not
-    the passphrase, rolled it back) - callers that can ask a human should do so (see cl
-    open's confirmation prompt) rather than treating this as unconditionally fatal.
+    immediately. A MISSING or unverifiable local record (new machine, cleared local state, or
+    a legitimate passphrase change since it was last written) never raises this - there is
+    simply nothing reliable to compare against, so a fresh record is written silently and
+    becomes the new baseline; only a record that verifies AND reports a higher generation
+    does. There are legitimate reasons to see this (the user intentionally restored an old
+    backup) as well as illegitimate ones (someone with write access to the file, but not the
+    passphrase, rolled it back) - callers that can ask a human should do so (see cl open's
+    confirmation prompt) rather than treating this as unconditionally fatal.
     """
 
     def __init__(self, path, current_generation, recorded_generation):
         super().__init__(
             f"Possible rollback detected for {path}: this Luggage's current generation "
-            f"({current_generation}) is behind the highest generation previously seen on "
-            f"this machine ({recorded_generation}). This could mean the file was replaced "
+            f"({current_generation}) is behind the generation previously seen on this "
+            f"machine ({recorded_generation}). This could mean the file was replaced "
             f"with an older backup - intentionally, or by someone with write access to it "
             f"but not the passphrase.")
         self.path = path
         self.current_generation = current_generation
         self.recorded_generation = recorded_generation
-
-
-class SignatureChainNotEstablished(Exception):
-    """Raised (format_version >= 2 only, and only once this Luggage has a luggage_id) when
-    this Luggage's local, automatic open-event signature chain (see
-    _check_and_extend_signature_chain) could not be verified: it doesn't exist yet locally
-    (e.g. a new machine, or local state was cleared), or the last stored record doesn't
-    verify under the current signing key (which also happens harmlessly after a legitimate
-    change_passphrase - the same "not a rollback signal by itself" treatment
-    PossibleRollbackDetected gives an anchor HMAC that stops validating after a re-key).
-
-    Like PossibleRollbackDetected, this is a LOCAL trust anchor, not a cryptographic
-    guarantee, and there are legitimate reasons to see it (new machine, passphrase changed,
-    local state cleared) as well as illegitimate ones (someone tampered with the local
-    state, or the file was substituted along with a way to reach it). Callers that can ask a
-    human should do so (see cl open's confirmation prompt) rather than treating this as
-    unconditionally fatal - unless the caller has specifically opted into
-    require_signature_chain=True, which makes it exactly that: unconditionally fatal, no
-    confirmation accepted, for callers who want a hard guarantee that this machine has an
-    unbroken local open-chain for this Luggage rather than an option to start a new one.
-    """
-
-    def __init__(self, path):
-        super().__init__(
-            f"No verifiable local open-chain found for {path}. This could mean: this is the "
-            f"first time this Luggage has been opened on this machine, local application "
-            f"state was cleared, the passphrase was changed since the last recorded entry "
-            f"(harmless), or - if none of those apply - something more concerning.")
-        self.path = path
 
 
 class LuggageParams:
@@ -361,11 +337,12 @@ class LuggageParams:
     max_salt_length_bytes = 64
     min_iterations = 1
     max_iterations = 10_000_000
-    # format_version 1: today's format (Fernet-derived AES-128-CBC+HMAC, no id/role binding,
-    #   pickled secrets/tree). A file with no format_version field at all (every Luggage
-    #   predating this field) is treated as v1 too. This remains the default for create_new
-    #   and the only version change_passphrase will re-key into unless told otherwise, until
-    #   a migration path (ROADMAP.md item 10, `cl upgrade-format`) exists.
+    # format_version 1: the original format (Fernet-derived AES-128-CBC+HMAC, no id/role
+    #   binding, pickled secrets/tree). A file with no format_version field at all (every
+    #   Luggage predating this field) is treated as v1 too. Permanently supported for reading
+    #   and writing - see ROADMAP.md's backward-compatibility strategy: the guarantee is that
+    #   a file created today keeps opening forever, not that create_new's own default stays
+    #   pinned to whatever the newest format happened to be when it shipped.
     # format_version 2: AES-256-GCM, every token's AAD binds it to its row id, role and
     #   format_version, plus an authenticated manifest (row id -4) recording the current
     #   generation and the set of valid content-row ids - see LuggageAEAD and
@@ -376,7 +353,13 @@ class LuggageParams:
     # token's AAD (see LuggageAEAD.make_aad): flipping format_version back to 1 on a v2 file's
     # params row makes every v2 token fail to decrypt (AAD mismatch) rather than silently
     # falling back to unauthenticated v1 semantics.
-    current_format_version = 1
+    # current_format_version/default_kdf are the strongest format/KDF this cryptoluggage
+    # version supports - what create_new()/cl create use when the caller doesn't ask for a
+    # specific one. Intentionally a moving target across releases (bump it whenever a new
+    # format_version or KDF ships, as this one did going from v1-only to v2 in v4.0.1) -
+    # nothing about opening an existing Luggage depends on this constant, only on
+    # supported_format_versions/supported_kdfs staying a superset of every format ever shipped.
+    current_format_version = 2
     supported_format_versions = (1, 2)
 
     # Key derivation function. Independent of format_version (it only affects how the master
@@ -384,9 +367,9 @@ class LuggageParams:
     # existing format_version 1 Luggage can move to Argon2id via change_passphrase without
     # also moving to format_version 2, and vice versa.
     # "pbkdf2" (absent = every Luggage predating this field): PBKDF2-HMAC-SHA256, time-hard
-    #   only - cheap to parallelize on GPU/ASIC hardware. Kept as the default for now (see
-    #   ROADMAP.md item 8) so create_new's behavior doesn't change until this has had time to
-    #   prove out; opt in explicitly via create_new(..., kdf="argon2id").
+    #   only - cheap to parallelize on GPU/ASIC hardware. Permanently supported; no longer
+    #   create_new's default (see default_kdf below) - opt into it explicitly via
+    #   create_new(..., kdf="pbkdf2") if you specifically want it (e.g. a constrained device).
     # "argon2id": memory-hard (see LuggageAEAD/LuggageFernet.key_from_password), resists
     #   parallel brute force much better. Defaults (2 GiB / t=1 / p=4) follow RFC 9106's
     #   "first recommended option" (the profile for when memory is not constrained) rather
@@ -396,7 +379,7 @@ class LuggageParams:
     #   for long-lived secrets benefits more from higher memory cost than from more iterations.
     #   Deliberately NOT tuned for constrained platforms (Raspberry Pi, embedded, mobile) right
     #   now - revisit these defaults if such a platform becomes an actual target.
-    default_kdf = "pbkdf2"
+    default_kdf = "argon2id"
     supported_kdfs = ("pbkdf2", "argon2id")
     default_argon2_memory_cost_kib = 2 * 1024 * 1024  # 2 GiB
     default_argon2_time_cost = 1
@@ -422,9 +405,10 @@ class LuggageParams:
         :param master_key_iterations: number of iterations used to derive the master key from a
           password when kdf is "pbkdf2".
         :param format_version: on-disk format version. If None, defaults to
-          current_format_version (today's format). Only present to let later format changes
-          distinguish old Luggages (format_version absent or 1) from new ones.
-        :param kdf: "pbkdf2" (default) or "argon2id". Independent of format_version.
+          current_format_version (the strongest format this cryptoluggage version supports).
+          Only present to let later format changes distinguish old Luggages (format_version
+          absent or 1) from new ones.
+        :param kdf: "pbkdf2" or "argon2id" (default). Independent of format_version.
         :param argon2_memory_cost_kib: Argon2id memory cost in KiB. Only used (and defaulted)
           when kdf is "argon2id"; ignored otherwise.
         :param argon2_time_cost: Argon2id iteration count. Only used (and defaulted) when kdf
@@ -566,10 +550,20 @@ class LuggageParams:
                 params = LuggageParams(
                     master_key_salt=base64.b64decode(param_dict["master_key_salt"]),
                     master_key_iterations=param_dict["master_key_iterations"],
-                    # Absent on every file predating these fields: treated as v1/pbkdf2, same
-                    # as today.
-                    format_version=param_dict.get("format_version"),
-                    kdf=param_dict.get("kdf"),
+                    # Absent on every file predating these fields: ALWAYS means format_version
+                    # 1 / kdf "pbkdf2" - a structural, permanent fact about what an old file
+                    # actually is on disk, not "whatever's currently strongest". Explicit
+                    # fallbacks here (not None) are load-bearing: None would instead resolve
+                    # through LuggageParams.__init__ to current_format_version/default_kdf,
+                    # which are a MOVING TARGET across releases (see their own docstrings) -
+                    # letting that leak into how an old file's absent field is interpreted
+                    # would silently reinterpret it as a newer format/KDF it was never written
+                    # with, breaking decryption (wrong AAD / wrong derived key) the next time
+                    # current_format_version or default_kdf changes, exactly the kind of
+                    # regression the "every file that opens today keeps opening forever"
+                    # guarantee (ROADMAP.md) exists to prevent.
+                    format_version=param_dict.get("format_version", 1),
+                    kdf=param_dict.get("kdf", "pbkdf2"),
                     luggage_id=param_dict.get("luggage_id"),
                     **argon2_kwargs,
                 )
@@ -594,32 +588,45 @@ class LuggageParams:
                     f"(got {type(legacy_obj).__name__}).")
             # Re-run through the constructor (rather than trusting the unpickled __dict__
             # as-is) so the same salt/iteration validation as the JSON path applies here too.
+            # format_version/kdf explicit (not None) for the same reason as the JSON path
+            # above: a pre-3.1.0 pickled params blob predates both fields entirely, and
+            # always means format_version 1 / kdf "pbkdf2" - never "whatever's currently
+            # strongest".
             params = LuggageParams(
                 master_key_salt=legacy_obj.master_key_salt,
-                master_key_iterations=legacy_obj.master_key_iterations)
+                master_key_iterations=legacy_obj.master_key_iterations,
+                format_version=1, kdf="pbkdf2")
 
         return params
 
+    @classmethod
+    def benchmark_argon2id_seconds(cls) -> float:
+        """Time how long deriving a key with THIS class's current strongest Argon2id settings
+        (default_argon2_memory_cost_kib/time_cost/parallelism - the ones create_new/
+        upgrade_format/change_passphrase resolve to by default) takes on this machine, right
+        now. A real, concrete number for a human deciding whether to accept an upgrade
+        recommendation (see cl open's "not fully upgraded" notice), rather than an abstract
+        "this may be slow" warning - particularly useful on a memory-constrained device where
+        the default 2 GiB memory cost might be a lot more than a few seconds.
 
-# --- Rollback anchor (item 16, format_version >= 2 only) -------------------------------------
+        Uses a throwaway random salt and password - Argon2id's timing does not depend on
+        their content, and no real secret is ever touched, so this is safe to call at any
+        time, including before ever opening a real Luggage.
+        """
+        params = cls(kdf="argon2id")
+        t0 = time.monotonic()
+        _derive_master_key_bytes(secrets.token_bytes(16), params, 32)
+        return time.monotonic() - t0
+
+
+# --- Local, per-machine state (rollback detector + signing nonces) ---------------------------
 #
-# Even format_version 2's authenticated manifest only proves internal consistency: it cannot
-# detect the WHOLE .lug file being replaced with an older, complete, validly-encrypted backup
-# (that backup was genuinely valid when it was made - just stale). The rollback anchor is a
-# small, local, best-effort mitigation for that specific gap: remember, outside the .lug file
-# itself, the highest manifest generation ever seen for this luggage_id on this machine, and
-# warn if a later open shows a lower one.
+# Local (NOT roaming/synced) per-user state directory: a roamed/synced file here could itself
+# be rolled back by the same class of attacker (one with write access to synced storage but
+# not the passphrase) the rollback detector below defends against.
 
-_ANCHOR_KEY_INFO = b"cryptoluggage-rollback-anchor-v1"
-
-
-def _anchor_state_dir() -> str:
-    """Local (NOT roaming/synced) per-user state directory for rollback anchors. Local
-    matters: a roamed/synced anchor could itself be rolled back by the same class of
-    attacker (one with write access to synced storage but not the passphrase) this defends
-    against.
-
-    Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
+def _local_state_dir() -> str:
+    """Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
     non-default location) don't read/write the real per-user state directory."""
     path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_state_dir(
         "cryptoluggage", appauthor=False, roaming=False)
@@ -627,38 +634,19 @@ def _anchor_state_dir() -> str:
     return path
 
 
-def _anchor_path_for(luggage_id: str) -> str:
-    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 lowercase hex
-    # chars) before it can ever reach here, so this is never a path-traversal risk even
-    # though luggage_id itself lives in the Luggage's unauthenticated plaintext params.
-    return os.path.join(_anchor_state_dir(), f"anchor-{luggage_id}.json")
-
-
-def _derive_anchor_key(raw_master_key: bytes) -> bytes:
-    """HKDF-expand a domain-separated anchor key from the same raw master key material
-    already derived from the passphrase, so the anchor key is independent of whichever
-    cipher (Fernet/AEAD) the format version uses downstream, yet still requires the current
-    passphrase to produce or validate, and changes automatically whenever the passphrase
-    (and thus the raw master key) does."""
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_ANCHOR_KEY_INFO,
-                backend=default_backend()).derive(raw_master_key)
-
-
-def _anchor_hmac_hex(anchor_key: bytes, luggage_id: str, generation: int) -> str:
-    h = HMAC(anchor_key, hashes.SHA256(), backend=default_backend())
-    h.update(f"{luggage_id}|{generation}".encode("utf-8"))
-    return h.finalize().hex()
-
-
-def _write_anchor_atomic(path: str, data: dict) -> None:
+def _write_local_state_atomic(path: str, data: dict) -> None:
     """Write data to path as 0o600 JSON, atomically (write to a sibling temp file, then
-    os.replace) so a crash/interrupt mid-write can never leave a torn/corrupted anchor file
-    behind - it is always either the previous valid content or the new valid content."""
+    os.replace) so a crash/interrupt mid-write can never leave a torn/corrupted file behind -
+    it is always either the previous valid content or the new valid content. sort_keys=True
+    throughout this module's local-state files purely for human readability when someone
+    inspects them directly - never load-bearing for anything cryptographic (canonical bytes
+    for signing/verification are always re-derived independently, see _rollback_detector_info/
+    _canonical_record_bytes)."""
     tmp_path = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
+            json.dump(data, f, sort_keys=True)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
@@ -673,16 +661,18 @@ def _write_anchor_atomic(path: str, data: dict) -> None:
 # --- General-purpose signing primitive ------------------------------------------------------
 #
 # A stateless primitive: authenticate arbitrary caller-supplied bytes using a key derived
-# from the master secret, chained to the previous signature record's hash so a sequence of
-# signatures is tamper-evident and order-preserving. Symmetric (a keyed MAC via AES-256-GCM,
-# reusing LuggageAEAD rather than adding a separate HMAC code path) - not a non-repudiable
-# signature: verifying a record requires the same master secret that produced it. The
-# caller owns tracking/storing signature records (chaining is stateless from this Luggage's
-# point of view) - but for format_version >= 2 Luggages (which have a luggage_id, item 16),
-# this DOES persist a small amount of local, per-device nonce-safety state (device id +
-# operation counter - see _next_local_signing_nonce) so the shipped AEAD nonce never repeats
-# even across a very large number of signatures. format_version 1 (no luggage_id to key that
-# local state by) keeps the original random-nonce construction, unchanged.
+# from the master secret, optionally chained to a previous signature record's hash so a
+# caller-managed sequence of signatures is tamper-evident and order-preserving. Symmetric (a
+# keyed MAC via AES-256-GCM, reusing LuggageAEAD rather than adding a separate HMAC code path)
+# - not a non-repudiable signature: verifying a record requires the same master secret that
+# produced it. The caller owns tracking/storing signature records (chaining is stateless from
+# this Luggage's point of view) - but for format_version >= 2 Luggages (which have a
+# luggage_id, item 16), this DOES persist a small amount of local, per-device nonce-safety
+# state (device id + operation counter - see _next_local_signing_nonce) so the shipped AEAD
+# nonce never repeats even across a very large number of signatures. format_version 1 (no
+# luggage_id to key that local state by) keeps the original random-nonce construction,
+# unchanged. Used directly by callers (`cl sign`/`cl verify-signature`) AND internally by the
+# rollback detector below (a single always-fresh, never-chained record - see there for why).
 
 _SIGNATURE_VERSION = "cryptoluggage-signature-v1"
 _SIGNATURE_KEY_INFO = b"cryptoluggage-signature-v1"
@@ -692,13 +682,60 @@ _SIGNATURE_GENESIS_HASH = hashlib.sha256(b"cryptoluggage-signature-genesis").dig
 
 
 def _signing_state_path_for(luggage_id: str) -> str:
-    return os.path.join(_anchor_state_dir(), f"signing-state-{luggage_id}.json")
+    return os.path.join(_local_state_dir(), f"signing-state-{luggage_id}.json")
 
 
-def _signature_chain_path_for(luggage_id: str) -> str:
-    """Own file, alongside the rollback anchor's and the signing-nonce state's, all under
-    the same platformdirs directory - see _check_and_extend_signature_chain."""
-    return os.path.join(_anchor_state_dir(), f"signature-chain-{luggage_id}.json")
+# --- Rollback detector (item 16, format_version >= 2 only) ------------------------------------
+#
+# Even format_version 2's authenticated manifest only proves internal consistency: it cannot
+# detect the WHOLE .lug file being replaced with an older, complete, validly-encrypted backup
+# (that backup was genuinely valid when it was made - just stale). The rollback detector is a
+# small, local, best-effort mitigation for that specific gap: sign a small "cl info"-shaped
+# snapshot of this Luggage's own state (via the general-purpose primitive above), including
+# the manifest generation, and compare the recorded generation against the current one on
+# every open.
+#
+# A single record, kept only as the latest - not a growing chain. An earlier design chained
+# records together (prev_record_hash linking each one to its predecessor), but nothing ever
+# re-verified more than the last link anyway (only entries[-1]/entries[-2] were ever read
+# back), so the chain wasn't buying any tamper-evidence a single fresh record doesn't already
+# give: this Luggage's signing primitive is a symmetric MAC ("anyone who can verify can
+# forge" - see its own docstring), so chaining adds nothing against an attacker who has the
+# passphrase, and a single record's own tag already fully detects tampering by anyone who
+# doesn't.
+#
+# Deliberately permissive about a MISSING or unverifiable record (this machine has never
+# opened this Luggage before, local state was cleared, or the passphrase changed since - all
+# ordinary, human-explainable situations): none of those raise anything - there is simply
+# nothing reliable to compare against yet, so a fresh record is written and this becomes the
+# new locally-trusted baseline. The ONLY thing that raises PossibleRollbackDetected is a
+# record that VERIFIES successfully and reports a HIGHER generation than what's here now - a
+# real, clumsy rollback signal.
+
+def _rollback_detector_path_for(luggage_id: str) -> str:
+    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 lowercase hex
+    # chars) before it can ever reach here, so this is never a path-traversal risk even
+    # though luggage_id itself lives in the Luggage's unauthenticated plaintext params.
+    return os.path.join(_local_state_dir(), f"rollback-detector-{luggage_id}.json")
+
+
+def _rollback_detector_info(format_version: int, kdf: str, luggage_id: str, name: str,
+                            file_size_bytes: int, generation: int) -> dict:
+    """The message signed for the rollback detector's local record - the same shape/fields
+    `cl info` reports (readable by a human inspecting the raw local state file directly),
+    plus "generation" - the one field `cl info` itself never shows (reading it needs the
+    passphrase, which `cl info` deliberately never asks for by default) but the whole reason
+    this record exists. Keys typed alphabetically here for readability; the actual ordering
+    guarantee that matters is sort_keys=True wherever this becomes signing bytes (see
+    _canonical_record_bytes), not remembering to type them in order."""
+    return {
+        "file_size_bytes": file_size_bytes,
+        "format_version": format_version,
+        "generation": generation,
+        "kdf": kdf,
+        "luggage_id": luggage_id,
+        "name": name,
+    }
 
 
 def _next_local_signing_nonce(luggage_id: str) -> bytes:
@@ -711,14 +748,14 @@ def _next_local_signing_nonce(luggage_id: str) -> bytes:
     communicate anyway, and the signing key they share is identical (both derived from the
     same master secret).
 
-    Persisted (and durable - fsync'd, via _write_anchor_atomic) *before* this returns, so a
+    Persisted (and durable - fsync'd, via _write_local_state_atomic) *before* this returns, so a
     crash between reserving this value and actually using it to sign only wastes that one
     counter value (a harmless gap), never reuses one on the next attempt.
 
     Known residual limitation, not solved here (documented, same standard as the rollback
-    anchor's own limitations): restoring the local machine itself from an OS-level snapshot
+    detector's own limitations): restoring the local machine itself from an OS-level snapshot
     could revert this file to a stale value - a much narrower, rarer scenario than the
-    file-level backup/restore case _check_and_update_rollback_anchor explicitly patches for
+    file-level backup/restore case _check_and_update_rollback_detector explicitly patches for
     core content encryption.
     """
     path = _signing_state_path_for(luggage_id)
@@ -739,7 +776,7 @@ def _next_local_signing_nonce(luggage_id: str) -> bytes:
         counter = 0
 
     counter += 1
-    _write_anchor_atomic(path, {
+    _write_local_state_atomic(path, {
         "luggage_id": luggage_id,
         "device_id": device_id.hex(),
         "operation_counter": counter,
@@ -749,9 +786,8 @@ def _next_local_signing_nonce(luggage_id: str) -> bytes:
 
 def _derive_signature_key(raw_master_key: bytes) -> bytes:
     """HKDF-expand a domain-separated signing key from the raw master key, independent of
-    whichever cipher format_version uses downstream - same pattern as
-    _derive_anchor_key, with its own distinct info string so the two purposes' keys can
-    never collide."""
+    whichever cipher format_version uses downstream - its own distinct info string so it can
+    never collide with any other purpose's key derived the same way."""
     return HKDF(algorithm=hashes.SHA256(), length=LuggageAEAD.key_length_bytes, salt=None,
                 info=_SIGNATURE_KEY_INFO, backend=default_backend()).derive(raw_master_key)
 
@@ -1622,8 +1658,66 @@ class Luggage:
                 f"The Luggage may have been tampered with (a row was deleted, added, or "
                 f"swapped) - refusing to open.")
 
-    def _check_and_update_rollback_anchor(self, raw_master_key: bytes,
-                                          accept_rollback: bool = False) -> None:
+    def _read_rollback_detector(self):
+        """Read this machine's local rollback-detector record for this Luggage (if any), and
+        check whether it still verifies under the current passphrase. Never writes anything.
+
+        :return: (verified, stored_info, current_generation) - stored_info is the record's
+          "info" dict (see _rollback_detector_info) if, and only if, its signature verifies;
+          None otherwise (missing, corrupted, or signed under a different/stale key - all
+          treated identically, see the module-level comment above _rollback_detector_path_for
+          for why that's deliberate rather than an oversight).
+        """
+        path = _rollback_detector_path_for(self.params.luggage_id)
+        current_generation = self._read_manifest()["generation"]
+
+        stored_info, record = None, None
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    loaded = json.load(f)
+                candidate_info, candidate_record = loaded["info"], loaded["record"]
+                if isinstance(candidate_info, dict) and isinstance(candidate_record, dict):
+                    stored_info, record = candidate_info, candidate_record
+            except (json.JSONDecodeError, KeyError, TypeError, OSError):
+                stored_info, record = None, None
+
+        verified = False
+        if stored_info is not None:
+            try:
+                verified = self.verify_signature(_canonical_record_bytes(stored_info), record)
+            except (KeyError, TypeError):
+                verified = False
+
+        return verified, (stored_info if verified else None), current_generation
+
+    def check_rollback_detector(self) -> dict:
+        """Non-mutating primitive: checks this machine's local rollback-detector record
+        against this Luggage's current state, without writing anything - safe to call any
+        number of times, e.g. `cl info --check`. See PossibleRollbackDetected for exactly
+        what "rollback" means here.
+
+        :return: {"rollback_detected": bool, "current_generation": int|None,
+          "recorded_generation": int|None}. "recorded_generation" is None whenever there is
+          no verifiable local record at all (new machine, cleared local state, or a
+          passphrase change since it was last written - all treated as "nothing to compare",
+          never as a rollback signal by themselves) - "rollback_detected" is then always
+          False too. Both generation fields are None, and rollback_detected is always False,
+          if this Luggage has no luggage_id (format_version 1, or a format_version 2 file
+          predating item 16) - there is nothing to check.
+        """
+        if self.params.format_version < 2 or self.params.luggage_id is None:
+            return {"rollback_detected": False, "current_generation": None,
+                   "recorded_generation": None}
+        verified, stored_info, current_generation = self._read_rollback_detector()
+        recorded_generation = stored_info["generation"] if verified else None
+        rollback_detected = (recorded_generation is not None
+                             and current_generation < recorded_generation)
+        return {"rollback_detected": rollback_detected,
+               "current_generation": current_generation,
+               "recorded_generation": recorded_generation}
+
+    def _check_and_update_rollback_detector(self, accept_rollback: bool = False) -> None:
         """format_version >= 2 only, and only once this Luggage has a luggage_id (item 16;
         an older v2 file without one simply skips this until its next change_passphrase/
         upgrade_format assigns it one). See PossibleRollbackDetected for exactly what this
@@ -1631,45 +1725,24 @@ class Luggage:
 
         :param accept_rollback: if a rollback is detected and this is True, do not raise -
           instead treat the current (lower) generation as the new locally-trusted baseline
-          and rewrite the anchor to match. Only pass True once a human (or an equivalently
-          informed caller) has explicitly confirmed the rollback is intentional.
-        :raises PossibleRollbackDetected: if the current generation is behind the highest one
-          previously recorded locally for this luggage_id under the current passphrase, and
-          accept_rollback is False.
+          and rewrite the local record to match. Only pass True once a human (or an
+          equivalently informed caller) has explicitly confirmed the rollback is intentional.
+        :raises PossibleRollbackDetected: if the current generation is behind the generation
+          recorded in a still-verifying local record, and accept_rollback is False.
         """
         # NOTE on granularity: this runs at __init__ time (and right after a re-key), not on
         # every individual write - it records the generation seen when the Luggage was
         # OPENED, not necessarily the latest one reached by writes made during that same
         # session. A rollback to a generation between two writes of the same still-open
         # session will not be caught until the NEXT open. This is a deliberate simplicity/
-        # cost tradeoff (avoids an anchor-file write on every secret/file mutation), fits the
+        # cost tradeoff (avoids a local-state write on every secret/file mutation), fits the
         # "local trust anchor, not a cryptographic guarantee" framing, and is documented in
         # the README.
         if self.params.luggage_id is None:
             return
 
-        anchor_key = _derive_anchor_key(raw_master_key)
-        current_generation = self._read_manifest()["generation"]
-        anchor_path = _anchor_path_for(self.params.luggage_id)
-
-        recorded_generation = None
-        if os.path.exists(anchor_path):
-            try:
-                with open(anchor_path, "r") as f:
-                    anchor = json.load(f)
-                candidate_generation = int(anchor["generation"])
-                expected_hmac = _anchor_hmac_hex(
-                    anchor_key, self.params.luggage_id, candidate_generation)
-                if secrets.compare_digest(expected_hmac, str(anchor["hmac"])):
-                    recorded_generation = candidate_generation
-                # Else: doesn't validate under the CURRENT passphrase-derived key - e.g. the
-                # passphrase was changed since the anchor was last written (expected, and
-                # self-heals via the write below), or the anchor file was modified by
-                # something other than this library. Either way there is nothing reliable to
-                # compare against here; treat it the same as "no anchor recorded yet" rather
-                # than as a rollback signal.
-            except (json.JSONDecodeError, KeyError, ValueError, OSError):
-                recorded_generation = None
+        verified, stored_info, current_generation = self._read_rollback_detector()
+        recorded_generation = stored_info["generation"] if verified else None
 
         if recorded_generation is not None and current_generation < recorded_generation:
             if not accept_rollback:
@@ -1692,157 +1765,16 @@ class Luggage:
             self._write_manifest(new_manifest, jump_cursor)
             self.db_conn.commit()
 
-        _write_anchor_atomic(anchor_path, {
-            "luggage_id": self.params.luggage_id,
-            "generation": current_generation,
-            "hmac": _anchor_hmac_hex(anchor_key, self.params.luggage_id, current_generation),
-        })
-
-    def _read_and_verify_signature_chain(self):
-        """Shared by _check_and_extend_signature_chain (mutating) and check_signature_chain
-        (read-only, public): reads this Luggage's local signature-chain file (if any) for
-        its luggage_id, and verifies whether the last entry (if any) still verifies against
-        this Luggage's current state. Never writes anything.
-
-        :return: (verified, entries, generation, message) - entries is the loaded (or
-          empty) list of {"message", "record"} dicts; generation is this Luggage's current
-          manifest generation; message is the message string for that CURRENT generation
-          (what a caller extending the chain would sign next); verified is True only if
-          entries is non-empty AND the last one verifies, False if entries is empty
-          (nothing recorded locally yet) or verification fails for any reason.
-        """
-        path = _signature_chain_path_for(self.params.luggage_id)
-        generation = self._read_manifest()["generation"]
-        message = f"luggage-opened-generation-{generation}"
-
-        entries = []
-        if os.path.exists(path):
-            try:
-                with open(path, "r") as f:
-                    loaded = json.load(f)
-                candidate = loaded["entries"]
-                if isinstance(candidate, list):
-                    entries = candidate
-            except (json.JSONDecodeError, KeyError, TypeError, OSError):
-                entries = []
-
-        verified = False
-        if entries:
-            try:
-                last_message = entries[-1]["message"]
-                last_record = entries[-1]["record"]
-                prev_record = entries[-2]["record"] if len(entries) >= 2 else None
-                verified = self.verify_signature(last_message, last_record,
-                                                 prev_signature=prev_record)
-            except (KeyError, TypeError):
-                verified = False
-
-        return verified, entries, generation, message
-
-    def check_signature_chain(self) -> bool:
-        """Non-mutating primitive: True if this machine's local signature chain record for
-        this Luggage verifies against its current state (i.e. this machine has already
-        seen - and locally recorded - this exact state before, or this is a brand-new
-        Luggage with no history yet to contradict), False otherwise (no local record at all
-        - e.g. a new machine, or local state cleared - or the last entry no longer verifies,
-        e.g. after a legitimate passphrase change, or because the underlying file was
-        replaced with an older/different copy this machine never chained onto).
-
-        Unlike opening normally (which automatically extends the chain via
-        _check_and_extend_signature_chain as a side effect of __init__), this method never
-        writes to the local chain file - safe to call any number of times.
-
-        :return: True/False. Always False if this Luggage has no luggage_id (format_version
-          1, or a format_version 2 file predating item 16) - there is no chain to check.
-        """
-        if self.params.format_version < 2 or self.params.luggage_id is None:
-            return False
-        verified, entries, generation, _message = self._read_and_verify_signature_chain()
-        if not entries and generation == 0:
-            return True
-        return verified
-
-    def _check_and_extend_signature_chain(self, accept_new_chain: bool = False,
-                                          require_signature_chain: bool = False) -> None:
-        """format_version >= 2 only, and only once this Luggage has a luggage_id. Maintains
-        a small, local, append-only "open chain": each successful open signs a message tied
-        to the manifest generation seen at that moment (via sign()), chained onto the last
-        stored entry, and appends the result to a local file - its own file, alongside the
-        rollback anchor's and the signing-nonce state's, all under the same platformdirs
-        directory.
-
-        Only the LAST link is verified on each open, not the full history - the same scope
-        limitation the rollback anchor already accepts for itself (a local trust anchor, not
-        a cryptographic guarantee; verifying the entire history on every open would also
-        grow more expensive, without adding much once the last link is already known-good).
-        Verification failing for ANY reason - no chain recorded yet (new machine, or local
-        state cleared), corrupted local state, or the passphrase having legitimately changed
-        since the last entry (which naturally makes an old signature fail to verify under
-        the new key - the same "not a rollback signal by itself" treatment
-        PossibleRollbackDetected already gives an anchor HMAC that stops validating after a
-        re-key) - is treated identically: SignatureChainNotEstablished, not automatically
-        fatal, and not distinguished by cause.
-
-        :param accept_new_chain: if the chain could not be verified and this is True, start
-          a fresh chain here (discarding whatever was recorded, if anything) instead of
-          raising. Only pass True once a human (or an equivalently informed caller) has
-          confirmed this is expected.
-        :param require_signature_chain: if True, a chain that could not be verified is
-          always fatal - accept_new_chain has no effect. For callers that want a hard
-          guarantee this machine already has an established, verifying chain for this
-          Luggage, with no interactive "start fresh" escape offered at all.
-        :raises SignatureChainNotEstablished: if the chain could not be verified and either
-          require_signature_chain is True, or accept_new_chain is False.
-        """
-        if self.params.luggage_id is None:
-            return
-
-        path = _signature_chain_path_for(self.params.luggage_id)
-        generation = self._read_manifest()["generation"]
-        message = f"luggage-opened-generation-{generation}"
-
-        entries = []
-        if os.path.exists(path):
-            try:
-                with open(path, "r") as f:
-                    loaded = json.load(f)
-                candidate = loaded["entries"]
-                if isinstance(candidate, list):
-                    entries = candidate
-            except (json.JSONDecodeError, KeyError, TypeError, OSError):
-                entries = []
-
-        chain_ok = False
-        if entries:
-            try:
-                last_message = entries[-1]["message"]
-                last_record = entries[-1]["record"]
-                prev_record = entries[-2]["record"] if len(entries) >= 2 else None
-                chain_ok = self.verify_signature(last_message, last_record,
-                                                 prev_signature=prev_record)
-            except (KeyError, TypeError):
-                chain_ok = False
-        elif generation == 0 and not require_signature_chain:
-            # Genuinely nothing to protect yet: a Luggage at generation 0 has never had a
-            # secret/file/mutation added since create_new, on ANY machine - this is the very
-            # first open (including create_new's own internal one), not "this file has
-            # history but this machine has no record of it". Start the chain transparently,
-            # without requiring accept_new_chain, exactly like every other brand-new Luggage
-            # capability that doesn't warn about its own creation.
-            chain_ok = True
-
-        if not chain_ok:
-            if require_signature_chain or not accept_new_chain:
-                raise SignatureChainNotEstablished(self.path)
-            entries = []  # explicitly restart - discard whatever was (or wasn't) there
-
-        new_record = self.sign(message, prev_signature=(entries[-1]["record"] if entries else None))
-        entries.append({"message": message, "record": new_record})
-        _write_anchor_atomic(path, {"luggage_id": self.params.luggage_id, "entries": entries})
+        new_info = _rollback_detector_info(
+            format_version=self.params.format_version, kdf=self.params.kdf,
+            luggage_id=self.params.luggage_id, name=os.path.basename(self.path),
+            file_size_bytes=os.path.getsize(self.path), generation=current_generation)
+        new_record = self.sign(_canonical_record_bytes(new_info))
+        _write_local_state_atomic(_rollback_detector_path_for(self.params.luggage_id),
+                                  {"info": new_info, "record": new_record})
 
     def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
-                accept_rollback: bool = False, accept_new_chain: bool = False,
-                require_signature_chain: bool = False, extend_signature_chain: bool = True):
+                accept_rollback: bool = False, update_rollback_detector: bool = True):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
@@ -1856,30 +1788,17 @@ class Luggage:
           16). If a possible rollback is detected (see PossibleRollbackDetected) and this is
           False (the default), the open raises. Pass True only once a human (or an
           equivalently informed caller) has explicitly confirmed an older generation is
-          expected here - this then becomes the new locally-trusted baseline.
-        :param accept_new_chain: format_version >= 2, luggage_id-bearing Luggages only. Each
-          open automatically extends a small local, append-only signature chain (see
-          _check_and_extend_signature_chain); if it could not be verified (no local record
-          yet - e.g. a new machine - or it fails to verify) and this is False (the default),
-          the open raises SignatureChainNotEstablished. Pass True only once a human (or an
-          equivalently informed caller) has confirmed starting a fresh chain here is
-          expected. Has no effect if require_signature_chain is True.
-        :param require_signature_chain: format_version >= 2, luggage_id-bearing Luggages
-          only. If True, a signature chain that could not be verified is always fatal - no
-          accept_new_chain escape is offered at all, even if that was also passed True. For
-          callers that want a hard guarantee this machine already has an established,
-          verifying open-chain for this Luggage.
-        :param extend_signature_chain: if False, skip the automatic signature-chain check/
-          extend entirely - accept_new_chain, require_signature_chain, and
-          SignatureChainNotEstablished are all moot in that case, and nothing is written to
-          the local chain file. For callers that want to inspect the chain afterwards via
-          check_signature_chain() (a non-mutating, read-only primitive) without this open
-          itself extending it - e.g. `cl info --check`, which is meant to remain read-only
-          even when it asks for a passphrase. Has no effect on the separate rollback anchor
-          (accept_rollback), which is still checked/updated as usual.
+          expected here - this then becomes the new locally-trusted baseline. Moot if
+          update_rollback_detector is False.
+        :param update_rollback_detector: format_version >= 2, luggage_id-bearing Luggages
+          only. If False, skip the rollback detector's check-and-update entirely (no
+          PossibleRollbackDetected can be raised, accept_rollback is moot, and nothing is
+          written to the local record) - for callers that want to inspect it afterwards via
+          check_rollback_detector() (a non-mutating, read-only primitive) without this open
+          itself updating it, e.g. `cl info --check`, which is meant to stay read-only even
+          when it asks for a passphrase.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
         :raises PossibleRollbackDetected: see accept_rollback above.
-        :raises SignatureChainNotEstablished: see accept_new_chain/require_signature_chain above.
         """
         if legacy:
             warnings.warn(
@@ -1906,14 +1825,10 @@ class Luggage:
             _ = self.encrypted_fs
             if self.params.format_version >= 2:
                 self._verify_manifest_matches_disk()
-                self._check_and_update_rollback_anchor(
-                    self.master_aead.key, accept_rollback=accept_rollback)
-                if extend_signature_chain:
-                    self._check_and_extend_signature_chain(
-                        accept_new_chain=accept_new_chain,
-                        require_signature_chain=require_signature_chain)
+                if update_rollback_detector:
+                    self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
-                PossibleRollbackDetected, SignatureChainNotEstablished) as ex:
+                PossibleRollbackDetected) as ex:
             self.close()
             raise ex
 
@@ -1926,20 +1841,61 @@ class Luggage:
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                   argon2_parallelism: int = None) -> "Luggage":
+                   argon2_parallelism: int = None, allow_pbkdf2: bool = False) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
         :param format_version: on-disk format to create. Defaults to
-          LuggageParams.current_format_version (today: 1, for maximum compatibility). Pass 2
-          to opt into the AES-256-GCM + authenticated-manifest format (see LuggageAEAD);
-          there is not yet a supported way to convert an existing format_version 1 Luggage to
-          format_version 2 in place (see ROADMAP.md item 10).
-        :param kdf: "pbkdf2" (default, for maximum compatibility) or "argon2id" (memory-hard,
-          see LuggageParams.kdf). Independent of format_version.
+          LuggageParams.current_format_version - the strongest format this cryptoluggage
+          version supports (currently 2: AES-256-GCM + authenticated manifest, see
+          LuggageAEAD). Pass 1 explicitly if you specifically need the older format (e.g.
+          interop with a much older cryptoluggage installation); there is no way to convert a
+          format_version 1 Luggage back down from format_version 2 once created - see
+          ROADMAP.md item 10 for the (one-way, opt-in) 1 -> 2 upgrade path instead.
+        :param kdf: "pbkdf2" or "argon2id" (default, memory-hard - see LuggageParams.kdf).
+          Independent of format_version. Creating a NEW Luggage with kdf="pbkdf2" is refused
+          unless allow_pbkdf2=True is also passed - see allow_pbkdf2 below. Only affects
+          creating a brand-new Luggage: simply opening an EXISTING pbkdf2 Luggage always keeps
+          working, unaffected. (change_passphrase/upgrade_format now also default to this
+          version's strongest kdf, same reasoning as here - not "preserve whatever this
+          Luggage had before" - see their own docstrings; pass their own escape hatches if you
+          need to keep an existing Luggage on pbkdf2 across a re-key/format upgrade.)
         :param argon2_memory_cost_kib: only used when kdf is "argon2id"; see LuggageParams.
         :param argon2_time_cost: only used when kdf is "argon2id"; see LuggageParams.
         :param argon2_parallelism: only used when kdf is "argon2id"; see LuggageParams.
+        :param allow_pbkdf2: DEPRECATED escape hatch. Must be True for kdf="pbkdf2" to be
+          accepted at all; has no effect for any other kdf. Argon2id resists offline
+          brute-forcing far better than PBKDF2 (see LuggageParams.kdf) and is cheap enough on
+          any regular PC/laptop that there is no longer a good reason to choose PBKDF2 for a
+          new Luggage there. The one legitimate remaining reason is a genuinely
+          memory-constrained device (Raspberry Pi, embedded, mobile) where Argon2id's default
+          2 GiB memory cost isn't practical and tuning it down defeats its purpose - for that
+          case, prefer passing smaller explicit argon2_memory_cost_kib/argon2_time_cost/
+          argon2_parallelism values sized to the device over falling back to PBKDF2 entirely;
+          reach for allow_pbkdf2=True only when that's not workable either. Emits a
+          DeprecationWarning when used. Never required to OPEN, re-key, or upgrade-format an
+          existing pbkdf2 Luggage - only to create a brand-new one.
+        :raises InvalidLuggageParamsError: if kdf="pbkdf2" is requested without
+          allow_pbkdf2=True.
         :return: the newly created Luggage instance
         """
+        if kdf == "pbkdf2":
+            if not allow_pbkdf2:
+                raise InvalidLuggageParamsError(
+                    "Creating a new Luggage with kdf=\"pbkdf2\" is deprecated and refused by "
+                    "default - Argon2id (the default) resists offline brute-forcing far "
+                    "better and is cheap enough on any regular PC/laptop. If this is for a "
+                    "genuinely memory-constrained device, prefer smaller explicit "
+                    "argon2_memory_cost_kib/argon2_time_cost/argon2_parallelism values sized "
+                    "to it instead of falling back to PBKDF2. If you specifically need "
+                    "PBKDF2 anyway, pass allow_pbkdf2=True (this does not affect opening, "
+                    "re-keying, or upgrading the format of an EXISTING pbkdf2 Luggage - only "
+                    "creating a new one).")
+            warnings.warn(
+                "kdf=\"pbkdf2\" for a new Luggage is deprecated: Argon2id (the default) "
+                "resists offline brute-forcing far better and is cheap enough on any regular "
+                "PC/laptop. allow_pbkdf2=True continues to work for now, for a genuinely "
+                "memory-constrained device where tuning down Argon2id isn't practical.",
+                DeprecationWarning, stacklevel=2)
+
         # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
         # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
         # existing file, atomically (no separate exists-check/create TOCTOU race).
@@ -2021,24 +1977,27 @@ class Luggage:
     def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase
-        :param params: if not None, use these luggage parameters for the new passphrase.
-          Otherwise, a fresh salt (and, for "argon2id", a fresh Argon2id derivation) is
-          generated while preserving this Luggage's current format_version and kdf (and its
-          argon2_* settings, if any). Changing format_version via this method is not supported
-          (see ROADMAP.md item 10 for a real v1->v2 migration path); passing params with a
-          different format_version than the current one raises.
+        :param params: if not None, use these luggage parameters for the new passphrase -
+          e.g. to explicitly keep the current kdf/argon2 settings instead of the default
+          below, or to tune argon2 for a constrained device. Otherwise, a fresh salt is
+          generated and this Luggage's kdf/argon2 settings are reset to
+          LuggageParams.default_kdf and its own defaults - the strongest this cryptoluggage
+          version currently defines - REGARDLESS of what kdf this Luggage used before (owner's
+          request: a routine passphrase change should also try to bring an old/weaker kdf up
+          to today's best, not silently preserve it forever). format_version is always
+          preserved (never changed by this method, with or without params - see ROADMAP.md
+          item 10 for the real v1->v2 migration path); passing params with a different
+          format_version than the current one raises.
         """
         # Update the params and re-encrypt every token inside a single transaction, so that a
         # crash/interrupt between the two never leaves new params committed with old
         # ciphertext (or vice versa): either both land on disk, or neither does.
         if params is None:
-            # Preserve the current format_version/kdf across a re-key; only the salt (and,
-            # for pbkdf2, iteration count defaults) actually change.
-            params = LuggageParams(
-                format_version=self.params.format_version, kdf=self.params.kdf,
-                argon2_memory_cost_kib=self.params.argon2_memory_cost_kib,
-                argon2_time_cost=self.params.argon2_time_cost,
-                argon2_parallelism=self.params.argon2_parallelism)
+            # format_version is pinned to the current one (this method never changes it - see
+            # docstring); kdf/argon2_* are deliberately left unset so LuggageParams.__init__
+            # resolves them to default_kdf/its own argon2 defaults - the library's current
+            # strongest - rather than preserving whatever this Luggage used before.
+            params = LuggageParams(format_version=self.params.format_version)
         elif params.format_version != self.params.format_version:
             raise InvalidLuggageParamsError(
                 "change_passphrase cannot change format_version (migrating between formats "
@@ -2135,22 +2094,18 @@ class Luggage:
         self.master_aead = new_master_aead
 
         if new_master_aead is not None:
-            # Rewrite the rollback anchor (item 16) under the new passphrase-derived key
-            # right away, rather than waiting for the next open - otherwise it would be left
-            # validating against a now-stale key until then. The generation itself didn't
-            # change (this was a re-key, not a mutation), so this is always a same-generation
-            # rewrite, never a rollback (accept_rollback is irrelevant here).
-            self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
-            # Same self-heal for the signature chain: its last entry was signed under the
-            # OLD key and would otherwise legitimately fail to verify on the very next open,
-            # indistinguishable from an actual "chain missing" warning - extend it under the
-            # new key right away instead of leaving that stale-but-harmless failure for the
-            # caller to run into and have to explicitly accept_new_chain=True past.
-            self._check_and_extend_signature_chain(accept_new_chain=True)
+            # Rewrite the rollback detector's local record (item 16) under the new
+            # passphrase-derived key right away, rather than waiting for the next open -
+            # otherwise it would be left validating against a now-stale key until then. The
+            # generation itself didn't change (this was a re-key, not a mutation), so this is
+            # always a same-generation rewrite, never a rollback (accept_rollback is
+            # irrelevant here, but passed anyway for defense in depth).
+            self._check_and_update_rollback_detector(accept_rollback=True)
 
-    def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2, kdf: str = None,
-                       argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                       argon2_parallelism: int = None):
+    def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2,
+                       kdf: str = None, argon2_memory_cost_kib: int = None,
+                       argon2_time_cost: int = None, argon2_parallelism: int = None,
+                       allow_pbkdf2: bool = False):
         """Upgrade this Luggage's on-disk format in place, keeping the same passphrase.
 
         This is the only supported way an existing Luggage's on-disk format changes - it
@@ -2173,10 +2128,19 @@ class Luggage:
         :param new_format_version: target format_version. Only 2 is currently accepted, and
           only when this Luggage is currently at format_version 1.
         :param kdf, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism: same meaning
-          as in LuggageParams/create_new for the upgraded Luggage; default to "pbkdf2" unless
-          "argon2id" is explicitly requested. A fresh salt is always generated.
-        :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1, or
-          new_format_version is not a supported upgrade target.
+          as in LuggageParams/create_new for the upgraded Luggage; default (kdf=None) to
+          LuggageParams.default_kdf and its own argon2 defaults - the strongest this
+          cryptoluggage version currently defines - REGARDLESS of this Luggage's current kdf
+          (owner's request: an explicit format upgrade is also an opportunity to bring an
+          old/weaker kdf up to today's best, same reasoning as change_passphrase). Pass
+          kdf="pbkdf2" explicitly (this raises unless allow_pbkdf2=True is also passed - see
+          Luggage.create_new) to keep the current kdf/settings instead. A fresh salt is
+          always generated.
+        :param allow_pbkdf2: same escape hatch as Luggage.create_new - must be True for
+          kdf="pbkdf2" to be accepted at all. Emits a DeprecationWarning when used.
+        :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1,
+          new_format_version is not a supported upgrade target, or kdf="pbkdf2" is requested
+          without allow_pbkdf2=True.
         :raises BadPasswordOrCorruptedException: if passphrase does not match this Luggage.
         """
         if self.params.format_version != 1:
@@ -2188,6 +2152,17 @@ class Luggage:
             raise InvalidLuggageParamsError(
                 f"Unsupported upgrade target format_version {new_format_version!r}. Currently "
                 f"only upgrading format_version 1 -> 2 is supported.")
+        if kdf == "pbkdf2":
+            if not allow_pbkdf2:
+                raise InvalidLuggageParamsError(
+                    "upgrade_format with kdf=\"pbkdf2\" is deprecated and refused by default - "
+                    "same reasoning as Luggage.create_new. Pass allow_pbkdf2=True if you "
+                    "specifically need to keep PBKDF2 through this upgrade (this does not "
+                    "affect the Luggage's format_version 1 -> 2 upgrade itself, only its kdf).")
+            warnings.warn(
+                "kdf=\"pbkdf2\" via upgrade_format is deprecated: same reasoning as "
+                "Luggage.create_new. allow_pbkdf2=True continues to work for now.",
+                DeprecationWarning, stacklevel=2)
 
         new_params = LuggageParams(
             format_version=new_format_version, kdf=kdf,
@@ -2280,13 +2255,9 @@ class Luggage:
         self.master_fernet = None
         self.master_aead = new_master_aead
 
-        # Record the initial rollback anchor (item 16) for this newly-assigned luggage_id,
-        # right away rather than waiting for the next open.
-        self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
-        # Same for the signature chain - this Luggage never had one under v1 (no luggage_id
-        # to key it by), so start it now rather than leaving the first post-upgrade open to
-        # hit an avoidable "chain missing" warning.
-        self._check_and_extend_signature_chain(accept_new_chain=True)
+        # Record the initial rollback-detector state (item 16) for this newly-assigned
+        # luggage_id, right away rather than waiting for the next open.
+        self._check_and_update_rollback_detector(accept_rollback=True)
 
     def backup(self, dest_path: str, overwrite: bool = False):
         """Write a consistent copy of this Luggage's on-disk database to dest_path.
@@ -2338,8 +2309,13 @@ class Luggage:
           missing, or present but doesn't parse/validate, adds "params_error" (str) and
           stops there.
           Otherwise adds "format_version", "kdf", and (kdf == "argon2id" only)
-          "argon2_memory_cost_kib"/"argon2_time_cost"/"argon2_parallelism", plus "luggage_id"
-          (format_version >= 2 only - may be None on a v2 file predating item 16).
+          "argon2_memory_cost_kib"/"argon2_time_cost"/"argon2_parallelism", plus (format_version
+          >= 2 only) "luggage_id" (may be None on a v2 file predating item 16) and
+          "rollback_record_present" - whether THIS machine has any local rollback-detector
+          record for this luggage_id at all (False if luggage_id is None). Needs no
+          passphrase (just a local file-existence check - see _rollback_detector_path_for)
+          and says nothing about whether that record still verifies, or what it would report;
+          see Luggage.check_rollback_detector() for that.
         :raises FileNotFoundError: if path does not exist.
         """
         if not os.path.exists(path):
@@ -2385,6 +2361,9 @@ class Luggage:
                 info["argon2_parallelism"] = params.argon2_parallelism
             if params.format_version >= 2:
                 info["luggage_id"] = params.luggage_id
+                info["rollback_record_present"] = (
+                    params.luggage_id is not None
+                    and os.path.exists(_rollback_detector_path_for(params.luggage_id)))
             return info
         finally:
             conn.close()
@@ -2467,8 +2446,9 @@ class Luggage:
     def _raw_master_key_bytes(self) -> bytes:
         """Return this Luggage's raw master key bytes, independent of which cipher
         (Fernet/AEAD) format_version wraps it in. Used by format-version-agnostic features
-        (the rollback anchor's anchor_key, the signing primitive's signing_key) to derive
-        their own domain-separated sub-keys via HKDF, regardless of format_version."""
+        (the signing primitive's signing_key, which the rollback detector also signs its
+        records with) to derive their own domain-separated sub-keys via HKDF, regardless of
+        format_version."""
         if self.master_aead is not None:
             return self.master_aead.key
         return self.master_fernet.raw_key

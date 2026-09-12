@@ -37,6 +37,20 @@ Confirm passphrase:
 ◐ Luggage ◑
 ```
 
+`cl create`, and the Python API's `Luggage.create_new()`, both always use the latest format
+version and strongest KDF this cryptoluggage version supports (currently format_version 2,
+`argon2id`) - there is nothing an already-existing file needs to stay compatible with, so a
+brand-new one may as well start at the best this version can do. cryptoluggage's backward-
+compatibility guarantee is that a file created today always stays readable in the future (every
+format_version/KDF ever shipped is supported forever for reading and writing - see "Security
+model" below), never that the *default* for a newly-created file stays frozen at whatever was
+newest when it first shipped - so this default moves forward across releases, same as it just
+did going from format_version 1/`pbkdf2` to 2/`argon2id`. Pass `format_version=1` explicitly to
+`Luggage.create_new()` if you specifically need the older format (e.g. interop with a much older
+cryptoluggage installation); `cl create` has no flag for this yet. Creating a new Luggage with
+`kdf="pbkdf2"` is deprecated and refused unless `allow_pbkdf2=True` is also passed - see
+"Security model" below.
+
 ### Open an existing Luggage at `<luggage_path>` from the CLI
 
 `cl open <luggage_path>`
@@ -53,9 +67,30 @@ Note: `cl open` on a path that does not exist will raise an error rather than cr
 Luggage there (use `cl create` to create one). This also protects against accidentally creating
 an empty Luggage from a typo'd path.
 
-For a format version 2 Luggage, `cl open` may occasionally show a rollback or signature-chain
-warning instead of opening directly - see "Rollback anchor" and "Automatic open chain" under
-"Security model" below for what these mean and how to proceed.
+For a format version 2 Luggage, `cl open` may occasionally show a rollback warning instead of
+opening directly - see "Rollback detector" under "Security model" below for what this means and
+how to proceed.
+
+### Change a passphrase or upgrade a format without the interactive shell
+
+`cl repass <luggage_path>` and `cl upgrade <luggage_path>` are one-shot equivalents of `cl open`
+followed by `passwd` or `upgrade-format` and `quit` - useful for scripting, or when you just want
+to do the one thing without landing in the interactive prompt. Both ask for the current
+passphrase first (same as `cl open`), then behave exactly like their interactive-shell
+counterparts - see "Change the passphrase of an open Luggage" below for `repass` (including the
+format-upgrade confirmation flow) and the `upgrade-format` description in "Security model" for
+`upgrade`. Exit code is `0` on success (including `upgrade`'s "already at the latest
+format_version, nothing to do" case) and non-zero if anything was declined or failed (wrong
+passphrase, mismatched new passphrase, declined confirmation).
+
+```
+cl repass test.lug
+Passphrase: 
+New passphrase: 
+Repeat new passphrase: 
+Backed up the current luggage to test.lug.bak before re-keying.
+Passphrase changed successfully.
+```
 
 ### Inspect a Luggage without opening it
 
@@ -73,12 +108,12 @@ the parameters not parsing as JSON).
 By default this prints one small, styled box (drawn with `prompt_toolkit`, the same TUI
 library used for the rest of the CLI's interactive prompts): a **System info** section
 (hostname, then the currently-running Python/`cryptoluggage`/`cryptography` versions - about
-the environment, not the file) and, if a path was given, a **Luggage info** section with
-everything described above, separated from System info by a blank line inside the same box.
-`<luggage_path>` is optional - omit it to see just the System info section plus a reminder of
-this command's syntax. Pass `--json` to print only the Luggage info as machine-readable JSON
-instead (never the system section - that's not something about the file, so it's deliberately
-excluded from `--json`'s output).
+the environment, not the file) and, if a path was given, a separate **Luggage info** box with
+everything described above, printed right after it - two boxes, one per section, sharing one
+column width so they still line up with each other. `<luggage_path>` is optional - omit it to
+see just the System info box plus a reminder of this command's syntax. Pass `--json` to print
+only the Luggage info as machine-readable JSON instead (never the system section - that's not
+something about the file, so it's deliberately excluded from `--json`'s output).
 
 Example:
 
@@ -90,38 +125,61 @@ cl info test.lug
 │        Python version : 3.12.0                                                           │
 │ cryptoluggage version : 4.0.1.dev0                                                       │
 │  cryptography version : 50.0.0                                                           │
-│                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+
+╭──────────────────────────────────────────────────────────────────────────────────────────╮
 │                 Luggage info                                                             │
 │                  Name : test.lug                                                         │
-│                  Size : 12288 bytes (12.0 KiB)                                           │
-│               SHA-256 : 42bc3cc10c1f07d8dc09dbf73e45367b28c8583a23093037f3d6ec322602353c │
-│                 Files : 0                                                                │
 │        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
+│        Rollback check : present                                                          │
+│                  Size : 12288 bytes (12.0 KiB)                                           │
+│               SHA-256 : e7c5e9738dac26280863b0546ef51c0cba84d4d76301707f362717c8d74bd4fa │
+│                 Files : 0                                                                │
 │                   KDF : pbkdf2                                                           │
-│            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb                                 │
-│       Signature chain : run with --check to verify                                       │
+│            Luggage ID : 92dcffae19de4a54904dd90653721227                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The box uses rounded corners, a centered title per section, and right-aligned labels, all in
-the project's established orange accent - except the **Format version** and **KDF** rows,
-which are colored green ("OK") when they're already the best this cryptoluggage version
-supports (currently format_version 2, `argon2id`) or amber ("WARN", a nudge towards `cl
-upgrade-format` / re-running `passwd` with `kdf="argon2id"`, not a claim that pbkdf2 or
-format_version 1 are unsafe) otherwise.
+The box leads with Name, Format version, and Rollback check - identity and trust at a glance - before the more
+routine Size/SHA-256/Files/KDF/Luggage ID details.
 
-Omit the path (`cl info`) to see only the System info section plus a usage reminder. Pass `--json` (only
+Each box uses rounded corners, a centered title, and right-aligned labels, all in the project's
+established orange accent - except the **Format version** and **KDF** rows, which are colored green ("OK")
+when they're already the best this cryptoluggage version supports (currently format_version 2, `argon2id`) or
+amber ("WARN", a nudge towards `cl upgrade-format` / re-running `passwd` with `kdf="argon2id"`, not a claim
+that pbkdf2 or format_version 1 are unsafe) otherwise. **Rollback check** is colorless by default (a factual
+presence report, not a judgment) and only gets OK/WARN coloring once `--check` actually verifies something
+(see below).
+
+**Rollback check** always appears, for every format_version, as a single line: `present`/`not present` for
+format_version 2 (colorless either way) - whether THIS machine has any local rollback-detector record for
+this Luggage at all (see "Rollback detector" under "Security model" below); `N/A (format v1)` for
+format_version 1, which has no manifest/generation counter to compare against in the first place - shown
+explicitly rather than silently omitted. Presence needs no passphrase, just a local file-existence check.
+Pass `--check` (format_version 2 only) to additionally verify that record against the Luggage's current
+state - the one `cl info` option that does ask for the passphrase - which folds the actual result into the
+same line rather than adding a second row:
+
+```
+│        Rollback check : no rollback detected (generation 0)                              │
+```
+
+("`POSSIBLE ROLLBACK (current generation N, previously saw generation M)`" in amber instead, if an actual
+rollback is detected; "`no local record`", colorless, if there's nothing reliable to compare against at all -
+e.g. a new machine, a cleared local state directory, or a legitimate passphrase change since - never a
+warning by itself, see "Rollback detector" below for why.)
+
+Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
 meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in - it
 never includes the raw `row_ids` list `Luggage.inspect()` itself also returns (as a Python API result), an
 internal implementation detail neither view needs to report on; just the file count (`"file_row_count"`).
-Pass
-`--check` (format version 2 only) to also verify the local signature chain - see "Automatic open chain" under
-"Security model" below; this is the one case where `cl info` asks for the passphrase. Pass `--check-updates`
+Pass `-v`
 to also query PyPI for the latest released `cryptoluggage`/`cryptography` versions and color those two rows
-OK/WARN the same way (WARN only if the installed version is genuinely older - PEP 440-aware, so a development
-version ahead of the latest release is never flagged); this is the only case where `cl info` touches the
-network at all, off by default, and degrades to "latest: unknown - offline?" rather than erroring if
-unreachable.
+accordingly (PEP 440-aware, not a plain string comparison): green ("OK") if exactly the latest release, amber
+("WARN") if genuinely older, or magenta if numerically *ahead* of the latest published release - a
+dev/pre-release build, its own distinct state rather than being lumped in with either OK or WARN. This is the
+only case where `cl info` touches the network at all, off by default, and degrades to "latest: unknown -
+offline?" rather than erroring if unreachable.
 
 ## Using secrets within an open Luggage
 
@@ -365,14 +423,28 @@ These include:
 
 ### Change the passphrase of an open Luggage
 
+(See also `cl repass <luggage_path>` above, for changing a passphrase without entering the
+interactive shell first.)
+
 You can change the passphrase protecting an open Luggage using the `passwd` command from the Luggage prompt.
 This command will prompt you to enter a new passphrase, and then it will re-encrypt all data within the Luggage
 (you will need the previous passphrase to open the Luggage, but not to change it). The whole re-key is atomic
 (a single database transaction), so an interruption partway through leaves the Luggage exactly as it was before
 `passwd` was run, never in a half-changed state. `passwd` also copies the Luggage to `<luggage_path>.bak` before
-starting, as an extra precaution.
+starting, as an extra precaution. `passwd` also resets the Luggage's kdf/Argon2id settings to this cryptoluggage
+version's current strongest, regardless of what it used before (see "Security model" below) - so it may take a
+moment longer than previous versions if the Luggage was on PBKDF2 or older Argon2id settings.
 
-Example:
+**If the Luggage is not yet at the latest `format_version` this cryptoluggage version supports, `passwd` also
+upgrades it there as part of the same action** - a structural, one-way change (AES-256-GCM, an authenticated
+manifest, JSON instead of pickle - see "Security model" below), so it asks for an explicit typed confirmation
+sentence *before* the passphrase prompts, separate from the new passphrase itself. Declining (typing anything
+else) aborts the whole command - the passphrase is not changed either. This combined behavior is CLI-only: the
+Python API's `change_passphrase()`/`upgrade_format()` stay two separate calls, each with their own
+pre-existing rules unchanged (a caller who wants the same effect programmatically calls `upgrade_format()`
+then `change_passphrase()`, same as `passwd` does internally).
+
+Example (Luggage already at the latest format_version):
 
 ```
 ◐ Luggage ◑ passwd
@@ -380,6 +452,43 @@ New passphrase:
 Repeat new passphrase: 
 Backed up the current luggage to test.lug.bak before re-keying.
 Passphrase changed successfully.
+```
+
+Example (Luggage still at format_version 1):
+
+```
+◐ Luggage ◑ passwd
+This Luggage is at format_version 1; changing its passphrase will also upgrade it to format_version
+2 (cryptoluggage >= v4.0.1) - a structural, one-way change (see 'Security model' in the README:
+AES-256-GCM, an authenticated manifest, JSON instead of pickle for secrets/files - there is no
+downgrade path back). A full backup is taken first regardless. Type exactly the following to proceed:
+I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
+> I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
+New passphrase: 
+Repeat new passphrase: 
+Backed up the current luggage to test.lug.bak before re-keying.
+Passphrase changed and format upgraded to format_version 2 successfully.
+```
+
+### Information about the open Luggage
+
+As soon as `cl open` or `cl create` successfully starts an interactive session, it prints the same System
+info/Luggage info boxes `cl info <path>` would - immediate context (format version, KDF, size, rollback
+check...) about the Luggage without having to ask. Run `info` again at any point in the session to see it
+once more; unlike `cl info --check`, it never needs an extra passphrase prompt for the Rollback check's
+actual comparison, since the session is already authenticated.
+
+If the Luggage just opened is not yet on the strongest format_version/kdf this cryptoluggage version
+supports, `cl open` also prints a brief, sober-colored (amber) recommendation to upgrade (`passwd` or
+`upgrade-format`) - including a concrete number, not just an abstract warning. While it measures that
+number - benchmarking how long deriving a key with the current strongest Argon2id settings actually takes
+*on this machine, right now*, so you know roughly how long the upgrade itself will take before committing
+to it - a small spinner (`⠋⠙⠹...`) covers the (real, sometimes multi-second) wait, then clears. Nothing
+created with `cl create` ever triggers this (it's already on the strongest settings from the start).
+
+```
+◐ Luggage ◑ 
+⚠ Not fully upgraded (format_version 1, kdf 'pbkdf2'). Argon2id here: 0.9s. Upgrade: passwd or upgrade-format
 ```
 
 ### Check and back up an open Luggage
@@ -496,7 +605,8 @@ Exporting / into /home/user/tmp/full_file_backup...
 Cryptoluggage uses the well-tested [cryptography](https://cryptography.io/) library to protect your
 data, in one of two on-disk formats (see "Luggage structure" below for how the format is chosen):
 
-- **Format version 1** (the default, and the only format prior to this document's revision): AES-128-CBC
+- **Format version 1** (the only format prior to this document's revision; still fully
+  supported for reading and writing forever, and available on request - see below): AES-128-CBC
   with a separate HMAC-SHA256 integrity key, both derived from your passphrase via
   [Fernet](https://cryptography.io/en/latest/fernet/) (Fernet splits its 32-byte input key into a
   16-byte signing key and a 16-byte encryption key - hence AES-**128**, not AES-256, despite Fernet's key
@@ -511,39 +621,55 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
   piece of data is individually valid. An additional authenticated record tracks which entries currently
   exist, so deleting or injecting an entry is detected too. It also stores your secrets and encrypted file
   system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters even though
-  decryption is already authenticated. Creating a format version 2 Luggage currently requires the Python API
-  (`Luggage.create_new(path, passphrase, format_version=2)`); there is not yet a `cl` command for it.
+  decryption is already authenticated. Both `cl create` and `Luggage.create_new()` now default to format
+  version 2 (the latest this cryptoluggage version supports); pass `format_version=1` explicitly to
+  `Luggage.create_new()` if you specifically need the older format.
 
   An existing format version 1 Luggage can be upgraded to format version 2 in place, keeping the same
-  passphrase, with `cl upgrade-format` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API).
-  This takes a `.bak` backup first, then re-encrypts every entry under the new format inside a single
-  transaction - a crash or interrupt partway through leaves the original format version 1 file completely
-  untouched, never a half-upgraded one. This is the *only* thing that changes an existing Luggage's on-disk
-  format; it never happens as a side effect of `open`, `passwd`, or any read. There is currently no downgrade
-  path from format version 2 back to 1. A Luggage created with cryptoluggage < 3.1.0 (see the `-1` notes
-  below) reaches format version 2 via two separate steps - `docker/legacy-migrate/migrate-legacy.sh` first
-  (sandboxed, version 0 → 1), then `cl upgrade-format` (version 1 → 2) - kept as two steps deliberately, so
-  the sandboxed migration stays small and focused on the one thing it needs to do safely.
+  passphrase, with `cl upgrade-format` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API);
+  `cl passwd` also triggers this as part of changing the passphrase, with its own typed confirmation (see
+  above). Either way, this takes a `.bak` backup first, then re-encrypts every entry under the new format
+  inside a single transaction - a crash or interrupt partway through leaves the original format version 1
+  file completely untouched, never a half-upgraded one. Format changes only ever happen through an explicit,
+  confirmed action like these - never silently, and never as a side effect of `open` or any read. There is
+  currently no downgrade path from format version 2 back to 1. A Luggage created with cryptoluggage < 3.1.0
+  (see the `-1` notes below) reaches format version 2 via two separate steps -
+  `docker/legacy-migrate/migrate-legacy.sh` first (sandboxed, version 0 → 1), then `cl upgrade-format` or
+  `cl passwd` (version 1 → 2) - kept as (at least) two steps deliberately, so the sandboxed migration stays
+  small and focused on the one thing it needs to do safely.
 
 Both formats share:
 
 - The encryption key is derived from your passphrase using a key derivation function (KDF), independently of
 which format version you use:
-  - **PBKDF2** (the default): PBKDF2-HMAC-SHA256 with a high iteration count (1 million by default) and a
-    random salt (24 bytes by default). Cheap in memory, which also makes it relatively easy to parallelize on
-    GPU/ASIC hardware.
-  - **Argon2id** (opt-in): a memory-hard KDF, meaning brute-forcing it in parallel also requires proportionally
-    more memory per guess, which is expensive to scale on specialized cracking hardware. Not yet available from
-    the `cl` CLI; create one from the Python API with
-    `Luggage.create_new(path, passphrase, kdf="argon2id")`. Defaults to 2 GiB memory / 1 iteration / 4 lanes
-    (RFC 9106's "memory not constrained" recommendation) - deliberately generous, since cryptoluggage is a
-    single local interactive tool with no server-side concurrency budget to protect, and secrets are meant to
-    be stored long-term. **These defaults are not currently tuned for constrained platforms** (Raspberry Pi,
-    embedded devices, phones) - if you need cryptoluggage on such a device, pass explicit
+  - **Argon2id** (the default for both `cl create` and `Luggage.create_new()`): a memory-hard KDF, meaning
+    brute-forcing it in parallel also requires proportionally more memory per guess, which is expensive to
+    scale on specialized cracking hardware. Defaults to 2 GiB memory / 1 iteration / 4 lanes (RFC 9106's
+    "memory not constrained" recommendation) - deliberately generous, since cryptoluggage is a single local
+    interactive tool with no server-side concurrency budget to protect, and secrets are meant to be stored
+    long-term. **These defaults are not currently tuned for constrained platforms** (Raspberry Pi, embedded
+    devices, phones) - if you need cryptoluggage on such a device, prefer passing explicit
     `argon2_memory_cost_kib`/`argon2_time_cost`/`argon2_parallelism` values sized to that device's available
-    memory, or use `kdf="pbkdf2"` (the default).
-  - `change_passphrase` preserves your Luggage's current `kdf` (and its Argon2id settings, if any) unless you
-    explicitly pass different parameters.
+    memory over falling back to PBKDF2 (below).
+  - **PBKDF2**: PBKDF2-HMAC-SHA256 with a high iteration count (1 million by default) and a random salt
+    (24 bytes by default). Cheap in memory, which also makes it relatively easy to parallelize on GPU/ASIC
+    hardware - resists offline brute-forcing far worse than Argon2id, and cheap enough on any regular
+    PC/laptop that there's no longer a good reason to choose it for a *new* Luggage there. **Deprecated and
+    refused by default**: `Luggage.create_new(path, passphrase, kdf="pbkdf2")` and
+    `luggage.upgrade_format(passphrase, kdf="pbkdf2")` both raise `InvalidLuggageParamsError` unless
+    `allow_pbkdf2=True` is also passed (which then emits a `DeprecationWarning`) - meant only for a genuinely
+    memory-constrained device where tuning down Argon2id isn't practical either. `cl create`/`cl
+    upgrade-format` have no flag for this at all. Simply *opening* an existing pbkdf2 Luggage is always
+    unaffected and needs no `allow_pbkdf2` - only bringing new pbkdf2-derived key material into existence
+    (creating a Luggage, changing its passphrase, or upgrading its format) is gated.
+  - **`change_passphrase` and `upgrade_format` both default to this cryptoluggage version's current
+    strongest kdf/settings** (Argon2id, with the library's own default memory/time/parallelism) **regardless
+    of what the Luggage used before** - a routine passphrase change or format upgrade is also treated as an
+    opportunity to bring an old/weaker kdf up to today's best, not silently preserve it forever. This means
+    an existing pbkdf2 (or custom-tuned Argon2id) Luggage does *not* stay that way through a bare `cl passwd`
+    or `cl upgrade-format` - pass `change_passphrase(..., params=LuggageParams(kdf="pbkdf2", ...))` from the
+    Python API, or `upgrade_format(..., kdf="pbkdf2", allow_pbkdf2=True)`, to explicitly keep the current
+    kdf/settings instead.
 
 - Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
 produce different ciphertexts.
@@ -573,7 +699,7 @@ Two related, best-effort mitigations - neither is a hard guarantee:
   control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
   already paged to disk before the scrub ran.
 
-### Rollback anchor (format version 2 only)
+### Rollback detector (format version 2 only)
 
 Format version 2's authenticated manifest (see the `-4` entry above) proves internal consistency - it detects
 individual rows being deleted, injected, or swapped - but it cannot by itself detect the *entire* `.lug` file
@@ -581,70 +707,59 @@ being replaced with an older, complete, validly-encrypted backup: that backup wa
 made, it's just stale, and nothing inside the file records that a newer version of it ever existed.
 
 To mitigate this, opening (or re-keying) a format version 2 Luggage also checks and updates a small local
-record - the rollback anchor - outside the `.lug` file itself:
+record - the rollback detector - outside the `.lug` file itself: a single signed snapshot of this Luggage's
+own public info (same shape `cl info` reports - name, format version, kdf, size, `luggage_id`), plus the one
+field `cl info` itself never shows: the manifest **generation**, the field this whole mechanism exists to
+compare.
+
+(An earlier design chained a growing sequence of these records together, like a git commit log. It was
+dropped: nothing ever re-verified more than the last two entries anyway, so the chaining wasn't adding any
+tamper-evidence a single always-fresh record doesn't already give on its own - see ROADMAP.md's Interface
+section for the full reasoning.)
 
 - Stored under your OS's local (not roaming/synced) per-user state directory, via
   [`platformdirs`](https://pypi.org/project/platformdirs/) - e.g. `$XDG_STATE_HOME` on Linux, `~/Library/Application
-  Support` on MacOS, `%LOCALAPPDATA%` on Windows. *Local*, not roaming, matters: a roamed/synced anchor could
+  Support` on MacOS, `%LOCALAPPDATA%` on Windows. *Local*, not roaming, matters: a roamed/synced record could
   itself be rolled back by the same kind of attacker (one with write access to synced storage, but not your
   passphrase) this is meant to catch.
 - Keyed by `luggage_id` (see the `-1` entry above), not by file path, since a path alone isn't a stable
   identity across renames, syncing, or moving the file between machines.
-- The stored value is `HMAC-SHA256(anchor_key, luggage_id || generation)`, where `anchor_key` is derived via
-  HKDF from the same raw master key already computed from your passphrase, domain-separated from encryption.
-  This means the anchor can only be produced or validated with your current passphrase, and it rotates
-  automatically the moment you change it (`passwd`/`upgrade-format`) - an anchor written under an old
-  passphrase simply stops validating and is transparently replaced, it never blocks a legitimate `passwd`.
-- On open, if the Luggage's current generation is *behind* the highest generation this anchor has recorded
-  before, `cl open` shows the current vs. previously-seen generation and asks you to type an exact confirmation
-  sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate overrides. From
-  the Python API, this is `PossibleRollbackDetected`; pass `accept_rollback=True` to `Luggage(...)` to proceed
-  (this becomes the new locally-trusted baseline).
-- The anchor is updated at open time (and right after a re-key), not on every individual write - so a
+- Signed using the same general-purpose signing primitive described above, with a key derived via HKDF from
+  your current raw master key. This means the record can only be produced or validated with your current
+  passphrase, and it rotates automatically the moment you change it (`passwd`/`upgrade-format`) - a record
+  written under an old passphrase simply stops validating and is transparently replaced, it never blocks a
+  legitimate `passwd`.
+- On open, if the Luggage's current generation is *behind* the generation recorded in a still-verifying local
+  record, `cl open` shows the current vs. previously-seen generation and asks you to type an exact
+  confirmation sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate
+  overrides. From the Python API, this is `PossibleRollbackDetected`; pass `accept_rollback=True` to
+  `Luggage(...)` to proceed (this becomes the new locally-trusted baseline).
+- **A MISSING or unverifiable local record is always silently tolerated - never a confirmation prompt, never
+  a warning.** A new machine, cleared local application state, or a legitimate passphrase change since the
+  record was last written are all ordinary, human-explainable situations: there is simply nothing reliable to
+  compare against, so a fresh record is written and this quietly becomes the new baseline. The *only* thing
+  that ever raises `PossibleRollbackDetected` is a record that verifies successfully AND reports a higher
+  generation than what's here now.
+- The record is updated at open time (and right after a re-key), not on every individual write - so a
   rollback to a generation between two writes of the same still-open session is only caught on the *next*
   open, not immediately.
 - This is explicitly a **local trust anchor, not a cryptographic guarantee**: it depends on this local state
   directory not being inside whatever synced/shared storage an attacker can also reach (true by default with
   `platformdirs` on every supported platform), and it can only warn about a rollback if this machine has
-  actually opened a newer generation before. Moving a Luggage to a new machine for the first time, or restoring
-  it after clearing local application state, is indistinguishable from "first time seen" - there is nothing to
-  compare against yet.
+  actually opened a newer generation before.
 - Format version 1 only, or a format version 2 Luggage without a `luggage_id` (predates this feature): no
-  rollback anchor is checked or written. Nothing about opening or using such a Luggage changes.
-
-### Automatic open chain (format version 2 only)
-
-Separately from the rollback anchor above, every `open` of a format version 2 Luggage also extends a small,
-local, append-only chain: each open signs (using the signing primitive above) a message tied to the manifest
-generation seen at that moment, chained onto the last entry recorded locally for this Luggage.
-
-- **Tolerant of the chain having been erased, or never existing on this machine** (e.g. a new machine, or
-  cleared local application state): `cl open` shows a warning and asks you to type an exact confirmation
-  sentence ("I ACCEPT A NEW CHAIN") before starting a fresh one. From the Python API, this is
-  `SignatureChainNotEstablished`; pass `accept_new_chain=True` to `Luggage(...)` to proceed.
-- **No warning for a genuinely brand-new Luggage** (nothing has ever been added to it, on any machine) - only
-  for a Luggage that has real history but no local record of it on this machine.
-- **`cl open --require-signature-chain` / `Luggage(..., require_signature_chain=True)`**: refuse to open
-  unless this machine already has a verified local chain for this Luggage - no "start a new chain"
-  confirmation is offered at all. For callers that want a hard guarantee rather than the default
-  tolerant-of-a-new-machine behavior.
-- Only the last link is checked on each open, not the full history - the same scope limitation the rollback
-  anchor above already accepts for itself.
-- Self-heals after `passwd`/`upgrade-format`: a re-key naturally makes the chain's last entry (signed under the
-  old key) fail to verify under the new one - both commands extend the chain under the new key immediately,
-  so the next `open` doesn't hit an avoidable warning for an entirely expected reason.
-- Local state only: reading/decrypting a Luggage never depends on this - it's only ever consulted when opening,
-  to decide whether to extend the chain.
-- **`cl info --check <path>` / `Luggage.check_signature_chain()`**: a read-only way to ask "does this machine's
-  local chain confirm it has already seen this Luggage's current state?" without extending the chain the way a
-  regular `open` does. Since verifying a chain link requires the same signing key `sign()` uses, `--check` is the
-  one `cl info` option that asks for the passphrase - `cl info` otherwise never does. The result is shown as a
-  "Signature chain" row: "confirmed latest", "NOT confirmed" (new machine, cleared local state, or the passphrase
-  changed since - the chain can't tell these apart, same as `open`'s own tolerant treatment of them), or "run with
-  --check to verify" when `--check` wasn't passed. From the Python API, open with
-  `Luggage(..., extend_signature_chain=False)` (skips the automatic check/extend entirely - no
-  `SignatureChainNotEstablished`, no local write) and then call `check_signature_chain()` explicitly, any number
-  of times, with no side effects.
+  rollback detector record is checked or written. Nothing about opening or using such a Luggage changes.
+- **`cl info --check <path>` / `Luggage.check_rollback_detector()`**: a read-only way to ask "does this
+  machine's local record confirm it has already seen this Luggage's current state?" without updating it the
+  way a regular `open` does. Since verifying the record requires the same signing key `sign()` uses, `--check`
+  is the one `cl info` option that asks for the passphrase - `cl info` otherwise never does. The result is
+  folded into the same "Rollback check" line `cl info` always shows (see above): "no rollback detected
+  (generation N)" (green), "POSSIBLE ROLLBACK (current generation N, previously saw generation M)" (amber -
+  an actual detected rollback, with the real numbers), or "no local record" (colorless - nothing reliable to
+  compare, not a verdict) when `--check` was passed; just "present"/"not present" (colorless either way) when
+  it wasn't. From the Python API, open with `Luggage(..., update_rollback_detector=False)` (skips the
+  automatic check/update entirely - no `PossibleRollbackDetected`, no local write) and then call
+  `check_rollback_detector()` explicitly, any number of times, with no side effects.
 
 ### File permissions are a POSIX concept
 
@@ -667,8 +782,9 @@ IDs `-3`, `-2` and `-1` are always present:
 
 * `-1`: The Luggage's cryptographic parameters. These include a random salt, which KDF is used and its
   settings (PBKDF2 iteration count, or Argon2id memory/time/parallelism), and the Luggage's format version
-  (1 or 2, see "Security model" above). By default, PBKDF2 with 1 million iterations and a 24-byte random
-  salt are used; all of these values are validated on load and rejected if out of a sane range.
+  (1 or 2, see "Security model" above). New Luggages default to Argon2id with a 24-byte random salt (PBKDF2's
+  1-million-iteration default is used when `kdf="pbkdf2"` is passed explicitly - see "Security model" above);
+  all of these values are validated on load and rejected if out of a sane range.
 
   **Notes**:
     * This entry is the only one not encrypted; these parameters are not secret and they are needed to perform
@@ -692,7 +808,7 @@ IDs `-3`, `-2` and `-1` are always present:
     * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as
       format version 1.
     * Format version 2 Luggages also have a `luggage_id`: a random, stable identity for this Luggage,
-      independent of its file path (used by the rollback anchor - see "Security model" below). Generated once
+      independent of its file path (used by the rollback detector - see "Security model" below). Generated once
       and preserved across `change_passphrase`; absent for format version 1 Luggages and for any format
       version 2 Luggage created before this field existed (until its next `change_passphrase` or
       `upgrade-format`, which assigns one).
@@ -701,7 +817,7 @@ IDs `-3`, `-2` and `-1` are always present:
   Luggage (and a counter, the *generation*, that increases on every change), used to detect an entry having
   been deleted or an extra one injected by someone with write access to the file but not the passphrase. This
   alone does not protect against the entire Luggage file being replaced with an older, complete backup (that
-  backup was genuinely valid when it was made, just stale) - see "Rollback anchor" under "Security model"
+  backup was genuinely valid when it was made, just stale) - see "Rollback detector" under "Security model"
   below for the (local, best-effort) mitigation for that specific case.
 
 * `-2`: The Luggage's secret texts. Each secret has a unique name associated with it, and arbitrary UTF-8 contents.

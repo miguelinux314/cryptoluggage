@@ -29,7 +29,7 @@ class TestCreation(unittest.TestCase):
 
             try:
                 os.remove(tmp_path)
-                l1 = Luggage.create_new(path=tmp_path, passphrase=password)
+                l1 = Luggage.create_new(path=tmp_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
                 # Check bad password control
                 l1.close()
 
@@ -60,7 +60,7 @@ class TestCreation(unittest.TestCase):
 
             try:
                 os.remove(tmp_path)
-                l1 = Luggage.create_new(path=tmp_path, passphrase=password)
+                l1 = Luggage.create_new(path=tmp_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
                 # Check concurrency control
                 try:
                     Luggage(tmp_path, passphrase=password)

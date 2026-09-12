@@ -2328,21 +2328,30 @@ class Luggage:
         parse as JSON (LuggageParams.loads(..., legacy=False)'s own error already explains
         this possibility), without ever attempting to unpickle it.
 
-        :return: a dict, always containing "path" and "file_size_bytes". If the file could
-          not even be read as a token_store database, adds "error" (str) and stops there.
-          Otherwise adds "row_ids" (sorted list of every id present) and "file_row_count"
-          (how many of those are >= 0, i.e. how many files are stored - not their names,
-          sizes, or contents). If the params row is missing, or present but doesn't parse/
-          validate, adds "params_error" (str) and stops there. Otherwise adds
-          "format_version", "kdf", and (kdf == "argon2id" only) "argon2_memory_cost_kib"/
-          "argon2_time_cost"/"argon2_parallelism", plus "luggage_id" (format_version >= 2
-          only - may be None on a v2 file predating item 16).
+        :return: a dict, always containing "name" (the file's base name, not its full path -
+          this is public information about the Luggage itself, not about where it happens to
+          be stored on this particular machine), "file_size_bytes", and "sha256" (hex digest
+          of the whole file's bytes - a fingerprint useful for comparing copies without
+          opening either one). If the file could not even be read as a token_store database,
+          adds "error" (str) and stops there. Otherwise adds "file_row_count" (how many
+          files are stored - not their names, sizes, or contents). If the params row is
+          missing, or present but doesn't parse/validate, adds "params_error" (str) and
+          stops there.
+          Otherwise adds "format_version", "kdf", and (kdf == "argon2id" only)
+          "argon2_memory_cost_kib"/"argon2_time_cost"/"argon2_parallelism", plus "luggage_id"
+          (format_version >= 2 only - may be None on a v2 file predating item 16).
         :raises FileNotFoundError: if path does not exist.
         """
         if not os.path.exists(path):
             raise FileNotFoundError(f"Luggage file {path} does not exist.")
 
-        info = {"path": path, "file_size_bytes": os.path.getsize(path)}
+        hasher = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                hasher.update(chunk)
+
+        info = {"name": os.path.basename(path), "file_size_bytes": os.path.getsize(path),
+               "sha256": hasher.hexdigest()}
         conn = sqlite3.connect(path)
         try:
             cursor = conn.cursor()

@@ -143,13 +143,23 @@ def _print_box(sections: list) -> None:
     value_width = max((len(row[1]) for row in all_rows), default=0)
     content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
     value_width = content_width - label_width - 3
+    # Center titles on the ":" column (label_width + 1 within content), not on the whole
+    # line - the ":" is what visually anchors every row, so that's where a title centered
+    # "on the table" should sit too. Clamped so a long title (or one near an edge) never
+    # pads negative or overflows content_width.
+    colon_index = label_width + 1
+
+    def _title_line(title):
+        left_pad = colon_index - len(title) // 2
+        left_pad = max(0, min(left_pad, content_width - len(title)))
+        return " " * left_pad + title + " " * (content_width - len(title) - left_pad)
 
     fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
     for section_index, (title, rows) in enumerate(sections):
         if section_index > 0:
             fragments.append((_BOX_ACCENT_STYLE, "│ " + " " * content_width + " │\n"))
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
-        fragments.append((_BOX_ACCENT_STYLE, title.center(content_width)))
+        fragments.append((_BOX_ACCENT_STYLE, _title_line(title)))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
         for row in rows:
             label, value = row[0], row[1]
@@ -215,17 +225,19 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         return
 
     if as_json:
-        print(json.dumps(info, indent=2))
+        # row_ids is an internal implementation detail (raw sentinel row ids like -1/-4),
+        # not something either view needs to report on - just the file count.
+        print(json.dumps({k: v for k, v in info.items() if k != "row_ids"}, indent=2))
         return
 
-    rows = [("Path", info["path"]),
+    rows = [("Name", info["name"]),
             ("Size", f"{info['file_size_bytes']} bytes "
-                     f"({_format_size_human(info['file_size_bytes'])})")]
+                     f"({_format_size_human(info['file_size_bytes'])})"),
+            ("SHA-256", info["sha256"])]
     if "error" in info:
         rows.append(("Error", info["error"]))
     else:
-        rows.append(("Rows", f"{len(info['row_ids'])} total, "
-                             f"{info['file_row_count']} file(s) stored"))
+        rows.append(("Files", str(info["file_row_count"])))
         if "params_error" in info:
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:

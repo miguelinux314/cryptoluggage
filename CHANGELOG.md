@@ -42,6 +42,14 @@
   cryptoluggage version supports (format_version 2, `argon2id`), amber otherwise - a nudge
   towards `cl upgrade-format`/re-running `passwd` with `kdf="argon2id"`, not a claim that the
   current choice is unsafe. New dependency: `packaging` (PEP 440 version comparison).
+- `Luggage.inspect(path)` / `cl info`: the file's path is now reported as `"name"` (its base
+  file name, not the full path - public information about the Luggage itself, not about
+  where it happens to live on this particular machine) instead of `"path"`, shown as a
+  "Name" row. Added `"sha256"` (hex digest of the whole file, shown as a "SHA-256" row) - a
+  fingerprint for comparing copies without opening either one. Both the box and `--json` now
+  report only the file count ("Files" row / `"file_row_count"`), not the total row count
+  (which included internal bookkeeping rows like the parameters/manifest entries) - `--json`
+  still excludes the raw `"row_ids"` list itself (an internal implementation detail).
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

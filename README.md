@@ -60,13 +60,15 @@ warning instead of opening directly - see "Rollback anchor" and "Automatic open 
 ### Inspect a Luggage without opening it
 
 `cl info <luggage_path>` prints publicly-visible information about a Luggage - **without asking
-for a passphrase**, since everything it shows comes from the file's plaintext parameters entry
-(salt, KDF choice, format version) and the raw structure of its storage, never anything
-encrypted: format version, KDF (and its Argon2id settings, if used), how many rows exist and how
-many of those are files (not their names, sizes, or contents), and the Luggage's `luggage_id`
-(format version 2 only). Safe to run on any file, including ones you're not sure are even a
-Luggage, or an untrusted/corrupted one - it never unpickles anything, even to recognize a
-pre-3.1.0 legacy file (that's inferred only from the parameters not parsing as JSON).
+for a passphrase**, since everything it shows comes from the file's own bytes (its name, size,
+and a SHA-256 fingerprint of the whole file - useful for comparing copies without opening
+either one) plus its plaintext parameters entry (salt, KDF choice, format version) and the raw
+structure of its storage, never anything encrypted: format version, KDF (and its Argon2id
+settings, if used), how many files are stored (not their names, sizes, or contents), and the
+Luggage's `luggage_id` (format version 2 only). Safe to run on any
+file, including ones you're not sure are even a Luggage, or an untrusted/corrupted one - it
+never unpickles anything, even to recognize a pre-3.1.0 legacy file (that's inferred only from
+the parameters not parsing as JSON).
 
 By default this prints one small, styled box (drawn with `prompt_toolkit`, the same TUI
 library used for the rest of the CLI's interactive prompts): a **System info** section
@@ -82,22 +84,23 @@ Example:
 
 ```
 cl info test.lug
-╭──────────────────────────────────────────────────────────╮
-│                       System info                        │
-│              Hostname : mymachine                        │
-│        Python version : 3.12.0                           │
-│ cryptoluggage version : 4.0.1.dev0                       │
-│  cryptography version : 50.0.0                           │
-│                                                          │
-│                       Luggage info                       │
-│                  Path : test.lug                         │
-│                  Size : 12288 bytes (12.0 KiB)           │
-│                  Rows : 4 total, 0 file(s) stored        │
-│        Format version : 2 (cryptoluggage >= v4.0.1)      │
-│                   KDF : pbkdf2                           │
-│            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
-│       Signature chain : run with --check to verify       │
-╰──────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────────────────╮
+│                  System info                                                             │
+│              Hostname : mymachine                                                        │
+│        Python version : 3.12.0                                                           │
+│ cryptoluggage version : 4.0.1.dev0                                                       │
+│  cryptography version : 50.0.0                                                           │
+│                                                                                          │
+│                 Luggage info                                                             │
+│                  Name : test.lug                                                         │
+│                  Size : 12288 bytes (12.0 KiB)                                           │
+│               SHA-256 : 42bc3cc10c1f07d8dc09dbf73e45367b28c8583a23093037f3d6ec322602353c │
+│                 Files : 0                                                                │
+│        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
+│                   KDF : pbkdf2                                                           │
+│            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb                                 │
+│       Signature chain : run with --check to verify                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 The box uses rounded corners, a centered title per section, and right-aligned labels, all in
@@ -108,7 +111,10 @@ upgrade-format` / re-running `passwd` with `kdf="argon2id"`, not a claim that pb
 format_version 1 are unsafe) otherwise.
 
 Omit the path (`cl info`) to see only the System info section plus a usage reminder. Pass `--json` (only
-meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in. Pass
+meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in - it
+never includes the raw `row_ids` list `Luggage.inspect()` itself also returns (as a Python API result), an
+internal implementation detail neither view needs to report on; just the file count (`"file_row_count"`).
+Pass
 `--check` (format version 2 only) to also verify the local signature chain - see "Automatic open chain" under
 "Security model" below; this is the one case where `cl info` asks for the passphrase. Pass `--check-updates`
 to also query PyPI for the latest released `cryptoluggage`/`cryptography` versions and color those two rows

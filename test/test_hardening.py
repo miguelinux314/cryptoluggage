@@ -18,6 +18,7 @@ Also includes a "legacy fixture still opens" regression anchor (see bottom of fi
 import contextlib
 import csv
 import gc
+import hashlib
 import io
 import json
 import os
@@ -4168,8 +4169,9 @@ class TestLuggageInfo(unittest.TestCase):
             with Luggage.create_new(path=path, passphrase=password) as l:
                 pass
             info = Luggage.inspect(path)
-            self.assertEqual(info["path"], path)
+            self.assertEqual(info["name"], os.path.basename(path))
             self.assertEqual(info["file_size_bytes"], os.path.getsize(path))
+            self.assertEqual(info["sha256"], hashlib.sha256(open(path, "rb").read()).hexdigest())
             self.assertNotIn("error", info)
             self.assertNotIn("params_error", info)
             self.assertEqual(info["format_version"], 1)
@@ -4185,6 +4187,8 @@ class TestLuggageInfo(unittest.TestCase):
             info2 = Luggage.inspect(path)
             self.assertEqual(info2["file_row_count"], 2)
             self.assertEqual(len(info2["row_ids"]), len(info["row_ids"]) + 2)
+            # The file's content changed (two rows added), so the fingerprint must differ.
+            self.assertNotEqual(info2["sha256"], info["sha256"])
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4284,8 +4288,9 @@ class TestLuggageInfo(unittest.TestCase):
         try:
             info = Luggage.inspect(path)
             self.assertIn("error", info)
-            self.assertEqual(info["path"], path)
+            self.assertEqual(info["name"], os.path.basename(path))
             self.assertIn("file_size_bytes", info)
+            self.assertIn("sha256", info)  # computable even for a non-cryptoluggage file
             self.assertNotIn("row_ids", info)
             self.assertNotIn("params_error", info)
             self.assertNotIn("format_version", info)
@@ -4333,7 +4338,7 @@ class TestLuggageInfo(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(info)
             printed = buf.getvalue()
-            self.assertIn(path, printed)
+            self.assertIn(os.path.basename(path), printed)
             self.assertIn("1", printed)
             self.assertIn("pbkdf2", printed)
         finally:
@@ -4383,7 +4388,8 @@ class TestLuggageInfo(unittest.TestCase):
                     os.remove(path)
 
     def test_print_luggage_info_error_only(self):
-        info = {"path": "/some/fake/path.lug", "file_size_bytes": 5, "error": "boom"}
+        info = {"name": "fake_path.lug", "file_size_bytes": 5, "sha256": "ab" * 32,
+               "error": "boom"}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             print_luggage_info(info)  # must not raise/KeyError
@@ -4392,8 +4398,9 @@ class TestLuggageInfo(unittest.TestCase):
 
     def test_print_luggage_info_params_error_only(self):
         info = {
-            "path": "/some/fake/path.lug",
+            "name": "fake_path.lug",
             "file_size_bytes": 5,
+            "sha256": "ab" * 32,
             "row_ids": [-1],
             "file_row_count": 0,
             "params_error": "could not parse params",
@@ -4517,6 +4524,35 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertTrue(label_field_a.endswith("A"))
         self.assertTrue(label_field_a.startswith(" "))
 
+    def test_print_box_title_centered_on_colon_column_not_whole_line(self):
+        # Longer label than title, so a title centered on the whole line would land at a
+        # different column than one centered on the ":" - this distinguishes the two.
+        text = self._capture(
+            _print_box,
+            [("Title", [("A very long label indeed", "1")])])
+        lines = self._printed_lines(text)
+        title_line, content_line = lines[1], lines[2]
+
+        colon_col = content_line.index(" : ") + 1  # index of ":" itself
+        title_start = title_line.index("Title")
+        title_center_col = title_start + len("Title") / 2
+        self.assertAlmostEqual(title_center_col, colon_col, delta=1)
+
+        # And NOT centered on the whole line (which would put its center at line-width / 2).
+        line_center_col = len(title_line) / 2
+        self.assertNotAlmostEqual(title_center_col, line_center_col, delta=1)
+
+    def test_print_box_title_centering_clamped_when_title_longer_than_colon_allows(self):
+        """A title long enough that centering it on the ":" column would overflow the box
+        (or push it negative) must clamp instead of raising or corrupting alignment."""
+        text = self._capture(
+            _print_box,
+            [("A Very Long Section Title That Dominates The Box", [("A", "1")])])
+        lines = self._printed_lines(text)
+        lengths = {len(line) for line in lines}
+        self.assertEqual(len(lengths), 1, msg=f"Inconsistent line lengths: {lines!r}")
+        self.assertIn("A Very Long Section Title That Dominates The Box", lines[1])
+
     def test_print_box_multiple_sections_separated_by_blank_line(self):
         text = self._capture(
             _print_box,
@@ -4637,7 +4673,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertIn(socket.gethostname(), printed)
         self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.", printed)
         self.assertNotIn("Luggage info", printed)
-        self.assertNotIn("Path :", printed)
+        self.assertNotIn("Name :", printed)
 
     def test_print_luggage_info_none_as_json_true_has_no_effect(self):
         printed_a = self._capture(print_luggage_info, None, as_json=False)
@@ -4663,7 +4699,11 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             self.assertEqual(mock_print.call_count, 1)
             printed = str(mock_print.call_args_list[0].args[0])
             round_tripped = json.loads(printed)
-            self.assertEqual(round_tripped, info)
+            # row_ids is deliberately excluded from --json (internal implementation detail;
+            # row_count already gives the same total) - everything else matches info as-is.
+            self.assertEqual(round_tripped,
+                            {k: v for k, v in info.items() if k != "row_ids"})
+            self.assertNotIn("row_ids", printed)
             self.assertNotIn("cryptoluggage version", printed)
             self.assertNotIn("System info", printed)
             self.assertNotIn(socket.gethostname(), printed)
@@ -4874,7 +4914,10 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             result = self._run_cli_info([path, "--json"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             parsed = json.loads(result.stdout)
-            self.assertEqual(parsed["path"], path)
+            self.assertEqual(parsed["name"], os.path.basename(path))
+            self.assertNotIn("row_ids", parsed)
+            self.assertIn("file_row_count", parsed)
+            self.assertIn("sha256", parsed)
             self.assertNotIn("cryptoluggage version", result.stdout)
             self.assertNotIn("System info", result.stdout)
         finally:

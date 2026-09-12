@@ -97,6 +97,23 @@ def _print_box(title: str, rows: list) -> None:
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
+# Which cryptoluggage release first introduced each on-disk format_version, so `cl info` can
+# show a range alongside the bare number. Keep this updated whenever a new format_version ships.
+_FORMAT_VERSION_INTRODUCED = {
+    1: "original format",
+    2: "from v4.0.0",
+}
+
+
+def _format_version_label(format_version: int) -> str:
+    """Return e.g. '2 (from v4.0.0)' for display, falling back gracefully for an unknown
+    (future) format_version this running version doesn't know the introduction range of."""
+    range_note = _FORMAT_VERSION_INTRODUCED.get(format_version)
+    if range_note is None:
+        return str(format_version)
+    return f"{format_version} ({range_note})"
+
+
 def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
     be present and when - as one box, alongside a separate "System info" box describing the
@@ -133,7 +150,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
         if "params_error" in info:
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
-            rows.append(("Format version", str(info["format_version"])))
+            rows.append(("Format version", _format_version_label(info["format_version"])))
             rows.append(("KDF", info["kdf"]))
             if info["kdf"] == "argon2id":
                 rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))

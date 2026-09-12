@@ -18,7 +18,8 @@
   passphrase. Shows a "System info" box (cryptoluggage version, hostname) plus a "Luggage
   info" box, styled with `prompt_toolkit` (the same TUI library used elsewhere in the CLI);
   `<path>` is optional (system info only); `--json` prints only the Luggage's own info as
-  JSON.
+  JSON. The format version is shown alongside the release range that introduced it (e.g.
+  "2 (from v4.0.0)").
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

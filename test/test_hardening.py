@@ -4237,6 +4237,29 @@ class TestLuggageInfo(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_print_luggage_info_format_version_shows_release_range(self):
+        password = _random_password()
+        path_v1 = _tmp_lug_path()
+        path_v2 = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path_v1, passphrase=password) as l:
+                pass
+            with Luggage.create_new(path=path_v2, passphrase=password, format_version=2) as l:
+                pass
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                print_luggage_info(Luggage.inspect(path_v1))
+            self.assertIn("1 (original format)", buf.getvalue())
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                print_luggage_info(Luggage.inspect(path_v2))
+            self.assertIn("2 (from v4.0.0)", buf.getvalue())
+        finally:
+            for path in (path_v1, path_v2):
+                if os.path.exists(path):
+                    os.remove(path)
+
     def test_print_luggage_info_error_only(self):
         info = {"path": "/some/fake/path.lug", "file_size_bytes": 5, "error": "boom"}
         buf = io.StringIO()

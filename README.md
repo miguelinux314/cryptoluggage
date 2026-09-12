@@ -88,16 +88,16 @@ cl info test.lug
 │ Hostname              : mymachine  │
 └────────────────────────────────────┘
 
-┌─────────────────────────────────────────────────┐
-│ Luggage info                                     │
-├─────────────────────────────────────────────────┤
-│ Path           : test.lug                        │
-│ Size           : 12288 bytes (12.0 KiB)          │
-│ Rows           : 4 total, 0 file(s) stored       │
-│ Format version : 2                               │
-│ KDF            : pbkdf2                          │
-│ Luggage ID     : eca6b7a1fa6a49839128c4f8ad7535eb│
-└─────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────┐
+│ Luggage info                                      │
+├───────────────────────────────────────────────────┤
+│ Path           : test.lug                         │
+│ Size           : 12288 bytes (12.0 KiB)           │
+│ Rows           : 4 total, 0 file(s) stored        │
+│ Format version : 2 (from v4.0.0)                  │
+│ KDF            : pbkdf2                           │
+│ Luggage ID     : eca6b7a1fa6a49839128c4f8ad7535eb │
+└───────────────────────────────────────────────────┘
 ```
 
 Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only

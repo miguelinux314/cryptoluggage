@@ -27,6 +27,7 @@ import shutil
 import sqlite3
 import stat
 import string
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -70,7 +71,7 @@ from cryptoluggage.luggage import (
     _next_local_signing_nonce,
     _signature_chain_path_for,
 )
-from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray
+from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray, print_luggage_info
 
 
 def _random_password(length=32):
@@ -4012,6 +4013,262 @@ class TestSignatureChain(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+
+class TestLuggageInfo(unittest.TestCase):
+    """New item: `Luggage.inspect(path)` (classmethod, no passphrase) + `cl info` CLI command.
+
+    Everything here comes only from the plaintext parameters row and the raw token_store
+    structure - see Luggage.inspect's docstring in luggage.py for exactly which keys are
+    present and when."""
+
+    fast_argon2_kwargs = TestArgon2idKdf.fast_argon2_kwargs
+
+    def _printed_text(self, mock_print):
+        return "\n".join(str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
+
+    # --- Luggage.inspect() on healthy Luggage files -----------------------------------------
+
+    def test_inspect_fresh_v1_luggage(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                pass
+            info = Luggage.inspect(path)
+            self.assertEqual(info["path"], path)
+            self.assertEqual(info["file_size_bytes"], os.path.getsize(path))
+            self.assertNotIn("error", info)
+            self.assertNotIn("params_error", info)
+            self.assertEqual(info["format_version"], 1)
+            self.assertEqual(info["kdf"], "pbkdf2")
+            self.assertNotIn("luggage_id", info)
+            self.assertEqual(sorted(info["row_ids"]), [-3, -2, -1])
+            self.assertEqual(info["file_row_count"], 0)
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.encrypted_fs["/a.txt"] = __file__
+                l.encrypted_fs["/b.txt"] = __file__
+
+            info2 = Luggage.inspect(path)
+            self.assertEqual(info2["file_row_count"], 2)
+            self.assertEqual(len(info2["row_ids"]), len(info["row_ids"]) + 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_fresh_v2_luggage(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            info = Luggage.inspect(path)
+            self.assertEqual(info["format_version"], 2)
+            self.assertIn("luggage_id", info)
+            self.assertRegex(info["luggage_id"], r"^[0-9a-f]{32}$")
+            self.assertIn(-4, info["row_ids"])  # manifest row, v2 only
+            self.assertEqual(sorted(info["row_ids"]), [-4, -3, -2, -1])
+            self.assertEqual(info["file_row_count"], 0)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_argon2id_kdf_fields(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        pbkdf2_path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                pass
+            info = Luggage.inspect(path)
+            self.assertEqual(info["kdf"], "argon2id")
+            self.assertEqual(info["argon2_memory_cost_kib"], self.fast_argon2_kwargs["argon2_memory_cost_kib"])
+            self.assertEqual(info["argon2_time_cost"], self.fast_argon2_kwargs["argon2_time_cost"])
+            self.assertEqual(info["argon2_parallelism"], self.fast_argon2_kwargs["argon2_parallelism"])
+
+            with Luggage.create_new(path=pbkdf2_path, passphrase=password) as l:
+                pass
+            pbkdf2_info = Luggage.inspect(pbkdf2_path)
+            self.assertEqual(pbkdf2_info["kdf"], "pbkdf2")
+            self.assertNotIn("argon2_memory_cost_kib", pbkdf2_info)
+            self.assertNotIn("argon2_time_cost", pbkdf2_info)
+            self.assertNotIn("argon2_parallelism", pbkdf2_info)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(pbkdf2_path):
+                os.remove(pbkdf2_path)
+
+    def test_inspect_never_touches_secrets(self):
+        """Luggage.inspect never needs (or accepts) a passphrase - confirm the returned dict
+        leaks nothing derived from the encrypted secrets, on a Luggage that has real ones."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["super_secret_name"] = "super_secret_value_xyz"
+
+            with unittest.mock.patch.object(
+                    Luggage, "secrets",
+                    new_callable=unittest.mock.PropertyMock,
+                    side_effect=AssertionError("Luggage.inspect must never touch .secrets")):
+                info = Luggage.inspect(path)
+
+            dumped = json.dumps(info, default=str)
+            self.assertNotIn("super_secret_name", dumped)
+            self.assertNotIn("super_secret_value_xyz", dumped)
+            # inspect() is a classmethod - confirm it works with no passphrase in scope at all.
+            self.assertNotIn("passphrase", info)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- Luggage.inspect() on the real legacy pickle fixture --------------------------------
+
+    def test_inspect_legacy_pickle_fixture(self):
+        src = os.path.join(FIXTURES_DIR, "legacy_v0_3.0.3.lug")
+        fd, path = tempfile.mkstemp(suffix=".lug")
+        os.close(fd)
+        os.remove(path)
+        shutil.copy2(src, path)
+        try:
+            info = Luggage.inspect(path)
+            self.assertIn("params_error", info)
+            self.assertIn("--legacy", info["params_error"])
+            self.assertNotIn("format_version", info)
+            self.assertNotIn("kdf", info)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- Luggage.inspect() error paths -------------------------------------------------------
+
+    def test_inspect_non_sqlite_file(self):
+        fd, path = tempfile.mkstemp(suffix=".lug")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"this is definitely not a sqlite database, just random bytes \x00\x01\x02")
+        try:
+            info = Luggage.inspect(path)
+            self.assertIn("error", info)
+            self.assertEqual(info["path"], path)
+            self.assertIn("file_size_bytes", info)
+            self.assertNotIn("row_ids", info)
+            self.assertNotIn("params_error", info)
+            self.assertNotIn("format_version", info)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_nonexistent_path_raises(self):
+        path = _tmp_lug_path()  # guaranteed not to exist
+        with self.assertRaises(FileNotFoundError):
+            Luggage.inspect(path)
+
+    def test_inspect_missing_params_row(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                pass
+
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute("DELETE FROM token_store WHERE id=-1")
+                conn.commit()
+            finally:
+                conn.close()
+
+            info = Luggage.inspect(path)
+            self.assertIn("params_error", info)
+            self.assertIn("no parameters entry", info["params_error"].lower())
+            self.assertNotIn("format_version", info)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- print_luggage_info() ----------------------------------------------------------------
+
+    def test_print_luggage_info_healthy_v1(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                pass
+            info = Luggage.inspect(path)
+            with unittest.mock.patch("builtins.print") as mock_print:
+                print_luggage_info(info)
+            printed = self._printed_text(mock_print)
+            self.assertIn(path, printed)
+            self.assertIn("1", printed)
+            self.assertIn("pbkdf2", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_healthy_v2_argon2id(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                pass
+            info = Luggage.inspect(path)
+            with unittest.mock.patch("builtins.print") as mock_print:
+                print_luggage_info(info)
+            printed = self._printed_text(mock_print)
+            self.assertIn("argon2id", printed)
+            self.assertIn(info["luggage_id"], printed)
+            self.assertIn(str(self.fast_argon2_kwargs["argon2_memory_cost_kib"]), printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_error_only(self):
+        info = {"path": "/some/fake/path.lug", "file_size_bytes": 5, "error": "boom"}
+        with unittest.mock.patch("builtins.print") as mock_print:
+            print_luggage_info(info)  # must not raise/KeyError
+        printed = self._printed_text(mock_print)
+        self.assertIn("boom", printed)
+
+    def test_print_luggage_info_params_error_only(self):
+        info = {
+            "path": "/some/fake/path.lug",
+            "file_size_bytes": 5,
+            "row_ids": [-1],
+            "file_row_count": 0,
+            "params_error": "could not parse params",
+        }
+        with unittest.mock.patch("builtins.print") as mock_print:
+            print_luggage_info(info)  # must not raise/KeyError
+        printed = self._printed_text(mock_print)
+        self.assertIn("could not parse params", printed)
+
+    # --- End-to-end CLI wiring ("cl info <path>") --------------------------------------------
+
+    def test_cli_info_end_to_end_success(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "info", path],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("2", result.stdout)
+            self.assertIn(luggage_id, result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_end_to_end_nonexistent_path(self):
+        path = _tmp_lug_path()  # guaranteed not to exist
+        result = subprocess.run(
+            [sys.executable, "-m", "cryptoluggage", "info", path],
+            capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

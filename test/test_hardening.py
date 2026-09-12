@@ -62,11 +62,13 @@ from cryptoluggage.luggage import (
     BadPasswordOrCorruptedException,
     LuggageIntegrityError,
     PossibleRollbackDetected,
+    SignatureChainNotEstablished,
     LuggageAEAD,
     _anchor_state_dir,
     _anchor_path_for,
     _signing_state_path_for,
     _next_local_signing_nonce,
+    _signature_chain_path_for,
 )
 from cryptoluggage.__main__ import Main, parse_bool_flag, zero_bytearray
 
@@ -3659,6 +3661,357 @@ class TestCounterBasedNonces(unittest.TestCase):
             token_random_2[:LuggageAEAD.nonce_length_bytes])
         self.assertNotEqual(
             token_random_1[:LuggageAEAD.nonce_length_bytes], explicit_nonce)
+
+
+class TestSignatureChain(unittest.TestCase):
+    """Automatic local open-signature chain (commit 3ca8aa4, ROADMAP.md 'Automatic local
+    open-signature chain (v4.0.1)'): every successful open of a format_version >= 2,
+    luggage_id-bearing Luggage automatically extends a small local, append-only signature
+    chain (Luggage._check_and_extend_signature_chain), tolerant of the chain never having
+    existed locally or having been erased (SignatureChainNotEstablished, unless the Luggage
+    is genuinely brand-new at generation 0), with accept_new_chain=True/require_signature_chain
+    to control what happens then - see luggage.py's SignatureChainNotEstablished and
+    _check_and_extend_signature_chain docstrings for the full contract.
+
+    Every test here uses a fresh CRYPTOLUGGAGE_ANCHOR_DIR (see setUp/tearDown), following the
+    same pattern as TestRollbackAnchor/TestCounterBasedNonces above, so nothing here touches
+    the developer's real per-user state directory.
+    """
+
+    def setUp(self):
+        self._anchor_tmp_dir = tempfile.mkdtemp()
+        self._old_anchor_env = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
+        os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._anchor_tmp_dir
+
+    def tearDown(self):
+        if self._old_anchor_env is None:
+            os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
+        else:
+            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._old_anchor_env
+        shutil.rmtree(self._anchor_tmp_dir, ignore_errors=True)
+
+    def _read_chain(self, luggage_id):
+        with open(_signature_chain_path_for(luggage_id), "r") as f:
+            return json.load(f)
+
+    # --- 1. brand-new Luggage starts its own chain transparently -------------------------------
+
+    def test_create_new_establishes_single_entry_chain(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                self.assertIsNotNone(luggage_id)
+
+            chain_path = _signature_chain_path_for(luggage_id)
+            self.assertTrue(os.path.exists(chain_path))
+            chain = self._read_chain(luggage_id)
+            self.assertEqual(chain["luggage_id"], luggage_id)
+            self.assertEqual(len(chain["entries"]), 1)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 2. normal sequential opens never raise, chain grows by one entry per open -------------
+
+    def test_no_false_positive_on_sequential_opens_and_chain_grows(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v0"
+
+            self.assertEqual(len(self._read_chain(luggage_id)["entries"]), 1)
+
+            for i in range(1, 6):
+                with Luggage(path=path, passphrase=password) as l:
+                    self.assertEqual(l.secrets["k"], f"v{i - 1}")
+                    l.secrets["k"] = f"v{i}"
+                self.assertEqual(len(self._read_chain(luggage_id)["entries"]), i + 1)
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v5")
+            self.assertEqual(len(self._read_chain(luggage_id)["entries"]), 7)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 3. wiped local state on a Luggage with real history -----------------------------------
+
+    def test_wiped_local_state_raises_and_accept_new_chain_restarts(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k1"] = "v1"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k2"] = "v2"
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k3"] = "v3"
+
+            self.assertGreater(len(self._read_chain(luggage_id)["entries"]), 1)
+
+            # Simulate a new machine (or locally-cleared state): wipe the whole anchor dir.
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            with self.assertRaises(SignatureChainNotEstablished) as cm:
+                Luggage(path=path, passphrase=password)
+            self.assertEqual(cm.exception.path, path)
+
+            # Nothing was written by the failed attempt above.
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            with Luggage(path=path, passphrase=password, accept_new_chain=True) as l:
+                self.assertEqual(l.secrets["k1"], "v1")
+
+            # A fresh, single-entry chain - not appended to anything (there was nothing to
+            # append to), and not carrying over any pre-wipe entries.
+            chain = self._read_chain(luggage_id)
+            self.assertEqual(len(chain["entries"]), 1)
+
+            # And a subsequent normal reopen (no special kwargs) no longer raises.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k1"], "v1")
+            self.assertEqual(len(self._read_chain(luggage_id)["entries"]), 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 4. require_signature_chain=True wins over accept_new_chain=True -----------------------
+
+    def test_require_signature_chain_wins_over_accept_new_chain(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+
+            with self.assertRaises(SignatureChainNotEstablished):
+                Luggage(path=path, passphrase=password,
+                        accept_new_chain=True, require_signature_chain=True)
+
+            # Still nothing recorded - the required-but-missing chain never got a fresh start.
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 5. require_signature_chain=True on a genuinely brand-new (generation 0) Luggage -------
+
+    def test_require_signature_chain_on_generation_zero_still_raises(self):
+        """The generation==0 exemption in _check_and_extend_signature_chain only applies when
+        require_signature_chain is NOT set - per the docstring/spec, require_signature_chain
+        must be fatal even for a Luggage that has never had anything added, if this machine
+        has no locally-verified chain for it yet."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                self.assertEqual(l._read_manifest()["generation"], 0)
+
+            # create_new's own internal open (without require_signature_chain) already
+            # established a chain entry; wipe it to get back to "no local chain yet" while
+            # generation is still 0 (nothing has been added).
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            # No intervening normal open here: a default open (accept_new_chain=False,
+            # require_signature_chain=False) would itself silently establish a fresh chain
+            # under the generation==0 exemption, which would defeat this test - go straight
+            # to require_signature_chain=True against the still-missing local chain.
+            with self.assertRaises(SignatureChainNotEstablished):
+                Luggage(path=path, passphrase=password, require_signature_chain=True)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            # accept_new_chain=True has no effect either, since require_signature_chain wins.
+            with self.assertRaises(SignatureChainNotEstablished):
+                Luggage(path=path, passphrase=password,
+                        accept_new_chain=True, require_signature_chain=True)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            # Confirm this really was still generation 0 throughout (the exemption's
+            # precondition), and that a normal open (no require_signature_chain) does get the
+            # exemption and succeeds.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l._read_manifest()["generation"], 0)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 6. corrupted last entry -----------------------------------------------------------------
+
+    def test_corrupted_last_entry_raises_signature_chain_not_established(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            chain_path = _signature_chain_path_for(luggage_id)
+            with open(chain_path, "r") as f:
+                chain = json.load(f)
+            self.assertGreaterEqual(len(chain["entries"]), 1)
+            chain["entries"][-1]["record"]["tag"] = "00" * 16  # garbage, but still valid hex
+            with open(chain_path, "w") as f:
+                json.dump(chain, f)
+
+            with self.assertRaises(SignatureChainNotEstablished):
+                Luggage(path=path, passphrase=password)
+
+            with Luggage(path=path, passphrase=password, accept_new_chain=True) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+            self.assertEqual(len(self._read_chain(luggage_id)["entries"]), 1)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 7. change_passphrase self-heal -----------------------------------------------------------
+
+    def test_change_passphrase_self_heals_chain(self):
+        old_password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+                l.change_passphrase(new_password)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                with Luggage(path=path, passphrase=old_password) as l:
+                    _ = l.secrets
+
+            # No SignatureChainNotEstablished under the new passphrase either, despite the
+            # chain's prior entries having been signed under the old key.
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 8. upgrade_format self-heal --------------------------------------------------------------
+
+    def test_upgrade_format_self_heals_chain(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertIsNone(l.params.luggage_id)
+                l.secrets["k"] = "v1"
+
+            with Luggage(path=path, passphrase=password) as l:
+                l.upgrade_format(passphrase=password)
+                self.assertEqual(l.params.format_version, 2)
+                self.assertIsNotNone(l.params.luggage_id)
+
+            # Reopening right after the upgrade with the same passphrase must not raise
+            # SignatureChainNotEstablished: the chain was extended/usable immediately, not
+            # left for the next open to bootstrap.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 2)
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 9. format_version 1 Luggages are unaffected ------------------------------------------
+
+    def test_v1_luggage_unaffected_no_chain_file(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertIsNone(l.params.luggage_id)
+                l.secrets["k"] = "v0"
+
+            for i in range(1, 4):
+                with Luggage(path=path, passphrase=password) as l:
+                    self.assertEqual(l.secrets["k"], f"v{i - 1}")
+                    l.secrets["k"] = f"v{i}"
+
+            state_dir_files = (os.listdir(self._anchor_tmp_dir)
+                               if os.path.isdir(self._anchor_tmp_dir) else [])
+            self.assertFalse(any(name.startswith("signature-chain-") for name in state_dir_files))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- 10. CLI-level confirmation flow ----------------------------------------------------------
+
+    def test_cli_open_signature_chain_confirmation_flow(self):
+        """cl open's signature-chain-confirmation flow (__main__.py): on
+        SignatureChainNotEstablished, the CLI prompts (via prompt_toolkit.prompt) for a typed
+        confirmation sentence, refuses to proceed if it doesn't match exactly, and reopens
+        with accept_new_chain=True (succeeding) if it does. Follows the same pattern as
+        test_cli_open_rollback_confirmation_flow in TestRollbackAnchor above."""
+        import cryptoluggage.__main__ as main_module
+
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            # Wipe the local chain state (simulate a new machine) while there is real history.
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            # (a) Wrong confirmation text: must refuse (sys.exit(-1)) and never establish a
+            # chain.
+            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path]):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.getpass_bytes",
+                        return_value=bytearray(password.encode("utf-8"))):
+                    with unittest.mock.patch(
+                            "cryptoluggage.__main__.prompt_toolkit.prompt",
+                            return_value="definitely not the right confirmation text"):
+                        with self.assertRaises(SystemExit) as cm:
+                            main_module.__main__()
+                        self.assertEqual(cm.exception.code, -1)
+
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+            with self.assertRaises(SignatureChainNotEstablished):
+                Luggage(path=path, passphrase=password)
+
+            # (b) Correct confirmation text ("I ACCEPT A NEW CHAIN"): must start a fresh chain
+            # and successfully open.
+            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path]):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.getpass_bytes",
+                        return_value=bytearray(password.encode("utf-8"))):
+                    with unittest.mock.patch(
+                            "cryptoluggage.__main__.prompt_toolkit.prompt",
+                            return_value="I ACCEPT A NEW CHAIN"):
+                        with unittest.mock.patch.object(
+                                main_module.prompt_toolkit.PromptSession, "prompt",
+                                side_effect=EOFError):
+                            with self.assertRaises(SystemExit) as cm:
+                                main_module.__main__()
+                            self.assertEqual(cm.exception.code, 0)
+
+            self.assertEqual(len(self._read_chain(luggage_id)["entries"]), 1)
+
+            # And a normal reopen no longer raises.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 if __name__ == "__main__":

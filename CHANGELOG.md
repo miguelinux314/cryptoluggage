@@ -16,7 +16,7 @@
 - Added `cl info <path>` / `Luggage.inspect(path)`: prints publicly-visible information
   (format version, KDF, luggage_id, row counts) about a Luggage without asking for a
   passphrase. Shows a single box, styled with `prompt_toolkit` (the same TUI library used
-  elsewhere in the CLI), with a "System info" section (hostname, cryptoluggage/Python/
+  elsewhere in the CLI), with a "System info" section (hostname, Python/cryptoluggage/
   cryptography versions) and, if a path was given, a "Luggage info" section, the two
   separated by a blank line inside the box; `<path>` is optional (system info only);
   `--json` prints only the Luggage's own info as JSON. The format version is shown alongside
@@ -31,6 +31,17 @@
   <path>` (the one `cl info` option that asks for a passphrase, since verifying a chain link
   needs the signing key); shown as a "Signature chain" row: "confirmed latest", "NOT
   confirmed", or "run with --check to verify" if `--check` wasn't passed.
+- `cl info`'s System info section now lists Python's version too, reordered as Hostname,
+  Python version, cryptoluggage version, cryptography version. Added `--check-updates`: query
+  PyPI for the latest released cryptoluggage/cryptography versions and color those two rows
+  OK (green, up to date)/WARN (amber, older than the latest release - PEP 440-aware, so a
+  development version ahead of the latest release is never flagged) - the only case where
+  `cl info` touches the network at all, off by default, degrading to "latest: unknown -
+  offline?" rather than erroring if unreachable. The Format version and KDF rows are now
+  always colored OK/WARN too (no flag needed - purely local): green if already the best this
+  cryptoluggage version supports (format_version 2, `argon2id`), amber otherwise - a nudge
+  towards `cl upgrade-format`/re-running `passwd` with `kdf="argon2id"`, not a claim that the
+  current choice is unsafe. New dependency: `packaging` (PEP 440 version comparison).
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

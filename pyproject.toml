@@ -19,7 +19,8 @@ dependencies = [
     "prompt_toolkit",
     "qrcode",
     "portalocker",
-    "platformdirs"
+    "platformdirs",
+    "packaging"
 ]
 classifiers = [
     "Programming Language :: Python :: 3",

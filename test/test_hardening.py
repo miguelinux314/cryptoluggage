@@ -81,6 +81,9 @@ from cryptoluggage.__main__ import (
     _format_size_human,
     _print_box,
     _system_info_rows,
+    _fetch_latest_pypi_version,
+    _BOX_OK_STYLE,
+    _BOX_WARN_STYLE,
 )
 
 
@@ -4534,6 +4537,97 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertEqual(blank_line.strip("│"), " " * (len(blank_line) - 2))
         self.assertNotEqual(title_one_idx, title_two_idx)
 
+    def test_print_box_row_value_style_override(self):
+        """A 3-tuple row (label, value, value_style) overrides _BOX_VALUE_STYLE for just
+        that row's value fragment - used for OK/WARN coloring."""
+        captured = {}
+
+        def fake_print_formatted_text(formatted_text, file=None):
+            captured["fragments"] = list(formatted_text)
+
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.print_formatted_text", fake_print_formatted_text):
+            _print_box([("Title", [("A", "1", _BOX_WARN_STYLE), ("B", "2")])])
+
+        value_fragments = {value.strip(): style for style, value in captured["fragments"]
+                           if value.strip() in ("1", "2")}
+        self.assertEqual(value_fragments["1"], _BOX_WARN_STYLE)
+        self.assertNotEqual(value_fragments["2"], _BOX_WARN_STYLE)
+
+    # --- _system_info_rows() -------------------------------------------------------------------
+
+    def test_system_info_rows_order_and_no_network_by_default(self):
+        with unittest.mock.patch(
+                "cryptoluggage.__main__._fetch_latest_pypi_version") as mock_fetch:
+            rows = _system_info_rows()
+            mock_fetch.assert_not_called()
+        labels = [row[0] for row in rows]
+        self.assertEqual(labels, ["Hostname", "Python version",
+                                  "cryptoluggage version", "cryptography version"])
+        # Default (check_updates=False): plain 2-tuples, no OK/WARN styling.
+        self.assertTrue(all(len(row) == 2 for row in rows))
+
+    def test_system_info_rows_check_updates_ok_when_up_to_date(self):
+        with unittest.mock.patch(
+                "cryptoluggage.__main__._fetch_latest_pypi_version",
+                return_value=cryptoluggage.__version__):
+            rows = _system_info_rows(check_updates=True)
+        cl_row = next(row for row in rows if row[0] == "cryptoluggage version")
+        self.assertEqual(len(cl_row), 3)
+        self.assertEqual(cl_row[2], _BOX_OK_STYLE)
+        self.assertIn("(latest)", cl_row[1])
+
+    def test_system_info_rows_check_updates_warn_when_outdated(self):
+        with unittest.mock.patch(
+                "cryptoluggage.__main__._fetch_latest_pypi_version",
+                return_value="9999.0.0"):
+            rows = _system_info_rows(check_updates=True)
+        cl_row = next(row for row in rows if row[0] == "cryptoluggage version")
+        self.assertEqual(cl_row[2], _BOX_WARN_STYLE)
+        self.assertIn("9999.0.0", cl_row[1])
+
+    def test_system_info_rows_check_updates_ok_when_dev_version_ahead_of_latest_release(self):
+        """A dev/pre-release version numerically ahead of the latest PyPI release (e.g.
+        "4.0.1.dev0" vs. a published "3.1.4") must be OK, not WARN - PEP 440-aware
+        comparison, not a plain string inequality check."""
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.cryptoluggage.__version__", "4.0.1.dev0"), \
+             unittest.mock.patch(
+                "cryptoluggage.__main__._fetch_latest_pypi_version",
+                return_value="3.1.4"):
+            rows = _system_info_rows(check_updates=True)
+        cl_row = next(row for row in rows if row[0] == "cryptoluggage version")
+        self.assertEqual(cl_row[2], _BOX_OK_STYLE)
+
+    def test_system_info_rows_check_updates_unstyled_when_lookup_fails(self):
+        with unittest.mock.patch(
+                "cryptoluggage.__main__._fetch_latest_pypi_version", return_value=None):
+            rows = _system_info_rows(check_updates=True)
+        cl_row = next(row for row in rows if row[0] == "cryptoluggage version")
+        self.assertEqual(len(cl_row), 2)  # no style override - unknown, not OK or WARN
+        self.assertIn("unknown", cl_row[1])
+
+    def test_fetch_latest_pypi_version_returns_none_on_network_error(self):
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.urllib.request.urlopen",
+                side_effect=OSError("network unreachable")):
+            self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
+
+    def test_fetch_latest_pypi_version_returns_none_on_malformed_response(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"not json"
+
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.urllib.request.urlopen", return_value=FakeResponse()):
+            self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
+
     # --- print_luggage_info(None) --------------------------------------------------------------
 
     def test_print_luggage_info_none_shows_only_system_box_and_usage(self):
@@ -4606,6 +4700,50 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             luggage_box_text = printed[luggage_idx:]
             self.assertNotIn("cryptoluggage version", luggage_box_text)
             self.assertIn(cryptoluggage.__version__, printed[:luggage_idx])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def _luggage_info_rows(self, info):
+        """Call print_luggage_info(info), intercepting _print_box to return the raw
+        ("Luggage info" section's) rows list, including any (label, value, value_style)
+        3-tuples - needed to check OK/WARN coloring, which plain captured text can't show."""
+        captured = {}
+
+        def fake_print_box(sections):
+            captured["sections"] = sections
+
+        with unittest.mock.patch("cryptoluggage.__main__._print_box", fake_print_box):
+            print_luggage_info(info)
+        return dict((title, rows) for title, rows in captured["sections"])["Luggage info"]
+
+    def test_print_luggage_info_format_version_and_kdf_ok_when_best(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                pass
+            info = Luggage.inspect(path)
+            rows = self._luggage_info_rows(info)
+            rows_by_label = {row[0]: row for row in rows}
+            self.assertEqual(rows_by_label["Format version"][2], _BOX_OK_STYLE)
+            self.assertEqual(rows_by_label["KDF"][2], _BOX_OK_STYLE)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_format_version_and_kdf_warn_when_not_best(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                pass  # format_version 1 (default), kdf pbkdf2 (default) - neither is "best"
+            info = Luggage.inspect(path)
+            rows = self._luggage_info_rows(info)
+            rows_by_label = {row[0]: row for row in rows}
+            self.assertEqual(rows_by_label["Format version"][2], _BOX_WARN_STYLE)
+            self.assertEqual(rows_by_label["KDF"][2], _BOX_WARN_STYLE)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4694,6 +4832,22 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+    def test_cli_info_check_updates_flag_does_not_crash_regardless_of_connectivity(self):
+        # Deliberately does not assert OK/WARN/"unknown" - this environment's actual network
+        # reachability is not something this test should depend on. Only exercises the
+        # argparse wiring (--check-updates -> print_luggage_info(check_updates=True)) and
+        # that _fetch_latest_pypi_version's failure handling degrades cleanly rather than
+        # crashing cl info when offline.
+        result = self._run_cli_info(["--check-updates"])
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("cryptoluggage version", result.stdout)
+        self.assertTrue("(latest" in result.stdout)
+
+    def test_cli_info_without_check_updates_never_shows_latest(self):
+        result = self._run_cli_info([])
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertNotIn("(latest", result.stdout)
 
     def test_cli_info_no_path_shows_system_box_and_usage_only(self):
         empty_dir = tempfile.mkdtemp(prefix="cryptoluggage-test-empty-")

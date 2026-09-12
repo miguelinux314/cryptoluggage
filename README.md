@@ -69,14 +69,14 @@ Luggage, or an untrusted/corrupted one - it never unpickles anything, even to re
 pre-3.1.0 legacy file (that's inferred only from the parameters not parsing as JSON).
 
 By default this prints one small, styled box (drawn with `prompt_toolkit`, the same TUI
-library used for the rest of the CLI's interactive prompts): a **System info** section (this
-machine's hostname, the currently-running `cryptoluggage`/Python/`cryptography` versions -
-about the environment, not the file) and, if a path was given, a **Luggage info** section
-with everything described above, separated from System info by a blank line inside the same
-box. `<luggage_path>` is optional - omit it to see just the System info section plus a
-reminder of this command's syntax. Pass `--json` to print only the Luggage info as
-machine-readable JSON instead (never the system section - that's not something about the
-file, so it's deliberately excluded from `--json`'s output).
+library used for the rest of the CLI's interactive prompts): a **System info** section
+(hostname, then the currently-running Python/`cryptoluggage`/`cryptography` versions - about
+the environment, not the file) and, if a path was given, a **Luggage info** section with
+everything described above, separated from System info by a blank line inside the same box.
+`<luggage_path>` is optional - omit it to see just the System info section plus a reminder of
+this command's syntax. Pass `--json` to print only the Luggage info as machine-readable JSON
+instead (never the system section - that's not something about the file, so it's deliberately
+excluded from `--json`'s output).
 
 Example:
 
@@ -85,8 +85,8 @@ cl info test.lug
 ╭──────────────────────────────────────────────────────────╮
 │                       System info                        │
 │              Hostname : mymachine                        │
-│ cryptoluggage version : 4.0.1.dev0                       │
 │        Python version : 3.12.0                           │
+│ cryptoluggage version : 4.0.1.dev0                       │
 │  cryptography version : 50.0.0                           │
 │                                                          │
 │                       Luggage info                       │
@@ -101,12 +101,21 @@ cl info test.lug
 ```
 
 The box uses rounded corners, a centered title per section, and right-aligned labels, all in
-the project's established orange accent.
+the project's established orange accent - except the **Format version** and **KDF** rows,
+which are colored green ("OK") when they're already the best this cryptoluggage version
+supports (currently format_version 2, `argon2id`) or amber ("WARN", a nudge towards `cl
+upgrade-format` / re-running `passwd` with `kdf="argon2id"`, not a claim that pbkdf2 or
+format_version 1 are unsafe) otherwise.
 
 Omit the path (`cl info`) to see only the System info section plus a usage reminder. Pass `--json` (only
 meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in. Pass
 `--check` (format version 2 only) to also verify the local signature chain - see "Automatic open chain" under
-"Security model" below; this is the one case where `cl info` asks for the passphrase.
+"Security model" below; this is the one case where `cl info` asks for the passphrase. Pass `--check-updates`
+to also query PyPI for the latest released `cryptoluggage`/`cryptography` versions and color those two rows
+OK/WARN the same way (WARN only if the installed version is genuinely older - PEP 440-aware, so a development
+version ahead of the latest release is never flagged); this is the only case where `cl info` touches the
+network at all, off by default, and degrades to "latest: unknown - offline?" rather than erroring if
+unreachable.
 
 ## Using secrets within an open Luggage
 

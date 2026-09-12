@@ -23,10 +23,16 @@ import socket
 import string
 import sys
 import textwrap
+import urllib.error
+import urllib.request
+
+from packaging.version import InvalidVersion
+from packaging.version import parse as parse_version
 
 import cryptography
 import cryptoluggage
-from cryptoluggage.luggage import BadPathException, OverwriteRefuseError, InvalidLuggageParamsError
+from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
+                                   InvalidLuggageParamsError, LuggageParams)
 
 
 def parse_bool_flag(value) -> bool:
@@ -46,38 +52,95 @@ def _format_size_human(num_bytes: int) -> str:
         size /= 1024
 
 
-def _system_info_rows() -> list:
+# PyPI JSON API lookup timeout for --check-updates - short, since this is a "nice to have"
+# check a caller explicitly opted into, not something cl info should ever hang or feel slow
+# waiting on. Any failure (offline, timeout, PyPI down, unexpected response shape) degrades
+# to "unknown", never an error - see _fetch_latest_pypi_version.
+_PYPI_VERSION_CHECK_TIMEOUT_SECONDS = 2.0
+
+
+def _fetch_latest_pypi_version(package_name: str) -> str:
+    """Best-effort lookup of package_name's latest released version on PyPI. Returns None
+    on ANY failure (offline, timeout, non-200, unexpected JSON shape) - never raises, since
+    this is only ever used for a purely informational, opt-in display (--check-updates), not
+    anything cl info's correctness depends on."""
+    try:
+        with urllib.request.urlopen(
+                f"https://pypi.org/pypi/{package_name}/json",
+                timeout=_PYPI_VERSION_CHECK_TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return data["info"]["version"]
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _system_info_rows(check_updates: bool = False) -> list:
     """Rows describing the currently-running environment, not any particular Luggage file -
     shown in its own section, separate from (and never mixed into) a Luggage's own info or
-    its --json output."""
-    return [("Hostname", socket.gethostname()),
-            ("cryptoluggage version", cryptoluggage.__version__),
-            ("Python version", platform.python_version()),
-            ("cryptography version", cryptography.__version__)]
+    its --json output.
+
+    :param check_updates: if True, also query PyPI (network access - see
+      _fetch_latest_pypi_version) for the latest released cryptoluggage/cryptography
+      versions and color each row OK (up to date) or WARN (a newer release exists) - or
+      leave it unstyled if the lookup failed (e.g. offline). False (the default) never
+      touches the network - cl info otherwise never does either.
+    """
+    rows = [("Hostname", socket.gethostname()),
+            ("Python version", platform.python_version())]
+    for label, installed, package_name in (
+            ("cryptoluggage version", cryptoluggage.__version__, "cryptoluggage"),
+            ("cryptography version", cryptography.__version__, "cryptography")):
+        if not check_updates:
+            rows.append((label, installed))
+            continue
+        latest = _fetch_latest_pypi_version(package_name)
+        if latest is None:
+            rows.append((label, f"{installed} (latest: unknown - offline?)"))
+            continue
+        if installed == latest:
+            rows.append((label, f"{installed} (latest)", _BOX_OK_STYLE))
+            continue
+        try:
+            # PEP 440-aware comparison, not a string one: a dev/pre-release version (e.g.
+            # "4.0.1.dev0") can be numerically AHEAD of the latest published release (e.g.
+            # "3.1.4") without that being anything to warn about - only a genuinely older
+            # installed version should show WARN.
+            outdated = parse_version(installed) < parse_version(latest)
+        except InvalidVersion:
+            rows.append((label, f"{installed} (latest: {latest})"))
+            continue
+        rows.append((label, f"{installed} (latest: {latest})",
+                    _BOX_WARN_STYLE if outdated else _BOX_OK_STYLE))
+    return rows
 
 
 # The project's established orange accent (see the animated "◐ Luggage ◑" prompt in
 # __main__(), which uses this exact color for its cursor) - used for the box's border and
 # every section title, so `cl info`'s output reads as part of the same tool. Muted gray for
-# labels, plain/bold for values. prompt_toolkit itself decides whether the terminal actually
-# supports these colors (and cleanly renders plain, uncolored text - confirmed via manual
-# testing - when output isn't a real terminal, e.g. piped or redirected), so this never
-# breaks scripting/piping cl info's output.
+# labels, plain/bold for values by default; OK (green)/WARN (amber) override a row's value
+# style specifically to flag it as up to date vs. worth upgrading (library versions, luggage
+# format version, KDF choice - see _system_info_rows/print_luggage_info). prompt_toolkit
+# itself decides whether the terminal actually supports these colors (and cleanly renders
+# plain, uncolored text - confirmed via manual testing - when output isn't a real terminal,
+# e.g. piped or redirected), so this never breaks scripting/piping cl info's output.
 _BOX_ACCENT_STYLE = "#ff5500 bold"
 _BOX_LABEL_STYLE = "#aaaaaa bold"
 _BOX_VALUE_STYLE = ""
+_BOX_OK_STYLE = "#33cc66 bold"
+_BOX_WARN_STYLE = "#ffcc00 bold"
 
 
 def _print_box(sections: list) -> None:
-    """Print sections (a list of (title, rows) tuples, rows being (label, value) tuples) as
-    a single sober, styled box - real Unicode box-drawing characters (rounded corners) and
-    the project's orange accent via prompt_toolkit, rather than a plain ASCII +/- box.
-    Multiple sections share one box, each with its own centered title, separated from each
-    other by one blank line inside the box; labels are right-aligned so every row's ":"
-    lines up; there is no line separating a section's title from its rows."""
+    """Print sections (a list of (title, rows) tuples) as a single sober, styled box - real
+    Unicode box-drawing characters (rounded corners) and the project's orange accent via
+    prompt_toolkit, rather than a plain ASCII +/- box. Each row is (label, value) or
+    (label, value, value_style) to override _BOX_VALUE_STYLE for just that row (e.g. OK/WARN
+    coloring). Multiple sections share one box, each with its own centered title, separated
+    from each other by one blank line inside the box; labels are right-aligned so every
+    row's ":" lines up; there is no line separating a section's title from its rows."""
     all_rows = [row for _, rows in sections for row in rows]
-    label_width = max((len(label) for label, _ in all_rows), default=0)
-    value_width = max((len(value) for _, value in all_rows), default=0)
+    label_width = max((len(row[0]) for row in all_rows), default=0)
+    value_width = max((len(row[1]) for row in all_rows), default=0)
     content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
     value_width = content_width - label_width - 3
 
@@ -88,11 +151,13 @@ def _print_box(sections: list) -> None:
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
         fragments.append((_BOX_ACCENT_STYLE, title.center(content_width)))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
-        for label, value in rows:
+        for row in rows:
+            label, value = row[0], row[1]
+            value_style = row[2] if len(row) > 2 else _BOX_VALUE_STYLE
             fragments.append((_BOX_ACCENT_STYLE, "│ "))
             fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
             fragments.append((_BOX_ACCENT_STYLE, " : "))
-            fragments.append((_BOX_VALUE_STYLE, value.ljust(value_width)))
+            fragments.append((value_style, value.ljust(value_width)))
             fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (content_width + 2) + "╯"))
 
@@ -124,7 +189,8 @@ def _format_version_label(format_version: int) -> str:
     return f"{format_version} (cryptoluggage >= v{since_version})"
 
 
-def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
+def print_luggage_info(info: dict = None, as_json: bool = False,
+                       check_updates: bool = False) -> None:
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
     be present and when - and a "System info" section describing the currently-running
     environment (never mixed into the Luggage's own info or its --json output, since that's
@@ -135,9 +201,12 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
       as_json, since there is no Luggage to describe as JSON without a path).
     :param as_json: if True (and info is not None), print info itself as JSON instead of a
       box - only the Luggage's own public information.
+    :param check_updates: if True, System info's library version rows also query PyPI for
+      the latest release and are colored OK/WARN accordingly - see _system_info_rows. The
+      only case where cl info touches the network at all; False by default.
     """
     if info is None:
-        _print_box([("System info", _system_info_rows())])
+        _print_box([("System info", _system_info_rows(check_updates=check_updates))])
         # flush=True: print_formatted_text's own writes bypass Python's regular stdout
         # buffer, so a plain, unflushed print() here can land AFTER the box once stdout is
         # piped/redirected (block-buffered) instead of a TTY (line-buffered).
@@ -160,8 +229,16 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
         if "params_error" in info:
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
-            rows.append(("Format version", _format_version_label(info["format_version"])))
-            rows.append(("KDF", info["kdf"]))
+            # OK (green) if this is the best format/KDF this cryptoluggage version supports,
+            # WARN (amber) otherwise - a nudge towards `cl upgrade-format`/`cl passwd
+            # --kdf argon2id`, not a claim that the current choice is unsafe.
+            best_format_version = max(LuggageParams.supported_format_versions)
+            format_style = (_BOX_OK_STYLE if info["format_version"] == best_format_version
+                            else _BOX_WARN_STYLE)
+            rows.append(("Format version", _format_version_label(info["format_version"]),
+                        format_style))
+            kdf_style = _BOX_OK_STYLE if info["kdf"] == "argon2id" else _BOX_WARN_STYLE
+            rows.append(("KDF", info["kdf"], kdf_style))
             if info["kdf"] == "argon2id":
                 rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
                 rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
@@ -177,7 +254,8 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
                 else:
                     rows.append(("Signature chain", "run with --check to verify"))
 
-    _print_box([("System info", _system_info_rows()), ("Luggage info", rows)])
+    _print_box([("System info", _system_info_rows(check_updates=check_updates)),
+               ("Luggage info", rows)])
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
@@ -762,6 +840,12 @@ def __main__():
              "chain confirms it has already seen this Luggage's current state. Requires the "
              "passphrase (prompted) - cl info never asks for one otherwise, so this is opt-in "
              "and, unlike a regular open, never writes to the local chain.")
+    info_parser.add_argument(
+        "--check-updates", action="store_true", default=False,
+        help="Query PyPI for the latest released cryptoluggage/cryptography versions and "
+             "color those rows OK/WARN accordingly. The only case where cl info touches the "
+             "network at all - off by default. Degrades to 'unknown' (not an error) if "
+             "offline or PyPI is unreachable.")
 
     options = invocation_parser.parse_args()
     if options.command is None:
@@ -870,7 +954,7 @@ def __main__():
             zero_bytearray(confirmed_passphrase)
     elif options.command == "info":
         if options.luggage_path is None:
-            print_luggage_info(None, as_json=options.json)
+            print_luggage_info(None, as_json=options.json, check_updates=options.check_updates)
             sys.exit(0)
         try:
             info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))
@@ -896,7 +980,7 @@ def __main__():
                 sys.exit(-1)
             finally:
                 zero_bytearray(passphrase)
-        print_luggage_info(info, as_json=options.json)
+        print_luggage_info(info, as_json=options.json, check_updates=options.check_updates)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")

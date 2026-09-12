@@ -322,6 +322,35 @@ class PossibleRollbackDetected(Exception):
         self.recorded_generation = recorded_generation
 
 
+class SignatureChainNotEstablished(Exception):
+    """Raised (format_version >= 2 only, and only once this Luggage has a luggage_id) when
+    this Luggage's local, automatic open-event signature chain (see
+    _check_and_extend_signature_chain) could not be verified: it doesn't exist yet locally
+    (e.g. a new machine, or local state was cleared), or the last stored record doesn't
+    verify under the current signing key (which also happens harmlessly after a legitimate
+    change_passphrase - the same "not a rollback signal by itself" treatment
+    PossibleRollbackDetected gives an anchor HMAC that stops validating after a re-key).
+
+    Like PossibleRollbackDetected, this is a LOCAL trust anchor, not a cryptographic
+    guarantee, and there are legitimate reasons to see it (new machine, passphrase changed,
+    local state cleared) as well as illegitimate ones (someone tampered with the local
+    state, or the file was substituted along with a way to reach it). Callers that can ask a
+    human should do so (see cl open's confirmation prompt) rather than treating this as
+    unconditionally fatal - unless the caller has specifically opted into
+    require_signature_chain=True, which makes it exactly that: unconditionally fatal, no
+    confirmation accepted, for callers who want a hard guarantee that this machine has an
+    unbroken local open-chain for this Luggage rather than an option to start a new one.
+    """
+
+    def __init__(self, path):
+        super().__init__(
+            f"No verifiable local open-chain found for {path}. This could mean: this is the "
+            f"first time this Luggage has been opened on this machine, local application "
+            f"state was cleared, the passphrase was changed since the last recorded entry "
+            f"(harmless), or - if none of those apply - something more concerning.")
+        self.path = path
+
+
 class LuggageParams:
     """Parameters employed in a Luggage
     """
@@ -662,6 +691,12 @@ _SIGNATURE_GENESIS_HASH = hashlib.sha256(b"cryptoluggage-signature-genesis").dig
 
 def _signing_state_path_for(luggage_id: str) -> str:
     return os.path.join(_anchor_state_dir(), f"signing-state-{luggage_id}.json")
+
+
+def _signature_chain_path_for(luggage_id: str) -> str:
+    """Own file, alongside the rollback anchor's and the signing-nonce state's, all under
+    the same platformdirs directory - see _check_and_extend_signature_chain."""
+    return os.path.join(_anchor_state_dir(), f"signature-chain-{luggage_id}.json")
 
 
 def _next_local_signing_nonce(luggage_id: str) -> bytes:
@@ -1661,8 +1696,87 @@ class Luggage:
             "hmac": _anchor_hmac_hex(anchor_key, self.params.luggage_id, current_generation),
         })
 
+    def _check_and_extend_signature_chain(self, accept_new_chain: bool = False,
+                                          require_signature_chain: bool = False) -> None:
+        """format_version >= 2 only, and only once this Luggage has a luggage_id. Maintains
+        a small, local, append-only "open chain": each successful open signs a message tied
+        to the manifest generation seen at that moment (via sign()), chained onto the last
+        stored entry, and appends the result to a local file - its own file, alongside the
+        rollback anchor's and the signing-nonce state's, all under the same platformdirs
+        directory.
+
+        Only the LAST link is verified on each open, not the full history - the same scope
+        limitation the rollback anchor already accepts for itself (a local trust anchor, not
+        a cryptographic guarantee; verifying the entire history on every open would also
+        grow more expensive, without adding much once the last link is already known-good).
+        Verification failing for ANY reason - no chain recorded yet (new machine, or local
+        state cleared), corrupted local state, or the passphrase having legitimately changed
+        since the last entry (which naturally makes an old signature fail to verify under
+        the new key - the same "not a rollback signal by itself" treatment
+        PossibleRollbackDetected already gives an anchor HMAC that stops validating after a
+        re-key) - is treated identically: SignatureChainNotEstablished, not automatically
+        fatal, and not distinguished by cause.
+
+        :param accept_new_chain: if the chain could not be verified and this is True, start
+          a fresh chain here (discarding whatever was recorded, if anything) instead of
+          raising. Only pass True once a human (or an equivalently informed caller) has
+          confirmed this is expected.
+        :param require_signature_chain: if True, a chain that could not be verified is
+          always fatal - accept_new_chain has no effect. For callers that want a hard
+          guarantee this machine already has an established, verifying chain for this
+          Luggage, with no interactive "start fresh" escape offered at all.
+        :raises SignatureChainNotEstablished: if the chain could not be verified and either
+          require_signature_chain is True, or accept_new_chain is False.
+        """
+        if self.params.luggage_id is None:
+            return
+
+        path = _signature_chain_path_for(self.params.luggage_id)
+        generation = self._read_manifest()["generation"]
+        message = f"luggage-opened-generation-{generation}"
+
+        entries = []
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    loaded = json.load(f)
+                candidate = loaded["entries"]
+                if isinstance(candidate, list):
+                    entries = candidate
+            except (json.JSONDecodeError, KeyError, TypeError, OSError):
+                entries = []
+
+        chain_ok = False
+        if entries:
+            try:
+                last_message = entries[-1]["message"]
+                last_record = entries[-1]["record"]
+                prev_record = entries[-2]["record"] if len(entries) >= 2 else None
+                chain_ok = self.verify_signature(last_message, last_record,
+                                                 prev_signature=prev_record)
+            except (KeyError, TypeError):
+                chain_ok = False
+        elif generation == 0 and not require_signature_chain:
+            # Genuinely nothing to protect yet: a Luggage at generation 0 has never had a
+            # secret/file/mutation added since create_new, on ANY machine - this is the very
+            # first open (including create_new's own internal one), not "this file has
+            # history but this machine has no record of it". Start the chain transparently,
+            # without requiring accept_new_chain, exactly like every other brand-new Luggage
+            # capability that doesn't warn about its own creation.
+            chain_ok = True
+
+        if not chain_ok:
+            if require_signature_chain or not accept_new_chain:
+                raise SignatureChainNotEstablished(self.path)
+            entries = []  # explicitly restart - discard whatever was (or wasn't) there
+
+        new_record = self.sign(message, prev_signature=(entries[-1]["record"] if entries else None))
+        entries.append({"message": message, "record": new_record})
+        _write_anchor_atomic(path, {"luggage_id": self.params.luggage_id, "entries": entries})
+
     def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
-                accept_rollback: bool = False):
+                accept_rollback: bool = False, accept_new_chain: bool = False,
+                require_signature_chain: bool = False):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
@@ -1677,8 +1791,21 @@ class Luggage:
           False (the default), the open raises. Pass True only once a human (or an
           equivalently informed caller) has explicitly confirmed an older generation is
           expected here - this then becomes the new locally-trusted baseline.
+        :param accept_new_chain: format_version >= 2, luggage_id-bearing Luggages only. Each
+          open automatically extends a small local, append-only signature chain (see
+          _check_and_extend_signature_chain); if it could not be verified (no local record
+          yet - e.g. a new machine - or it fails to verify) and this is False (the default),
+          the open raises SignatureChainNotEstablished. Pass True only once a human (or an
+          equivalently informed caller) has confirmed starting a fresh chain here is
+          expected. Has no effect if require_signature_chain is True.
+        :param require_signature_chain: format_version >= 2, luggage_id-bearing Luggages
+          only. If True, a signature chain that could not be verified is always fatal - no
+          accept_new_chain escape is offered at all, even if that was also passed True. For
+          callers that want a hard guarantee this machine already has an established,
+          verifying open-chain for this Luggage.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
         :raises PossibleRollbackDetected: see accept_rollback above.
+        :raises SignatureChainNotEstablished: see accept_new_chain/require_signature_chain above.
         """
         if legacy:
             warnings.warn(
@@ -1707,8 +1834,11 @@ class Luggage:
                 self._verify_manifest_matches_disk()
                 self._check_and_update_rollback_anchor(
                     self.master_aead.key, accept_rollback=accept_rollback)
+                self._check_and_extend_signature_chain(
+                    accept_new_chain=accept_new_chain,
+                    require_signature_chain=require_signature_chain)
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
-                PossibleRollbackDetected) as ex:
+                PossibleRollbackDetected, SignatureChainNotEstablished) as ex:
             self.close()
             raise ex
 
@@ -1936,6 +2066,12 @@ class Luggage:
             # change (this was a re-key, not a mutation), so this is always a same-generation
             # rewrite, never a rollback (accept_rollback is irrelevant here).
             self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
+            # Same self-heal for the signature chain: its last entry was signed under the
+            # OLD key and would otherwise legitimately fail to verify on the very next open,
+            # indistinguishable from an actual "chain missing" warning - extend it under the
+            # new key right away instead of leaving that stale-but-harmless failure for the
+            # caller to run into and have to explicitly accept_new_chain=True past.
+            self._check_and_extend_signature_chain(accept_new_chain=True)
 
     def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2, kdf: str = None,
                        argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
@@ -2072,6 +2208,10 @@ class Luggage:
         # Record the initial rollback anchor (item 16) for this newly-assigned luggage_id,
         # right away rather than waiting for the next open.
         self._check_and_update_rollback_anchor(new_master_aead.key, accept_rollback=True)
+        # Same for the signature chain - this Luggage never had one under v1 (no luggage_id
+        # to key it by), so start it now rather than leaving the first post-upgrade open to
+        # hit an avoidable "chain missing" warning.
+        self._check_and_extend_signature_chain(accept_new_chain=True)
 
     def backup(self, dest_path: str, overwrite: bool = False):
         """Write a consistent copy of this Luggage's on-disk database to dest_path.

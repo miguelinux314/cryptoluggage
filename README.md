@@ -359,6 +359,10 @@ non-repudiation sense): verifying a record requires this Luggage's own passphras
 there's no way for someone without the passphrase to verify a record independently. Works for both format
 version 1 and format version 2 Luggages.
 
+The `sign`/`verify-signature` commands above are fully stateless - this is a separate, automatic thing: for
+format version 2 Luggages, every `open` also extends a small local chain of its own (see "Automatic open
+chain" under "Security model" below), which does keep local state.
+
 Example:
 
 ```
@@ -541,6 +545,30 @@ record - the rollback anchor - outside the `.lug` file itself:
   compare against yet.
 - Format version 1 only, or a format version 2 Luggage without a `luggage_id` (predates this feature): no
   rollback anchor is checked or written. Nothing about opening or using such a Luggage changes.
+
+### Automatic open chain (format version 2 only)
+
+Separately from the rollback anchor above, every `open` of a format version 2 Luggage also extends a small,
+local, append-only chain: each open signs (using the signing primitive above) a message tied to the manifest
+generation seen at that moment, chained onto the last entry recorded locally for this Luggage.
+
+- **Tolerant of the chain having been erased, or never existing on this machine** (e.g. a new machine, or
+  cleared local application state): `cl open` shows a warning and asks you to type an exact confirmation
+  sentence ("I ACCEPT A NEW CHAIN") before starting a fresh one. From the Python API, this is
+  `SignatureChainNotEstablished`; pass `accept_new_chain=True` to `Luggage(...)` to proceed.
+- **No warning for a genuinely brand-new Luggage** (nothing has ever been added to it, on any machine) - only
+  for a Luggage that has real history but no local record of it on this machine.
+- **`cl open --require-signature-chain` / `Luggage(..., require_signature_chain=True)`**: refuse to open
+  unless this machine already has a verified local chain for this Luggage - no "start a new chain"
+  confirmation is offered at all. For callers that want a hard guarantee rather than the default
+  tolerant-of-a-new-machine behavior.
+- Only the last link is checked on each open, not the full history - the same scope limitation the rollback
+  anchor above already accepts for itself.
+- Self-heals after `passwd`/`upgrade-format`: a re-key naturally makes the chain's last entry (signed under the
+  old key) fail to verify under the new one - both commands extend the chain under the new key immediately,
+  so the next `open` doesn't hit an avoidable warning for an entirely expected reason.
+- Local state only: reading/decrypting a Luggage never depends on this - it's only ever consulted when opening,
+  to decide whether to extend the chain.
 
 ### File permissions are a POSIX concept
 

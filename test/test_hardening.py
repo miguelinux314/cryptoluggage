@@ -3601,7 +3601,13 @@ class TestCounterBasedNonces(unittest.TestCase):
         os.remove(path)
         shutil.copy2(src, path)
         try:
-            with Luggage(path=path, passphrase="fixture-test-password-prenoncefix") as l:
+            # This fixture's generation is already > 0 (it has secrets/a file from before
+            # being frozen), and no local signature-chain state has ever been recorded for
+            # its luggage_id on this machine - by design (see
+            # Luggage._check_and_extend_signature_chain), that is exactly the "new machine"
+            # case, so the very first open needs accept_new_chain=True to establish one.
+            with Luggage(path=path, passphrase="fixture-test-password-prenoncefix",
+                        accept_new_chain=True) as l:
                 self.assertEqual(l.params.format_version, 2)
 
                 manifest_before = l._read_manifest()

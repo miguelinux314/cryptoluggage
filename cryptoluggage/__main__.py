@@ -593,6 +593,13 @@ def __main__():
         help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
              "available directly here (unpickling attacker-influenced bytes is never fully "
              "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
+    open_parser.add_argument(
+        "--require-signature-chain", action="store_true", default=False,
+        help="format_version >= 2 only: refuse to open unless this machine already has a "
+             "verified local record of this Luggage's automatic open-signature chain - no "
+             "'start a new chain' confirmation prompt is offered at all. For callers that "
+             "want a hard guarantee rather than the default tolerant-of-a-new-machine "
+             "behavior.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
 
@@ -623,7 +630,8 @@ def __main__():
             luggage = cryptoluggage.Luggage(
                 path=os.path.expanduser(options.luggage_path),
                 passphrase=passphrase,
-                legacy=options.legacy)
+                legacy=options.legacy,
+                require_signature_chain=options.require_signature_chain)
         except cryptoluggage.BadPasswordOrCorruptedException:
             print(f"Cannot open {options.luggage_path}. Is the password OK?")
             sys.exit(-1)
@@ -643,7 +651,28 @@ def __main__():
                     path=os.path.expanduser(options.luggage_path),
                     passphrase=passphrase,
                     legacy=options.legacy,
-                    accept_rollback=True)
+                    accept_rollback=True,
+                    require_signature_chain=options.require_signature_chain)
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print(f"Cannot open {options.luggage_path}. Is the password OK?")
+                sys.exit(-1)
+        except cryptoluggage.SignatureChainNotEstablished as ex:
+            print(str(ex))
+            print()
+            confirm_text = "I ACCEPT A NEW CHAIN"
+            typed = prompt_toolkit.prompt(
+                "If you are sure this is expected (e.g. this really is a new machine, or you "
+                "cleared local application state on purpose), type exactly the following to "
+                f"start a fresh chain here:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. Refusing to open.")
+                sys.exit(-1)
+            try:
+                luggage = cryptoluggage.Luggage(
+                    path=os.path.expanduser(options.luggage_path),
+                    passphrase=passphrase,
+                    legacy=options.legacy,
+                    accept_new_chain=True)
             except cryptoluggage.BadPasswordOrCorruptedException:
                 print(f"Cannot open {options.luggage_path}. Is the password OK?")
                 sys.exit(-1)

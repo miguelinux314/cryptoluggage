@@ -8,6 +8,11 @@
   with deterministic, never-repeating counters, removing the ~2^32-encryptions-per-key
   volume ceiling random nonces carry. Purely internal - no format or API changes, no effect
   on existing files.
+- format version 2 Luggages now automatically extend a small local "open chain" on every
+  `open`, tolerant of it being missing on a new machine (typed confirmation to start a
+  fresh one) and with an optional `--require-signature-chain` / `require_signature_chain=True`
+  strict mode. `Luggage(...)` gained `accept_new_chain`/`require_signature_chain` kwargs and
+  can raise `SignatureChainNotEstablished`.
 
 ## v4.0.0 - Under development
 

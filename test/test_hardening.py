@@ -4249,12 +4249,12 @@ class TestLuggageInfo(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v1))
-            self.assertIn("1 (original format)", buf.getvalue())
+            self.assertIn("1 (>= v0.0.1)", buf.getvalue())
 
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v2))
-            self.assertIn("2 (from v4.0.0)", buf.getvalue())
+            self.assertIn("2 (>= v4.0.0)", buf.getvalue())
         finally:
             for path in (path_v1, path_v2):
                 if os.path.exists(path):
@@ -4364,25 +4364,35 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertGreaterEqual(len(lines), 4)  # border, title, border, >=1 rows, border
         lengths = {len(line) for line in lines}
         self.assertEqual(len(lengths), 1, msg=f"Inconsistent line lengths: {lines!r}")
-        # First/last lines are borders made of Unicode box-drawing characters, not
-        # plain ASCII - this is a real, styled box (see _print_box), not the old +/- one.
-        self.assertTrue(lines[0].startswith("┌") and lines[0].endswith("┐"))
-        self.assertTrue(lines[-1].startswith("└") and lines[-1].endswith("┘"))
-        self.assertTrue(set(lines[0]) <= {"┌", "┐", "─"})
-        self.assertTrue(set(lines[-1]) <= {"└", "┘", "─"})
-        # Title and content lines are wrapped in "│ ... │".
+        # First/last lines are rounded-corner borders made of Unicode box-drawing
+        # characters, not plain ASCII - this is a real, styled box (see _print_box).
+        self.assertTrue(lines[0].startswith("╭") and lines[0].endswith("╮"))
+        self.assertTrue(lines[-1].startswith("╰") and lines[-1].endswith("╯"))
+        self.assertTrue(set(lines[0]) <= {"╭", "╮", "─"})
+        self.assertTrue(set(lines[-1]) <= {"╰", "╯", "─"})
+        # Title and content lines are wrapped in "│ ... │"; no separator line between
+        # the (centered) title and the rows.
         self.assertTrue(lines[1].startswith("│ ") and lines[1].endswith(" │"))
         self.assertIn("System info", lines[1])
+        self.assertEqual(len(lines), 5)  # border, title, 2 rows, border - no divider
 
     def test_print_box_row_content(self):
         text = self._capture(_print_box, "Title", [("A", "1"), ("Longer label", "2")])
         lines = self._printed_lines(text)
-        content_lines = lines[3:-1]
+        content_lines = lines[2:-1]
         self.assertEqual(len(content_lines), 2)
         self.assertIn("A", content_lines[0])
         self.assertIn(": 1", content_lines[0])
         self.assertIn("Longer label", content_lines[1])
         self.assertIn(": 2", content_lines[1])
+        # Labels are right-aligned (padded on the left), so the shorter label "A" ends up
+        # flush against " : " just like the longer one - both rows' label fields are the
+        # same width and end right before the separator.
+        label_field_a = content_lines[0].split(" : ")[0][len("│ "):]
+        label_field_longer = content_lines[1].split(" : ")[0][len("│ "):]
+        self.assertEqual(len(label_field_a), len(label_field_longer))
+        self.assertTrue(label_field_a.endswith("A"))
+        self.assertTrue(label_field_a.startswith(" "))
 
     # --- print_luggage_info(None) --------------------------------------------------------------
 
@@ -4495,6 +4505,30 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             self.assertEqual(parsed["path"], path)
             self.assertNotIn("cryptoluggage version", result.stdout)
             self.assertNotIn("System info", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_boxes_separated_by_blank_line_when_piped(self):
+        # Regression test: print_formatted_text's writes bypass Python's regular stdout
+        # buffer, so an unflushed plain print() blank-line separator could land AFTER both
+        # boxes once stdout is piped (block-buffered) rather than a TTY (line-buffered) -
+        # subprocess.run's capture_output is exactly this piped case, unlike the in-process
+        # contextlib.redirect_stdout captures used elsewhere in this test class.
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            result = self._run_cli_info([path])
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            lines = result.stdout.splitlines()
+            box_starts = [i for i, line in enumerate(lines) if line.startswith("╭")]
+            self.assertEqual(len(box_starts), 2, msg=f"Expected 2 boxes, got: {lines!r}")
+            self.assertEqual(lines[box_starts[1] - 1], "",
+                             msg="Blank line must separate the two boxes, not trail after them")
+            self.assertNotEqual(lines[-1].strip(), "",
+                               msg="Output must not end with a stray trailing blank line")
         finally:
             if os.path.exists(path):
                 os.remove(path)

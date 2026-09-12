@@ -19,7 +19,11 @@
   info" box, styled with `prompt_toolkit` (the same TUI library used elsewhere in the CLI);
   `<path>` is optional (system info only); `--json` prints only the Luggage's own info as
   JSON. The format version is shown alongside the release range that introduced it (e.g.
-  "2 (from v4.0.0)").
+  "2 (>= v4.0.0)"). Boxes use rounded corners, a centered title, right-aligned labels, and no
+  divider line between title and rows; System info renders in the project's established
+  orange accent, Luggage info in a complementary deep purple. Fixed a real stdout-buffering
+  bug where the blank line separating the two boxes could land after both of them instead of
+  between them once output was piped/redirected (not just to a real terminal).
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

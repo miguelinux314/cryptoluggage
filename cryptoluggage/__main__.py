@@ -52,42 +52,44 @@ def _system_info_rows() -> list:
             ("Hostname", socket.gethostname())]
 
 
-# Same restrained gold/gray palette the interactive Luggage prompt already uses (see the
-# animated "◐ Luggage ◑" prompt in __main__()) - one accent color for structure (borders,
-# the title), muted gray for labels, plain/bold for values, so `cl info`'s output reads as
-# part of the same tool rather than a different, louder style bolted on. prompt_toolkit
-# itself decides whether the terminal actually supports these colors (and cleanly renders
-# plain, uncolored text - confirmed via manual testing - when output isn't a real terminal,
-# e.g. piped or redirected), so this never breaks scripting/piping cl info's output.
-_BOX_BORDER_STYLE = "#ffe37d bold"
-_BOX_TITLE_STYLE = "#ffe37d bold"
+# Two accent colors, one per box, both already part of this file's own palette (see the
+# animated "◐ Luggage ◑" prompt in __main__(), which uses this exact orange for its cursor) -
+# System info in the project's established orange, Luggage info in a complementary deep
+# purple, so the two boxes read as distinct at a glance. Muted gray for labels, plain/bold
+# for values. prompt_toolkit itself decides whether the terminal actually supports these
+# colors (and cleanly renders plain, uncolored text - confirmed via manual testing - when
+# output isn't a real terminal, e.g. piped or redirected), so this never breaks
+# scripting/piping cl info's output.
+_BOX_ORANGE_STYLE = "#ff5500 bold"
+_BOX_PURPLE_STYLE = "#8e44ad bold"
 _BOX_LABEL_STYLE = "#aaaaaa bold"
 _BOX_VALUE_STYLE = ""
 
 
-def _print_box(title: str, rows: list) -> None:
+def _print_box(title: str, rows: list, accent_style: str = _BOX_ORANGE_STYLE) -> None:
     """Print rows (a list of (label, value) tuples) as a sober, styled box - real Unicode
-    box-drawing characters and a restrained accent color via prompt_toolkit, rather than a
-    plain ASCII +/- box."""
+    box-drawing characters (rounded corners) and a restrained accent color via
+    prompt_toolkit, rather than a plain ASCII +/- box. Labels are right-aligned so every
+    row's ":" lines up; the title is centered; there is no line separating the title from
+    the rows, just the one outer border."""
     label_width = max((len(label) for label, _ in rows), default=0)
     value_width = max((len(value) for _, value in rows), default=0)
     content_width = max(len(title), label_width + 3 + value_width)
     value_width = content_width - label_width - 3
 
     fragments = [
-        (_BOX_BORDER_STYLE, "┌" + "─" * (content_width + 2) + "┐\n"),
-        (_BOX_BORDER_STYLE, "│ "),
-        (_BOX_TITLE_STYLE, title.ljust(content_width)),
-        (_BOX_BORDER_STYLE, " │\n"),
-        (_BOX_BORDER_STYLE, "├" + "─" * (content_width + 2) + "┤\n"),
+        (accent_style, "╭" + "─" * (content_width + 2) + "╮\n"),
+        (accent_style, "│ "),
+        (accent_style, title.center(content_width)),
+        (accent_style, " │\n"),
     ]
     for label, value in rows:
-        fragments.append((_BOX_BORDER_STYLE, "│ "))
-        fragments.append((_BOX_LABEL_STYLE, label.ljust(label_width)))
-        fragments.append((_BOX_BORDER_STYLE, " : "))
+        fragments.append((accent_style, "│ "))
+        fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
+        fragments.append((accent_style, " : "))
         fragments.append((_BOX_VALUE_STYLE, value.ljust(value_width)))
-        fragments.append((_BOX_BORDER_STYLE, " │\n"))
-    fragments.append((_BOX_BORDER_STYLE, "└" + "─" * (content_width + 2) + "┘"))
+        fragments.append((accent_style, " │\n"))
+    fragments.append((accent_style, "╰" + "─" * (content_width + 2) + "╯"))
 
     # file=sys.stdout is explicit on purpose: print_formatted_text's default output target
     # is a singleton cached the first time anything in the process calls it, bound to
@@ -100,8 +102,8 @@ def _print_box(title: str, rows: list) -> None:
 # Which cryptoluggage release first introduced each on-disk format_version, so `cl info` can
 # show a range alongside the bare number. Keep this updated whenever a new format_version ships.
 _FORMAT_VERSION_INTRODUCED = {
-    1: "original format",
-    2: "from v4.0.0",
+    1: ">= v0.0.1",
+    2: ">= v4.0.0",
 }
 
 
@@ -128,7 +130,11 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
     """
     if info is None:
         _print_box("System info", _system_info_rows())
-        print()
+        # flush=True: print_formatted_text's own writes bypass Python's regular stdout
+        # buffer, so a plain, unflushed print() here can land AFTER them once stdout is
+        # piped/redirected (block-buffered) instead of a TTY (line-buffered) - forcing the
+        # flush keeps this blank line between (not after) the two boxes in both cases.
+        print(flush=True)
         print("Usage: cl info <luggage_path> to inspect a specific Luggage file.")
         return
 
@@ -137,7 +143,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
         return
 
     _print_box("System info", _system_info_rows())
-    print()
+    print(flush=True)
 
     rows = [("Path", info["path"]),
             ("Size", f"{info['file_size_bytes']} bytes "
@@ -160,7 +166,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
 
-    _print_box("Luggage info", rows)
+    _print_box("Luggage info", rows, accent_style=_BOX_PURPLE_STYLE)
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12

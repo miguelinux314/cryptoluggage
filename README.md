@@ -81,24 +81,25 @@ Example:
 
 ```
 cl info test.lug
-┌────────────────────────────────────┐
-│ System info                        │
-├────────────────────────────────────┤
+╭────────────────────────────────────╮
+│            System info             │
 │ cryptoluggage version : 4.0.1.dev0 │
-│ Hostname              : mymachine  │
-└────────────────────────────────────┘
+│              Hostname : mymachine  │
+╰────────────────────────────────────╯
 
-┌───────────────────────────────────────────────────┐
-│ Luggage info                                      │
-├───────────────────────────────────────────────────┤
-│ Path           : test.lug                         │
-│ Size           : 12288 bytes (12.0 KiB)           │
-│ Rows           : 4 total, 0 file(s) stored        │
-│ Format version : 2 (from v4.0.0)                  │
-│ KDF            : pbkdf2                           │
-│ Luggage ID     : eca6b7a1fa6a49839128c4f8ad7535eb │
-└───────────────────────────────────────────────────┘
+╭───────────────────────────────────────────────────╮
+│                    Luggage info                   │
+│           Path : test.lug                         │
+│           Size : 12288 bytes (12.0 KiB)           │
+│           Rows : 4 total, 0 file(s) stored        │
+│ Format version : 2 (>= v4.0.0)                    │
+│            KDF : pbkdf2                           │
+│     Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
+╰───────────────────────────────────────────────────╯
 ```
+
+Boxes use rounded corners, centered titles, and right-aligned labels; the System info box is
+shown in the project's orange accent, Luggage info in a complementary deep purple.
 
 Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
 meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in.

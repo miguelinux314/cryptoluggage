@@ -4376,7 +4376,7 @@ class TestLuggageInfo(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v2))
-            self.assertIn("2 (cryptoluggage >= v4.0.0)", buf.getvalue())
+            self.assertIn("2 (cryptoluggage >= v4.0.1)", buf.getvalue())
         finally:
             for path in (path_v1, path_v2):
                 if os.path.exists(path):

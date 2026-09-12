@@ -93,7 +93,7 @@ cl info test.lug
 │                  Path : test.lug                         │
 │                  Size : 12288 bytes (12.0 KiB)           │
 │                  Rows : 4 total, 0 file(s) stored        │
-│        Format version : 2 (cryptoluggage >= v4.0.0)      │
+│        Format version : 2 (cryptoluggage >= v4.0.1)      │
 │                   KDF : pbkdf2                           │
 │            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
 │       Signature chain : run with --check to verify       │

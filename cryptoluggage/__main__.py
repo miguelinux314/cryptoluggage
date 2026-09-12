@@ -175,7 +175,7 @@ def _print_box(sections: list) -> None:
 # _format_version_label() itself, not baked into these constants.
 _FORMAT_VERSION_SINCE_VERSION = {
     1: "0.0.1",
-    2: "4.0.0",
+    2: "4.0.1",
 }
 
 

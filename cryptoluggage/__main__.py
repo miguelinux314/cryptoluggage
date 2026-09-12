@@ -169,6 +169,13 @@ def print_luggage_info(info: dict = None, as_json: bool = False) -> None:
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
+                if "signature_chain_confirmed" in info:
+                    rows.append(("Signature chain",
+                                 "confirmed latest" if info["signature_chain_confirmed"]
+                                 else "NOT confirmed (new machine, cleared local state, or "
+                                      "passphrase changed since)"))
+                else:
+                    rows.append(("Signature chain", "run with --check to verify"))
 
     _print_box([("System info", _system_info_rows()), ("Luggage info", rows)])
 
@@ -749,6 +756,12 @@ def __main__():
         help="Print machine-readable JSON instead of a table - only the Luggage's own "
              "public information, without the currently-running cryptoluggage version the "
              "table view also shows for convenience.")
+    info_parser.add_argument(
+        "--check", action="store_true", default=False,
+        help="format_version >= 2 only: also report whether this machine's local signature "
+             "chain confirms it has already seen this Luggage's current state. Requires the "
+             "passphrase (prompted) - cl info never asks for one otherwise, so this is opt-in "
+             "and, unlike a regular open, never writes to the local chain.")
 
     options = invocation_parser.parse_args()
     if options.command is None:
@@ -864,6 +877,25 @@ def __main__():
         except FileNotFoundError as ex:
             print(str(ex))
             sys.exit(-1)
+        if options.check and "format_version" in info and info["format_version"] >= 2:
+            passphrase = getpass_bytes("Passphrase: ")
+            try:
+                luggage = cryptoluggage.Luggage(
+                    path=os.path.expanduser(options.luggage_path),
+                    passphrase=passphrase,
+                    extend_signature_chain=False)
+                try:
+                    info["signature_chain_confirmed"] = luggage.check_signature_chain()
+                finally:
+                    luggage.close()
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print(f"Cannot check {options.luggage_path}. Is the password OK?")
+                sys.exit(-1)
+            except cryptoluggage.PossibleRollbackDetected as ex:
+                print(str(ex))
+                sys.exit(-1)
+            finally:
+                zero_bytearray(passphrase)
         print_luggage_info(info, as_json=options.json)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
     else:

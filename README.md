@@ -96,6 +96,7 @@ cl info test.lug
 │        Format version : 2 (cryptoluggage >= v4.0.0)      │
 │                   KDF : pbkdf2                           │
 │            Luggage ID : eca6b7a1fa6a49839128c4f8ad7535eb │
+│       Signature chain : run with --check to verify       │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
@@ -103,7 +104,9 @@ The box uses rounded corners, a centered title per section, and right-aligned la
 the project's established orange accent.
 
 Omit the path (`cl info`) to see only the System info section plus a usage reminder. Pass `--json` (only
-meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in.
+meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in. Pass
+`--check` (format version 2 only) to also verify the local signature chain - see "Automatic open chain" under
+"Security model" below; this is the one case where `cl info` asks for the passphrase.
 
 ## Using secrets within an open Luggage
 
@@ -617,6 +620,16 @@ generation seen at that moment, chained onto the last entry recorded locally for
   so the next `open` doesn't hit an avoidable warning for an entirely expected reason.
 - Local state only: reading/decrypting a Luggage never depends on this - it's only ever consulted when opening,
   to decide whether to extend the chain.
+- **`cl info --check <path>` / `Luggage.check_signature_chain()`**: a read-only way to ask "does this machine's
+  local chain confirm it has already seen this Luggage's current state?" without extending the chain the way a
+  regular `open` does. Since verifying a chain link requires the same signing key `sign()` uses, `--check` is the
+  one `cl info` option that asks for the passphrase - `cl info` otherwise never does. The result is shown as a
+  "Signature chain" row: "confirmed latest", "NOT confirmed" (new machine, cleared local state, or the passphrase
+  changed since - the chain can't tell these apart, same as `open`'s own tolerant treatment of them), or "run with
+  --check to verify" when `--check` wasn't passed. From the Python API, open with
+  `Luggage(..., extend_signature_chain=False)` (skips the automatic check/extend entirely - no
+  `SignatureChainNotEstablished`, no local write) and then call `check_signature_chain()` explicitly, any number
+  of times, with no side effects.
 
 ### File permissions are a POSIX concept
 

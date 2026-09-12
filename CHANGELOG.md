@@ -23,6 +23,14 @@
   the release it's supported since (e.g. "2 (cryptoluggage >= v4.0.0)"). The box uses rounded
   corners, a centered title per section, right-aligned labels, no divider line between a
   title and its rows, and the project's established orange accent throughout.
+- Added `Luggage.check_signature_chain()`: a read-only primitive that reports whether this
+  machine's local signature chain confirms it has already seen a Luggage's current state,
+  without extending the chain the way a regular `open` does. `Luggage(...)` gained
+  `extend_signature_chain=False` to open without the automatic chain check/extend at all, so
+  a caller can inspect the chain afterwards with no side effects. Exposed as `cl info --check
+  <path>` (the one `cl info` option that asks for a passphrase, since verifying a chain link
+  needs the signing key); shown as a "Signature chain" row: "confirmed latest", "NOT
+  confirmed", or "run with --check to verify" if `--check` wasn't passed.
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
 

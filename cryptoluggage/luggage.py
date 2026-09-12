@@ -1698,6 +1698,70 @@ class Luggage:
             "hmac": _anchor_hmac_hex(anchor_key, self.params.luggage_id, current_generation),
         })
 
+    def _read_and_verify_signature_chain(self):
+        """Shared by _check_and_extend_signature_chain (mutating) and check_signature_chain
+        (read-only, public): reads this Luggage's local signature-chain file (if any) for
+        its luggage_id, and verifies whether the last entry (if any) still verifies against
+        this Luggage's current state. Never writes anything.
+
+        :return: (verified, entries, generation, message) - entries is the loaded (or
+          empty) list of {"message", "record"} dicts; generation is this Luggage's current
+          manifest generation; message is the message string for that CURRENT generation
+          (what a caller extending the chain would sign next); verified is True only if
+          entries is non-empty AND the last one verifies, False if entries is empty
+          (nothing recorded locally yet) or verification fails for any reason.
+        """
+        path = _signature_chain_path_for(self.params.luggage_id)
+        generation = self._read_manifest()["generation"]
+        message = f"luggage-opened-generation-{generation}"
+
+        entries = []
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    loaded = json.load(f)
+                candidate = loaded["entries"]
+                if isinstance(candidate, list):
+                    entries = candidate
+            except (json.JSONDecodeError, KeyError, TypeError, OSError):
+                entries = []
+
+        verified = False
+        if entries:
+            try:
+                last_message = entries[-1]["message"]
+                last_record = entries[-1]["record"]
+                prev_record = entries[-2]["record"] if len(entries) >= 2 else None
+                verified = self.verify_signature(last_message, last_record,
+                                                 prev_signature=prev_record)
+            except (KeyError, TypeError):
+                verified = False
+
+        return verified, entries, generation, message
+
+    def check_signature_chain(self) -> bool:
+        """Non-mutating primitive: True if this machine's local signature chain record for
+        this Luggage verifies against its current state (i.e. this machine has already
+        seen - and locally recorded - this exact state before, or this is a brand-new
+        Luggage with no history yet to contradict), False otherwise (no local record at all
+        - e.g. a new machine, or local state cleared - or the last entry no longer verifies,
+        e.g. after a legitimate passphrase change, or because the underlying file was
+        replaced with an older/different copy this machine never chained onto).
+
+        Unlike opening normally (which automatically extends the chain via
+        _check_and_extend_signature_chain as a side effect of __init__), this method never
+        writes to the local chain file - safe to call any number of times.
+
+        :return: True/False. Always False if this Luggage has no luggage_id (format_version
+          1, or a format_version 2 file predating item 16) - there is no chain to check.
+        """
+        if self.params.format_version < 2 or self.params.luggage_id is None:
+            return False
+        verified, entries, generation, _message = self._read_and_verify_signature_chain()
+        if not entries and generation == 0:
+            return True
+        return verified
+
     def _check_and_extend_signature_chain(self, accept_new_chain: bool = False,
                                           require_signature_chain: bool = False) -> None:
         """format_version >= 2 only, and only once this Luggage has a luggage_id. Maintains
@@ -1778,7 +1842,7 @@ class Luggage:
 
     def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
                 accept_rollback: bool = False, accept_new_chain: bool = False,
-                require_signature_chain: bool = False):
+                require_signature_chain: bool = False, extend_signature_chain: bool = True):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string)
@@ -1805,6 +1869,14 @@ class Luggage:
           accept_new_chain escape is offered at all, even if that was also passed True. For
           callers that want a hard guarantee this machine already has an established,
           verifying open-chain for this Luggage.
+        :param extend_signature_chain: if False, skip the automatic signature-chain check/
+          extend entirely - accept_new_chain, require_signature_chain, and
+          SignatureChainNotEstablished are all moot in that case, and nothing is written to
+          the local chain file. For callers that want to inspect the chain afterwards via
+          check_signature_chain() (a non-mutating, read-only primitive) without this open
+          itself extending it - e.g. `cl info --check`, which is meant to remain read-only
+          even when it asks for a passphrase. Has no effect on the separate rollback anchor
+          (accept_rollback), which is still checked/updated as usual.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
         :raises PossibleRollbackDetected: see accept_rollback above.
         :raises SignatureChainNotEstablished: see accept_new_chain/require_signature_chain above.
@@ -1836,9 +1908,10 @@ class Luggage:
                 self._verify_manifest_matches_disk()
                 self._check_and_update_rollback_anchor(
                     self.master_aead.key, accept_rollback=accept_rollback)
-                self._check_and_extend_signature_chain(
-                    accept_new_chain=accept_new_chain,
-                    require_signature_chain=require_signature_chain)
+                if extend_signature_chain:
+                    self._check_and_extend_signature_chain(
+                        accept_new_chain=accept_new_chain,
+                        require_signature_chain=require_signature_chain)
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
                 PossibleRollbackDetected, SignatureChainNotEstablished) as ex:
             self.close()

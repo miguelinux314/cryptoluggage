@@ -88,6 +88,13 @@ def _random_password(length=32):
     return "".join(random.choices(string.printable, k=length))
 
 
+def _random_cli_password(length=32):
+    """Like _random_password, but never contains characters (newlines in particular) that
+    would be misinterpreted when fed to a subprocess's stdin line-by-line - e.g. by
+    getpass.getpass()'s no-tty fallback, which reads only up to the first "\\n"."""
+    return "".join(random.choices(string.ascii_letters + string.digits + "!@#$%^&*()-_=+", k=length))
+
+
 def _tmp_lug_path():
     """Return a path suitable for Luggage.create_new (file does not exist)."""
     fd, path = tempfile.mkstemp(suffix=".lug")
@@ -4024,6 +4031,118 @@ class TestSignatureChain(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    # --- 8. check_signature_chain() - non-mutating read-only primitive -------------------------
+
+    def test_check_signature_chain_true_on_generation_zero_no_chain_yet(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                self.assertEqual(l._read_manifest()["generation"], 0)
+
+            # Wipe whatever create_new's own internal open already established, to get back
+            # to "no local chain yet" while generation is still 0.
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+
+            with Luggage(path=path, passphrase=password, extend_signature_chain=False) as l:
+                self.assertTrue(l.check_signature_chain())
+                # Read-only: still nothing written.
+                self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_signature_chain_true_when_matching_and_never_mutates(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            chain_before = self._read_chain(luggage_id)
+            with Luggage(path=path, passphrase=password, extend_signature_chain=False) as l:
+                self.assertTrue(l.check_signature_chain())
+                self.assertTrue(l.check_signature_chain())  # repeatable, still no mutation
+            self.assertEqual(self._read_chain(luggage_id), chain_before)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_signature_chain_false_on_wiped_local_state(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+
+            with Luggage(path=path, passphrase=password, extend_signature_chain=False) as l:
+                self.assertFalse(l.check_signature_chain())
+            # Confirmed still non-mutating even when it returns False.
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_signature_chain_false_on_corrupted_last_entry(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            chain_path = _signature_chain_path_for(luggage_id)
+            with open(chain_path, "r") as f:
+                chain = json.load(f)
+            chain["entries"][-1]["record"]["tag"] = "00" * 16
+            with open(chain_path, "w") as f:
+                json.dump(chain, f)
+
+            with Luggage(path=path, passphrase=password, extend_signature_chain=False) as l:
+                self.assertFalse(l.check_signature_chain())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_check_signature_chain_false_for_format_version_1(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                self.assertFalse(l.check_signature_chain())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_extend_signature_chain_false_skips_both_check_and_mutation(self):
+        """extend_signature_chain=False must skip the automatic check entirely: opening
+        with a wiped local chain must NOT raise SignatureChainNotEstablished, and must not
+        write anything - unlike the default (extend_signature_chain=True)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            shutil.rmtree(self._anchor_tmp_dir)
+            os.makedirs(self._anchor_tmp_dir)
+
+            with Luggage(path=path, passphrase=password, extend_signature_chain=False) as l:
+                self.assertEqual(l.secrets["k"], "v1")
+            self.assertFalse(os.path.exists(_signature_chain_path_for(luggage_id)))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
 
 class TestLuggageInfo(unittest.TestCase):
     """New item: `Luggage.inspect(path)` (classmethod, no passphrase) + `cl info` CLI command.
@@ -4493,10 +4612,88 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
 
     # --- CLI end-to-end -----------------------------------------------------------------------
 
-    def _run_cli_info(self, args, cwd=None):
+    def _run_cli_info(self, args, cwd=None, input=None):
         return subprocess.run(
             [sys.executable, "-m", "cryptoluggage", "info"] + args,
-            capture_output=True, text=True, cwd=cwd)
+            capture_output=True, text=True, cwd=cwd, input=input)
+
+    def test_cli_info_check_confirms_after_normal_open(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v1"
+            result = self._run_cli_info([path, "--check"], input=f"{password}\n")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Signature chain", result.stdout)
+            self.assertIn("confirmed latest", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_check_not_confirmed_on_wiped_local_state(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                luggage_id = l.params.luggage_id
+                l.secrets["k"] = "v1"
+
+            chain_path = _signature_chain_path_for(luggage_id)
+            self.assertTrue(os.path.exists(chain_path))
+            os.remove(chain_path)
+
+            result = self._run_cli_info([path, "--check"], input=f"{password}\n")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Signature chain", result.stdout)
+            self.assertIn("NOT confirmed", result.stdout)
+            # --check must never write to the chain, even after reporting it unconfirmed.
+            self.assertFalse(os.path.exists(chain_path))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_without_check_shows_hint_not_a_verdict(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            result = self._run_cli_info([path])
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("run with --check to verify", result.stdout)
+            self.assertNotIn("confirmed latest", result.stdout)
+            self.assertNotIn("NOT confirmed", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_check_wrong_password_fails_cleanly(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            result = self._run_cli_info([path, "--check"], input="definitely-wrong-password\n")
+            self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_check_json_includes_signature_chain_confirmed(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                pass
+            result = self._run_cli_info([path, "--check", "--json"], input=f"{password}\n")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            parsed = json.loads(result.stdout)
+            self.assertIn("signature_chain_confirmed", parsed)
+            self.assertTrue(parsed["signature_chain_confirmed"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
     def test_cli_info_no_path_shows_system_box_and_usage_only(self):
         empty_dir = tempfile.mkdtemp(prefix="cryptoluggage-test-empty-")

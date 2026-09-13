@@ -5950,7 +5950,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_shell_registry_has_all_22_commands_plus_help(self):
+    def test_shell_registry_has_all_23_commands_plus_help(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5959,19 +5959,20 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertEqual(names, {
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
                     "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
-                    "backup", "sign", "verify-signature", "passgen", "quit", "help",
+                    "backup", "compact", "sign", "verify-signature", "passgen", "quit",
+                    "help",
                 })
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_registry_has_exactly_repass_and_upgrade(self):
+    def test_cli_registry_has_exactly_repass_upgrade_and_compact(self):
         """open/create/info are deliberately NOT registered into cli_fire for real (they
         don't fit its resource=-driven open/call/exit-code/close shape) - only shown via
         _EXTRA_CLI_COMMANDS_FOR_DISPLAY for the sectioned `cl --help` overview, never
         dispatchable through cli_fire.run_cli()/dispatch()."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")},
-                         {"repass", "upgrade"})
+                         {"repass", "upgrade", "compact"})
 
     def test_multi_word_secret_name_via_shell_dispatch(self):
         """scat/sset/srm used to take *args to let an unquoted secret name contain spaces;
@@ -6171,6 +6172,460 @@ class TestAutoFireIntegration(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             fn(*args, **kwargs)
         return buf.getvalue()
+
+
+class TestCompaction(unittest.TestCase):
+    """Database compaction (ROADMAP.md's "Database compaction" item): VACUUM INTO + integrity
+    check + os.replace() + reconnect, gated behind a generation cooldown AND a
+    reclaimable-space threshold."""
+
+    @staticmethod
+    def _make_churned_luggage(path, password, format_version, n_files=20, n_deleted=18,
+                              file_size=20000):
+        """Create a Luggage and churn it (write n_files files, delete n_deleted of them) so it
+        ends up with a large sqlite freelist - i.e. real reclaimable space. Returns the open
+        Luggage. Automatic compaction may well have fired along the way for format_version 2;
+        tests that care about that control it explicitly instead of relying on this."""
+        luggage = Luggage.create_new(path=path, passphrase=password,
+                                     format_version=format_version, kdf="pbkdf2",
+                                     allow_pbkdf2=True)
+        for i in range(n_files):
+            luggage.encrypted_fs[f"/f{i}"] = io.BytesIO(os.urandom(file_size))
+        for i in range(n_deleted):
+            del luggage.encrypted_fs[f"/f{i}"]
+        return luggage
+
+    @contextlib.contextmanager
+    def _no_auto_compaction(self):
+        """Raise the cooldown out of reach so churn in a test never trips the automatic
+        trigger - for the tests that want to observe an un-compacted, freelist-heavy file."""
+        original = Luggage.compaction_cooldown_generations
+        Luggage.compaction_cooldown_generations = 10 ** 9
+        try:
+            yield
+        finally:
+            Luggage.compaction_cooldown_generations = original
+
+    # --- reclaimable-space measurement --------------------------------------------------
+
+    def test_reclaimable_bytes_matches_actual_savings(self):
+        """PRAGMA freelist_count * PRAGMA page_size is the whole point of not having to run a
+        VACUUM just to find out what one would save - so it had better be close to the truth."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                try:
+                    reclaimable = l.reclaimable_bytes()
+                    size_before = os.path.getsize(path)
+                    self.assertGreater(reclaimable, 0)
+                    result = l.compact(force=True)
+                finally:
+                    l.close()
+            actual_saved = size_before - os.path.getsize(path)
+            # Within one page_size * a small slack: VACUUM also repacks partially-filled
+            # pages, so the estimate is a lower bound, never wildly above the real saving.
+            self.assertLessEqual(reclaimable, actual_saved + 4096)
+            self.assertEqual(result["size_before"], size_before)
+            self.assertEqual(result["size_after"], os.path.getsize(path))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_reports_reclaimable_bytes_without_passphrase(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                l.close()
+            info = Luggage.inspect(path)  # no passphrase anywhere in here
+            self.assertIn("reclaimable_bytes", info)
+            self.assertGreater(info["reclaimable_bytes"], 0)
+            self.assertLess(info["reclaimable_bytes"], info["file_size_bytes"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- trigger logic ------------------------------------------------------------------
+
+    def test_no_auto_compaction_before_cooldown_elapses(self):
+        """Under the cooldown, nothing compacts no matter how much is reclaimable."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                try:
+                    self.assertGreater(l.reclaimable_bytes(), 0)
+                    self.assertFalse(l._compaction_is_due())
+                    size_before = os.path.getsize(path)
+                    l.secrets["one more write"] = "x"
+                    self.assertEqual(os.path.getsize(path), size_before)
+                    self.assertNotIn("last_compacted_generation", l._read_manifest())
+                finally:
+                    l.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_no_auto_compaction_when_little_to_reclaim_even_past_cooldown(self):
+        """Cooldown elapsed but under the 10% threshold: nothing happens, and
+        last_compacted_generation deliberately does NOT move forward, so the (free) check runs
+        again on the very next operation rather than waiting another full cooldown."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            l = Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                   kdf="pbkdf2", allow_pbkdf2=True)
+            try:
+                # Plenty of mutating operations, but tiny ones: nothing meaningful is ever
+                # freed, so the freelist stays near-empty.
+                for i in range(Luggage.compaction_cooldown_generations + 5):
+                    l.secrets[f"k{i}"] = "v"
+                manifest = l._read_manifest()
+                self.assertGreaterEqual(
+                    manifest["generation"] - manifest.get("last_compacted_generation", 0),
+                    Luggage.compaction_cooldown_generations)
+                self.assertLess(l.reclaimable_bytes(),
+                                Luggage.compaction_min_reclaimable_fraction
+                                * os.path.getsize(path))
+                self.assertFalse(l._compaction_is_due())
+                self.assertNotIn("last_compacted_generation", manifest)
+                # compact() with force=False honors the same decision.
+                self.assertFalse(l.compact()["compacted"])
+            finally:
+                l.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_auto_compaction_fires_once_both_conditions_hold(self):
+        """Both conditions met -> the file actually shrinks on its own, with no explicit
+        compact() call, and last_compacted_generation restarts the cooldown."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+            try:
+                size_before = os.path.getsize(path)
+                self.assertGreaterEqual(
+                    l.reclaimable_bytes(),
+                    Luggage.compaction_min_reclaimable_fraction * size_before)
+                # Cooldown restored: the very next mutating operation triggers the check,
+                # finds both conditions true, and compacts.
+                l.secrets["trigger"] = "x"
+                self.assertLess(os.path.getsize(path), size_before)
+                manifest = l._read_manifest()
+                self.assertIn("last_compacted_generation", manifest)
+                self.assertGreater(manifest["last_compacted_generation"], 0)
+                self.assertLess(
+                    manifest["generation"] - manifest["last_compacted_generation"],
+                    Luggage.compaction_cooldown_generations)
+                # The data written by the triggering operation itself survived the swap.
+                self.assertEqual(l.secrets["trigger"], "x")
+                self.assertEqual(l.encrypted_fs["/f19"].__class__.__name__, "bytes")
+            finally:
+                l.close()
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["trigger"], "x")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_luggage_stays_writable_after_a_compaction(self):
+        """The connection held across os.replace() is silently write-broken unless it is
+        closed and reopened - so exercise a write, not just a read, afterwards."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+            try:
+                old_conn = l.db_conn
+                self.assertTrue(l.compact(force=True)["compacted"])
+                self.assertIsNot(l.db_conn, old_conn)
+                l.secrets["after"] = "still works"
+                l.encrypted_fs["/after"] = io.BytesIO(b"payload")
+                self.assertEqual(l.encrypted_fs["/after"], b"payload")
+            finally:
+                l.close()
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["after"], "still works")
+                self.assertEqual(reopened.encrypted_fs["/after"], b"payload")
+                reopened.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_compaction_keeps_the_lock_held_against_other_processes(self):
+        """os.replace() unlinks the inode the advisory lock was taken on; compact() must
+        re-take it on the new file, or a second opener would sail straight in."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+            try:
+                l.compact(force=True)
+                with self.assertRaises(cryptoluggage.LuggageInUseError):
+                    Luggage(path=path, passphrase=password)
+            finally:
+                l.close()
+            # ...and released normally afterwards.
+            with Luggage(path=path, passphrase=password):
+                pass
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- crash safety -------------------------------------------------------------------
+
+    def test_compaction_atomic_on_crash_mid_vacuum(self):
+        """Same simulated-crash style as test_rekey_atomic_on_crash_v2: blow up in the middle
+        of compact(), and confirm the original file is bit-for-bit untouched - VACUUM INTO
+        writes only to the sibling temp path, so everything up to os.replace() is a pure
+        no-op for the real file."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                try:
+                    with open(path, "rb") as f:
+                        bytes_before = f.read()
+
+                    real_conn = l.db_conn
+
+                    class FlakyConnProxy:
+                        def execute(self, sql, *args, **kwargs):
+                            if "VACUUM" in sql.upper():
+                                # Let the VACUUM INTO actually run (so the temp copy really
+                                # gets written), then crash before anything is swapped in.
+                                real_conn.execute(sql, *args, **kwargs)
+                                raise RuntimeError("simulated crash mid-compaction")
+                            return real_conn.execute(sql, *args, **kwargs)
+
+                        def __getattr__(self, name):
+                            return getattr(real_conn, name)
+
+                    l.db_conn = FlakyConnProxy()
+                    try:
+                        with self.assertRaises(RuntimeError):
+                            l.compact(force=True)
+                    finally:
+                        l.db_conn = real_conn
+
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read(), bytes_before)
+                    # No temp directory was left behind next to the Luggage.
+                    parent = os.path.dirname(os.path.abspath(path))
+                    self.assertEqual(
+                        [n for n in os.listdir(parent)
+                         if n.startswith(".cryptoluggage-compact-")], [])
+                finally:
+                    l.close()
+
+            # The Luggage still opens, still decrypts, and its manifest still matches disk.
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.encrypted_fs["/f19"].__class__.__name__, "bytes")
+                reopened.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_compaction_refuses_to_swap_in_a_corrupted_copy(self):
+        """Step 2 of the mechanism: the copy is integrity-checked before it is trusted enough
+        to replace the original. If that check fails, nothing is swapped."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                try:
+                    with open(path, "rb") as f:
+                        bytes_before = f.read()
+                    real_connect = sqlite3.connect
+
+                    class _FakeCursor:
+                        @staticmethod
+                        def fetchone():
+                            return ("some page is malformed",)
+
+                    class FailingCheckConn:
+                        def __init__(self, inner):
+                            self._inner = inner
+
+                        def execute(self, sql, *args, **kwargs):
+                            if "integrity_check" in sql.lower():
+                                return _FakeCursor()
+                            return self._inner.execute(sql, *args, **kwargs)
+
+                        def __getattr__(self, name):
+                            return getattr(self._inner, name)
+
+                    def fake_connect(target, *args, **kwargs):
+                        conn = real_connect(target, *args, **kwargs)
+                        return FailingCheckConn(conn) if target != path else conn
+
+                    with unittest.mock.patch("cryptoluggage.luggage.sqlite3.connect",
+                                             side_effect=fake_connect):
+                        with self.assertRaises(LuggageIntegrityError):
+                            l.compact(force=True)
+
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read(), bytes_before)
+                    l.secrets["still writable"] = "yes"
+                finally:
+                    l.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_failed_auto_compaction_never_breaks_the_write_that_triggered_it(self):
+        """The triggering write has already committed by the time compaction is attempted;
+        a compaction failure must stay a warning, never an exception the caller sees."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+            try:
+                with unittest.mock.patch.object(
+                        Luggage, "compact", side_effect=RuntimeError("boom")):
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        l.secrets["trigger"] = "x"
+                self.assertEqual(l.secrets["trigger"], "x")
+                self.assertTrue(any("compaction" in str(w.message).lower() for w in caught),
+                                msg=[str(w.message) for w in caught])
+            finally:
+                l.close()
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["trigger"], "x")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- format_version 1: manual only --------------------------------------------------
+
+    def test_format_version_1_never_auto_compacts_but_can_be_compacted_manually(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            l = self._make_churned_luggage(path, password, 1)
+            try:
+                size_before = os.path.getsize(path)
+                self.assertGreater(l.reclaimable_bytes(), 0)
+                # No manifest, hence no generation counter to measure a cooldown against.
+                self.assertFalse(l._compaction_is_due())
+                for i in range(Luggage.compaction_cooldown_generations + 5):
+                    l.secrets[f"k{i}"] = "v"
+                self.assertGreaterEqual(os.path.getsize(path), size_before)
+                self.assertFalse(l.compact()["compacted"])
+                # ...but the manual route works for it just like for format_version 2.
+                result = l.compact(force=True)
+                self.assertTrue(result["compacted"])
+                self.assertLess(os.path.getsize(path), size_before)
+                l.secrets["after"] = "still works"
+            finally:
+                l.close()
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.params.format_version, 1)
+                self.assertEqual(reopened.secrets["after"], "still works")
+                reopened.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- CLI ----------------------------------------------------------------------------
+
+    def test_cli_compact_command_shrinks_the_file(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                l.close()
+            size_before = os.path.getsize(path)
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "compact", path],
+                input=f"{password}\n", text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Compacted", result.stdout)
+            self.assertLess(os.path.getsize(path), size_before)
+            with Luggage(path=path, passphrase=password) as reopened:
+                reopened.check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_shows_reclaimable_space_row(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                l.close()
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "info", path, "-q"],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Reclaimable space", result.stdout)
+            row = next(line for line in result.stdout.splitlines()
+                       if "Reclaimable space" in line)
+            self.assertIn("bytes", row)
+            self.assertRegex(row, r"\d+\.\d%")
+            # The same figure, machine-readable, in --json.
+            result_json = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "info", path, "--json", "-q"],
+                capture_output=True, text=True)
+            self.assertGreater(json.loads(result_json.stdout)["reclaimable_bytes"], 0)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shell_compact_command_reports_nothing_to_do_when_not_forced(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["k"] = "v"
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    Main(luggage=l).fire.dispatch("compact", "false")
+                self.assertIn("Nothing to compact", buf.getvalue())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_repass_also_compacts(self):
+        """passwd/upgrade-format already rewrite every row and take a backup, so they compact
+        unconditionally on top of that."""
+        password = _random_cli_password()
+        new_password = _random_cli_password()
+        path = _tmp_lug_path()
+        backup_path = path + ".bak"
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+                l.close()
+            size_before = os.path.getsize(path)
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "repass", path],
+                input=f"{password}\n{new_password}\n{new_password}\n",
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertLess(os.path.getsize(path), size_before)
+            with Luggage(path=path, passphrase=new_password) as reopened:
+                reopened.check()
+        finally:
+            for p in (path, backup_path):
+                if os.path.exists(p):
+                    os.remove(p)
 
 
 if __name__ == "__main__":

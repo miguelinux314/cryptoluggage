@@ -378,6 +378,18 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         rows.append(("Error", info["error"]))
     else:
         rows.append(("Files", str(info["file_row_count"])))
+        # How much `cl compact` would give back. Unauthenticated like Size/Files: it comes
+        # from sqlite's own freelist bookkeeping, not from anything encrypted (see
+        # Luggage.reclaimable_bytes_of). Colorless - a large figure is normal right after
+        # deleting a lot, and compaction happens on its own soon enough; it's information,
+        # not a warning.
+        if "reclaimable_bytes" in info:
+            reclaimable = info["reclaimable_bytes"]
+            percentage = (100.0 * reclaimable / info["file_size_bytes"]
+                          if info["file_size_bytes"] else 0.0)
+            rows.append(("Reclaimable space",
+                         f"{reclaimable} bytes ({_format_size_human(reclaimable)}, "
+                         f"{percentage:.1f}%)"))
         # Unlike Files (visible from row roles alone, no passphrase needed - see
         # Luggage.inspect()), the actual secret count requires an authenticated session:
         # shown only when info["secret_count"] was set by a caller that already has one -
@@ -885,6 +897,10 @@ class Main:
                       f"{self.luggage.params.format_version} successfully.")
             else:
                 print("Passphrase changed successfully.")
+            # Re-keying rewrites every row anyway (and a full backup was just taken), so the
+            # marginal cost of also compacting is small - unlike an ordinary single-secret
+            # write, which is deliberately gated behind compact()'s automatic thresholds.
+            self.luggage.compact(force=True)
             return True
         finally:
             zero_bytearray(new_passphrase)
@@ -928,6 +944,9 @@ class Main:
                 print(f"Cannot upgrade: {ex}")
                 return False
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
+            # Same reasoning as passwd: the upgrade already rewrote every row and took a
+            # backup, so compacting on top of it costs comparatively little.
+            self.luggage.compact(force=True)
             return True
         finally:
             zero_bytearray(passphrase)
@@ -984,6 +1003,32 @@ class Main:
                   f"to overwrite. Nothing was backed up.")
             return
         print(f"Backed up to {dest_path}.")
+
+    @autofire.method("compact", category="luggage", surfaces="shell")
+    def compact_luggage(self, force=True):
+        """Reclaim unused space in this Luggage's file.
+
+        Deleting or replacing secrets and files frees sqlite pages inside the .lug file, but
+        does not shrink the file itself - compaction rewrites it without them. It is atomic:
+        the compacted copy is built alongside the original and swapped in only once it has
+        passed an integrity check, so an interruption leaves the original untouched.
+
+        This also happens automatically (format_version 2 and up) once enough has been freed,
+        so you rarely need to run it by hand - see 'Reclaimable space' in `info`.
+        :param force: true (the default) compacts unconditionally. Pass false to compact only
+          if the automatic thresholds are already met, and do nothing otherwise.
+        """
+        result = self.luggage.compact(force=parse_bool_flag(force))
+        if not result["compacted"]:
+            print(f"Nothing to compact: only "
+                  f"{_format_size_human(result['reclaimable_before'])} reclaimable out of "
+                  f"{_format_size_human(result['size_before'])}. Pass 'true' as the first "
+                  f"argument (force) to compact anyway.")
+            return
+        saved = result["size_before"] - result["size_after"]
+        print(f"Compacted: {_format_size_human(result['size_before'])} -> "
+              f"{_format_size_human(result['size_after'])} "
+              f"({_format_size_human(saved)} reclaimed).")
 
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, message: str, prev_signature_path: str = None):
@@ -1304,6 +1349,16 @@ def upgrade(luggage):
     One-shot equivalent of `cl open` + `upgrade-format` + `quit`.
     """
     return Main(luggage=luggage).upgrade_format()
+
+
+@cli_fire.command(category="luggage", surfaces="cli", resource=_open_luggage_resource)
+def compact(luggage):
+    """Reclaim unused space in a Luggage's file without entering the interactive shell.
+
+    One-shot equivalent of `cl open` + `compact` + `quit`. Compacts unconditionally; `cl info`
+    reports how much there is to reclaim beforehand.
+    """
+    Main(luggage=luggage).compact_luggage(force=True)
 
 
 # open/create/info don't fit cli_fire.command()'s resource=-driven shape at all (open falls

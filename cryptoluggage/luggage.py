@@ -20,10 +20,13 @@ import platformdirs
 import portalocker
 import re
 import secrets
+import shutil
 import sortedcontainers
 import sqlite3
+import stat
 import struct
 import sys
+import tempfile
 import time
 import uuid
 import warnings
@@ -884,6 +887,7 @@ class SecretsDict(sortedcontainers.SortedDict):
         self.luggage._bump_manifest(cursor)
         if commit:
             self.luggage.db_conn.commit()
+            self.luggage._maybe_auto_compact()
 
     def dumps(self):
         # format_version >= 2 luggages store secrets as JSON instead of pickle (item 9):
@@ -1384,6 +1388,7 @@ class EncryptedFS(model.Dir):
         self.luggage._bump_manifest(cursor)
         if commit:
             self.luggage.db_conn.commit()
+            self.luggage._maybe_auto_compact()
 
     def __getitem__(self, virtual_path):
         """Return an EncryptedFS instance if a dir is pointed to,
@@ -1476,6 +1481,14 @@ class Luggage:
     # format_version >= 2 only: the authenticated manifest row (see LuggageAEAD, _read_manifest).
     manifest_id = -4
 
+    # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
+    # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
+    # count is a cooldown gating how often a real, whole-file-rewriting compaction can even be
+    # attempted, and the reclaimable fraction decides whether it is actually worth doing once
+    # that cooldown has elapsed.
+    compaction_cooldown_generations = 25
+    compaction_min_reclaimable_fraction = 0.10
+
     @staticmethod
     def _role_for_id(token_id: int) -> str:
         """Return the AAD role string for token_id (format_version >= 2 only)."""
@@ -1546,7 +1559,10 @@ class Luggage:
         {"generation": int, "file_ids": [int, ...]}, plus "nonce_counter": int once this
         Luggage has adopted the nonce-safety item (absent on any manifest predating it -
         callers must treat that as 0, nothing reserved yet, never as an error), plus
-        whatever else a future field might add.
+        "last_compacted_generation": int once this Luggage has been compacted at least once
+        (absent on any manifest predating the compaction item, or never yet compacted -
+        callers must likewise treat that as 0, i.e. "never compacted", see
+        _compaction_is_due), plus whatever else a future field might add.
 
         Unlike an earlier version of this method (and of _bump_manifest), which each
         reconstructed a fresh dict containing only the fields they explicitly knew about,
@@ -1572,6 +1588,8 @@ class Luggage:
             manifest["file_ids"] = [int(i) for i in manifest["file_ids"]]
             if "nonce_counter" in manifest:
                 manifest["nonce_counter"] = int(manifest["nonce_counter"])
+            if "last_compacted_generation" in manifest:
+                manifest["last_compacted_generation"] = int(manifest["last_compacted_generation"])
             return manifest
         except BadPasswordOrCorruptedException:
             raise
@@ -1640,6 +1658,189 @@ class Luggage:
         new_manifest["generation"] = manifest["generation"] + 1
         new_manifest["file_ids"] = file_ids
         self._write_manifest(new_manifest, cursor)
+
+    @staticmethod
+    def reclaimable_bytes_of(conn: sqlite3.Connection) -> int:
+        """Bytes of this sqlite database that a VACUUM would give back, measured the cheap way:
+        PRAGMA freelist_count * PRAGMA page_size. Both pragmas read the sqlite file header and
+        freelist bookkeeping only - nothing encrypted, and no need to actually run a VACUUM
+        just to find out how much it would save. That is also why `cl info` can report this
+        figure without a passphrase, exactly like the rest of its unauthenticated fields.
+
+        A staticmethod taking an explicit connection so Luggage.inspect() (a classmethod with
+        no open Luggage, and no passphrase) can reuse it against its own read-only connection.
+        """
+        cursor = conn.cursor()
+        freelist_count = cursor.execute("PRAGMA freelist_count").fetchone()[0]
+        page_size = cursor.execute("PRAGMA page_size").fetchone()[0]
+        return int(freelist_count) * int(page_size)
+
+    def reclaimable_bytes(self) -> int:
+        """Bytes this Luggage's file would give back if compacted. See reclaimable_bytes_of."""
+        return self.reclaimable_bytes_of(self.db_conn)
+
+    def _compaction_is_due(self) -> bool:
+        """Whether an automatic compaction should run right now - both conditions, never
+        either alone (see compaction_cooldown_generations/compaction_min_reclaimable_fraction
+        and ROADMAP.md's "Database compaction" item):
+
+        1. at least compaction_cooldown_generations mutating operations have happened since
+           the last compaction actually ran, and
+        2. at that point, reclaimable space is at least compaction_min_reclaimable_fraction of
+           the current file size.
+
+        If the cooldown has elapsed but there is still little to reclaim, nothing happens and
+        last_compacted_generation is deliberately NOT moved forward - so the cheap check runs
+        again on the very next operation rather than waiting another full cooldown. Checking
+        costs two PRAGMA reads, so only the expensive compaction it might trigger needs
+        throttling, not the check itself.
+
+        Always False for format_version 1, which has no manifest and therefore no generation
+        counter to measure a cooldown against - it never auto-compacts. compact(force=True)
+        still works for it.
+        """
+        if self.params.format_version == 1:
+            return False
+        manifest = self._read_manifest()
+        generation = manifest["generation"]
+        # Absent on any manifest predating this feature - treat as "never compacted", i.e. 0,
+        # exactly like nonce_counter's own absent-means-nothing-reserved-yet convention.
+        last_compacted = manifest.get("last_compacted_generation", 0)
+        if generation - last_compacted < self.compaction_cooldown_generations:
+            return False
+        file_size = os.path.getsize(self.path)
+        if file_size <= 0:
+            return False
+        return self.reclaimable_bytes() >= self.compaction_min_reclaimable_fraction * file_size
+
+    def _maybe_auto_compact(self) -> None:
+        """Automatic-compaction hook. Call right AFTER (never inside) the commit of a mutating
+        operation - VACUUM cannot run inside a transaction at all (sqlite3.OperationalError:
+        cannot VACUUM from within a transaction), so compaction can never be folded into the
+        same atomic unit as the write that triggered it; it always runs as a separate step,
+        strictly after that write has already committed on its own. That is safe precisely
+        because compact() is itself atomic (see its docstring): the triggering write is already
+        durable, and the compaction either completes entirely or leaves the file untouched.
+
+        Never propagates a compaction failure to the caller: the user's write already
+        succeeded, and failing to reclaim some free pages must not turn a successful `set` into
+        an error. A failed attempt simply leaves last_compacted_generation where it was, so the
+        next mutating operation tries again.
+        """
+        try:
+            if self._compaction_is_due():
+                self.compact()
+        except Exception as ex:
+            warnings.warn(f"Automatic compaction of {self.path} failed and was skipped "
+                          f"({type(ex).__name__}: {ex}). The Luggage itself is unaffected.",
+                          stacklevel=2)
+
+    def compact(self, force: bool = False) -> dict:
+        """Reclaim unused space in this Luggage's file (sqlite pages freed by deletes/updates
+        and never returned to the filesystem), atomically.
+
+        :param force: if False (the default), compact only if it is actually due - see
+          _compaction_is_due (both the operation cooldown and the reclaimable-space threshold,
+          and never for format_version 1). If True, compact unconditionally, bypassing both
+          checks; works for every format_version.
+        :return: {"compacted": bool, "size_before": int, "size_after": int,
+          "reclaimable_before": int} - size_after equals size_before when nothing was done.
+
+        Atomicity (the whole point of doing it this way) uses this project's *other*
+        established atomicity pattern - temp file + os.replace() - rather than a single sqlite
+        transaction, since VACUUM cannot run inside a transaction at all:
+
+        1. `VACUUM INTO <sibling tmp path>` on this same, already-open connection builds a
+           fully compacted copy at a new path without touching the original file at all. A
+           crash at any point up to here is a pure no-op for the real file.
+        2. `PRAGMA integrity_check` on the copy, before trusting it enough to swap it in.
+        3. `os.replace()` - atomic rename within one directory (hence one filesystem, by
+           construction), so only the pre- or the post-swap file is ever visible at this path,
+           never a partial one.
+        4. Close self.db_conn and reconnect. This step is NOT optional: a connection held open
+           across the swap still reads (through its now-unlinked old inode, which makes it look
+           like it still works) but fails outright on the next write - it is silently stale.
+           The advisory lock held on the old inode is likewise re-taken on the new file, so a
+           second process cannot open this Luggage concurrently just because the inode it was
+           locking got replaced underneath it.
+
+        The temp copy is built inside a fresh 0700 directory next to the Luggage, so it is
+        never briefly group/world-readable under the process umask - same reasoning as
+        create_new/backup pre-creating their files 0600 - and is removed again whether or not
+        the compaction succeeds.
+        """
+        if getattr(self, "db_conn", None) is None:
+            raise LuggageClosedError("Cannot compact a closed Luggage.")
+
+        size_before = os.path.getsize(self.path)
+        reclaimable_before = self.reclaimable_bytes()
+        if not force and not self._compaction_is_due():
+            return {"compacted": False, "size_before": size_before, "size_after": size_before,
+                    "reclaimable_before": reclaimable_before}
+
+        # VACUUM refuses to run inside a transaction; make sure nothing is pending first.
+        self.db_conn.commit()
+
+        parent_dir = os.path.dirname(os.path.abspath(self.path))
+        tmp_dir = tempfile.mkdtemp(prefix=".cryptoluggage-compact-", dir=parent_dir)
+        try:
+            tmp_path = os.path.join(tmp_dir, os.path.basename(self.path))
+            self.db_conn.execute("VACUUM INTO ?", (tmp_path,))
+
+            check_conn = sqlite3.connect(tmp_path)
+            try:
+                integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                check_conn.close()
+            if integrity != "ok":
+                raise LuggageIntegrityError(
+                    f"The compacted copy of {self.path} failed PRAGMA integrity_check "
+                    f"({integrity!r}). Nothing was replaced - the original file is untouched.")
+
+            # Carry the original's permission bits over rather than whatever mkdtemp's 0700
+            # parent plus sqlite's own umask handling happened to produce.
+            os.chmod(tmp_path, stat.S_IMODE(os.stat(self.path).st_mode))
+            os.replace(tmp_path, self.path)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        self._reconnect_after_swap()
+
+        # Record that a compaction actually ran, so the cooldown restarts from here (see
+        # _compaction_is_due). format_version 1 has no manifest to record it in, and never
+        # auto-compacts anyway.
+        if self.params.format_version >= 2:
+            cursor = self.db_conn.cursor()
+            manifest = self._read_manifest()
+            new_manifest = dict(manifest)
+            new_manifest["last_compacted_generation"] = manifest["generation"]
+            self._write_manifest(new_manifest, cursor)
+            self.db_conn.commit()
+
+        return {"compacted": True, "size_before": size_before,
+                "size_after": os.path.getsize(self.path),
+                "reclaimable_before": reclaimable_before}
+
+    def _reconnect_after_swap(self) -> None:
+        """Replace self.db_conn (and the advisory lock) with fresh ones against whatever file
+        is now at self.path, after compact()'s os.replace(). See compact() step 4 for why the
+        old connection cannot simply be kept.
+
+        The new lock is acquired BEFORE the old one is released, so this process never briefly
+        stops holding a lock on its own Luggage (the two locks sit on different inodes, so they
+        cannot conflict with each other).
+        """
+        self.db_conn.close()
+
+        new_lock = portalocker.Lock(filename=self.path, mode="r")
+        new_lock.acquire(timeout=0.1)
+        old_lock = getattr(self, "lock", None)
+        if old_lock is not None:
+            old_lock.release()
+        self.lock = new_lock
+
+        self.db_conn = sqlite3.connect(self.path)
+        self.db_conn.cursor().execute("PRAGMA secure_delete = ON")
 
     def _verify_manifest_matches_disk(self) -> None:
         """format_version >= 2 only. Raise LuggageIntegrityError if the set of ids actually
@@ -2326,7 +2527,8 @@ class Luggage:
           adds "error" (str) and stops there. Otherwise adds "file_row_count" (how many
           files are stored - not their names, sizes, or contents). If the params row is
           missing, or present but doesn't parse/validate, adds "params_error" (str) and
-          stops there.
+          stops there. Also adds "reclaimable_bytes" (how much space `cl compact` would give
+          back - see reclaimable_bytes_of) alongside "file_row_count".
           Otherwise adds "format_version", "kdf", and (kdf == "argon2id" only)
           "argon2_memory_cost_kib"/"argon2_time_cost"/"argon2_parallelism", plus (format_version
           >= 2 only) "luggage_id" (may be None on a v2 file predating item 16) and
@@ -2358,6 +2560,10 @@ class Luggage:
                 return info
             info["row_ids"] = row_ids
             info["file_row_count"] = sum(1 for i in row_ids if i >= 0)
+            # How much `cl compact` would give back. Two pragmas over the sqlite header and
+            # freelist bookkeeping - nothing encrypted, hence no passphrase needed, same as
+            # every other field here. See reclaimable_bytes_of.
+            info["reclaimable_bytes"] = cls.reclaimable_bytes_of(conn)
 
             cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.params_id,))
             row = cursor.fetchone()

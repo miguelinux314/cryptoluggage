@@ -268,6 +268,33 @@ See `README.md`'s "Security model" section for the full rationale behind each of
   already-open session you type the bare command name (`passwd`, not `cl passwd`); the `cl `
   prefix is kept for the top-level `repass`/`upgrade`/`open`/`create`/`info`, which genuinely
   are typed that way.
+- **Luggages are now compacted, automatically and atomically, so deleted secrets and files
+  actually give their space back.** Deleting or replacing an entry frees pages inside the
+  `.lug` file but never shrank the file itself; a heavily-churned Luggage could stay many
+  times larger than its contents. New `Luggage.compact(force=False)`, and a new `compact`
+  command on both surfaces (interactive, and one-shot `cl compact <luggage_path>`).
+  - **Automatic trigger** (format_version 2 and up): after a mutating operation, once at least
+    25 of them have happened since the last compaction **and** reclaimable space is at least
+    10% of the file size. Both conditions, never either alone - the 25 operations are a
+    cooldown limiting how often a whole-file rewrite is even attempted, and the 10% decides
+    whether it is worth doing once that cooldown has elapsed. Deciding costs two `PRAGMA`
+    reads, so if there is still little to reclaim nothing happens and the check simply runs
+    again on the next operation. Recorded in a new authenticated-manifest field,
+    `last_compacted_generation`. format_version 1 has no manifest and never auto-compacts;
+    `compact(force=True)`/`cl compact` still work for it.
+  - **Atomic**, with the same "either the old or the new state, never a torn one" guarantee
+    `change_passphrase` already has - but via temp-file + `os.replace()` rather than a single
+    transaction, since `VACUUM` cannot run inside a transaction at all: the compacted copy is
+    built with `VACUUM INTO` alongside the original (which is not touched at all until the
+    very end, so an interruption before then is a pure no-op), integrity-checked, and only
+    then swapped in. A failed automatic compaction warns and is skipped - the operation that
+    triggered it has already committed, and is never turned into an error by it.
+  - `passwd` and `upgrade-format` now compact unconditionally at the end: they already rewrite
+    every row and take a backup, so the marginal cost is small.
+  - `cl info` gained a **Reclaimable space** row (bytes and %), and `Luggage.inspect()` a
+    matching `reclaimable_bytes` key. Unauthenticated like Size/Files: it reads sqlite's own
+    freelist bookkeeping, nothing encrypted, so no passphrase is needed - and no `VACUUM` has
+    to be run just to find out what one would save.
 
 ## v3.1.4 - 2025/12/31
 

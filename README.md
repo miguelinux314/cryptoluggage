@@ -11,7 +11,9 @@ concrete gap this implies.
 
 A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
 pickle, `cl upgrade-format`), opt-in Argon2id (now the default for new Luggages, alongside format version 2),
-a local rollback-detector warning, new `check`/`backup`/`info`/`repass`/`upgrade` commands, boxed/sectioned
+a local rollback-detector warning, envelope encryption with keyslots (a random master key wrapped under one
+or more independent ways in - `keys`/`key-add`/`key-revoke`, groundwork for hardware-key and TPM unlocking),
+new `check`/`backup`/`info`/`repass`/`upgrade` commands, boxed/sectioned
 help on every command and surface, and a few breaking changes (`open` on a missing path now raises instead of
 creating one; `--legacy` requires the sandboxed Docker tool; `create_new` on an existing path raises instead
 of exiting). Full details in [`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in
@@ -511,6 +513,52 @@ Backed up the current luggage to test.lug.bak before re-keying.
 Passphrase changed and format upgraded to format_version 2 successfully.
 ```
 
+### Keyslots: more than one way into a Luggage
+
+Every Luggage created by cryptoluggage 4.0.0 or later uses **envelope encryption**: its contents are
+encrypted under a random key of its own, and that key is stored wrapped inside one or more *keyslots*. A
+keyslot is one independent way in - a passphrase today; a hardware security key or the TPM in a later
+version. Any single keyslot unlocks the whole Luggage on its own, and they are all equal: there is no
+"primary" passphrase that the others depend on.
+
+The practical consequences are worth knowing even if you only ever use one passphrase:
+
+- Adding or removing a way in is **instant**, whatever the size of the Luggage - nothing is re-encrypted,
+  only the (small) wrapped copy of the key changes.
+- Changing your passphrase no longer re-encrypts everything either: it rewraps your keyslot, and every
+  *other* keyslot keeps working exactly as it did.
+- Nothing about which keys are enrolled is stored readably in the file. Unlocking simply tries what you
+  supplied against each keyslot until one works, so an attacker with a copy of the file cannot tell whose
+  keys - or how many kinds - can open it.
+
+`keys` lists them, `key-add` enrolls another passphrase, `key-revoke <slot_id>` removes one. Each is also
+available as a one-shot `cl keys`/`cl key-add`/`cl key-revoke <luggage_path> <slot_id>` outside the
+interactive shell.
+
+```
+◐ Luggage ◑ keys
+1 keyslot(s):
+  1f0a...c3  passphrase  created 2026-09-13T18:43:18+00:00 (this session)
+
+◐ Luggage ◑ key-add
+Passphrase for the new keyslot: 
+Repeat it: 
+Enrolled keyslot 7b52...9e. It can now open this Luggage on its own.
+```
+
+**The last remaining keyslot cannot be revoked.** A Luggage whose key is wrapped under no keyslot at all is
+permanently unopenable - the key is random, so there is no passphrase to fall back to. Enroll the
+replacement first, then revoke the old one. For the same reason, keep at least one keyslot you cannot lose:
+a passphrase you remember, rather than only a device you might misplace. Note also that revoking a keyslot
+removes a way *in*; it does not re-encrypt the Luggage, so it is not a remedy for a key someone has already
+extracted.
+
+A Luggage created before 4.0.0 derives its key straight from its passphrase and therefore has no keyslots at
+all. `enable-envelope` (or `cl enable-envelope <luggage_path>`) retrofits them: it takes a backup, generates
+the random key, and re-encrypts every entry under it in a single transaction - an interruption partway
+through leaves the original untouched. Your passphrase doesn't change. This is never automatic: an existing
+Luggage keeps working exactly as it is, forever, unless you ask for this explicitly.
+
 ### Information about the open Luggage
 
 As soon as `cl open` or `cl create` successfully starts an interactive session, it prints the same System
@@ -756,6 +804,11 @@ which format version you use:
 - Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
 produce different ciphertexts.
 
+- **Envelope encryption** (on by default for every Luggage created by cryptoluggage >= 4.0.0, at either
+format version): the key your data is actually encrypted under is a randomly generated one, independent of
+your passphrase, and the passphrase-derived key only *wraps* it. See "Envelope encryption and keyslots"
+below.
+
 **Note**: format version 1's use of Fernet (rather than an AEAD primitive directly) follows the
 `cryptography` library's own recommendation to prevent accidental misuse. In general, cryptoluggage avoids
 re-implementing cryptographic schemes, and instead relies on well-tested libraries.
@@ -824,6 +877,58 @@ repeating it.
   today keeps opening forever, never that the *default* for a brand-new file stays pinned to whatever was
   newest when it first shipped. `change_passphrase`/`upgrade_format` likewise default to bringing an
   existing Luggage's kdf up to the current best, rather than silently preserving whatever it had.
+
+- **Envelope encryption and keyslots** (v4.0.0): see the dedicated "Envelope encryption and keyslots"
+  subsection below for the full design, including why there is deliberately no "rotate the master key"
+  operation.
+
+### Envelope encryption and keyslots
+
+Before this, a Luggage's encryption key *was* the passphrase-derived key: change the passphrase and every
+entry had to be re-encrypted, and there was exactly one thing in the world that could open the file. From
+cryptoluggage 4.0.0, a newly created Luggage instead works the way LUKS does:
+
+- The **master key** - what secrets, files, the tree and the manifest are all encrypted under - is
+  generated with `secrets.token_bytes(32)`. Nothing derives it, and it never changes for the life of the
+  Luggage.
+- Each **keyslot** stores its own encrypted copy of that master key, wrapped (AES-256-GCM) under a
+  key-encryption key supplied by one independent *factor*: today a passphrase, run through the same KDF
+  machinery as before; in later versions a FIDO2 device's `hmac-secret` response or a TPM-unsealed blob,
+  each of which is simply another factor plugging into the same slot format. A slot also carries a **label**
+  (its type, and the device fingerprint where there is one) encrypted under the master key, so it is
+  readable only once the Luggage is already open.
+- **Unlocking does not look anything up.** Whatever factor you supply derives its key-encryption key, and
+  that is tried against each enrolled slot in turn until one authenticates. This is what allows a Luggage to
+  store no identification of any key or device in the clear: there is no table mapping "this device" to
+  "that slot", because none is needed.
+
+This is groundwork as much as a feature: the hardware-key and TPM keyslots it exists for are separate,
+later work. What it already buys is that enrolling or revoking a way in touches nothing but one small row,
+and that a passphrase change rewraps a single keyslot instead of re-encrypting the whole Luggage - leaving
+every other enrolled keyslot working, which is the point.
+
+Design notes worth stating explicitly:
+
+- **It is orthogonal to the format version**, exactly like the choice of KDF. An envelope Luggage is still
+  an ordinary format version 1 or 2 Luggage in every other respect, and none of this needed a new format
+  version. The wrap that binds a keyslot to its Luggage deliberately does *not* include the format version,
+  so a future format upgrade can never mean "re-enroll every hardware key, including the one whose device
+  isn't with you right now".
+- **There is no "rotate the master key" operation, on purpose.** It was designed and then dropped: a
+  rotation that generated a new master key would have to rewrap every keyslot under it, which silently
+  drops any keyslot whose factor isn't physically present at that moment - a hardware key left at home
+  becomes a way in that quietly stopped working. `passwd`'s per-slot rewrap, which never changes the master
+  key, is the only re-keying operation an envelope Luggage has. (If the master key itself is what you
+  believe to be compromised, the honest remedy is a new Luggage, not a rotation.)
+- **The keyslot row is covered by the authenticated manifest** (format version 2), by digest, exactly as
+  every other entry is covered by presence. Someone with write access to the file but no way to unlock it
+  cannot forge a *working* keyslot - doing that requires already knowing the master key, in order to wrap
+  it - so what this protects against is availability and integrity: a keyslot deleted or corrupted to
+  silently break a legitimate way in. That is detected at the next open.
+- **Nothing happens to an existing Luggage without being asked.** A Luggage created before 4.0.0 keeps
+  deriving its key from its passphrase for as long as you leave it alone; `enable-envelope` is the explicit,
+  one-way retrofit, and `Luggage.create_new(..., envelope=False)` creates a new Luggage without one for
+  compatibility with older cryptoluggage installations.
 
 ### Memory hygiene
 
@@ -963,6 +1068,24 @@ IDs `-3`, `-2` and `-1` are always present:
       and preserved across `change_passphrase`; absent for format version 1 Luggages and for any format
       version 2 Luggage created before this field existed (until its next `change_passphrase` or
       `upgrade-format`, which assigns one).
+
+* Envelope Luggages only (every Luggage created by cryptoluggage >= 4.0.0, unless explicitly opted out of):
+  `-5`. The keyslots - a JSON array with one object per enrolled way of unlocking this Luggage. Like `-1`,
+  its structure is not encrypted, and for the same kind of reason: the master key is not known yet when an
+  unlock attempt begins. Everything *meaningful* inside it is, though, and under two different keys: each
+  slot's `wrapped_key` (its own encrypted copy of the master key) under the key that slot's own factor
+  supplies, and its `label` (the slot's type and, for a device, its fingerprint) under the master key
+  itself, so a label is readable only once the Luggage is already open. What is left in the clear is the
+  slot's type, an opaque random slot id, and that slot's KDF parameters - never anything identifying a key,
+  a device, or a person. See "Envelope encryption and keyslots" under "Security model" above.
+
+  **Notes**:
+    * The parameters entry (`-1`) of such a Luggage carries an `envelope_version` field. The two must agree:
+      a Luggage with this entry but no `envelope_version` (or the reverse) is refused rather than opened,
+      since silently deriving the master key from the passphrase instead would fail to decrypt anything,
+      with no indication of why.
+    * For format version 2, a digest of this entry is recorded in the authenticated manifest (`-4`), so a
+      keyslot deleted or altered by someone with write access to the file is detected at the next open.
 
 * Format version 2 Luggages only: `-4`. An authenticated record of which entries currently exist in the
   Luggage (and a counter, the *generation*, that increases on every change), used to detect an entry having

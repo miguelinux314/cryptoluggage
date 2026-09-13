@@ -166,7 +166,7 @@ def _system_info_rows(check_updates: bool = False) -> list:
             continue
         try:
             # PEP 440-aware comparison, not a string one: a dev/pre-release version (e.g.
-            # "4.0.1.dev0") can be numerically AHEAD of the latest published release (e.g.
+            # "4.0.0.dev0") can be numerically AHEAD of the latest published release (e.g.
             # "3.1.4") without that being anything to warn about - shown as its own distinct
             # "dev" state (magenta) rather than either WARN (genuinely older) or OK
             # (indistinguishable from exactly-latest).
@@ -203,7 +203,7 @@ _BOX_WARN_STYLE = "#ffcc00 bold"
 # reads as just another nudge.
 _BOX_ERROR_STYLE = "#ff3333 bold"
 # A dev/pre-release install running numerically AHEAD of the latest published release (e.g.
-# "4.0.1.dev0" vs. a published "4.0.0") isn't "outdated" (WARN) or indistinguishable from
+# "4.0.0.dev0" vs. a published "3.1.4") isn't "outdated" (WARN) or indistinguishable from
 # exactly-latest (OK) - it's its own third state worth signaling at a glance. Same muted
 # saturation as the rest of the palette, not neon.
 _BOX_DEV_STYLE = "#cc66cc bold"
@@ -323,7 +323,7 @@ def _print_message_box(text: str, style: str = None) -> None:
 # _format_version_label() itself, not baked into these constants.
 _FORMAT_VERSION_SINCE_VERSION = {
     1: "0.0.1",
-    2: "4.0.1",
+    2: "4.0.0",
 }
 
 

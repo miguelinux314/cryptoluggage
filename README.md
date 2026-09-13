@@ -10,10 +10,12 @@ concrete gap this implies.
 ## What's new in v4.0.0
 
 A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
-pickle, `cl upgrade-format`), opt-in Argon2id, a local rollback-detector warning, new `check`/`backup` commands,
-and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy` requires
-the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting). Full details in
-[`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
+pickle, `cl upgrade-format`), opt-in Argon2id (now the default for new Luggages, alongside format version 2),
+a local rollback-detector warning, new `check`/`backup`/`info`/`repass`/`upgrade` commands, boxed/sectioned
+help on every command and surface, and a few breaking changes (`open` on a missing path now raises instead of
+creating one; `--legacy` requires the sandboxed Docker tool; `create_new` on an existing path raises instead
+of exiting). Full details in [`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in
+"Security model" below.
 
 ## Installation
 
@@ -131,7 +133,7 @@ cl info test.lug
 │                  System info                                                             │
 │              Hostname : mymachine                                                        │
 │        Python version : 3.12.0                                                           │
-│ cryptoluggage version : 4.0.1.dev0                                                       │
+│ cryptoluggage version : 4.0.0.dev0                                                       │
 │  cryptography version : 50.0.0                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -141,7 +143,7 @@ cl info test.lug
 │                 Files : 0                                                                │
 │            Luggage ID : 92dcffae19de4a54904dd90653721227                                 │
 │               SHA-256 : e7c5e9738dac26280863b0546ef51c0cba84d4d76301707f362717c8d74bd4fa │
-│        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
+│        Format version : 2 (cryptoluggage >= v4.0.0)                                      │
 │        Rollback check : present (unverified: run with --check)                           │
 │                  Size : 12288 bytes (12.0 KiB)                                           │
 │                   KDF : pbkdf2                                                           │
@@ -495,7 +497,7 @@ Example (Luggage still at format_version 1):
 ```
 ◐ Luggage ◑ passwd
 This Luggage is at format_version 1; changing its passphrase will also upgrade it to format_version
-2 (cryptoluggage >= v4.0.1) - a structural, one-way change (see 'Security model' in the README:
+2 (cryptoluggage >= v4.0.0) - a structural, one-way change (see 'Security model' in the README:
 AES-256-GCM, an authenticated manifest, JSON instead of pickle for secrets/files - there is no
 downgrade path back). A full backup is taken first regardless. Type exactly the following to proceed:
 I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
@@ -716,6 +718,71 @@ produce different ciphertexts.
 **Note**: format version 1's use of Fernet (rather than an AEAD primitive directly) follows the
 `cryptography` library's own recommendation to prevent accidental misuse. In general, cryptoluggage avoids
 re-implementing cryptographic schemes, and instead relies on well-tested libraries.
+
+### Design decisions
+
+This is an index of the *why* behind cryptoluggage's hardening work, gathered in one place instead of left
+scattered across `CHANGELOG.md` and small inline notes. Each entry is tagged with the version it landed in;
+where a fuller write-up already exists elsewhere in this document, the entry points there rather than
+repeating it.
+
+- **Atomic re-key** (v4.0.0): `change_passphrase` runs inside a single transaction, and `cl passwd` takes a
+  backup first, so a crash or interrupt partway through can never leave a Luggage half re-keyed.
+  `upgrade-format` reuses the same guarantee - see "Format version 2" above.
+- **`open` on a missing path now raises instead of creating one** (v4.0.0): a typo'd path used to silently
+  create a new, empty Luggage rather than fail loudly. `Luggage(path)` now raises `FileNotFoundError`; only
+  `create_new` creates.
+- **CSV export/import hardening** (v4.0.0): `esecrets`/`ecp` refuse to silently overwrite an existing
+  destination, and every plaintext export - as well as the `.lug` file itself - is written `0600`. See "File
+  permissions are a POSIX concept" below for the platform caveat.
+- **KDF parameter validation** (v4.0.0): `LuggageParams` validates its salt/iteration/Argon2id fields with
+  typed, range-checked exceptions instead of a bare `assert`/`sys.exit`, so a corrupted or hand-edited
+  params row fails predictably instead of crashing the process.
+- **`--legacy` stays available, but only inside Docker** (v4.0.0): reading a pre-3.1.0 Luggage still involves
+  unpickling its params row, and the restricted unpickler narrows that risk without eliminating it. Rather
+  than removing the escape hatch outright, `cl open --legacy` on the host now refuses and points at
+  `docker/legacy-migrate/migrate-legacy.sh` instead - a network-disabled container that can only reach the
+  one mounted file, so a worst-case exploit of the unpickler stays contained there. See the `-1` entry under
+  "Luggage structure" below.
+- **The `format_version` field, added ahead of what needed it** (v4.0.0): introduced first as a no-op field
+  (absent = version 1), specifically so it could be bound into format version 2's authentication tag before
+  v2 itself shipped - otherwise an attacker could flip a v2 file's version back to 1 to skip its integrity
+  checks (a downgrade attack). See "Security model" above for what version 2 actually adds.
+- **Argon2id, opt-in becoming the default** (v4.0.0): the
+  memory-hard defaults (2 GiB / 1 iteration / 4 lanes) follow RFC 9106's "memory not constrained"
+  recommendation rather than OWASP's server-sized numbers, since cryptoluggage is a single local interactive
+  tool with no concurrent-login RAM budget to protect. PBKDF2 stays available (`allow_pbkdf2=True`) for
+  genuinely memory-constrained devices, but is deprecated and no longer the default. See "Both formats
+  share" above.
+- **JSON instead of pickle for secrets/tree, format version 2 only** (v4.0.0): v2's AES-256-GCM already
+  authenticates the ciphertext, but "knows the key" and "gets code execution in the reading process" are
+  different capability tiers - an attacker who recovers your passphrase out-of-band and plants a tampered
+  file back for you to reopen would otherwise still get pickle-based code execution. See the `-2`/`-3`
+  entries under "Luggage structure" below.
+- **`cl upgrade-format`** (v4.0.0): an explicit, user-initiated v1→v2 migration rather than an automatic
+  one, so nothing changes a Luggage's on-disk format as a side effect of merely opening it. Re-derives key
+  material fresh from the passphrase you pass in, rather than trusting the already-open session, so a wrong
+  passphrase fails cleanly before any write happens.
+- **Memory hygiene** (v4.0.0): see the dedicated "Memory hygiene" subsection below.
+- **Robustness nits** (v4.0.0): a symlink-cycle guard for directory import, malformed CSV rows skipped with
+  a warning instead of crashing the whole import, `create_new` on an existing path now raises
+  `FileExistsError` instead of exiting the process (a real behavior change for direct Python API callers),
+  and `PRAGMA secure_delete = ON` set explicitly rather than relying on a packaging default.
+- **`cl check` and `cl backup`** (v4.0.0): `backup` uses SQLite's own online backup API rather than a raw
+  file copy, since a byte-level copy of a database file that's open - even by this same process - isn't
+  guaranteed to land on a consistent snapshot. `passwd`/`upgrade-format`'s own pre-mutation backup step was
+  retrofitted to use the same safe method.
+- **Rollback detector** (v4.0.0; went through a chained "rollback anchor" design before landing as a
+  single signed record): see the dedicated "Rollback detector" subsection below for the full design,
+  including why the original chained-record approach was dropped in favor of one signed snapshot.
+- **Windows file permissions are a documented gap, not a fix** (v4.0.0 docs): see "File permissions are a
+  POSIX concept" below.
+- **Defaulting new Luggages to the strongest format/KDF cryptoluggage currently supports** (v4.0.0): both
+  `cl create` and `Luggage.create_new()` default to the latest `format_version` and `kdf`, a deliberately
+  moving target across releases - the backward-compatibility guarantee is, and stays, that a file created
+  today keeps opening forever, never that the *default* for a brand-new file stays pinned to whatever was
+  newest when it first shipped. `change_passphrase`/`upgrade_format` likewise default to bringing an
+  existing Luggage's kdf up to the current best, rather than silently preserving whatever it had.
 
 ### Memory hygiene
 

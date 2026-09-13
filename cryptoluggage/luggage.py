@@ -356,7 +356,7 @@ class LuggageParams:
     # current_format_version/default_kdf are the strongest format/KDF this cryptoluggage
     # version supports - what create_new()/cl create use when the caller doesn't ask for a
     # specific one. Intentionally a moving target across releases (bump it whenever a new
-    # format_version or KDF ships, as this one did going from v1-only to v2 in v4.0.1) -
+    # format_version or KDF ships, as this one did going from v1-only to v2 in v4.0.0) -
     # nothing about opening an existing Luggage depends on this constant, only on
     # supported_format_versions/supported_kdfs staying a superset of every format ever shipped.
     current_format_version = 2

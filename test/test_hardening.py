@@ -635,7 +635,7 @@ class TestFormatVersion(unittest.TestCase):
         was actually written to disk - never "whatever LuggageParams.current_format_version/
         default_kdf (the strongest new-Luggage default, a DELIBERATELY moving target across
         releases - see their own docstrings, and the CHANGELOG entry bumping them from
-        1/pbkdf2 to 2/argon2id in v4.0.1) happen to resolve to today". Proves this by
+        1/pbkdf2 to 2/argon2id in v4.0.0) happen to resolve to today". Proves this by
         monkeypatching those two class attributes to something else entirely and confirming
         an old-style (fields absent) blob still loads as format_version 1 / kdf "pbkdf2"
         regardless - this is exactly the invariant that broke (silently reinterpreting old
@@ -4958,7 +4958,7 @@ class TestLuggageInfo(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v2))
-            self.assertIn("2 (cryptoluggage >= v4.0.1)", buf.getvalue())
+            self.assertIn("2 (cryptoluggage >= v4.0.0)", buf.getvalue())
         finally:
             for path in (path_v1, path_v2):
                 if os.path.exists(path):
@@ -5243,11 +5243,11 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
 
     def test_system_info_rows_check_updates_dev_style_when_ahead_of_latest_release(self):
         """A dev/pre-release version numerically ahead of the latest PyPI release (e.g.
-        "4.0.1.dev0" vs. a published "3.1.4") gets its own distinct "dev" (magenta) style -
+        "4.0.0.dev0" vs. a published "3.1.4") gets its own distinct "dev" (magenta) style -
         neither WARN (it's not outdated) nor OK (it's not exactly latest either) - PEP
         440-aware comparison, not a plain string inequality check."""
         with unittest.mock.patch(
-                "cryptoluggage.__main__.cryptoluggage.__version__", "4.0.1.dev0"), \
+                "cryptoluggage.__main__.cryptoluggage.__version__", "4.0.0.dev0"), \
              unittest.mock.patch(
                 "cryptoluggage.__main__._fetch_latest_pypi_version",
                 return_value="3.1.4"):

@@ -107,8 +107,8 @@ for a passphrase**, since everything it shows comes from the file's own bytes (i
 and a SHA-256 fingerprint of the whole file - useful for comparing copies without opening
 either one) plus its plaintext parameters entry (salt, KDF choice, format version) and the raw
 structure of its storage, never anything encrypted: format version, KDF (and its Argon2id
-settings, if used), how many files are stored (not their names, sizes, or contents), and the
-Luggage's `luggage_id` (format version 2 only). Safe to run on any
+settings, if used), how many files are stored (not their names, sizes, or contents), how much space
+compaction would reclaim, and the Luggage's `luggage_id` (format version 2 only). Safe to run on any
 file, including ones you're not sure are even a Luggage, or an untrusted/corrupted one - it
 never unpickles anything, even to recognize a pre-3.1.0 legacy file (that's inferred only from
 the parameters not parsing as JSON).
@@ -144,12 +144,15 @@ cl info test.lug
 │        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
 │        Rollback check : present (unverified: run with --check)                           │
 │                  Size : 12288 bytes (12.0 KiB)                                           │
+│     Reclaimable space : 0 bytes (0 B, 0.0%)                                              │
 │                   KDF : pbkdf2                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 The box leads with Name, Files, Luggage ID, SHA-256, Format version, and Rollback check - identity and
-trust at a glance - before the more routine Size/Secrets/KDF details. **Secrets** (the secret count) only
+trust at a glance - before the more routine Size/Reclaimable space/Secrets/KDF details. **Reclaimable
+space** is how much smaller the file would get if compacted (see "Reclaim unused space" below); it needs
+no passphrase either, coming from SQLite's free-page bookkeeping rather than anything encrypted. **Secrets** (the secret count) only
 appears once the session is authenticated - `cl info --check`, or the interactive shell's `info` command -
 since, unlike Files (visible from row roles alone, no passphrase needed), it requires decrypting the
 Luggage; a bare, unauthenticated `cl info <path>` never shows it.
@@ -551,6 +554,44 @@ Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
 ◐ Luggage ◑ backup ~/backups/test.lug
 Backed up to /home/user/backups/test.lug.
 ```
+
+### Reclaim unused space (compaction)
+
+Deleting or replacing a secret or a file frees space *inside* the `.lug` file, but does not shrink the file
+itself - SQLite keeps those pages on a free list and reuses them later. A Luggage that has seen a lot of
+churn can therefore stay much larger than the data actually in it. **Compaction** rewrites the file without
+that dead space.
+
+Most of the time you don't have to think about it: from format version 2 onwards, cryptoluggage compacts
+**automatically**, after a mutating operation, once *both* of these are true - at least 25 mutating
+operations have happened since the last compaction, **and** at least 10% of the file is reclaimable. The
+first is a cooldown (a whole-file rewrite shouldn't happen after every single `sset`); the second decides
+whether it's actually worth doing once that cooldown has elapsed. Working out the answer costs two `PRAGMA`
+reads, so if there's still little to reclaim, nothing happens and the question is simply asked again on the
+next operation.
+
+To do it yourself, `compact` inside an open session, or `cl compact <luggage_path>` as a one-shot from
+outside one. Both compact unconditionally, whatever the automatic thresholds say, and both work on format
+version 1 Luggages too (those have no manifest, so they never auto-compact - manual compaction is their only
+route). `passwd` and `upgrade-format` also compact at the end automatically, since they already rewrite
+every row and take a backup anyway.
+
+```
+◐ Luggage ◑ compact
+Compacted: 316.0 KiB -> 116.0 KiB (200.0 KiB reclaimed).
+```
+
+`cl info`'s **Reclaimable space** row tells you how much there is to gain beforehand - and, like the rest of
+`cl info`, it needs no passphrase: the figure comes from SQLite's own free-page bookkeeping, not from
+anything encrypted, and no `VACUUM` has to be run just to measure it.
+
+**Compaction is atomic**, with the same guarantee `passwd` has - you end up with either the old file or the
+new one, never a half-written one. The compacted copy is built alongside the original (which is not touched
+at all until the very last step), integrity-checked, and only then swapped into place with an atomic rename.
+If the process is interrupted or the machine loses power at any point before that swap, the Luggage is
+exactly as it was; at worst a temporary file is left next to it. A failed automatic compaction is reported as
+a warning and skipped - the operation that triggered it has already been committed, and is never undone or
+turned into an error by it.
 
 ### Sign arbitrary data with an open Luggage
 

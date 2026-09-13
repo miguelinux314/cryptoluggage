@@ -37,7 +37,8 @@ import cryptography
 import cryptoluggage
 from cryptoluggage import autofire
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
-                                   InvalidLuggageParamsError, LuggageParams)
+                                   InvalidLuggageParamsError, LuggageParams,
+                                   KeyslotError, PassphraseFactor)
 
 
 def parse_bool_flag(value) -> bool:
@@ -416,6 +417,20 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                 rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
                 rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
                 rows.append(("  Argon2id parallelism", str(info["argon2_parallelism"])))
+            # Envelope encryption: whether the master key is a random key wrapped in keyslots
+            # (and how many there are), or derived straight from the passphrase as it was
+            # before this existed. Amber when absent - like Format version, a nudge towards
+            # `enable-envelope`, not a claim that a passphrase-derived master key is unsafe.
+            if info.get("envelope_version") is not None:
+                keyslot_note = (f", {info['keyslot_count']} keyslot(s)"
+                                if "keyslot_count" in info else "")
+                rows.append(("Envelope", f"v{info['envelope_version']}{keyslot_note}",
+                            _BOX_OK_STYLE))
+                if "keyslot_error" in info:
+                    rows.append(("  Keyslots", info["keyslot_error"], _BOX_ERROR_STYLE))
+            else:
+                rows.append(("Envelope", "none (master key derived from the passphrase)",
+                            _BOX_WARN_STYLE))
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
@@ -1030,6 +1045,120 @@ class Main:
               f"{_format_size_human(result['size_after'])} "
               f"({_format_size_human(saved)} reclaimed).")
 
+    @autofire.method("keys", category="keyslots", surfaces="shell")
+    def list_keyslots(self):
+        """List the keyslots that can unlock this Luggage.
+
+        A keyslot is one independent way in: a passphrase today, a hardware security key or
+        the TPM in later versions. They all wrap the same master key, so any one of them opens
+        the Luggage on its own, and adding or removing one never re-encrypts its contents.
+
+        Each slot's type and device fingerprint are decrypted with the master key here - they
+        are never stored in the clear, so nobody who cannot already open this Luggage can tell
+        which (or whose) keys are enrolled in it.
+        """
+        try:
+            slots = self.luggage.list_keyslots()
+        except KeyslotError as ex:
+            print(f"{ex}")
+            return
+        print(f"{len(slots)} keyslot(s):")
+        for slot in slots:
+            if "label_error" in slot:
+                print(f"  {slot['slot_id']}  {slot['type']}  "
+                      f"UNREADABLE LABEL ({slot['label_error']})")
+                continue
+            unlocked_note = (" (this session)"
+                             if slot["slot_id"] == self.luggage._unlocked_slot_id else "")
+            device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
+            print(f"  {slot['slot_id']}  {slot['type']}{device_note}  "
+                  f"created {slot.get('created')}{unlocked_note}")
+
+    @autofire.method("key-add", "key_add", category="keyslots", surfaces="shell")
+    def add_keyslot(self) -> bool:
+        """Enroll an additional passphrase that can also unlock this Luggage.
+
+        The Luggage's contents are not re-encrypted and the existing keyslots keep working -
+        this only wraps the same master key one more time, so it is instant regardless of how
+        large the Luggage is. Use `key-revoke` to remove one again.
+
+        :return: True if a keyslot was enrolled; False if the command was aborted.
+        """
+        new_passphrase = getpass_bytes(prompt="Passphrase for the new keyslot: ")
+        confirm_passphrase = getpass_bytes(prompt="Repeat it: ")
+        try:
+            if new_passphrase != confirm_passphrase:
+                print("Passphrases do not match. No keyslot was enrolled.")
+                return False
+            warn_if_weak_passphrase(new_passphrase)
+            try:
+                slot_id = self.luggage.enroll_keyslot(PassphraseFactor(new_passphrase))
+            except KeyslotError as ex:
+                print(f"{ex}")
+                return False
+            print(f"Enrolled keyslot {slot_id}. It can now open this Luggage on its own.")
+            return True
+        finally:
+            zero_bytearray(new_passphrase)
+            zero_bytearray(confirm_passphrase)
+
+    @autofire.method("key-revoke", "key_revoke", category="keyslots", surfaces="shell")
+    def revoke_keyslot(self, slot_id: str) -> bool:
+        """Remove one keyslot, so whatever it held (a passphrase, a device) no longer opens
+        this Luggage. Run `keys` first to see the slot ids.
+
+        The last remaining keyslot cannot be revoked - that would leave this Luggage with no
+        way in at all, permanently. Note this removes a way in; it does not re-key the
+        contents, so it is not a remedy for a master key someone already extracted.
+
+        :return: True if the keyslot was revoked; False if the command was aborted.
+        """
+        try:
+            self.luggage.revoke_keyslot(slot_id)
+        except KeyslotError as ex:
+            print(f"{ex}")
+            return False
+        print(f"Revoked keyslot {slot_id}.")
+        return True
+
+    @autofire.method("enable-envelope", "enable_envelope", category="keyslots", surfaces="shell")
+    def enable_envelope(self) -> bool:
+        """Give this (older) Luggage a random master key wrapped under keyslots.
+
+        Only needed for a Luggage created before cryptoluggage 4.0.0, which derives its master
+        key directly from its passphrase; every Luggage created since already has this. It is
+        what lets additional keyslots (`key-add`, and hardware keys later) be enrolled at all.
+        Re-encrypts every row under the new master key, in a single transaction, after taking
+        a backup - the passphrase itself does not change.
+
+        :return: True if the envelope is now active (including "it already was"); False if the
+          command was aborted.
+        """
+        if self.luggage.envelope_active:
+            print("This Luggage already uses envelope encryption; nothing to do.")
+            return True
+        passphrase = getpass_bytes(prompt="Current passphrase: ")
+        try:
+            backup_path = self.luggage.path + ".bak"
+            self.luggage.backup(backup_path, overwrite=True)
+            print(f"Backed up the current luggage to {backup_path} before re-encrypting.")
+            try:
+                self.luggage.enable_envelope(factor=PassphraseFactor(passphrase))
+            except cryptoluggage.BadPasswordOrCorruptedException:
+                print("Cannot enable the envelope: incorrect passphrase. Nothing was changed.")
+                return False
+            except KeyslotError as ex:
+                print(f"{ex}")
+                return False
+            print("Envelope encryption enabled. Run `keys` to see the initial keyslot, and "
+                  "`key-add` to enroll another one.")
+            # Same reasoning as passwd/upgrade-format: every row was just rewritten and a
+            # backup taken, so compacting on top of it costs comparatively little.
+            self.luggage.compact(force=True)
+            return True
+        finally:
+            zero_bytearray(passphrase)
+
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, message: str, prev_signature_path: str = None):
         """Authenticate message using this Luggage's master secret.
@@ -1197,8 +1326,9 @@ _CATEGORIES = [
     ("secrets", "Secrets", 1),
     ("files", "Files", 2),
     ("luggage", "Luggage management", 3),
-    ("signing", "Signing", 4),
-    ("utility", "Utility", 5),
+    ("keyslots", "Keyslots", 4),
+    ("signing", "Signing", 5),
+    ("utility", "Utility", 6),
 ]
 
 
@@ -1349,6 +1479,47 @@ def upgrade(luggage):
     One-shot equivalent of `cl open` + `upgrade-format` + `quit`.
     """
     return Main(luggage=luggage).upgrade_format()
+
+
+@cli_fire.command("keys", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource)
+def keys(luggage):
+    """List the keyslots that can unlock a Luggage, without entering the interactive shell.
+
+    One-shot equivalent of `cl open` + `keys` + `quit`.
+    """
+    Main(luggage=luggage).list_keyslots()
+
+
+@cli_fire.command("key-add", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def key_add(luggage):
+    """Enroll an additional passphrase that can also unlock a Luggage.
+
+    One-shot equivalent of `cl open` + `key-add` + `quit`.
+    """
+    return Main(luggage=luggage).add_keyslot()
+
+
+@cli_fire.command("key-revoke", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def key_revoke(luggage, slot_id):
+    """Remove one keyslot from a Luggage (see `cl keys` for the slot ids).
+
+    One-shot equivalent of `cl open` + `key-revoke <slot_id>` + `quit`.
+    """
+    return Main(luggage=luggage).revoke_keyslot(slot_id)
+
+
+@cli_fire.command("enable-envelope", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def enable_envelope(luggage):
+    """Give an older Luggage a random master key wrapped under keyslots.
+
+    One-shot equivalent of `cl open` + `enable-envelope` + `quit`. Only needed for a Luggage
+    created before cryptoluggage 4.0.0 - newer ones already have one.
+    """
+    return Main(luggage=luggage).enable_envelope()
 
 
 @cli_fire.command(category="luggage", surfaces="cli", resource=_open_luggage_resource)

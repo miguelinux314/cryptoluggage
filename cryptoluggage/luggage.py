@@ -12,6 +12,7 @@ import binascii
 import datetime
 import fnmatch
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -290,6 +291,158 @@ class LuggageAEAD:
         return _derive_master_key_bytes(password, luggage_params, cls.key_length_bytes)
 
 
+class KeyslotError(Exception):
+    """Raised when a keyslot operation cannot be carried out as asked - e.g. enrolling a
+    factor that is already enrolled, revoking a slot that does not exist, or revoking the
+    last remaining slot (which would brick the Luggage). Never used for "this factor does
+    not open this Luggage": a wrong passphrase/absent device surfaces as
+    BadPasswordOrCorruptedException, exactly as it does for a non-envelope Luggage."""
+    pass
+
+
+# --- Envelope encryption / keyslots ---------------------------------------------------------
+#
+# LUKS-style envelope encryption (see ROADMAP.md's "Hardware-key-backed master secret" item).
+# An envelope Luggage's master key is a genuinely random, independent symmetric key - NOT
+# derived from the passphrase - and is stored, wrapped, once per enrolled "keyslot". Each
+# keyslot supplies its own key-encryption key (KEK) from some independent factor: a passphrase
+# today, a FIDO2 device's hmac-secret response or a TPM-unsealed blob in later workstreams.
+# Any single enrolled keyslot unlocks the same Luggage on its own, and enrolling/revoking one
+# never touches the content rows, because the master key itself never changes.
+#
+# Everything below is deliberately factor-agnostic: adding a hardware keyslot type later means
+# writing one more KeyslotFactor subclass and registering it, with no change to the wrapping,
+# storage, unlock-trial, or integrity machinery.
+
+# Domain-separation constants for the two independently-encrypted fields of a keyslot. They
+# are hashed into fixed-length AAD blocks (never raw-concatenated with variable-length values -
+# see _signature_aad for the same reasoning).
+_KEYSLOT_WRAP_DOMAIN = b"cryptoluggage-keyslot-wrap-v1"
+_KEYSLOT_LABEL_DOMAIN = b"cryptoluggage-keyslot-label-v1"
+
+
+def _keyslot_wrap_aad(luggage_id, slot_id: str, slot_type: str) -> bytes:
+    """AAD binding a wrapped master key to this Luggage, this slot and this slot type.
+
+    Deliberately does NOT include format_version (unlike the label's AAD below): a future
+    on-disk format upgrade must never invalidate an existing wrap, or upgrading the format
+    would mean "revoke and re-enroll every hardware/TPM keyslot whose device isn't physically
+    at hand right now" just to keep them working - a lockout footgun for exactly the keyslot
+    types this design exists to support. Nothing is lost by leaving it out: the wrapped value
+    is a raw key, with no format-dependent interpretation of its own.
+    """
+    return (hashlib.sha256(_KEYSLOT_WRAP_DOMAIN).digest()
+            + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
+            + hashlib.sha256(slot_id.encode("utf-8")).digest()
+            + hashlib.sha256(slot_type.encode("utf-8")).digest())
+
+
+def _keyslot_label_aad(luggage_id, slot_id: str, format_version: int) -> bytes:
+    """AAD for a keyslot's label (encrypted under the master key, readable only once the
+    Luggage is already unlocked by any slot). Unlike the wrap AAD, this one DOES include
+    format_version, exactly like every content row's AAD: the label is ordinary
+    master-key-encrypted data, rewritten by the same format upgrade that rewrites every other
+    row, so binding it to the format costs nothing and keeps it consistent with the rest."""
+    return (hashlib.sha256(_KEYSLOT_LABEL_DOMAIN).digest()
+            + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
+            + hashlib.sha256(slot_id.encode("utf-8")).digest()
+            + hashlib.sha256(str(format_version).encode("utf-8")).digest())
+
+
+class KeyslotFactor:
+    """An independent way of supplying one keyslot's key-encryption key (KEK).
+
+    Subclasses exist per keyslot type: PassphraseFactor today; FIDO2 (hmac-secret) and TPM
+    factors are separate, later workstreams that plug in here without touching anything else.
+    A factor is a *capability*, not an identity - it is never matched against a slot by any
+    plaintext identifier. Unlocking tries the factor's KEK against each enrolled slot's
+    wrapped key in turn and takes whichever one authenticates (the same trial approach LUKS
+    uses), so no device/key identification ever needs to be stored in the clear.
+
+    Subclasses must provide:
+      - slot_type: the string stored as the slot's "type".
+      - kek(luggage_id, slot_params): the 32 bytes wrapping/unwrapping this slot's copy of the
+        master key. luggage_id is the per-Luggage challenge for challenge-response factors
+        (each Luggage therefore gets an independent KEK from the same physical device);
+        slot_params is whatever new_slot_params() stored for this slot (e.g. a passphrase
+        slot's KDF settings), so an existing slot is always unwrapped with the parameters it
+        was actually enrolled with.
+      - new_slot_params(): the per-slot public parameters to store when enrolling THIS factor.
+      - device_id(): a stable fingerprint of the physical device behind this factor, or None
+        for factors with no device (a passphrase). For a challenge-response device this is the
+        empty-challenge response - the same PRF as the KEK, domain-separated purely by the
+        challenge, so it is constant across every Luggage that device ever touches while the
+        KEK differs per Luggage. It is stored ONLY inside the encrypted label, never in
+        plaintext.
+    """
+    slot_type = None
+
+    def kek(self, luggage_id, slot_params: dict) -> bytes:
+        raise NotImplementedError
+
+    def new_slot_params(self) -> dict:
+        raise NotImplementedError
+
+    def device_id(self):
+        return None
+
+
+class PassphraseFactor(KeyslotFactor):
+    """The passphrase keyslot: KEK = KDF(passphrase, this slot's own KDF parameters).
+
+    Every passphrase slot carries its own salt and KDF settings, independent of the Luggage's
+    plaintext params row (which, for an envelope Luggage, no longer derives anything by
+    itself) and of every other slot - so two passphrase slots can even use different KDFs.
+    """
+    slot_type = "passphrase"
+
+    def __init__(self, passphrase: "Passphrase", params: "LuggageParams" = None):
+        """:param params: the KDF settings to use when ENROLLING this factor (a fresh salt is
+          generated unless params carries one). Ignored when unwrapping an existing slot,
+          which always uses the parameters stored in that slot. Defaults to this
+          cryptoluggage version's strongest KDF settings (LuggageParams' own defaults)."""
+        self.passphrase = passphrase
+        self.params = params if params is not None else LuggageParams()
+
+    @staticmethod
+    def _params_from_slot(slot_params: dict) -> "LuggageParams":
+        """Rebuild a LuggageParams from a slot's stored KDF parameters.
+
+        These are stored as a verbatim subset of LuggageParams.dumps()'s own output (salt,
+        iteration count, kdf, argon2 settings) and read back through LuggageParams.loads(),
+        rather than via a hand-picked, per-field copy: a hand-rolled subset is exactly how a
+        pbkdf2 slot's iteration count (or an argon2 slot's memory cost) silently goes missing
+        and derives the wrong KEK, surfacing as an unexplainable "wrong passphrase".
+        """
+        if not isinstance(slot_params, dict):
+            raise KeyslotError("Keyslot parameters are not a JSON object.")
+        try:
+            return LuggageParams.loads(json.dumps(slot_params))
+        except InvalidLuggageParamsError as ex:
+            raise KeyslotError(f"Invalid keyslot KDF parameters: {ex}") from ex
+
+    def kek(self, luggage_id, slot_params: dict) -> bytes:
+        return _derive_master_key_bytes(
+            self.passphrase, self._params_from_slot(slot_params), LuggageAEAD.key_length_bytes)
+
+    def new_slot_params(self) -> dict:
+        # A verbatim subset of LuggageParams' own serialization - see _params_from_slot.
+        # format_version/luggage_id are dropped: they say nothing about key derivation, and
+        # keeping a stale copy of either inside a slot would only invite confusion with the
+        # real (params row) values.
+        params_dict = json.loads(self.params.dumps())
+        params_dict.pop("format_version", None)
+        params_dict.pop("luggage_id", None)
+        return params_dict
+
+
+# Keyslot types this cryptoluggage version can build a factor for, by their on-disk "type"
+# string. A slot whose type is not listed here is simply skipped when trying to unlock (an
+# older cryptoluggage opening a Luggage that also has a newer keyslot type enrolled must keep
+# working through whatever slot it does understand), never treated as corruption.
+KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor}
+
+
 class LuggageIntegrityError(Exception):
     """Raised (format_version >= 2 only) when the authenticated manifest does not match the
     Luggage's actual on-disk rows - e.g. a row was deleted, or an extra row was injected,
@@ -400,9 +553,22 @@ class LuggageParams:
     # luggage_id field.
     luggage_id_pattern = re.compile(r"^[0-9a-f]{32}$")
 
+    # Envelope encryption (see KeyslotFactor and Luggage.enable_envelope). None/absent means
+    # "no envelope": the master key is derived straight from the passphrase via the fields
+    # above, exactly as every Luggage did before this feature, and keeps doing forever.
+    # envelope_version 1 means the master key is instead a random key wrapped in the keyslot
+    # row (Luggage.keyslots_id), and master_key_salt/master_key_iterations/kdf/argon2_* in
+    # this row derive nothing at all - each keyslot carries its own KDF parameters.
+    # Deliberately a separate axis from format_version, exactly like kdf: activating an
+    # envelope is a per-Luggage property of how the master key is stored, not a change to how
+    # rows are encrypted, so it needs no format_version bump and an envelope Luggage stays
+    # readable by the same code path at either format_version.
+    current_envelope_version = 1
+    supported_envelope_versions = (1,)
+
     def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None,
                  kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
-                 argon2_parallelism=None, luggage_id=None):
+                 argon2_parallelism=None, luggage_id=None, envelope_version=None):
         """
         :param master_key_salt: salt used for deriving the master key. If none, secrets.token_bytes is called
         :param master_key_iterations: number of iterations used to derive the master key from a
@@ -498,6 +664,17 @@ class LuggageParams:
                 f"got {luggage_id!r}.")
         self.luggage_id = luggage_id
 
+        if envelope_version is not None:
+            if not isinstance(envelope_version, int) or isinstance(envelope_version, bool):
+                raise InvalidLuggageParamsError(
+                    f"envelope_version must be an int, got {type(envelope_version).__name__}")
+            if envelope_version not in self.supported_envelope_versions:
+                raise InvalidLuggageParamsError(
+                    f"Unsupported envelope_version {envelope_version!r}. This version of "
+                    f"cryptoluggage supports: {self.supported_envelope_versions}. Upgrade "
+                    f"cryptoluggage to open this Luggage.")
+        self.envelope_version = envelope_version
+
     def dumps(self) -> str:
         """Return a serialized, plain-text version of the parameters.
         """
@@ -516,6 +693,10 @@ class LuggageParams:
             })
         if self.luggage_id is not None:
             params_dict["luggage_id"] = self.luggage_id
+        # Absent (never written as null) when there is no envelope, so a non-envelope
+        # Luggage's params row stays byte-for-byte what it has always been.
+        if self.envelope_version is not None:
+            params_dict["envelope_version"] = self.envelope_version
         return json.dumps(params_dict).encode("utf-8")
 
     @staticmethod
@@ -568,6 +749,11 @@ class LuggageParams:
                     format_version=param_dict.get("format_version", 1),
                     kdf=param_dict.get("kdf", "pbkdf2"),
                     luggage_id=param_dict.get("luggage_id"),
+                    # Absent on every Luggage predating the envelope, and on every one created
+                    # without it: always means "no envelope", the same permanent structural
+                    # fact as an absent format_version/kdf (see the note above), never
+                    # "whatever this version would default a new Luggage to".
+                    envelope_version=param_dict.get("envelope_version"),
                     **argon2_kwargs,
                 )
             except InvalidLuggageParamsError:
@@ -1480,6 +1666,17 @@ class Luggage:
     root_folder_id, secrets_id, params_id = range(-3, 0)
     # format_version >= 2 only: the authenticated manifest row (see LuggageAEAD, _read_manifest).
     manifest_id = -4
+    # Envelope Luggages only (see KeyslotFactor): the keyslot row - a JSON array, one object
+    # per enrolled keyslot. Its STRUCTURE is plaintext by necessity (the master key is not
+    # known yet when an unlock attempt starts), but every field that carries meaning is
+    # independently encrypted inside it: "wrapped_key" under that slot's own KEK, "label"
+    # under the master key. Its integrity is covered by the manifest (format_version >= 2) via
+    # keyslots_digest - see _verify_manifest_matches_disk.
+    keyslots_id = -5
+    # Upper bound on the keyslot row's size, checked BEFORE it is parsed as JSON: a corrupted
+    # or maliciously oversized row must fail cheaply instead of being handed to a parser.
+    # Orders of magnitude above any realistic row (a slot is a few hundred bytes).
+    max_keyslots_row_bytes = 1024 * 1024
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -1590,6 +1787,8 @@ class Luggage:
                 manifest["nonce_counter"] = int(manifest["nonce_counter"])
             if "last_compacted_generation" in manifest:
                 manifest["last_compacted_generation"] = int(manifest["last_compacted_generation"])
+            if "keyslots_digest" in manifest:
+                manifest["keyslots_digest"] = str(manifest["keyslots_digest"])
             return manifest
         except BadPasswordOrCorruptedException:
             raise
@@ -1611,6 +1810,13 @@ class Luggage:
         """
         manifest = dict(manifest)
         manifest["nonce_counter"] = manifest.get("nonce_counter", 0) + 1
+        # Envelope Luggages: the keyslot row's structure has to be plaintext (the master key
+        # isn't known yet when an unlock attempt starts), so it is the manifest that makes it
+        # tamper-evident, exactly like file_ids does for every other row. What is recorded is
+        # this SESSION'S CACHED digest, updated only when this code itself enrolls or revokes a
+        # slot - never a fresh re-read of the row on every write (see _write_keyslots).
+        if self.params.envelope_version is not None and self._keyslots_digest is not None:
+            manifest["keyslots_digest"] = self._keyslots_digest
         nonce = manifest["nonce_counter"].to_bytes(12, "big")
         aad = LuggageAEAD.make_aad(self.manifest_id, "manifest", self.params.format_version)
         token = self.master_aead.encrypt_binary(
@@ -1652,7 +1858,7 @@ class Luggage:
             return
         manifest = self._read_manifest()
         actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()}
-        file_ids = sorted(actual_ids - {self.params_id, self.manifest_id,
+        file_ids = sorted(actual_ids - {self.params_id, self.manifest_id, self.keyslots_id,
                                         self.secrets_id, self.root_folder_id})
         new_manifest = dict(manifest)
         new_manifest["generation"] = manifest["generation"] + 1
@@ -1850,7 +2056,7 @@ class Luggage:
         manifest = self._read_manifest()
         cursor = self.db_conn.cursor()
         actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()
-                      if row[0] not in (self.params_id, self.manifest_id)}
+                      if row[0] not in (self.params_id, self.manifest_id, self.keyslots_id)}
         expected_ids = set(manifest["file_ids"]) | {self.secrets_id, self.root_folder_id}
         if actual_ids != expected_ids:
             raise LuggageIntegrityError(
@@ -1858,6 +2064,556 @@ class Luggage:
                 f"match the authenticated manifest's expected rows {sorted(expected_ids)}. "
                 f"The Luggage may have been tampered with (a row was deleted, added, or "
                 f"swapped) - refusing to open.")
+
+        # The keyslot row is excluded from the id comparison above (it is not a content row),
+        # so the manifest covers it by digest instead - this is what detects a keyslot having
+        # been deleted, corrupted, or silently swapped by someone with write access to the file
+        # but no way to unlock it. An attacker cannot forge a *working* slot without already
+        # knowing the master key, so the risk here is availability/integrity, not
+        # confidentiality; it is covered for exactly the same consistency reason every other
+        # row is.
+        if self.params.envelope_version is not None:
+            recorded_digest = manifest.get("keyslots_digest")
+            actual_digest = self._keyslots_digest_of(self._read_keyslots_raw())
+            if recorded_digest is None:
+                raise LuggageIntegrityError(
+                    "This Luggage declares envelope encryption, but its authenticated manifest "
+                    "records no keyslot digest. The Luggage may have been tampered with - "
+                    "refusing to open.")
+            if not hmac.compare_digest(recorded_digest, actual_digest):
+                raise LuggageIntegrityError(
+                    "Luggage integrity check failed: the keyslot row does not match the digest "
+                    "recorded in the authenticated manifest. A keyslot may have been added, "
+                    "removed or modified by someone with write access to this file - refusing "
+                    "to open.")
+
+    # --- Envelope encryption / keyslots ------------------------------------------------------
+
+    @property
+    def envelope_active(self) -> bool:
+        """Whether this Luggage's master key is a random key wrapped in keyslots (True), or
+        derived straight from the passphrase as it always was (False). See KeyslotFactor."""
+        return self.params.envelope_version is not None
+
+    @staticmethod
+    def _keyslots_digest_of(raw: bytes) -> str:
+        """sha256 (hex) of the keyslot row's exact on-disk bytes - what the manifest records so
+        that deleting or corrupting a slot is detected at the next open, exactly like any other
+        row's presence is."""
+        return hashlib.sha256(raw).hexdigest()
+
+    @classmethod
+    def _parse_keyslots(cls, raw: bytes) -> list:
+        """Parse the keyslot row's bytes into a list of slot dicts, size-capped first."""
+        if len(raw) > cls.max_keyslots_row_bytes:
+            raise LuggageIntegrityError(
+                f"This Luggage's keyslot row is {len(raw)} bytes, over the "
+                f"{cls.max_keyslots_row_bytes}-byte limit - refusing to parse it. The file may "
+                f"be corrupted or tampered with.")
+        try:
+            slots = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as ex:
+            raise LuggageIntegrityError(
+                f"Could not parse this Luggage's keyslot row: {ex}") from ex
+        if not isinstance(slots, list) or not all(isinstance(slot, dict) for slot in slots):
+            raise LuggageIntegrityError(
+                "This Luggage's keyslot row is not a JSON array of objects.")
+        return slots
+
+    @classmethod
+    def _read_keyslots_raw_from(cls, conn: sqlite3.Connection) -> bytes:
+        """The keyslot row's exact bytes, from an arbitrary connection (so _open can read it
+        before a Luggage instance exists)."""
+        cursor = conn.cursor()
+        cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError(
+                "This Luggage's parameters declare envelope encryption, but its keyslot row is "
+                "missing. Every way of unlocking it lives in that row - refusing to continue. "
+                "Restore a backup of the file.")
+        return bytes(row[0])
+
+    def _read_keyslots_raw(self) -> bytes:
+        return self._read_keyslots_raw_from(self.db_conn)
+
+    def _read_keyslots(self) -> list:
+        return self._parse_keyslots(self._read_keyslots_raw())
+
+    def _write_keyslots(self, slots: list, cursor) -> None:
+        """Write (but do not commit) the keyslot row, and refresh this session's cached digest
+        of it.
+
+        The cached digest - not a fresh re-read of the on-disk row - is what every subsequent
+        manifest write records (see _write_manifest). Re-reading and re-hashing this row on
+        every single mutating operation would be a real cost for no real gain: tampering with
+        it mid-session is still caught, at the next open, by the same manifest-vs-disk check
+        that catches every other kind of row tampering - the same latency the rollback detector
+        already accepts ("checked at open time, not on every write").
+        """
+        raw = json.dumps(slots).encode("utf-8")
+        if len(raw) > self.max_keyslots_row_bytes:
+            raise KeyslotError(
+                f"The resulting keyslot row would be {len(raw)} bytes, over the "
+                f"{self.max_keyslots_row_bytes}-byte limit. Revoke an unused keyslot first.")
+        cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                       (self.keyslots_id, raw))
+        self._keyslots_digest = self._keyslots_digest_of(raw)
+
+    @staticmethod
+    def _wrap_master_key(master_key: bytes, kek: bytes, luggage_id, slot_id: str,
+                         slot_type: str) -> str:
+        """Encrypt master_key under this slot's KEK, returned base64-encoded for JSON storage.
+
+        A random nonce is deliberately right here (rather than a counter): every KEK is unique
+        to one slot - a passphrase slot derives its own fresh salt at enrollment, a device slot
+        its own per-Luggage challenge response - and encrypts exactly one message under it, so
+        there is no counter to keep, and nothing to collide with.
+        """
+        token = LuggageAEAD(kek).encrypt_binary(
+            master_key, aad=_keyslot_wrap_aad(luggage_id, slot_id, slot_type))
+        return base64.b64encode(token).decode("utf-8")
+
+    @staticmethod
+    def _unwrap_master_key(slot: dict, kek: bytes, luggage_id):
+        """Try to unwrap slot's master key with kek. Returns the master key bytes, or None if
+        this KEK is not the one this slot was wrapped with (AEAD tag mismatch) or the slot is
+        malformed - never raises for either, since trying every slot in turn until one
+        authenticates IS the unlock procedure (see KeyslotFactor)."""
+        try:
+            token = base64.b64decode(slot["wrapped_key"], validate=True)
+            slot_id, slot_type = slot["slot_id"], slot["type"]
+            if not isinstance(slot_id, str) or not isinstance(slot_type, str):
+                return None
+        except (KeyError, TypeError, ValueError, binascii.Error):
+            return None
+        try:
+            master_key = LuggageAEAD(kek).decrypt_binary(
+                token, aad=_keyslot_wrap_aad(luggage_id, slot_id, slot_type))
+        except BadPasswordOrCorruptedException:
+            return None
+        if len(master_key) != LuggageAEAD.key_length_bytes:
+            return None
+        return master_key
+
+    @classmethod
+    def _master_key_from_keyslots(cls, slots: list, factor: KeyslotFactor, luggage_id) -> tuple:
+        """Unlock: derive factor's KEK for each enrolled slot of a type this factor can supply,
+        try it against that slot's wrapped key, and return the first master key that
+        authenticates.
+
+        No plaintext identifier is ever consulted to pick a slot - the trial IS the lookup (the
+        same approach LUKS uses for its own passphrase keyslots), which is what lets a device
+        keyslot store no identifying information in the clear at all. Cheap in practice: a
+        Luggage realistically has a handful of slots, and only those matching this factor's own
+        type are tried.
+
+        :return: (master_key, slot_id) - which slot actually opened is remembered so that a
+          later change_passphrase knows which one to rewrap.
+        :raises BadPasswordOrCorruptedException: if no enrolled slot accepts this factor - the
+          same exception a wrong passphrase produces on a non-envelope Luggage, so every
+          caller's existing error handling keeps working unchanged.
+        """
+        kek_cache = {}
+        for slot in slots:
+            if slot.get("type") != factor.slot_type:
+                continue
+            slot_params = slot.get("params", {})
+            # Two slots enrolled with identical KDF parameters (unusual, but possible) must not
+            # pay for the same expensive derivation twice.
+            cache_key = json.dumps(slot_params, sort_keys=True)
+            if cache_key not in kek_cache:
+                try:
+                    kek_cache[cache_key] = factor.kek(luggage_id, slot_params)
+                except KeyslotError:
+                    continue
+            master_key = cls._unwrap_master_key(slot, kek_cache[cache_key], luggage_id)
+            if master_key is not None:
+                return master_key, slot.get("slot_id")
+        raise BadPasswordOrCorruptedException(
+            "No enrolled keyslot accepted this passphrase (or this device).")
+
+    @staticmethod
+    def _label_aead(master_key: bytes) -> LuggageAEAD:
+        """The cipher for a keyslot's label: AES-256-GCM under the Luggage's master key,
+        regardless of format_version (format_version 1's Fernet wrapper applies to content
+        rows, not to this). Labels are therefore readable by, and only by, whoever has already
+        unlocked the Luggage through some slot."""
+        return LuggageAEAD(master_key)
+
+    @classmethod
+    def _new_keyslot(cls, master_key: bytes, factor: KeyslotFactor, luggage_id,
+                     format_version: int, label_nonce: bytes = None) -> dict:
+        """Build a complete, ready-to-store keyslot object wrapping master_key under factor.
+
+        :param label_nonce: the nonce for the label's encryption under the master key. Callers
+          holding a nonce counter for this key MUST pass a value drawn from it - and, while
+          content rows are being (re-)encrypted under a brand-new master key, from that same
+          local, fresh counter, NOT from the Luggage's persisted nonce_counter: that persisted
+          value still belongs to the old key's nonce space, and on a file that never had one it
+          would hand the label nonce 1 - the very nonce the first re-encrypted content row is
+          about to use under the same new key, i.e. a genuine AES-GCM (key, nonce) reuse.
+          None (format_version 1, which keeps no counter) falls back to a random nonce.
+        """
+        slot_id = secrets.token_hex(16)
+        slot_params = factor.new_slot_params()
+        kek = factor.kek(luggage_id, slot_params)
+        label = json.dumps({
+            "type": factor.slot_type,
+            # Automatically computed at enrollment, never typed by a human: for a device
+            # factor, the empty-challenge response - a stable fingerprint of "which physical
+            # device is this", constant across every Luggage that device ever touches, while
+            # the slot's KEK (the luggage_id-challenged response) differs per Luggage. None for
+            # a passphrase. Stored ONLY here, inside the master-key-encrypted label.
+            "device_id": factor.device_id(),
+            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }).encode("utf-8")
+        return {
+            "type": factor.slot_type,
+            "slot_id": slot_id,
+            "params": slot_params,
+            "wrapped_key": cls._wrap_master_key(
+                master_key, kek, luggage_id, slot_id, factor.slot_type),
+            "label": base64.b64encode(cls._label_aead(master_key).encrypt_binary(
+                label, aad=_keyslot_label_aad(luggage_id, slot_id, format_version),
+                nonce=label_nonce)).decode("utf-8"),
+        }
+
+    def _decrypt_keyslot_label(self, slot: dict) -> dict:
+        """Decrypt one slot's label with this Luggage's master key.
+        :raises BadPasswordOrCorruptedException: if it does not authenticate."""
+        token = base64.b64decode(slot["label"], validate=True)
+        plaintext = self._label_aead(self._raw_master_key_bytes()).decrypt_binary(
+            token, aad=_keyslot_label_aad(
+                self.params.luggage_id, slot["slot_id"], self.params.format_version))
+        label = json.loads(plaintext)
+        if not isinstance(label, dict):
+            raise BadPasswordOrCorruptedException("A keyslot label is not a JSON object.")
+        return label
+
+    def list_keyslots(self) -> list:
+        """Describe every enrolled keyslot of this (already unlocked) Luggage.
+
+        :return: a list of {"slot_id", "type", "device_id", "created"} dicts, in on-disk order.
+          "type"/"device_id"/"created" come from the slot's label, decrypted with the master
+          key - so they are authenticated, not merely read out of the plaintext structure. A
+          slot whose label does not decrypt (corrupted, or tampered with) is still listed, with
+          "label_error" instead, rather than failing the whole listing: the point of this
+          command is often to find out what is wrong with a Luggage.
+        :raises KeyslotError: if this Luggage has no envelope (nothing to list).
+        """
+        if not self.envelope_active:
+            raise KeyslotError(
+                "This Luggage does not use envelope encryption, so it has no keyslots - its "
+                "master key is derived directly from its passphrase. See enable_envelope().")
+        listed = []
+        for slot in self._read_keyslots():
+            entry = {"slot_id": slot.get("slot_id"), "type": slot.get("type")}
+            try:
+                label = self._decrypt_keyslot_label(slot)
+            except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
+                    binascii.Error, json.JSONDecodeError) as ex:
+                entry["label_error"] = str(ex) or type(ex).__name__
+            else:
+                entry.update({"type": label.get("type", entry["type"]),
+                             "device_id": label.get("device_id"),
+                             "created": label.get("created")})
+            listed.append(entry)
+        return listed
+
+    def find_keyslot_for_factor(self, factor: KeyslotFactor):
+        """Return the slot_id of the keyslot this factor opens, or None if it opens none.
+
+        Used to answer "is this passphrase/device already enrolled?", and to confirm "this
+        physical device is the one behind slot N" without trusting any plaintext identifier.
+        The unwrapped key is compared against this Luggage's actual master key in constant
+        time, so this never leaks, by timing, how much of a candidate key matched.
+        """
+        if not self.envelope_active:
+            raise KeyslotError("This Luggage does not use envelope encryption.")
+        current = self._raw_master_key_bytes()
+        for slot in self._read_keyslots():
+            if slot.get("type") != factor.slot_type:
+                continue
+            try:
+                kek = factor.kek(self.params.luggage_id, slot.get("params", {}))
+            except KeyslotError:
+                continue
+            candidate = self._unwrap_master_key(slot, kek, self.params.luggage_id)
+            if candidate is not None and hmac.compare_digest(candidate, current):
+                return slot.get("slot_id")
+        return None
+
+    def enroll_keyslot(self, factor: KeyslotFactor) -> str:
+        """Add a new keyslot that unlocks this Luggage with factor (a passphrase today; a
+        FIDO2/TPM factor once those workstreams land).
+
+        The master key itself is untouched - it is simply wrapped one more time - so no content
+        row is rewritten, every existing keyslot keeps working, and this is cheap regardless of
+        how large the Luggage is. One transaction, like every other multi-part update here: the
+        keyslot row and the manifest bump either both land or neither does.
+
+        :return: the new slot's slot_id.
+        :raises KeyslotError: if this Luggage has no envelope, or factor is already enrolled
+          (silently adding a second slot for the same passphrase would just be a footgun).
+        """
+        if not self.envelope_active:
+            raise KeyslotError(
+                "This Luggage does not use envelope encryption, so keyslots cannot be enrolled "
+                "on it. Call enable_envelope() first.")
+        if self.find_keyslot_for_factor(factor) is not None:
+            raise KeyslotError(
+                "That passphrase (or device) already opens one of this Luggage's keyslots - "
+                "nothing to do. Enroll a different one, or revoke the existing slot first.")
+
+        slots = self._read_keyslots()
+        cursor = self.db_conn.cursor()
+        label_nonce = None
+        if self.params.format_version >= 2:
+            label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
+        slot = self._new_keyslot(
+            master_key=self._raw_master_key_bytes(), factor=factor,
+            luggage_id=self.params.luggage_id, format_version=self.params.format_version,
+            label_nonce=label_nonce)
+        try:
+            self._write_keyslots(slots + [slot], cursor)
+            self._bump_manifest(cursor)
+        except Exception:
+            self.db_conn.rollback()
+            # The cached digest may have been updated before the failure; restore it from what
+            # is actually (still) on disk, so later manifest writes record the truth.
+            self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
+            raise
+        self.db_conn.commit()
+        self._maybe_auto_compact()
+        return slot["slot_id"]
+
+    def revoke_keyslot(self, slot_id: str) -> None:
+        """Remove the keyslot with this slot_id, so its factor no longer opens this Luggage.
+
+        Refuses to remove the last remaining slot: a Luggage with an envelope and no keyslot is
+        permanently unopenable, and there is no passphrase fallback to drop back to (the master
+        key is random, and the only copies of it are the wrapped ones). Note that revoking a
+        slot does NOT change the master key - anyone who already extracted it keeps it; this
+        removes a way IN, it does not re-key the contents (see ROADMAP.md on why a "deep"
+        master-key rotation is deliberately not offered).
+
+        :raises KeyslotError: if there is no envelope, no such slot, or it is the last one.
+        """
+        if not self.envelope_active:
+            raise KeyslotError("This Luggage does not use envelope encryption.")
+        slots = self._read_keyslots()
+        remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
+        if len(remaining) == len(slots):
+            raise KeyslotError(f"This Luggage has no keyslot with slot_id {slot_id!r}.")
+        if not remaining:
+            raise KeyslotError(
+                "Refusing to revoke the last remaining keyslot: that would leave this Luggage "
+                "with no way to unlock it at all, permanently. Enroll another keyslot first.")
+        cursor = self.db_conn.cursor()
+        try:
+            self._write_keyslots(remaining, cursor)
+            self._bump_manifest(cursor)
+        except Exception:
+            self.db_conn.rollback()
+            self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
+            raise
+        self.db_conn.commit()
+        self._maybe_auto_compact()
+
+    def _rewrap_keyslot_for_new_passphrase(self, new_passphrase: "Passphrase",
+                                           params: "LuggageParams") -> None:
+        """change_passphrase for an envelope Luggage: rewrap one keyslot under the new
+        passphrase, leaving the master key - and therefore every content row, and every other
+        enrolled keyslot - completely untouched.
+
+        This is the only re-keying operation an envelope Luggage has, deliberately: a "deep"
+        rotation that generated a brand-new master key and rewrapped every slot under it was
+        designed and then explicitly cancelled (see ROADMAP.md), because any slot whose factor
+        is not physically present at rotation time - a hardware key that happens not to be
+        plugged in - would be silently dropped rather than carried forward. Rewrapping one slot
+        cannot lose anything.
+
+        Which slot: the one this session actually unlocked with, when that was a passphrase
+        slot (the intuitive "change MY passphrase"). If this session was unlocked by some other
+        factor, the single existing passphrase slot is rewrapped, or - if there is none - a new
+        passphrase slot is enrolled; several passphrase slots with no way to tell which one was
+        meant is the one ambiguous case, and it raises rather than guessing.
+        """
+        slots = self._read_keyslots()
+        passphrase_slot_indices = [i for i, slot in enumerate(slots)
+                                   if slot.get("type") == PassphraseFactor.slot_type]
+        target_index = next(
+            (i for i in passphrase_slot_indices
+             if slots[i].get("slot_id") == getattr(self, "_unlocked_slot_id", None)), None)
+        if target_index is None:
+            if len(passphrase_slot_indices) > 1:
+                raise KeyslotError(
+                    "This Luggage has several passphrase keyslots and this session was not "
+                    "unlocked with any of them, so there is no way to tell which one should be "
+                    "changed. Revoke the ones you do not want, or enroll/revoke explicitly.")
+            target_index = passphrase_slot_indices[0] if passphrase_slot_indices else None
+
+        factor = PassphraseFactor(new_passphrase, params=params)
+        master_key = self._raw_master_key_bytes()
+
+        cursor = self.db_conn.cursor()
+        label_nonce = None
+        if self.params.format_version >= 2:
+            label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
+        new_slot = self._new_keyslot(
+            master_key=master_key, factor=factor, luggage_id=params.luggage_id,
+            format_version=params.format_version, label_nonce=label_nonce)
+        new_slots = list(slots)
+        if target_index is None:
+            new_slots.append(new_slot)
+        else:
+            new_slots[target_index] = new_slot
+
+        old_params, old_keyslots_digest = self.params, self._keyslots_digest
+        try:
+            self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
+            self._write_keyslots(new_slots, cursor)
+            self._bump_manifest(cursor)
+        except Exception:
+            self.db_conn.rollback()
+            self.params, self._keyslots_digest = old_params, old_keyslots_digest
+            raise
+        self.db_conn.commit()
+        self.params = params
+        self._unlocked_slot_id = new_slot["slot_id"]
+        # The master key did not change, so the signing key the rollback record is signed with
+        # did not either - unlike the non-envelope path, there is nothing to re-sign here.
+        self._maybe_auto_compact()
+
+    def enable_envelope(self, factor: KeyslotFactor = None, passphrase: "Passphrase" = None):
+        """Retrofit envelope encryption onto an existing Luggage that does not have it.
+
+        Only needed for a Luggage created before this became the default (every Luggage created
+        by cryptoluggage >= 4.0.0 already has one - see create_new): the master key stops being
+        derived from the passphrase and becomes a fresh random key, wrapped in one initial
+        keyslot. Unlike enroll_keyslot, this genuinely re-encrypts every content row, since the
+        key those rows are encrypted under is changing.
+
+        One transaction, like change_passphrase: params, every content row, the keyslot row and
+        the manifest either all land or none do.
+
+        :param factor: the factor for the initial keyslot. Defaults to a PassphraseFactor built
+          from passphrase with this version's strongest KDF settings.
+        :param passphrase: convenience shorthand for factor=PassphraseFactor(passphrase).
+          Exactly one of factor/passphrase must be given.
+        :raises KeyslotError: if this Luggage already has an envelope.
+        """
+        if self.envelope_active:
+            raise KeyslotError("This Luggage already uses envelope encryption.")
+        if (factor is None) == (passphrase is None):
+            raise KeyslotError("Pass exactly one of factor= or passphrase=.")
+        if factor is None:
+            factor = PassphraseFactor(passphrase)
+
+        params = LuggageParams(
+            master_key_salt=self.params.master_key_salt,
+            master_key_iterations=self.params.master_key_iterations,
+            format_version=self.params.format_version, kdf=self.params.kdf,
+            argon2_memory_cost_kib=self.params.argon2_memory_cost_kib,
+            argon2_time_cost=self.params.argon2_time_cost,
+            argon2_parallelism=self.params.argon2_parallelism,
+            luggage_id=self.params.luggage_id,
+            envelope_version=LuggageParams.current_envelope_version)
+
+        # A genuinely random, independent master key - the whole point of the envelope.
+        master_key = secrets.token_bytes(LuggageAEAD.key_length_bytes)
+        if params.format_version == 1:
+            new_master_fernet = LuggageFernet(key=base64.urlsafe_b64encode(master_key))
+            new_master_aead = None
+        else:
+            new_master_fernet = None
+            new_master_aead = LuggageAEAD(key=master_key)
+
+        old_params = self.params
+        old_format_version = self.params.format_version
+        old_master_fernet, old_master_aead = self.master_fernet, self.master_aead
+        old_manifest = self._read_manifest() if old_format_version >= 2 else None
+        old_keyslots_digest = getattr(self, "_keyslots_digest", None)
+
+        cursor = self.db_conn.cursor()
+        self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
+
+        # A fresh key means a fresh nonce space: this LOCAL counter starts at 1, exactly as
+        # create_new/change_passphrase/upgrade_format do for their own fresh keys. Everything
+        # encrypted under the new key below - every content row, the new slot's label, and the
+        # manifest - draws from it, and nothing draws from the persisted nonce_counter, which
+        # still belongs to the OLD key's nonce space at this point.
+        nonce_counter = 0
+        try:
+            ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
+            for token_id in ids:
+                if token_id in (self.params_id, self.manifest_id, self.keyslots_id):
+                    continue
+                cur = self.db_conn.cursor()
+                cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+                row = cur.fetchone()
+                if row is None:
+                    continue
+                try:
+                    decrypted = self._crypto_decrypt(
+                        old_format_version, old_master_fernet, old_master_aead, token_id, row[0])
+                except Exception as ex:
+                    raise BadPasswordOrCorruptedException(
+                        f"Failed to decrypt token id {token_id}: {ex}")
+                nonce = None
+                if params.format_version >= 2:
+                    nonce_counter += 1
+                    nonce = nonce_counter.to_bytes(12, "big")
+                new_blob = self._crypto_encrypt(
+                    params.format_version, new_master_fernet, new_master_aead, token_id,
+                    decrypted, nonce=nonce)
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
+
+            label_nonce = None
+            if params.format_version >= 2:
+                nonce_counter += 1
+                label_nonce = nonce_counter.to_bytes(12, "big")
+            slot = self._new_keyslot(
+                master_key=master_key, factor=factor, luggage_id=params.luggage_id,
+                format_version=params.format_version, label_nonce=label_nonce)
+
+            # Switch the instance over before writing the keyslot/manifest rows, which encrypt
+            # under the NEW key material. Restored below if anything fails.
+            self.params, self.master_fernet, self.master_aead = (
+                params, new_master_fernet, new_master_aead)
+            self._write_keyslots([slot], cursor)
+
+            if params.format_version >= 2:
+                nonce_counter += 1
+                new_manifest = dict(old_manifest)
+                new_manifest["generation"] = old_manifest["generation"] + 1
+                new_manifest["nonce_counter"] = nonce_counter
+                new_manifest["keyslots_digest"] = self._keyslots_digest
+                manifest_token = self._crypto_encrypt(
+                    params.format_version, None, new_master_aead, self.manifest_id,
+                    json.dumps(new_manifest).encode("utf-8"),
+                    nonce=nonce_counter.to_bytes(12, "big"))
+                cursor.execute("UPDATE token_store SET token=? WHERE id=?",
+                              (manifest_token, self.manifest_id))
+        except Exception:
+            # Nothing has been committed: rolling back undoes the params write above (and any
+            # re-encrypted row) too. Put this in-memory instance back exactly as it was, so a
+            # caller that catches this keeps using a Luggage consistent with what is on disk.
+            self.db_conn.rollback()
+            self.params = old_params
+            self.master_fernet, self.master_aead = old_master_fernet, old_master_aead
+            self._keyslots_digest = old_keyslots_digest
+            raise
+
+        self.db_conn.commit()
+        self._unlocked_slot_id = slot["slot_id"]
+        # Cached secrets/tree objects hold no key material, but the rollback record must be
+        # rewritten under the new master key right away rather than waiting for the next open -
+        # same reasoning (and the same call) as change_passphrase's.
+        if new_master_aead is not None:
+            self._check_and_update_rollback_detector(accept_rollback=True)
+        self._maybe_auto_compact()
 
     def _read_rollback_detector(self):
         """Read this machine's local rollback-detector record for this Luggage (if any), and
@@ -2035,7 +2791,13 @@ class Luggage:
         try:
             self.db_conn, self.master_fernet, self.master_aead = self._open(
                 passphrase=passphrase, legacy=legacy)
-        except InvalidLuggageParamsError as ex:
+        except Exception as ex:
+            # Any failure in _open - malformed params (as before), and now also a keyslot
+            # trial-unwrap that no enrolled slot accepted, or an envelope/params inconsistency -
+            # must still release the advisory file lock this instance took. Catching only one
+            # specific exception type here used to leak the lock for every other failure, so
+            # simply retrying an open after a wrong passphrase could then fail with a spurious
+            # LuggageInUseError instead of a clean "wrong passphrase".
             self.close()
             raise ex
 
@@ -2061,7 +2823,8 @@ class Luggage:
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                   argon2_parallelism: int = None, allow_pbkdf2: bool = False) -> "Luggage":
+                   argon2_parallelism: int = None, allow_pbkdf2: bool = False,
+                   envelope: bool = True) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
         :param format_version: on-disk format to create. Defaults to
           LuggageParams.current_format_version - the strongest format this cryptoluggage
@@ -2093,6 +2856,17 @@ class Luggage:
           reach for allow_pbkdf2=True only when that's not workable either. Emits a
           DeprecationWarning when used. Never required to OPEN, re-key, or upgrade-format an
           existing pbkdf2 Luggage - only to create a brand-new one.
+        :param envelope: True (the default, for every Luggage created by cryptoluggage >=
+          4.0.0) gives this Luggage a random, independent master key wrapped under one initial
+          passphrase keyslot, instead of a master key derived straight from the passphrase -
+          see KeyslotFactor. This is what later lets a hardware key or the TPM be enrolled as
+          an additional, independent way of unlocking the same Luggage, and what makes a
+          passphrase change a cheap per-slot rewrap instead of a full re-encryption. Same
+          policy (and the same reasoning) as this version's format_version/kdf defaults: a new
+          Luggage gets the strongest thing available, existing ones are never changed behind
+          the user's back. Pass False for a Luggage that must stay readable by a cryptoluggage
+          older than this one. Costs one extra row and no extra passphrase prompt; a brand-new
+          Luggage has no content to re-encrypt, so unlike enable_envelope this is nearly free.
         :raises InvalidLuggageParamsError: if kdf="pbkdf2" is requested without
           allow_pbkdf2=True.
         :return: the newly created Luggage instance
@@ -2138,7 +2912,8 @@ class Luggage:
         luggage_params = LuggageParams(
             format_version=format_version, kdf=kdf,
             argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
-            argon2_parallelism=argon2_parallelism)
+            argon2_parallelism=argon2_parallelism,
+            envelope_version=LuggageParams.current_envelope_version if envelope else None)
         if luggage_params.format_version >= 2:
             # A stable identity for the rollback anchor (item 16), independent of this
             # Luggage's file path. Self-generated as uuid4().hex, so it is guaranteed to
@@ -2147,15 +2922,20 @@ class Luggage:
             luggage_params.luggage_id = uuid.uuid4().hex
         cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
-        # root and secrets are encrypted
+        # root and secrets are encrypted. With an envelope, the master key is generated at
+        # random here and never derived from the passphrase - the passphrase only derives the
+        # KEK that wraps it, inside the initial keyslot written further below.
+        master_key = (secrets.token_bytes(LuggageAEAD.key_length_bytes) if envelope else None)
         if luggage_params.format_version == 1:
             master_fernet = LuggageFernet(
-                key=LuggageFernet.key_from_password(password=passphrase, luggage_params=luggage_params))
+                key=base64.urlsafe_b64encode(master_key) if envelope else
+                LuggageFernet.key_from_password(password=passphrase, luggage_params=luggage_params))
             master_aead = None
         else:
             master_fernet = None
             master_aead = LuggageAEAD(
-                key=LuggageAEAD.key_from_password(password=passphrase, luggage_params=luggage_params))
+                key=master_key if envelope else
+                LuggageAEAD.key_from_password(password=passphrase, luggage_params=luggage_params))
 
         empty_secrets = {}
         empty_root = model.Dir(name="__root__")
@@ -2181,11 +2961,32 @@ class Luggage:
                                         db_id, plaintext, nonce=nonce)
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
 
+        keyslots_digest = None
+        if envelope:
+            # The initial passphrase keyslot. Its label is encrypted under the brand-new master
+            # key, so it draws from this same fresh local counter as every content row above -
+            # not from any pre-existing counter value (see _new_keyslot's label_nonce).
+            label_nonce = None
+            if luggage_params.format_version >= 2:
+                nonce_counter += 1
+                label_nonce = nonce_counter.to_bytes(12, "big")
+            slot = cls._new_keyslot(
+                master_key=master_key, factor=PassphraseFactor(passphrase),
+                luggage_id=luggage_params.luggage_id,
+                format_version=luggage_params.format_version, label_nonce=label_nonce)
+            raw_keyslots = json.dumps([slot]).encode("utf-8")
+            keyslots_digest = cls._keyslots_digest_of(raw_keyslots)
+            c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)",
+                      (cls.keyslots_id, raw_keyslots))
+
         if luggage_params.format_version >= 2:
             nonce_counter += 1
+            manifest = {"generation": 0, "file_ids": [], "nonce_counter": nonce_counter}
+            if keyslots_digest is not None:
+                manifest["keyslots_digest"] = keyslots_digest
             manifest_token = cls._crypto_encrypt(
                 luggage_params.format_version, master_fernet, master_aead, cls.manifest_id,
-                json.dumps({"generation": 0, "file_ids": [], "nonce_counter": nonce_counter}).encode("utf-8"),
+                json.dumps(manifest).encode("utf-8"),
                 nonce=nonce_counter.to_bytes(12, "big"))
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)",
                       (cls.manifest_id, manifest_token))
@@ -2233,6 +3034,18 @@ class Luggage:
             params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
         else:
             params.luggage_id = None
+
+        # envelope_version is force-preserved for exactly the same reason as luggage_id, and
+        # the consequence of not doing it is worse: an explicit params= argument that happened
+        # to omit it would write a params row with no envelope marker while the keyslot row
+        # stayed behind, and _open's consistency gate would then refuse the file forever -
+        # data intact, but permanently unopenable. It is never this method's business to add or
+        # remove an envelope (see enable_envelope for that), only to carry it through.
+        params.envelope_version = self.params.envelope_version
+
+        if self.envelope_active:
+            self._rewrap_keyslot_for_new_passphrase(new_passphrase, params)
+            return
 
         cursor = self.db_conn.cursor()
         self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
@@ -2387,17 +3200,39 @@ class Luggage:
         new_params = LuggageParams(
             format_version=new_format_version, kdf=kdf,
             argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
-            argon2_parallelism=argon2_parallelism)
+            argon2_parallelism=argon2_parallelism,
+            # Carried through untouched, exactly like change_passphrase does: a format upgrade
+            # is not the place to add or remove an envelope.
+            envelope_version=self.params.envelope_version)
         if new_format_version >= 2:
             # format_version 1 never had a luggage_id (item 16's rollback anchor identity) -
             # assign a fresh one now, self-generated so it's guaranteed to already match
             # LuggageParams.luggage_id_pattern.
             new_params.luggage_id = uuid.uuid4().hex
 
-        old_master_fernet = LuggageFernet(
-            key=LuggageFernet.key_from_password(password=passphrase, luggage_params=self.params))
-        new_master_aead = LuggageAEAD(
-            key=LuggageAEAD.key_from_password(password=passphrase, luggage_params=new_params))
+        if self.envelope_active:
+            # An envelope Luggage's master key is random and lives wrapped in the keyslots, so
+            # it survives a format upgrade unchanged - and so do the wraps themselves, whose
+            # AAD deliberately excludes format_version precisely so that upgrading never means
+            # "re-enroll every hardware keyslot whose device isn't plugged in right now". Only
+            # the labels, whose AAD does include format_version (like every other
+            # master-key-encrypted value), are rewritten below.
+            #
+            # The passphrase is still verified here, before anything is written, exactly as in
+            # the non-envelope path - by unwrapping a keyslot with it rather than by deriving a
+            # key from it.
+            keyslots = self._read_keyslots()
+            master_key, _ = self._master_key_from_keyslots(
+                slots=keyslots, factor=PassphraseFactor(passphrase),
+                luggage_id=self.params.luggage_id)
+            old_master_fernet = LuggageFernet(key=base64.urlsafe_b64encode(master_key))
+            new_master_aead = LuggageAEAD(key=master_key)
+        else:
+            keyslots = None
+            old_master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
+                password=passphrase, luggage_params=self.params))
+            new_master_aead = LuggageAEAD(key=LuggageAEAD.key_from_password(
+                password=passphrase, luggage_params=new_params))
 
         cursor = self.db_conn.cursor()
         self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
@@ -2411,7 +3246,7 @@ class Luggage:
             nonce_counter = 0
             ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
             for token_id in ids:
-                if token_id == self.params_id:
+                if token_id in (self.params_id, self.keyslots_id):
                     continue
 
                 cur = self.db_conn.cursor()
@@ -2453,14 +3288,64 @@ class Luggage:
                     nonce=nonce_counter.to_bytes(12, "big"))
                 cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
 
+            keyslots_digest = None
+            if keyslots is not None:
+                # Only the labels are re-encrypted (their AAD carries format_version); every
+                # wrapped_key, and therefore every enrolled factor, is carried over verbatim.
+                # Their nonces come from this same fresh local counter as the content rows -
+                # the key is the same one as before, but this whole file is moving to a new
+                # cipher whose nonce space starts here.
+                new_keyslots = []
+                for slot in keyslots:
+                    label = self._label_aead(master_key).decrypt_binary(
+                        base64.b64decode(slot["label"], validate=True),
+                        aad=_keyslot_label_aad(self.params.luggage_id, slot["slot_id"],
+                                              self.params.format_version))
+                    nonce_counter += 1
+                    new_slot = dict(slot)
+                    new_slot["label"] = base64.b64encode(
+                        self._label_aead(master_key).encrypt_binary(
+                            label,
+                            aad=_keyslot_label_aad(new_params.luggage_id, slot["slot_id"],
+                                                  new_format_version),
+                            nonce=nonce_counter.to_bytes(12, "big"))).decode("utf-8")
+                    # The wrap AAD binds the luggage_id too, and format_version 1 never had
+                    # one - so a v1 Luggage's slots must be rewrapped under the newly assigned
+                    # luggage_id. Cheap and lossless: it only re-encrypts the master key this
+                    # method already holds, under each slot's existing KEK.
+                    if self.params.luggage_id != new_params.luggage_id:
+                        kek = PassphraseFactor(passphrase).kek(
+                            new_params.luggage_id, slot.get("params", {}))
+                        candidate = self._unwrap_master_key(
+                            slot, kek, self.params.luggage_id)
+                        if candidate is None:
+                            raise KeyslotError(
+                                f"Cannot upgrade the format of this Luggage: keyslot "
+                                f"{slot.get('slot_id')!r} is of a type ({slot.get('type')!r}) "
+                                f"whose factor is not available here, and its wrap is bound to "
+                                f"a luggage_id this upgrade must assign. Unlock with that "
+                                f"factor, or revoke that keyslot first.")
+                        new_slot["wrapped_key"] = self._wrap_master_key(
+                            master_key, kek, new_params.luggage_id, slot["slot_id"],
+                            slot["type"])
+                    new_keyslots.append(new_slot)
+                raw_keyslots = json.dumps(new_keyslots).encode("utf-8")
+                keyslots_digest = self._keyslots_digest_of(raw_keyslots)
+                cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                              (self.keyslots_id, raw_keyslots))
+
             # format_version >= 2 needs an authenticated manifest row that format_version 1
             # never had.
             nonce_counter += 1
-            file_ids = sorted(set(ids) - {self.params_id, self.secrets_id, self.root_folder_id})
+            file_ids = sorted(set(ids) - {self.params_id, self.keyslots_id, self.secrets_id,
+                                          self.root_folder_id})
+            new_manifest = {"generation": 0, "file_ids": file_ids,
+                            "nonce_counter": nonce_counter}
+            if keyslots_digest is not None:
+                new_manifest["keyslots_digest"] = keyslots_digest
             manifest_token = self._crypto_encrypt(
                 new_format_version, None, new_master_aead, self.manifest_id,
-                json.dumps({"generation": 0, "file_ids": file_ids,
-                           "nonce_counter": nonce_counter}).encode("utf-8"),
+                json.dumps(new_manifest).encode("utf-8"),
                 nonce=nonce_counter.to_bytes(12, "big"))
             cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
                            (self.manifest_id, manifest_token))
@@ -2474,6 +3359,8 @@ class Luggage:
         self.params = new_params
         self.master_fernet = None
         self.master_aead = new_master_aead
+        if keyslots is not None:
+            self._keyslots_digest = keyslots_digest
 
         # Record the initial rollback-detector state (item 16) for this newly-assigned
         # luggage_id, right away rather than waiting for the next open.
@@ -2580,6 +3467,17 @@ class Luggage:
 
             info["format_version"] = params.format_version
             info["kdf"] = params.kdf
+            # Envelope encryption: whether this Luggage's master key is wrapped in keyslots,
+            # and how many there are. The count comes from the plaintext keyslot row's
+            # structure (which has to be plaintext - see Luggage.keyslots_id); nothing
+            # identifying any key or device is ever stored there, or shown here.
+            info["envelope_version"] = params.envelope_version
+            if params.envelope_version is not None:
+                try:
+                    info["keyslot_count"] = len(
+                        cls._parse_keyslots(cls._read_keyslots_raw_from(conn)))
+                except LuggageIntegrityError as ex:
+                    info["keyslot_error"] = str(ex)
             if params.kdf == "argon2id":
                 info["argon2_memory_cost_kib"] = params.argon2_memory_cost_kib
                 info["argon2_time_cost"] = params.argon2_time_cost
@@ -2620,7 +3518,10 @@ class Luggage:
         ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
         checked = 0
         for token_id in ids:
-            if token_id == self.params_id:
+            # The params row is plaintext by design; so is the keyslot row's structure - its
+            # own encrypted fields are validated separately below, and its integrity is already
+            # covered by the manifest digest checked above.
+            if token_id in (self.params_id, self.keyslots_id):
                 continue
             cur = self.db_conn.cursor()
             cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
@@ -2665,8 +3566,32 @@ class Luggage:
                     f"{ex}") from ex
             checked += 1
 
+        # Envelope Luggages: every enrolled keyslot must still unwrap to THIS Luggage's actual
+        # master key (a slot that no longer does is a way in that silently stopped working),
+        # and its label must still decrypt. The wrapped key is checked without needing any
+        # factor at all - we already hold the master key, so we only have to confirm the stored
+        # ciphertext is a wrap OF IT, which is what re-wrapping and comparing tags cannot do
+        # but decrypting the label plus a constant-time key comparison in
+        # find_keyslot_for_factor can. Here, only the label (master-key-encrypted) is
+        # verifiable without the slot's own factor - a passphrase slot's wrap can only be
+        # opened by someone who knows that passphrase, by design.
+        keyslot_count = None
+        if self.envelope_active:
+            slots = self._read_keyslots()
+            keyslot_count = len(slots)
+            for slot in slots:
+                try:
+                    self._decrypt_keyslot_label(slot)
+                except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
+                        binascii.Error, json.JSONDecodeError) as ex:
+                    raise LuggageIntegrityError(
+                        f"Keyslot {slot.get('slot_id')!r} has an unreadable label: {ex}. The "
+                        f"keyslot row may have been tampered with.") from ex
+
         return {"format_version": self.params.format_version, "checked_rows": checked,
-                "manifest_verified": manifest_verified}
+                "manifest_verified": manifest_verified,
+                "envelope_version": self.params.envelope_version,
+                "keyslot_count": keyslot_count}
 
     def _raw_master_key_bytes(self) -> bytes:
         """Return this Luggage's raw master key bytes, independent of which cipher
@@ -2804,15 +3729,46 @@ class Luggage:
             raise ValueError(f"Could not find parameter entry id {self.params_id}. "
                              f"The luggage file may be corrupted.")
 
+        # Envelope Luggages (see KeyslotFactor): the master key is NOT derived from the
+        # passphrase - it is a random key unwrapped from whichever enrolled keyslot the
+        # passphrase happens to open. The params row's own KDF fields derive nothing here; each
+        # keyslot carries its own.
+        keyslots_row_present = conn.cursor().execute(
+            "SELECT 1 FROM token_store WHERE id=?", (self.keyslots_id,)).fetchone() is not None
+        self._keyslots_digest = None
+        self._unlocked_slot_id = None
+        if self.params.envelope_version is not None:
+            raw_keyslots = self._read_keyslots_raw_from(conn)
+            self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
+            master_key, self._unlocked_slot_id = self._master_key_from_keyslots(
+                slots=self._parse_keyslots(raw_keyslots),
+                factor=PassphraseFactor(passphrase), luggage_id=self.params.luggage_id)
+        elif keyslots_row_present:
+            # The two must never disagree: a keyslot row with no envelope_version in the params
+            # means the params row was rewritten (or swapped) without it, which would otherwise
+            # silently re-derive the master key from the passphrase and fail to decrypt
+            # anything, with no indication of why. This is also the state change_passphrase's
+            # force-preservation of envelope_version exists to make unreachable.
+            raise LuggageIntegrityError(
+                "This Luggage has a keyslot row but its parameters do not declare envelope "
+                "encryption. Its parameters row may have been replaced or tampered with - "
+                "refusing to open. The contents are intact: restore a backup of the file, or "
+                "of its parameters row.")
+        else:
+            master_key = None
+
         # Make the master crypto object matching this Luggage's format_version
         if self.params.format_version == 1:
-            master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
-                password=passphrase, luggage_params=self.params))
+            key = (base64.urlsafe_b64encode(master_key) if master_key is not None
+                   else LuggageFernet.key_from_password(
+                       password=passphrase, luggage_params=self.params))
+            master_fernet = LuggageFernet(key=key)
             master_aead = None
         else:
             master_fernet = None
-            master_aead = LuggageAEAD(key=LuggageAEAD.key_from_password(
-                password=passphrase, luggage_params=self.params))
+            master_aead = LuggageAEAD(
+                key=master_key if master_key is not None else LuggageAEAD.key_from_password(
+                    password=passphrase, luggage_params=self.params))
         return conn, master_fernet, master_aead
 
     @classmethod

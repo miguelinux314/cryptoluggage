@@ -158,12 +158,17 @@ class TestAtomicRekey(unittest.TestCase):
 
     def test_rekey_atomic_on_crash(self):
         """If re-encryption fails partway through, nothing should be committed:
-        reopening with the OLD passphrase must still work and data must be intact."""
+        reopening with the OLD passphrase must still work and data must be intact.
+
+        envelope=False deliberately: what is being crash-tested here is change_passphrase's
+        re-encrypt-every-row loop, which only a Luggage WITHOUT an envelope runs (an envelope
+        Luggage's passphrase change is a per-slot rewrap that never touches a content row -
+        see test_envelope_rekey_is_atomic_on_crash for its own crash test)."""
         old_password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True, envelope=False) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
 
@@ -220,12 +225,13 @@ class TestAtomicRekey(unittest.TestCase):
     def test_rekey_atomic_on_crash_v2(self):
         """Same as test_rekey_atomic_on_crash, but for a format_version=2 luggage - the
         manifest/AEAD machinery is extra state change_passphrase must also roll back
-        correctly, not just the token ciphertext."""
+        correctly, not just the token ciphertext. envelope=False for the same reason as
+        test_rekey_atomic_on_crash."""
         old_password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage.create_new(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True, envelope=False) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
 
@@ -967,7 +973,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
                 # file_ids must match the actual content-row ids on disk (everything except
                 # params/manifest/secrets/root).
                 actual_content_ids = set(self._all_ids(path)) - {
-                    Luggage.params_id, Luggage.manifest_id,
+                    Luggage.params_id, Luggage.manifest_id, Luggage.keyslots_id,
                     Luggage.secrets_id, Luggage.root_folder_id}
                 self.assertEqual(set(manifest3["file_ids"]), actual_content_ids)
 
@@ -1261,9 +1267,15 @@ class TestArgon2idKdf(unittest.TestCase):
 def _make_legacy_fixture(password):
     """Build a "legacy-format" fixture: a normal luggage whose params row (id=-1) has been
     replaced with a directly-pickled LuggageParams object, mimicking pre-3.1.0 files that
-    stored params via pickle instead of JSON."""
+    stored params via pickle instead of JSON.
+
+    envelope=False because a pre-3.1.0 file could not possibly have had one: the legacy
+    (pickled) params path always reconstructs a plain format_version 1 / pbkdf2 LuggageParams
+    with no envelope_version, so a fixture carrying a keyslot row would be exactly the
+    params-row/keyslot-row inconsistency _open refuses to open (and rightly so)."""
     path = _tmp_lug_path()
-    with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+    with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2",
+                            allow_pbkdf2=True, envelope=False):
         pass
 
     conn = sqlite3.connect(path)
@@ -2636,7 +2648,8 @@ class TestCheckAndBackup(unittest.TestCase):
                 # secrets row + root row + 2 file rows, no manifest for v1.
                 result = l.check()
                 self.assertEqual(result, {
-                    "format_version": 1, "checked_rows": 4, "manifest_verified": False})
+                    "format_version": 1, "checked_rows": 4, "manifest_verified": False,
+                    "envelope_version": 1, "keyslot_count": 1})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -2654,7 +2667,8 @@ class TestCheckAndBackup(unittest.TestCase):
                 # manifest + secrets + root + 2 file rows.
                 result = l.check()
                 self.assertEqual(result, {
-                    "format_version": 2, "checked_rows": 5, "manifest_verified": True})
+                    "format_version": 2, "checked_rows": 5, "manifest_verified": True,
+                    "envelope_version": 1, "keyslot_count": 1})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4423,11 +4437,15 @@ class TestCounterBasedNonces(unittest.TestCase):
                 os.remove(path)
 
     def test_change_passphrase_on_v2_bootstraps_fresh_small_nonce_counter(self):
+        """A NEW master key means a new nonce space, so the counter restarts. envelope=False:
+        an envelope Luggage's passphrase change keeps the very same master key (only the
+        keyslot is rewrapped), and restarting its counter would be catastrophic nonce reuse -
+        see test_envelope_rekey_does_not_reset_the_nonce_counter."""
         password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True, envelope=False) as l:
                 # Advance nonce_counter well beyond create_new's own initial small value,
                 # so a post-rekey small value can only be explained by a fresh bootstrap,
                 # never by coincidence.
@@ -4727,7 +4745,11 @@ class TestLuggageInfo(unittest.TestCase):
             self.assertEqual(info["format_version"], 1)
             self.assertEqual(info["kdf"], "pbkdf2")
             self.assertNotIn("luggage_id", info)
-            self.assertEqual(sorted(info["row_ids"]), [-3, -2, -1])
+            # -5 is the keyslot row: envelope encryption is on by default for every
+            # Luggage created by cryptoluggage >= 4.0.0, at every format_version.
+            self.assertEqual(sorted(info["row_ids"]), [-5, -3, -2, -1])
+            self.assertEqual(info["envelope_version"], 1)
+            self.assertEqual(info["keyslot_count"], 1)
             self.assertEqual(info["file_row_count"], 0)
 
             with Luggage(path=path, passphrase=password) as l:
@@ -4754,7 +4776,9 @@ class TestLuggageInfo(unittest.TestCase):
             self.assertIn("luggage_id", info)
             self.assertRegex(info["luggage_id"], r"^[0-9a-f]{32}$")
             self.assertIn(-4, info["row_ids"])  # manifest row, v2 only
-            self.assertEqual(sorted(info["row_ids"]), [-4, -3, -2, -1])
+            self.assertEqual(sorted(info["row_ids"]), [-5, -4, -3, -2, -1])
+            self.assertEqual(info["envelope_version"], 1)
+            self.assertEqual(info["keyslot_count"], 1)
             self.assertEqual(info["file_row_count"], 0)
         finally:
             if os.path.exists(path):

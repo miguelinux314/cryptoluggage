@@ -2368,14 +2368,14 @@ class Luggage:
 
         slots = self._read_keyslots()
         cursor = self.db_conn.cursor()
-        label_nonce = None
-        if self.params.format_version >= 2:
-            label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
-        slot = self._new_keyslot(
-            master_key=self._raw_master_key_bytes(), factor=factor,
-            luggage_id=self.params.luggage_id, format_version=self.params.format_version,
-            label_nonce=label_nonce)
         try:
+            label_nonce = None
+            if self.params.format_version >= 2:
+                label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
+            slot = self._new_keyslot(
+                master_key=self._raw_master_key_bytes(), factor=factor,
+                luggage_id=self.params.luggage_id, format_version=self.params.format_version,
+                label_nonce=label_nonce)
             self._write_keyslots(slots + [slot], cursor)
             self._bump_manifest(cursor)
         except Exception:
@@ -2458,20 +2458,20 @@ class Luggage:
         master_key = self._raw_master_key_bytes()
 
         cursor = self.db_conn.cursor()
-        label_nonce = None
-        if self.params.format_version >= 2:
-            label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
-        new_slot = self._new_keyslot(
-            master_key=master_key, factor=factor, luggage_id=params.luggage_id,
-            format_version=params.format_version, label_nonce=label_nonce)
-        new_slots = list(slots)
-        if target_index is None:
-            new_slots.append(new_slot)
-        else:
-            new_slots[target_index] = new_slot
-
         old_params, old_keyslots_digest = self.params, self._keyslots_digest
         try:
+            label_nonce = None
+            if self.params.format_version >= 2:
+                label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
+            new_slot = self._new_keyslot(
+                master_key=master_key, factor=factor, luggage_id=params.luggage_id,
+                format_version=params.format_version, label_nonce=label_nonce)
+            new_slots = list(slots)
+            if target_index is None:
+                new_slots.append(new_slot)
+            else:
+                new_slots[target_index] = new_slot
+
             self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
             self._write_keyslots(new_slots, cursor)
             self._bump_manifest(cursor)

@@ -15,16 +15,19 @@
 Also includes a "legacy fixture still opens" regression anchor (see bottom of file).
 """
 
+import base64
 import contextlib
 import csv
 import gc
 import hashlib
+import inspect
 import io
 import json
 import os
 import pickle
 import random
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -75,6 +78,10 @@ from cryptoluggage.luggage import (
     LuggageIntegrityError,
     PossibleRollbackDetected,
     LuggageAEAD,
+    KeyslotError,
+    PassphraseFactor,
+    _keyslot_wrap_aad,
+    _keyslot_label_aad,
     _local_state_dir,
     _rollback_detector_path_for,
     _signing_state_path_for,
@@ -6650,6 +6657,580 @@ class TestCompaction(unittest.TestCase):
             for p in (path, backup_path):
                 if os.path.exists(p):
                     os.remove(p)
+
+
+class TestEnvelopeKeyslots(unittest.TestCase):
+    """Envelope encryption / keyslots (ROADMAP.md's "Hardware-key-backed master secret" item,
+    core plumbing): a random master key wrapped once per keyslot, plus the specific failure
+    modes the design review called out - nonce reuse on activation, the params-stripping brick,
+    a leaked file lock on a failed unlock, lost KDF parameters, and a wrap AAD coupled to
+    format_version."""
+
+    # Argon2id's real defaults (2 GiB) would dominate a test that derives several KEKs; every
+    # keyslot here uses pbkdf2 with a small iteration count instead. The KDF in use is
+    # orthogonal to everything being tested (see TestArgon2idKdf for the KDF itself).
+    @staticmethod
+    def _fast_params(**kwargs):
+        return LuggageParams(kdf="pbkdf2", master_key_iterations=1000, **kwargs)
+
+    def _fast_factor(self, passphrase):
+        return PassphraseFactor(passphrase, params=self._fast_params())
+
+    def _create(self, path, password, format_version=2, **kwargs):
+        return Luggage.create_new(path=path, passphrase=password,
+                                  format_version=format_version, kdf="pbkdf2",
+                                  allow_pbkdf2=True, **kwargs)
+
+    def _raw_row(self, path, token_id):
+        conn = sqlite3.connect(path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token FROM token_store WHERE id=?", (token_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _set_raw_row(self, path, token_id, token_bytes):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                         (token_id, token_bytes))
+            conn.commit()
+        finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _lug(self, format_version=2, **kwargs):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            yield password, path, self._create(path, password, format_version, **kwargs)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- Default-on, and what it actually stores ---------------------------------------------
+
+    def test_new_luggage_has_an_envelope_by_default(self):
+        for format_version in (1, 2):
+            with self.subTest(format_version=format_version):
+                with self._lug(format_version) as (password, path, luggage):
+                    with luggage:
+                        luggage.secrets["k"] = "v"
+                        self.assertEqual(luggage.params.envelope_version, 1)
+                        self.assertTrue(luggage.envelope_active)
+                        self.assertEqual(len(luggage.list_keyslots()), 1)
+                    with Luggage(path=path, passphrase=password) as reopened:
+                        self.assertEqual(reopened.secrets["k"], "v")
+
+    def test_envelope_master_key_is_random_not_derived_from_the_passphrase(self):
+        """The whole point: the key the contents are encrypted under is NOT what the passphrase
+        derives to, so the passphrase can be changed (or a device enrolled) without touching a
+        single content row."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                derived = LuggageAEAD.key_from_password(
+                    password=password, luggage_params=luggage.params)
+                self.assertNotEqual(luggage.master_aead.key, derived)
+
+    def test_envelope_can_be_opted_out_of_and_that_file_is_untouched(self):
+        with self._lug(envelope=False) as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+                self.assertIsNone(luggage.params.envelope_version)
+                self.assertFalse(luggage.envelope_active)
+                # The master key is the passphrase-derived one, exactly as before this feature.
+                self.assertEqual(
+                    luggage.master_aead.key,
+                    LuggageAEAD.key_from_password(password=password,
+                                                  luggage_params=luggage.params))
+            self.assertIsNone(self._raw_row(path, Luggage.keyslots_id))
+            self.assertNotIn(b"envelope_version", self._raw_row(path, Luggage.params_id))
+
+    def test_keyslot_row_stores_no_plaintext_identification(self):
+        """Only the slot's type, its opaque id, its KDF parameters and two ciphertexts are in
+        the clear - never anything identifying a device or a human."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            slots = json.loads(self._raw_row(path, Luggage.keyslots_id))
+            self.assertEqual(len(slots), 1)
+            self.assertEqual(set(slots[0]), {"type", "slot_id", "params", "wrapped_key", "label"})
+            self.assertNotIn("device_id", json.dumps(slots[0]))
+
+    # --- Enrollment / revocation -------------------------------------------------------------
+
+    def test_enroll_and_revoke_round_trip(self):
+        with self._lug() as (password, path, luggage):
+            second = _random_password()
+            with luggage:
+                luggage.secrets["k"] = "v"
+                slot_id = luggage.enroll_keyslot(self._fast_factor(second))
+                self.assertEqual(len(luggage.list_keyslots()), 2)
+
+            # Both passphrases open the same Luggage, independently.
+            for passphrase in (password, second):
+                with Luggage(path=path, passphrase=passphrase) as opened:
+                    self.assertEqual(opened.secrets["k"], "v")
+
+            with Luggage(path=path, passphrase=password) as opened:
+                opened.revoke_keyslot(slot_id)
+                self.assertEqual(len(opened.list_keyslots()), 1)
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=second)
+            with Luggage(path=path, passphrase=password) as opened:
+                self.assertEqual(opened.secrets["k"], "v")
+
+    def test_enrolling_does_not_rewrite_any_content_row(self):
+        """Enrolling wraps the same master key once more - it must never re-encrypt content."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+                before = self._raw_row(path, Luggage.secrets_id)
+                luggage.enroll_keyslot(self._fast_factor(_random_password()))
+            self.assertEqual(self._raw_row(path, Luggage.secrets_id), before)
+
+    def test_enrolling_the_same_passphrase_twice_is_refused(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                with self.assertRaises(KeyslotError):
+                    luggage.enroll_keyslot(self._fast_factor(password))
+
+    def test_revoking_the_last_keyslot_is_refused(self):
+        """It would leave the file with no way in at all - there is no passphrase fallback to
+        drop back to, since the master key is random."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                only_slot = luggage.list_keyslots()[0]["slot_id"]
+                with self.assertRaises(KeyslotError):
+                    luggage.revoke_keyslot(only_slot)
+                self.assertEqual(len(luggage.list_keyslots()), 1)
+            with Luggage(path=path, passphrase=password) as reopened:
+                reopened.check()
+
+    def test_revoking_an_unknown_slot_id_raises(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                with self.assertRaises(KeyslotError):
+                    luggage.revoke_keyslot("0" * 32)
+
+    def test_keyslot_operations_refused_without_an_envelope(self):
+        with self._lug(envelope=False) as (password, path, luggage):
+            with luggage:
+                for call in (lambda: luggage.list_keyslots(),
+                             lambda: luggage.enroll_keyslot(self._fast_factor("x")),
+                             lambda: luggage.revoke_keyslot("0" * 32)):
+                    with self.assertRaises(KeyslotError):
+                        call()
+
+    def test_labels_are_readable_only_with_the_master_key(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                listed = luggage.list_keyslots()[0]
+                self.assertEqual(listed["type"], "passphrase")
+                # No device behind a passphrase slot; a FIDO2/TPM factor fills this in with its
+                # own empty-challenge fingerprint.
+                self.assertIsNone(listed["device_id"])
+                self.assertIsNotNone(listed["created"])
+                # The label's plaintext never appears on disk.
+                self.assertNotIn(b"passphrase", base64.b64decode(
+                    json.loads(self._raw_row(path, Luggage.keyslots_id))[0]["label"]))
+
+    def test_find_keyslot_for_factor_identifies_only_the_right_one(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slot_id = luggage.list_keyslots()[0]["slot_id"]
+                self.assertEqual(
+                    luggage.find_keyslot_for_factor(PassphraseFactor(password)), slot_id)
+                self.assertIsNone(
+                    luggage.find_keyslot_for_factor(PassphraseFactor(_random_password())))
+
+    # --- change_passphrase on an envelope Luggage --------------------------------------------
+
+    def test_rekey_rewraps_one_slot_and_leaves_the_master_key_alone(self):
+        with self._lug() as (password, path, luggage):
+            new_password = _random_password()
+            with luggage:
+                luggage.secrets["k"] = "v"
+                master_key_before = bytes(luggage.master_aead.key)
+                secrets_row_before = self._raw_row(path, Luggage.secrets_id)
+                luggage.change_passphrase(new_password, params=self._fast_params())
+                self.assertEqual(bytes(luggage.master_aead.key), master_key_before)
+            # No content row was rewritten: the key they are encrypted under never changed.
+            self.assertEqual(self._raw_row(path, Luggage.secrets_id), secrets_row_before)
+            with Luggage(path=path, passphrase=new_password) as reopened:
+                self.assertEqual(reopened.secrets["k"], "v")
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
+
+    def test_rekey_leaves_other_keyslots_working(self):
+        """The cancelled "deep rotation" would have silently dropped these; a per-slot rewrap
+        cannot."""
+        with self._lug() as (password, path, luggage):
+            second, new_password = _random_password(), _random_password()
+            with luggage:
+                luggage.enroll_keyslot(self._fast_factor(second))
+                luggage.change_passphrase(new_password, params=self._fast_params())
+            for passphrase in (second, new_password):
+                with Luggage(path=path, passphrase=passphrase) as opened:
+                    opened.check()
+
+    def test_envelope_rekey_does_not_reset_the_nonce_counter(self):
+        """The counter may only restart when the KEY restarts. An envelope re-key keeps the
+        same master key, so resetting the counter here would reuse (key, nonce) pairs."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                for i in range(5):
+                    luggage.secrets[f"k{i}"] = f"v{i}"
+                before = luggage._read_manifest()["nonce_counter"]
+                luggage.change_passphrase(_random_password(), params=self._fast_params())
+                self.assertGreater(luggage._read_manifest()["nonce_counter"], before)
+
+    def test_rekey_preserves_envelope_version_even_with_explicit_params(self):
+        """The bricking bug: explicit params= that omit envelope_version must not be able to
+        write a params row with no envelope marker while the keyslot row stays behind."""
+        with self._lug() as (password, path, luggage):
+            new_password = _random_password()
+            with luggage:
+                stripped = self._fast_params()
+                self.assertIsNone(stripped.envelope_version)
+                luggage.change_passphrase(new_password, params=stripped)
+                self.assertEqual(luggage.params.envelope_version, 1)
+            self.assertIn(b"envelope_version", self._raw_row(path, Luggage.params_id))
+            with Luggage(path=path, passphrase=new_password) as reopened:
+                reopened.check()
+
+    def test_envelope_rekey_is_atomic_on_crash(self):
+        """Same crash-simulation technique as TestAtomicRekey, for the rewrap path: a failure
+        partway through must leave the old passphrase working and the new one not."""
+        with self._lug() as (password, path, luggage):
+            new_password = _random_password()
+            with luggage:
+                luggage.secrets["k"] = "v"
+            luggage = Luggage(path=path, passphrase=password)
+            try:
+                real_conn = luggage.db_conn
+                call_count = {"n": 0}
+
+                class FlakyConnProxy:
+                    def cursor(self, *args, **kwargs):
+                        call_count["n"] += 1
+                        if call_count["n"] > 3:
+                            raise RuntimeError("simulated crash mid rewrap")
+                        return real_conn.cursor(*args, **kwargs)
+
+                    def __getattr__(self, name):
+                        return getattr(real_conn, name)
+
+                luggage.db_conn = FlakyConnProxy()
+                try:
+                    with self.assertRaises(RuntimeError):
+                        luggage.change_passphrase(new_password, params=self._fast_params())
+                finally:
+                    luggage.db_conn = real_conn
+                    try:
+                        luggage.db_conn.rollback()
+                    except Exception:
+                        pass
+            finally:
+                luggage.close()
+
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["k"], "v")
+                reopened.check()
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=new_password)
+
+    # --- Retrofitting onto an older Luggage --------------------------------------------------
+
+    def test_enable_envelope_retrofits_and_re_encrypts(self):
+        for format_version in (1, 2):
+            with self.subTest(format_version=format_version):
+                with self._lug(format_version, envelope=False) as (password, path, luggage):
+                    with luggage:
+                        luggage.secrets["k"] = "v"
+                        luggage.encrypted_fs["/a.txt"] = __file__
+                        before = self._raw_row(path, Luggage.secrets_id)
+                        luggage.enable_envelope(factor=self._fast_factor(password))
+                        self.assertTrue(luggage.envelope_active)
+                        self.assertEqual(luggage.secrets["k"], "v")
+                    # Every content row really was re-encrypted under the new random key.
+                    self.assertNotEqual(self._raw_row(path, Luggage.secrets_id), before)
+                    with Luggage(path=path, passphrase=password) as reopened:
+                        self.assertEqual(reopened.secrets["k"], "v")
+                        reopened.check()
+
+    def test_enable_envelope_label_does_not_reuse_a_content_row_nonce(self):
+        """The activation nonce hazard: the label must draw from the same fresh local counter
+        as the rows being re-encrypted under the brand-new master key, not from the Luggage's
+        persisted nonce_counter (which still belongs to the OLD key's nonce space, and on a
+        file that never had one would hand the label nonce 1 - the first content row's nonce,
+        under the same new key)."""
+        with self._lug(envelope=False) as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+                luggage.encrypted_fs["/a.txt"] = __file__
+                luggage.enable_envelope(factor=self._fast_factor(password))
+
+            nonces = []
+            row_ids = Luggage.inspect(path)["row_ids"]
+            for token_id in row_ids:
+                if token_id in (Luggage.params_id, Luggage.keyslots_id):
+                    continue
+                nonces.append(self._raw_row(path, token_id)[:LuggageAEAD.nonce_length_bytes])
+            for slot in json.loads(self._raw_row(path, Luggage.keyslots_id)):
+                nonces.append(
+                    base64.b64decode(slot["label"])[:LuggageAEAD.nonce_length_bytes])
+            self.assertEqual(len(nonces), len(set(nonces)), "a (key, nonce) pair was reused")
+
+    def test_enable_envelope_refused_when_already_active(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                with self.assertRaises(KeyslotError):
+                    luggage.enable_envelope(passphrase=password)
+
+    def test_enable_envelope_failure_changes_nothing(self):
+        """Nothing may be committed when the re-encryption loop fails partway - the file must
+        stay exactly the non-envelope Luggage it was."""
+        with self._lug(envelope=False) as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+                luggage.master_aead = LuggageAEAD(key=secrets.token_bytes(32))
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    luggage.enable_envelope(factor=self._fast_factor(password))
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertIsNone(reopened.params.envelope_version)
+                self.assertEqual(reopened.secrets["k"], "v")
+
+    def test_upgrade_format_keeps_the_envelope_and_every_wrap(self):
+        """A format upgrade must never mean "re-enroll every keyslot": the wrap AAD leaves
+        format_version out precisely so an absent hardware key cannot be lost this way."""
+        with self._lug(1, envelope=False) as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+                luggage.enable_envelope(factor=self._fast_factor(password))
+                luggage.upgrade_format(password, kdf="pbkdf2", allow_pbkdf2=True)
+                self.assertEqual(luggage.params.format_version, 2)
+                self.assertEqual(luggage.params.envelope_version, 1)
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["k"], "v")
+                self.assertEqual(len(reopened.list_keyslots()), 1)
+                reopened.check()
+
+    def test_wrap_aad_ignores_format_version_but_label_aad_does_not(self):
+        self.assertNotEqual(_keyslot_label_aad("id", "slot", 1),
+                            _keyslot_label_aad("id", "slot", 2))
+        self.assertNotEqual(_keyslot_wrap_aad("id", "slot", "passphrase"),
+                            _keyslot_wrap_aad("id", "other", "passphrase"))
+        self.assertNotEqual(_keyslot_wrap_aad("id", "slot", "passphrase"),
+                            _keyslot_wrap_aad("other", "slot", "passphrase"))
+        # No format_version to bind to at all - by construction, not by coincidence.
+        self.assertNotIn("format_version",
+                         inspect.signature(_keyslot_wrap_aad).parameters)
+
+    # --- Integrity ---------------------------------------------------------------------------
+
+    def test_tampered_keyslot_row_is_detected_at_open(self):
+        """An attacker with write access cannot forge a working slot (that needs the master
+        key), but could delete or corrupt one - the manifest digest catches it."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            slots = json.loads(self._raw_row(path, Luggage.keyslots_id))
+            slots.append(dict(slots[0], slot_id="f" * 32))
+            self._set_raw_row(path, Luggage.keyslots_id, json.dumps(slots).encode("utf-8"))
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+
+    def test_deleted_keyslot_row_is_refused(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute("DELETE FROM token_store WHERE id=?", (Luggage.keyslots_id,))
+                conn.commit()
+            finally:
+                conn.close()
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+
+    def test_stripping_envelope_version_from_the_params_row_is_refused(self):
+        """The other half of the bricking scenario: a params row that lost its envelope marker
+        while the keyslot row stayed must fail loudly, not silently re-derive a master key that
+        decrypts nothing."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            params = json.loads(self._raw_row(path, Luggage.params_id))
+            del params["envelope_version"]
+            self._set_raw_row(path, Luggage.params_id, json.dumps(params).encode("utf-8"))
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+
+    def test_oversized_keyslot_row_is_rejected_before_being_parsed(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            oversized = b"[" + b" " * (Luggage.max_keyslots_row_bytes + 1) + b"]"
+            self._set_raw_row(path, Luggage.keyslots_id, oversized)
+            with self.assertRaises(LuggageIntegrityError) as caught:
+                Luggage(path=path, passphrase=password)
+            self.assertIn("limit", str(caught.exception))
+
+    def test_corrupted_label_is_reported_not_crashed_on(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slots = luggage._read_keyslots()
+                slots[0]["label"] = base64.b64encode(b"not a valid token").decode("utf-8")
+                cursor = luggage.db_conn.cursor()
+                luggage._write_keyslots(slots, cursor)
+                luggage._bump_manifest(cursor)
+                luggage.db_conn.commit()
+                listed = luggage.list_keyslots()
+                self.assertIn("label_error", listed[0])
+                with self.assertRaises(LuggageIntegrityError):
+                    luggage.check()
+
+    def test_check_and_inspect_report_the_envelope(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                result = luggage.check()
+                self.assertEqual(result["envelope_version"], 1)
+                self.assertEqual(result["keyslot_count"], 1)
+            info = Luggage.inspect(path)
+            self.assertEqual(info["envelope_version"], 1)
+            self.assertEqual(info["keyslot_count"], 1)
+            # inspect() needs no passphrase, and still reveals nothing about the keys.
+            self.assertNotIn("slot_id", json.dumps(info))
+
+    # --- The failed-unlock lock leak ---------------------------------------------------------
+
+    def test_failed_unlock_releases_the_file_lock(self):
+        """A wrong passphrase used to leave the advisory lock held, so the very next (correct)
+        attempt failed with LuggageInUseError instead."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                luggage.secrets["k"] = "v"
+            for _ in range(3):
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    Luggage(path=path, passphrase=_random_password())
+            with Luggage(path=path, passphrase=password) as reopened:
+                self.assertEqual(reopened.secrets["k"], "v")
+
+    # --- Per-slot KDF parameters -------------------------------------------------------------
+
+    def test_slot_kdf_params_are_a_verbatim_subset_of_luggage_params(self):
+        """A hand-picked subset is how a pbkdf2 slot's iteration count silently goes missing
+        and derives the wrong KEK."""
+        with self._lug() as (password, path, luggage):
+            second = _random_password()
+            with luggage:
+                luggage.enroll_keyslot(PassphraseFactor(
+                    second, params=LuggageParams(kdf="pbkdf2", master_key_iterations=4321)))
+                slot = [s for s in luggage._read_keyslots()
+                        if s["slot_id"] != luggage._unlocked_slot_id][0]
+                self.assertEqual(slot["params"]["master_key_iterations"], 4321)
+                self.assertEqual(slot["params"]["kdf"], "pbkdf2")
+                # Straight out of LuggageParams.dumps(), minus the two fields that say nothing
+                # about key derivation.
+                self.assertNotIn("format_version", slot["params"])
+                self.assertNotIn("luggage_id", slot["params"])
+            with Luggage(path=path, passphrase=second) as reopened:
+                reopened.check()
+
+    def test_slots_may_use_different_kdfs_from_each_other(self):
+        with self._lug() as (password, path, luggage):
+            second = _random_password()
+            with luggage:
+                luggage.enroll_keyslot(PassphraseFactor(second, params=LuggageParams(
+                    kdf="argon2id", argon2_memory_cost_kib=8192, argon2_time_cost=1,
+                    argon2_parallelism=1)))
+            for passphrase in (password, second):
+                with Luggage(path=path, passphrase=passphrase) as opened:
+                    opened.check()
+
+    # --- CLI wiring --------------------------------------------------------------------------
+
+    def test_keyslot_commands_are_registered_on_both_surfaces(self):
+        cli_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
+        for name in ("keys", "key-add", "key-revoke", "enable-envelope"):
+            self.assertIn(name, cli_names)
+        shell_names = set()
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                shell_names = {n for cmd in Main(luggage=luggage).fire.commands(surface="shell")
+                               for n in cmd.names}
+        for name in ("keys", "key-add", "key-revoke", "enable-envelope"):
+            self.assertIn(name, shell_names)
+
+    def test_shell_keyslot_commands_round_trip(self):
+        with self._lug() as (password, path, luggage):
+            second = _random_password()
+            with luggage:
+                main = Main(luggage=luggage)
+                listing = self._capture(main.list_keyslots)
+                self.assertIn("1 keyslot(s)", listing)
+                self.assertIn("(this session)", listing)
+
+                with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                         side_effect=[bytearray(second.encode("utf-8")),
+                                                      bytearray(second.encode("utf-8"))]):
+                    self.assertTrue(main.add_keyslot())
+                self.assertIn("2 keyslot(s)", self._capture(main.list_keyslots))
+
+                new_slot = [s["slot_id"] for s in luggage.list_keyslots()
+                            if s["slot_id"] != luggage._unlocked_slot_id][0]
+                self.assertTrue(main.revoke_keyslot(new_slot))
+                self.assertFalse(main.revoke_keyslot(new_slot))  # already gone
+            with Luggage(path=path, passphrase=password) as reopened:
+                reopened.check()
+
+    def test_shell_key_add_aborts_on_mismatched_passphrases(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                main = Main(luggage=luggage)
+                with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                         side_effect=[bytearray(b"one"), bytearray(b"two")]):
+                    self.assertFalse(main.add_keyslot())
+                self.assertEqual(len(luggage.list_keyslots()), 1)
+
+    def test_shell_enable_envelope_on_an_older_luggage(self):
+        with self._lug(envelope=False) as (password, path, luggage):
+            backup_path = path + ".bak"
+            try:
+                with luggage:
+                    luggage.secrets["k"] = "v"
+                    main = Main(luggage=luggage)
+                    with unittest.mock.patch(
+                            "cryptoluggage.__main__.getpass_bytes",
+                            return_value=bytearray(password.encode("utf-8"))):
+                        self.assertTrue(main.enable_envelope())
+                    self.assertTrue(luggage.envelope_active)
+                    # Idempotent: saying so again is a no-op success, not an error.
+                    self.assertTrue(main.enable_envelope())
+                with Luggage(path=path, passphrase=password) as reopened:
+                    self.assertEqual(reopened.secrets["k"], "v")
+                    reopened.check()
+            finally:
+                if os.path.exists(backup_path):
+                    os.remove(backup_path)
+
+    def test_info_box_shows_the_envelope(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                pass
+            printed = self._capture(print_luggage_info, Luggage.inspect(path),
+                                    check_updates=False)
+            self.assertIn("Envelope", printed)
+
+    @staticmethod
+    def _capture(fn, *args, **kwargs):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(*args, **kwargs)
+        return buf.getvalue()
 
 
 if __name__ == "__main__":

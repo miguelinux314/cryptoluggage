@@ -10,7 +10,7 @@ concrete gap this implies.
 ## What's new in v4.0.0
 
 A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
-pickle, `cl upgrade-format`), opt-in Argon2id, a local rollback-anchor warning, new `check`/`backup` commands,
+pickle, `cl upgrade-format`), opt-in Argon2id, a local rollback-detector warning, new `check`/`backup` commands,
 and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy` requires
 the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting). Full details in
 [`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
@@ -130,56 +130,81 @@ cl info test.lug
 ╭──────────────────────────────────────────────────────────────────────────────────────────╮
 │                 Luggage info                                                             │
 │                  Name : test.lug                                                         │
-│        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
-│        Rollback check : present                                                          │
-│                  Size : 12288 bytes (12.0 KiB)                                           │
-│               SHA-256 : e7c5e9738dac26280863b0546ef51c0cba84d4d76301707f362717c8d74bd4fa │
 │                 Files : 0                                                                │
-│                   KDF : pbkdf2                                                           │
 │            Luggage ID : 92dcffae19de4a54904dd90653721227                                 │
+│               SHA-256 : e7c5e9738dac26280863b0546ef51c0cba84d4d76301707f362717c8d74bd4fa │
+│        Format version : 2 (cryptoluggage >= v4.0.1)                                      │
+│        Rollback check : present (unverified: run with --check)                           │
+│                  Size : 12288 bytes (12.0 KiB)                                           │
+│                   KDF : pbkdf2                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The box leads with Name, Format version, and Rollback check - identity and trust at a glance - before the more
-routine Size/SHA-256/Files/KDF/Luggage ID details.
+The box leads with Name, Files, Luggage ID, SHA-256, Format version, and Rollback check - identity and
+trust at a glance - before the more routine Size/Secrets/KDF details. **Secrets** (the secret count) only
+appears once the session is authenticated - `cl info --check`, or the interactive shell's `info` command -
+since, unlike Files (visible from row roles alone, no passphrase needed), it requires decrypting the
+Luggage; a bare, unauthenticated `cl info <path>` never shows it.
 
 Each box uses rounded corners, a centered title, and right-aligned labels, all in the project's
-established orange accent - except the **Format version** and **KDF** rows, which are colored green ("OK")
-when they're already the best this cryptoluggage version supports (currently format_version 2, `argon2id`) or
-amber ("WARN", a nudge towards `cl upgrade-format` / re-running `passwd` with `kdf="argon2id"`, not a claim
-that pbkdf2 or format_version 1 are unsafe) otherwise. **Rollback check** is colorless by default (a factual
-presence report, not a judgment) and only gets OK/WARN coloring once `--check` actually verifies something
-(see below).
+established orange accent - except **Format version** (colored green, "OK", when it's already the best
+this cryptoluggage version supports - currently format_version 2 - or amber, "WARN", otherwise, a nudge
+towards `cl upgrade-format`, not a claim that format_version 1 is unsafe) and **Rollback check** (blue,
+green, amber, or red depending on state - see below). **KDF** is colorless - `cl create`/`passwd`/
+`upgrade-format` all default to the best KDF (currently `argon2id`) alongside the best format_version, so
+a separate KDF color would just repeat the same nudge a second time.
 
-**Rollback check** always appears, for every format_version, as a single line: `present`/`not present` for
-format_version 2 (colorless either way) - whether THIS machine has any local rollback-detector record for
-this Luggage at all (see "Rollback detector" under "Security model" below); `N/A (format v1)` for
-format_version 1, which has no manifest/generation counter to compare against in the first place - shown
-explicitly rather than silently omitted. Presence needs no passphrase, just a local file-existence check.
-Pass `--check` (format_version 2 only) to additionally verify that record against the Luggage's current
-state - the one `cl info` option that does ask for the passphrase - which folds the actual result into the
-same line rather than adding a second row:
+**Luggage ID** and **Rollback check** both always appear, for every format_version, rather than being
+silently omitted for format_version 1 (which predates both): **Luggage ID** shows `N/A (format v1)` since
+format_version 1 never had one to begin with, and **Rollback check** shows
+`N/A (format v1) (>= v4.0.0)` - format_version 1 has no manifest/generation counter to compare against in
+the first place, and `(>= v4.0.0)` notes the release that introduced the mechanism for format_version 2
+Luggages.
+
+For format_version 2, **Rollback check** shows one of three terse, color-coded words once a verified
+comparison against this machine's local record is available (interactive `info`, the box `cl open`/
+`cl create` auto-display once a session starts, or `cl info --check`):
 
 ```
-│        Rollback check : no rollback detected (generation 0)                              │
+│        Rollback check : valid                                                            │
 ```
 
-("`POSSIBLE ROLLBACK (current generation N, previously saw generation M)`" in amber instead, if an actual
-rollback is detected; "`no local record`", colorless, if there's nothing reliable to compare against at all -
-e.g. a new machine, a cleared local state directory, or a legitimate passphrase change since - never a
-warning by itself, see "Rollback detector" below for why.)
+- **`valid`** (green): a local record exists, is signed correctly, and reports a generation at or before
+  the Luggage's current one - nothing suspicious found.
+- **`not present`** (amber, a warning - but never a confirmation prompt): no verifiable local record for
+  this Luggage exists on this machine at all - a new machine, a cleared local state directory, or a
+  legitimate passphrase change since it was last written are all ordinary, human-explainable situations,
+  not a verdict on the Luggage itself. Opening proceeds normally regardless; a fresh record is written.
+- **`invalid`** (red): the local record verifies correctly but reports a HIGHER generation than the
+  Luggage's current one - an actual possible rollback (see "Rollback detector" below). Unlike the two
+  states above, *opening* a Luggage in this state stops and asks for an explicit typed confirmation before
+  proceeding (`PossibleRollbackDetected` / `accept_rollback`) - `cl info --check`'s read-only report is not
+  affected either way, since it never opens for real.
+
+Without a verified comparison at all (bare `cl info`, no `--check`, no passphrase asked), only presence is
+knowable, not validity: `present (unverified: run with --check)` - only "present"/"unverified" colored blue
+(informational, a nudge that real verification is one flag away, not a judgment either way), the rest of
+the text left uncolored - or amber `not present`, the same word `--check` would also use for "no record",
+since it means the same thing either way. Presence needs no passphrase, just a local file-existence check;
+pass `--check` (format_version 2 only, and the one `cl info` option that does ask for a passphrase) to
+upgrade "present" into an actual verified `valid`/`invalid` result.
 
 Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
 meaningful with a path) to get the Luggage info as plain JSON instead, with no System info mixed in - it
 never includes the raw `row_ids` list `Luggage.inspect()` itself also returns (as a Python API result), an
 internal implementation detail neither view needs to report on; just the file count (`"file_row_count"`).
-Pass `-v`
-to also query PyPI for the latest released `cryptoluggage`/`cryptography` versions and color those two rows
-accordingly (PEP 440-aware, not a plain string comparison): green ("OK") if exactly the latest release, amber
-("WARN") if genuinely older, or magenta if numerically *ahead* of the latest published release - a
-dev/pre-release build, its own distinct state rather than being lumped in with either OK or WARN. This is the
-only case where `cl info` touches the network at all, off by default, and degrades to "latest: unknown -
-offline?" rather than erroring if unreachable.
+`cl info` also queries PyPI for the latest released `cryptoluggage`/`cryptography` versions by default,
+coloring those two rows accordingly (PEP 440-aware, not a plain string comparison): green ("OK") if exactly
+the latest release, amber ("WARN") if genuinely older, or magenta if numerically *ahead* of the latest
+published release - a dev/pre-release build, its own distinct state rather than being lumped in with either
+OK or WARN. This is the only case where `cl info` touches the network at all, and degrades to "latest:
+unknown - offline?" rather than erroring if unreachable. Pass `-q`/`--quiet` to skip it entirely. Each
+package's result is cached for the rest of the calendar day (a small JSON file under the platform's per-user
+cache directory - e.g. `~/.cache/cryptoluggage` on Linux, `CRYPTOLUGGAGE_CACHE_DIR` overrides it), so this is
+normally a fast, local lookup rather than a fresh network call every time; a failed lookup is never cached,
+so the very next call retries rather than staying "unknown" until tomorrow. The interactive shell's own
+`info` command (and its auto-display when `cl open`/`cl create` starts a session) checks the same way by
+default - pass `info true` to suppress it for that one call.
 
 ## Using secrets within an open Luggage
 
@@ -315,8 +340,10 @@ pass: kw8iYbCV
 
 ### More commands to manipulate secrets
 
-You can use the `help` command to get a list of all available commands within an opened Luggage.
-These include:
+You can use the `help` command to get a list of all available commands within an opened Luggage,
+shown in one box per category (Secrets, Files, Luggage management, Signing, Utility) - the same
+`cl info`-styled box, with each command's name(s) and a one-line summary. Pass a specific command
+name (e.g. `help srm`) to see its full detail instead of the summary. These include:
 
 - `srm <secret_name>`: Remove the specified secret.
 - `esecrets <output_csv_path>`: Export all secrets to an unencrypted CSV file at `<output_csv_path>`.
@@ -476,7 +503,10 @@ As soon as `cl open` or `cl create` successfully starts an interactive session, 
 info/Luggage info boxes `cl info <path>` would - immediate context (format version, KDF, size, rollback
 check...) about the Luggage without having to ask. Run `info` again at any point in the session to see it
 once more; unlike `cl info --check`, it never needs an extra passphrase prompt for the Rollback check's
-actual comparison, since the session is already authenticated.
+actual comparison, since the session is already authenticated. That Rollback check result is frozen at what
+this session found when it opened - the local record is (re)written to match immediately afterwards, so a
+live re-check later in the same session would always just report `valid` and silently hide a genuine
+`not present`/`invalid` finding from when the session actually started.
 
 If the Luggage just opened is not yet on the strongest format_version/kdf this cryptoluggage version
 supports, `cl open` also prints a brief, sober-colored (amber) recommendation to upgrade (`passwd` or
@@ -734,12 +764,15 @@ section for the full reasoning.)
   confirmation sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate
   overrides. From the Python API, this is `PossibleRollbackDetected`; pass `accept_rollback=True` to
   `Luggage(...)` to proceed (this becomes the new locally-trusted baseline).
-- **A MISSING or unverifiable local record is always silently tolerated - never a confirmation prompt, never
-  a warning.** A new machine, cleared local application state, or a legitimate passphrase change since the
-  record was last written are all ordinary, human-explainable situations: there is simply nothing reliable to
-  compare against, so a fresh record is written and this quietly becomes the new baseline. The *only* thing
-  that ever raises `PossibleRollbackDetected` is a record that verifies successfully AND reports a higher
-  generation than what's here now.
+- **A MISSING or unverifiable local record is always silently tolerated when it comes to actually opening -
+  never a confirmation prompt.** A new machine, cleared local application state, or a legitimate passphrase
+  change since the record was last written are all ordinary, human-explainable situations: there is simply
+  nothing reliable to compare against, so a fresh record is written and this quietly becomes the new
+  baseline. `cl info`/the interactive `info` command/the auto-display still surface this as an amber
+  "not present" Rollback check row - a heads-up, not a verdict - but nothing blocks opening over it. The
+  *only* thing that ever raises `PossibleRollbackDetected`, stopping the open for an explicit typed
+  confirmation, is a record that verifies successfully AND reports a higher generation than what's here now
+  ("invalid", red).
 - The record is updated at open time (and right after a re-key), not on every individual write - so a
   rollback to a generation between two writes of the same still-open session is only caught on the *next*
   open, not immediately.
@@ -753,13 +786,14 @@ section for the full reasoning.)
   machine's local record confirm it has already seen this Luggage's current state?" without updating it the
   way a regular `open` does. Since verifying the record requires the same signing key `sign()` uses, `--check`
   is the one `cl info` option that asks for the passphrase - `cl info` otherwise never does. The result is
-  folded into the same "Rollback check" line `cl info` always shows (see above): "no rollback detected
-  (generation N)" (green), "POSSIBLE ROLLBACK (current generation N, previously saw generation M)" (amber -
-  an actual detected rollback, with the real numbers), or "no local record" (colorless - nothing reliable to
-  compare, not a verdict) when `--check` was passed; just "present"/"not present" (colorless either way) when
-  it wasn't. From the Python API, open with `Luggage(..., update_rollback_detector=False)` (skips the
+  folded into the same "Rollback check" line `cl info` always shows (see above): green `valid`, amber
+  `not present`, or red `invalid`, when `--check` was passed; just colorless `present`/amber `not present`
+  when it wasn't. From the Python API, open with `Luggage(..., update_rollback_detector=False)` (skips the
   automatic check/update entirely - no `PossibleRollbackDetected`, no local write) and then call
-  `check_rollback_detector()` explicitly, any number of times, with no side effects.
+  `check_rollback_detector()` explicitly, any number of times, with no side effects. A normal open
+  (`update_rollback_detector=True`, the default) instead exposes the check as observed *before* its own
+  self-heal write, as `Luggage.rollback_check_at_open` - what `cl open`/`cl create`'s auto-display and the
+  interactive `info` command actually show, for the reason explained above.
 
 ### File permissions are a POSIX concept
 

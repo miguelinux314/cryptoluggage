@@ -4,13 +4,14 @@
 """
 
 import argparse
-import collections
+import contextlib
 import csv
+import datetime
 import getpass
-import inspect
 import json
 import os
 import platform
+import platformdirs
 import prompt_toolkit
 import prompt_toolkit.auto_suggest
 from prompt_toolkit import print_formatted_text
@@ -22,6 +23,7 @@ import shutil
 import socket
 import string
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -33,6 +35,7 @@ from packaging.version import parse as parse_version
 
 import cryptography
 import cryptoluggage
+from cryptoluggage import autofire
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams)
 
@@ -54,26 +57,82 @@ def _format_size_human(num_bytes: int) -> str:
         size /= 1024
 
 
-# PyPI JSON API lookup timeout for -v - short, since this is a "nice to have"
-# check a caller explicitly opted into, not something cl info should ever hang or feel slow
-# waiting on. Any failure (offline, timeout, PyPI down, unexpected response shape) degrades
-# to "unknown", never an error - see _fetch_latest_pypi_version.
+# PyPI JSON API lookup timeout for cl info's automatic version check - short, since even
+# though it's on by default (cached, see _fetch_latest_pypi_version - typically a fast local
+# lookup, not a real network call), it should never make cl info hang or feel slow on a
+# cache-miss day. Any failure (offline, timeout, PyPI down, unexpected response shape)
+# degrades to "unknown", never an error.
 _PYPI_VERSION_CHECK_TIMEOUT_SECONDS = 2.0
 
 
+def _pypi_cache_dir() -> str:
+    """Per-user cache directory for cl info's automatic PyPI version lookups -
+    CRYPTOLUGGAGE_CACHE_DIR
+    overrides it (test isolation, same pattern as luggage.py's CRYPTOLUGGAGE_ANCHOR_DIR for
+    the rollback-detector/signing-nonce local state), else platformdirs' own per-user cache
+    directory (e.g. ~/.cache/cryptoluggage on Linux) - this is disposable, re-derivable data,
+    not configuration or durable state, so it deliberately doesn't share a directory with
+    either of those."""
+    path = os.environ.get("CRYPTOLUGGAGE_CACHE_DIR") or platformdirs.user_cache_dir(
+        "cryptoluggage", appauthor=False)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _pypi_cache_path() -> str:
+    return os.path.join(_pypi_cache_dir(), "pypi-versions.json")
+
+
+def _read_pypi_cache() -> dict:
+    try:
+        with open(_pypi_cache_path(), "r") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_pypi_cache_atomic(cache: dict) -> None:
+    # Best-effort: a failed cache write must never break cl info itself, just cost the next
+    # call a network round trip it could have skipped.
+    try:
+        cache_dir = _pypi_cache_dir()
+        fd, tmp_path = tempfile.mkstemp(dir=cache_dir, prefix=".pypi-versions-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(cache, f)
+            os.replace(tmp_path, _pypi_cache_path())
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+    except OSError:
+        pass
+
+
 def _fetch_latest_pypi_version(package_name: str) -> str:
-    """Best-effort lookup of package_name's latest released version on PyPI. Returns None
-    on ANY failure (offline, timeout, non-200, unexpected JSON shape) - never raises, since
-    this is only ever used for a purely informational, opt-in display (-v), not
-    anything cl info's correctness depends on."""
+    """Best-effort lookup of package_name's latest released version on PyPI, cached for the
+    rest of the calendar day (see _pypi_cache_dir) - repeated calls the same day (cl info
+    checks by default, every time, unless -q/--quiet is passed) reuse the cached value
+    instead of re-hitting the network every time. Returns None on ANY failure (offline,
+    timeout, non-200, unexpected JSON shape) - never raises, since this is only ever used for
+    a purely informational display, not anything cl info's correctness depends on. A failed
+    lookup is never cached, so the very next call (even later the same day) retries the
+    network rather than staying "unknown" until tomorrow."""
+    today = datetime.date.today().isoformat()
+    cache = _read_pypi_cache()
+    cached = cache.get(package_name)
+    if isinstance(cached, dict) and cached.get("date") == today and cached.get("version"):
+        return cached["version"]
     try:
         with urllib.request.urlopen(
                 f"https://pypi.org/pypi/{package_name}/json",
                 timeout=_PYPI_VERSION_CHECK_TIMEOUT_SECONDS) as response:
             data = json.loads(response.read().decode("utf-8"))
-        return data["info"]["version"]
+        version = data["info"]["version"]
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError):
         return None
+    cache[package_name] = {"version": version, "date": today}
+    _write_pypi_cache_atomic(cache)
+    return version
 
 
 def _system_info_rows(check_updates: bool = False) -> list:
@@ -139,11 +198,27 @@ _BOX_LABEL_STYLE = "#aaaaaa bold"
 _BOX_VALUE_STYLE = ""
 _BOX_OK_STYLE = "#33cc66 bold"
 _BOX_WARN_STYLE = "#ffcc00 bold"
+# A genuinely detected rollback (Rollback check: "invalid") is a stronger signal than the
+# amber WARN rows above (a nudge, e.g. "not on the best kdf yet") - its own red, so it never
+# reads as just another nudge.
+_BOX_ERROR_STYLE = "#ff3333 bold"
 # A dev/pre-release install running numerically AHEAD of the latest published release (e.g.
 # "4.0.1.dev0" vs. a published "4.0.0") isn't "outdated" (WARN) or indistinguishable from
 # exactly-latest (OK) - it's its own third state worth signaling at a glance. Same muted
 # saturation as the rest of the palette, not neon.
 _BOX_DEV_STYLE = "#cc66cc bold"
+# Purely informational, not a judgment either way (unlike OK/WARN/ERROR) - a nudge that more
+# information is available on request, e.g. Rollback check's unverified "present".
+_BOX_INFO_STYLE = "#3399ff bold"
+
+
+def _row_value_length(value) -> int:
+    """Plain character length of a row's value, whether it's a plain string or a list of
+    (style, text) fragments (prompt_toolkit's own convention) for mixed-style rendering
+    within one row - see _print_box."""
+    if isinstance(value, list):
+        return sum(len(text) for _, text in value)
+    return len(value)
 
 
 def _box_widths(sections: list) -> tuple:
@@ -152,7 +227,7 @@ def _box_widths(sections: list) -> tuple:
     can still share one column alignment, exactly as if they were one combined box."""
     all_rows = [row for _, rows in sections for row in rows]
     label_width = max((len(row[0]) for row in all_rows), default=0)
-    value_width = max((len(row[1]) for row in all_rows), default=0)
+    value_width = max((_row_value_length(row[1]) for row in all_rows), default=0)
     content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
     return label_width, content_width
 
@@ -161,10 +236,14 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     """Print sections (a list of (title, rows) tuples) as a single sober, styled box - real
     Unicode box-drawing characters (rounded corners) and the project's orange accent via
     prompt_toolkit, rather than a plain ASCII +/- box. Each row is (label, value) or
-    (label, value, value_style) to override _BOX_VALUE_STYLE for just that row (e.g. OK/WARN
-    coloring). Multiple sections share one box, each with its own centered title, separated
-    from each other by one blank line inside the box; labels are right-aligned so every
-    row's ":" lines up; there is no line separating a section's title from its rows.
+    (label, value, value_style) to override _BOX_VALUE_STYLE for the whole value (e.g. OK/WARN
+    coloring); value itself may instead be a list of (style, text) fragments (prompt_toolkit's
+    own convention; row[2], if given, is then ignored) when only PART of the value needs its
+    own color, e.g. Rollback check's "present (unverified: run with --check)" -
+    "present"/"unverified" styled, the rest left at _BOX_VALUE_STYLE. Multiple sections share
+    one box, each with its own centered title, separated from each other by one blank line
+    inside the box; labels are right-aligned so every row's ":" lines up; there is no line
+    separating a section's title from its rows.
 
     :param widths: optional (label_width, content_width) pair, typically from _box_widths()
       computed over a larger set of sections than just these - lets this box's columns line
@@ -192,11 +271,16 @@ def _print_box(sections: list, widths: tuple = None) -> None:
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
         for row in rows:
             label, value = row[0], row[1]
-            value_style = row[2] if len(row) > 2 else _BOX_VALUE_STYLE
             fragments.append((_BOX_ACCENT_STYLE, "│ "))
             fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
             fragments.append((_BOX_ACCENT_STYLE, " : "))
-            fragments.append((value_style, value.ljust(value_width)))
+            if isinstance(value, list):
+                fragments.extend(value)
+                fragments.append((_BOX_VALUE_STYLE,
+                                 " " * (value_width - _row_value_length(value))))
+            else:
+                value_style = row[2] if len(row) > 2 else _BOX_VALUE_STYLE
+                fragments.append((value_style, value.ljust(value_width)))
             fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (content_width + 2) + "╯"))
 
@@ -205,6 +289,31 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     # whatever sys.stdout was AT THAT TIME - later reassigning sys.stdout (e.g. redirecting
     # it) would otherwise silently stop being respected. Passing file= makes this box always
     # write to the current sys.stdout, which is the behavior a CLI tool should have anyway.
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
+def _print_message_box(text: str, style: str = None) -> None:
+    """Print a short interface message (the interactive shell's own dispatch-layer feedback -
+    unrecognized command, bad parameters, secret not found - not a command's own output) in
+    the same rounded-corner, orange-accent box style as cl info/help, instead of a bare
+    print(). A separate, simpler box-drawing path from _print_box's - freeform wrapped text,
+    no label/value columns or title, since these are plain sentences, not structured rows.
+
+    :param style: text color for the message body (defaults to _BOX_WARN_STYLE - every
+      current caller is a "that didn't work" nudge, not a success confirmation).
+    """
+    style = style if style is not None else _BOX_WARN_STYLE
+    max_width = min(max(shutil.get_terminal_size().columns - 4, 20), 100)
+    lines = []
+    for paragraph in text.splitlines() or [""]:
+        lines.extend(textwrap.wrap(paragraph, width=max_width) or [""])
+    content_width = max(len(line) for line in lines)
+    fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
+    for line in lines:
+        fragments.append((_BOX_ACCENT_STYLE, "│ "))
+        fragments.append((style, line.ljust(content_width)))
+        fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+    fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (content_width + 2) + "╯"))
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
@@ -269,6 +378,13 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         rows.append(("Error", info["error"]))
     else:
         rows.append(("Files", str(info["file_row_count"])))
+        # Unlike Files (visible from row roles alone, no passphrase needed - see
+        # Luggage.inspect()), the actual secret count requires an authenticated session:
+        # shown only when info["secret_count"] was set by a caller that already has one -
+        # the interactive `info` command (always authenticated) or `cl info --check` (the
+        # one bare-CLI case that asks for a passphrase).
+        if "secret_count" in info:
+            rows.append(("Secrets", str(info["secret_count"])))
         if "params_error" in info:
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
@@ -280,8 +396,10 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                             else _BOX_WARN_STYLE)
             rows.append(("Format version", _format_version_label(info["format_version"]),
                         format_style))
-            kdf_style = _BOX_OK_STYLE if info["kdf"] == "argon2id" else _BOX_WARN_STYLE
-            rows.append(("KDF", info["kdf"], kdf_style))
+            # KDF itself is colorless: format_version already carries the OK/WARN nudge above,
+            # and `cl create`/`passwd`/`upgrade-format` all default to the best KDF alongside
+            # the best format_version - coloring both would just repeat the same nudge twice.
+            rows.append(("KDF", info["kdf"]))
             if info["kdf"] == "argon2id":
                 rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
                 rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
@@ -289,42 +407,53 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
+            else:
+                rows.append(("Luggage ID", "N/A (format v1)"))
             # Rollback check is shown for every format_version, not just >= 2, so its absence
             # for v1 (which has no manifest/generation counter to check against - see
             # ROADMAP.md's rollback-detector item) reads as an explicit "not applicable", not
-            # as a row that silently vanished. Presence (does this machine have any local
-            # rollback-detector record at all) needs no passphrase - see Luggage.inspect()/
-            # rollback_record_present. --check folds the actual comparison (which does need
-            # the passphrase - v2 only, the CLI's --check handling below silently no-ops for
-            # v1) into the SAME row rather than a second one: WARN (amber) only for an
-            # ACTUALLY detected rollback (with the two generation numbers), OK (green) for a
-            # verified, un-rolled-back record, and colorless for "no local record to compare"
-            # - a missing record is an ordinary, human-explainable situation (new machine,
-            # cleared local state), not something to warn about.
+            # as a row that silently vanished. Three terse states once a verified comparison
+            # is available (rollback_check - set from Luggage.rollback_check_at_open right
+            # after a normal open/auto-display, or from a fresh check_rollback_detector() call
+            # for `cl info --check`'s read-only path): amber "not present" (no local record to
+            # compare against at all - new machine, cleared local state, or a legitimate
+            # passphrase change since - an ordinary, human-explainable situation, not a
+            # verdict on the Luggage itself), red "invalid" (an ACTUAL detected rollback - see
+            # PossibleRollbackDetected), or green "valid" (a verified, un-rolled-back record).
+            # Without a verified comparison at all (bare `cl info`, no --check, no passphrase
+            # asked), only presence is knowable: "present (unverified: run with --check)",
+            # with just "present"/"unverified" in blue (informational, a nudge that real
+            # verification is one flag away - not a judgment) and the rest left uncolored - or
+            # amber "not present", same word/meaning as the verified-absent case above.
             if info["format_version"] < 2:
-                rows.append(("Rollback check", "N/A (format v1)"))
+                rows.append(("Rollback check", "N/A (format v1) (>= v4.0.0)"))
             else:
                 rollback_check = info.get("rollback_check")
                 if rollback_check is not None:
-                    if rollback_check["rollback_detected"]:
-                        value = (f"POSSIBLE ROLLBACK (current generation "
-                                f"{rollback_check['current_generation']}, previously saw "
-                                f"generation {rollback_check['recorded_generation']})")
-                        rows.append(("Rollback check", value, _BOX_WARN_STYLE))
-                    elif rollback_check["recorded_generation"] is not None:
-                        value = f"no rollback detected (generation {rollback_check['current_generation']})"
-                        rows.append(("Rollback check", value, _BOX_OK_STYLE))
+                    if rollback_check["recorded_generation"] is None:
+                        rows.append(("Rollback check", "not present", _BOX_WARN_STYLE))
+                    elif rollback_check["rollback_detected"]:
+                        rows.append(("Rollback check", "invalid", _BOX_ERROR_STYLE))
                     else:
-                        rows.append(("Rollback check", "no local record"))
+                        rows.append(("Rollback check", "valid", _BOX_OK_STYLE))
                 else:
                     present = bool(info.get("rollback_record_present"))
-                    rows.append(("Rollback check", "present" if present else "not present"))
+                    if present:
+                        rows.append(("Rollback check", [
+                            (_BOX_INFO_STYLE, "present"),
+                            (_BOX_VALUE_STYLE, " ("),
+                            (_BOX_INFO_STYLE, "unverified"),
+                            (_BOX_VALUE_STYLE, ": run with --check)"),
+                        ]))
+                    else:
+                        rows.append(("Rollback check", "not present", _BOX_WARN_STYLE))
 
-    # Lead with identity/trust at a glance (owner's request) - Name, then Format version and
-    # Rollback check if present (they won't be if the file couldn't even be read, or its
-    # params didn't parse) - everything else (Size, SHA-256, Files/Error/Parameters, KDF and
-    # its Argon2id sub-rows, Luggage ID) follows in its existing relative order.
-    _lead_labels = ("Name", "Format version", "Rollback check")
+    # Lead with identity/trust at a glance (owner's request) - Name, Files, Luggage ID,
+    # SHA-256, Format version and Rollback check if present (they won't be if the file
+    # couldn't even be read, or its params didn't parse) - everything else (Size,
+    # Secrets/Error/Parameters, KDF and its Argon2id sub-rows) follows in its existing
+    # relative order.
+    _lead_labels = ("Name", "Files", "Luggage ID", "SHA-256", "Format version", "Rollback check")
     rows = ([row for label in _lead_labels for row in rows if row[0] == label]
            + [row for row in rows if row[0] not in _lead_labels])
 
@@ -476,133 +605,36 @@ def print_upgrade_recommendation_if_needed(luggage):
     print()
 
 
-class CommandNotFoundError(Exception):
-    pass
-
-
 class SecretNotFoundError(Exception):
     def __init__(self, secret_name):
         super().__init__(f"Secret '{secret_name}' not found.")
         self.secret_name = secret_name
 
 
-class InvalidParametersError(Exception):
-    pass
-
-
-class AutoFire:
-    """Automatic CLI helper based on Google's fire.
-    """
-    name_to_fun = collections.OrderedDict({})
-
-    @classmethod
-    def exported_function(cls, aliases=[]):
-        def import_function_wrapper(fun):
-            names = list(aliases)
-            if not names:
-                names.append(fun.__name__)
-            for name in aliases:
-                if name in cls.name_to_fun:
-                    raise SyntaxError(f"{name} already defined (set to {cls.name_to_fun[name].__name__}")
-                cls.name_to_fun[name] = fun
-            return fun
-
-        return import_function_wrapper
-
-    def print_help(self, fun_name=None, show_version=True):
-        """Print help.
-        """
-        if show_version:
-            print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
-                ("", "You are using "),
-                ("bold", f"CryptoLuggage v{cryptoluggage.__version__}"),
-                ("", "."),
-                ("", " These are the available commands:\n" if fun_name is None else "\n"),
-            ]))
-
-        fun_to_names = collections.defaultdict(list)
-        for name, fun in self.name_to_fun.items():
-            fun_to_names[fun].append(name)
-        for name, fun in self.name_to_fun.items():
-            names = fun_to_names[fun]
-            if name != names[0]:
-                continue
-            if fun_name is not None and not any(fun_name == n for n in names):
-                continue
-            shown_args = list(inspect.getfullargspec(fun)[0])
-            defaults = inspect.getfullargspec(fun)[3]
-
-            if shown_args[0] == "self":
-                shown_args = shown_args[1:]
-            for i, arg in enumerate(shown_args):
-                try:
-                    shown_args[i] = f"{shown_args[i]}"
-                    if defaults and i >= len(shown_args) - len(defaults):
-                        shown_args[i] += f"={defaults[i - (len(shown_args) - len(defaults))]!r}"
-                except IndexError:
-                    pass
-
-            doc = inspect.getdoc(fun) or ""
-            if doc:
-                shown_doc = " ".join(line.strip() for line in doc.splitlines() if line.strip())
-            else:
-                shown_doc = ""
-
-            format_text_tuples = []
-            for name in names:
-                format_text_tuples.append(("bold", f"{name} "))
-                format_text_tuples.append(("bold", " ".join(f"<{arg}>" for arg in shown_args)))
-                format_text_tuples.append(("", "\n"))
-            format_text_tuples = format_text_tuples[:-1]  # Remove last \n
-            print_formatted_text(prompt_toolkit.formatted_text.FormattedText(format_text_tuples))
-            if shown_doc:
-                print(textwrap.fill(shown_doc, width=shutil.get_terminal_size().columns))
-            print()
-            if fun_name is not None:
-                break
-        else:
-            if fun_name is not None:
-                raise KeyError(fun_name)
-
-    name_to_fun["help"] = print_help
-
-    def fire(self, command, *args):
-        try:
-            fun = self.name_to_fun[command]
-            fun(self, *args)
-        except KeyError:
-            raise CommandNotFoundError(command)
-        except TypeError:
-            raise InvalidParametersError(command)
-
-
-class Main(AutoFire):
+class Main:
     def __init__(self, luggage):
         self.luggage = luggage
+        # A fresh registry every time - command names are shared constants but their bound
+        # targets differ per open Luggage, and several tests construct multiple Main instances
+        # in the same process, which would collide on a single shared registry.
+        self.fire = autofire.AutoFire()
+        _register_categories(self.fire)
+        self.fire.expose(self)
 
-    @AutoFire.exported_function(["scat", "sprint"])
-    def print_secret(self, secret_key, *args):
+    @autofire.method("scat", "sprint", category="secrets", surfaces="shell")
+    def print_secret(self, secret_key):
         """Show the contents of a secret.
         """
-        if args:
-            # Accept spaces in secret names
-            secret_key = " ".join((secret_key,) + args)
-
         secret_name = self.parse_secret_name_or_index(param=secret_key)
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
         print(self.luggage.secrets[secret_name])
 
-    @AutoFire.exported_function(["qr"])
-    def print_secret_qr(self, secret_key, prefix="pass:", *args):
+    @autofire.method("qr", category="secrets", surfaces="shell")
+    def print_secret_qr(self, secret_key, prefix="pass:"):
         """Show the contents of a secret and display a QR for all '<prefix> <pass>' lines.
         By default, prefix is 'pass:'. Spaces between the prefix and the pass, and all spaces after the pass
         are automatically ignored."""
-        if args:
-            print("Error: Too many parameters for qr command. Note that the `qr` command does not accept spaces "
-                  "in secret names. Use quotes (\") or apostrophes (') if your secret name contains spaces.")
-            return
-
         colon_warn_text = prompt_toolkit.formatted_text.FormattedText([
             ("bold", "Warning: "),
             ("", f"prefix usually contains a colon (:), but yours doesn't ({prefix!r}) "
@@ -627,14 +659,10 @@ class Main(AutoFire):
                 if ":" not in prefix and match.group(1).strip().startswith(":"):
                     print_formatted_text(colon_warn_text)
 
-    @AutoFire.exported_function(["sset"])
-    def write_secret(self, secret_key, *args):
+    @autofire.method("sset", category="secrets", surfaces="shell")
+    def write_secret(self, secret_key):
         """Edit secret with name secret_key. If the name doesn't exist, a new one can be created.
         """
-        if args:
-            # Accept spaces in secret names
-            secret_key = " ".join((secret_key,) + args)
-
         try:
             secret_name = self.parse_secret_name_or_index(param=secret_key)
         except SecretNotFoundError as ex:
@@ -648,9 +676,11 @@ class Main(AutoFire):
             print(f"Aborting editing of secret '{secret_name}'")
             pass
 
-    @AutoFire.exported_function(["sls", "slist"])
+    @autofire.method("sls", "slist", category="secrets", surfaces="shell")
     def list_secrets(self, filter=None):
-        """List all secrets. If filter is provided, only secrets that contain that string in the name are shown."""
+        """List all secrets.
+
+        If filter is provided, only secrets that contain that string in the name are shown."""
         if not self.luggage.secrets:
             print("No secrets stored.")
             return
@@ -667,7 +697,7 @@ class Main(AutoFire):
             if not matches_found:
                 print(f"No secrets found matching filter {filter!r}.")
 
-    @AutoFire.exported_function(["isecrets", "is"])
+    @autofire.method("isecrets", "is", category="secrets", surfaces="shell")
     def import_secret_csv(self, csv_path):
         """Import a CSV of secrets into the luggage.
         The CSV must have at least two columns. The first column must contain keys
@@ -694,7 +724,7 @@ class Main(AutoFire):
         for name, value in rows:
             self.luggage.secrets[name] = value
 
-    @AutoFire.exported_function(["esecrets", "es"])
+    @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False):
         """Export all secrets into a unencrypted CSV file.
         The CSV will have two columns. The first column will contain keys and the second column
@@ -713,22 +743,20 @@ class Main(AutoFire):
             for name, value in sorted(self.luggage.secrets.items()):
                 writer.writerow([name, value])
 
-    @AutoFire.exported_function(["srm", "rmsecret"])
-    def delete_secret(self, secret_key, *args):
+    @autofire.method("srm", "rmsecret", category="secrets", surfaces="shell")
+    def delete_secret(self, secret_key):
         """Delete a secret from the luggage given its name or its index."""
-        if args:
-            # Accept spaces in secret names
-            secret_key = " ".join((secret_key,) + args)
-
         del self.luggage.secrets[self.parse_secret_name_or_index(secret_key)]
 
-    @AutoFire.exported_function(["tree"])
+    @autofire.method("tree", category="files", surfaces="shell")
     def print_tree(self, filter=None):
-        """Print a tree representation of the stored files. If filter is not None, only nodes containing that string in their paths are shown.
+        """Print a tree representation of the stored files.
+
+        If filter is not None, only nodes containing that string in their paths are shown.
         """
         self.luggage.encrypted_fs.print_tree(filter_string=filter)
 
-    @AutoFire.exported_function(["ls", "fls"])
+    @autofire.method("ls", "fls", category="files", surfaces="shell")
     def print_file_list(self, filter=None):
         """Print a list representation of the stored files.
         If filter is not None, only nodes containing that string in their paths
@@ -736,7 +764,7 @@ class Main(AutoFire):
         """
         self.luggage.encrypted_fs.print_node_list(filter_string=filter)
 
-    @AutoFire.exported_function(["ecp"])
+    @autofire.method("ecp", category="files", surfaces="shell")
     def extract_file_or_dir(self, virtual_path, output_path, force=False):
         """Extract luggage's file at virtual_path into output_path in the disk.
         This method does not delete_node the file in the luggage.
@@ -752,7 +780,7 @@ class Main(AutoFire):
         except OverwriteRefuseError as ex:
             print(f"{ex} Pass 'true' as the third argument (force) to overwrite.")
 
-    @AutoFire.exported_function(["icp"])
+    @autofire.method("icp", category="files", surfaces="shell")
     def insert_file_or_dir(self, disk_path, virtual_path):
         """Insert a disk's file or directory into the luggage's filesystem at virtual_path.
         """
@@ -765,7 +793,7 @@ class Main(AutoFire):
         except BadPathException as ex:
             print(f"Error inserting {disk_path!r} into the luggage: {ex}.")
 
-    @AutoFire.exported_function(["mv", "fmv"])
+    @autofire.method("mv", "fmv", category="files", surfaces="shell")
     def move(self, source_path, target_path):
         """Move source_path into target_path in the luggage's filesystem.
         """
@@ -779,7 +807,7 @@ class Main(AutoFire):
             print(f"Error moving file: destination already exists and overwriting is refused. "
                   f"You can delete the destination first with `rm {ex.path}`.")
 
-    @AutoFire.exported_function(["frm", "rm"])
+    @autofire.method("frm", "rm", category="files", surfaces="shell")
     def delete_node(self, virtual_path):
         """Delete virtual_path from the luggage's filesystem.
         If virtual_path is a directory, all descendents are deleted recursively.
@@ -800,17 +828,19 @@ class Main(AutoFire):
         else:
             print("Typed text did not match. (Nothing was deleted)")
 
-    @AutoFire.exported_function(["passwd"])
+    @autofire.method("passwd", category="luggage", surfaces="shell")
     def change_password(self) -> bool:
-        """Change the luggage's passphrase. Also resets the kdf/argon2 settings to this
-        cryptoluggage version's current strongest (Argon2id by default) regardless of what
-        this Luggage used before - a routine passphrase change is also an opportunity to
-        bring an old/weaker kdf up to today's best. If this Luggage is not yet at the latest
-        format_version this cryptoluggage version supports, passwd now ALSO upgrades it there
-        as part of the same action (a structural, one-way change - requires typing an
-        explicit confirmation sentence first, separate from the passphrase itself). Only via
-        this CLI command: the Python API's change_passphrase()/upgrade_format() stay two
-        separate calls, each with their own existing constraints unchanged.
+        """Change the luggage's passphrase.
+
+        Also resets the kdf/argon2 settings to this cryptoluggage version's current
+        strongest (Argon2id by default) regardless of what this Luggage used before - a
+        routine passphrase change is also an opportunity to bring an old/weaker kdf up to
+        today's best. If this Luggage is not yet at the latest format_version this
+        cryptoluggage version supports, passwd now ALSO upgrades it there as part of the
+        same action (a structural, one-way change - requires typing an explicit confirmation
+        sentence first, separate from the passphrase itself). Only via this CLI command: the
+        Python API's change_passphrase()/upgrade_format() stay two separate calls, each with
+        their own existing constraints unchanged.
 
         :return: True if the passphrase (and, if applicable, the format) was actually
           changed; False if the command was aborted for any reason (declined confirmation,
@@ -860,13 +890,15 @@ class Main(AutoFire):
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
 
-    @AutoFire.exported_function(["upgrade-format", "upgrade_format"])
+    @autofire.method("upgrade-format", "upgrade_format", category="luggage", surfaces="shell")
     def upgrade_format(self, kdf: str = None) -> bool:
-        """Upgrade this Luggage's on-disk format in place (currently: format_version 1 -> 2),
-        keeping the same passphrase. Takes a backup first. Also resets kdf/argon2 settings to
-        this cryptoluggage version's current strongest (Argon2id by default) regardless of
-        what this Luggage used before - same reasoning as passwd. kdf="pbkdf2" is deprecated
-        and refused (use the Python API's allow_pbkdf2=True if you specifically need it).
+        """Upgrade this Luggage's on-disk format in place.
+
+        Currently: format_version 1 -> 2, keeping the same passphrase. Takes a backup first.
+        Also resets kdf/argon2 settings to this cryptoluggage version's current strongest
+        (Argon2id by default) regardless of what this Luggage used before - same reasoning as
+        passwd. kdf="pbkdf2" is deprecated and refused (use the Python API's
+        allow_pbkdf2=True if you specifically need it).
 
         :return: True if the format is at (or was just brought to) the latest supported
           format_version - includes the idempotent "already there, nothing to do" case, same
@@ -900,18 +932,30 @@ class Main(AutoFire):
         finally:
             zero_bytearray(passphrase)
 
-    @AutoFire.exported_function(["info"])
-    def print_info(self):
-        """Show information about this open Luggage (and the running environment) - the same
-        System info/Luggage info boxes `cl info <path>` prints, plus the Rollback check's
-        actual comparison result (format_version >= 2 only) automatically, without an extra
-        passphrase prompt (`cl info --check` needs one; this session already is one)."""
+    @autofire.method("info", category="luggage", surfaces="shell")
+    def print_info(self, quiet=False):
+        """Show information about this open Luggage and the running environment.
+
+        The same System info/Luggage info boxes `cl info <path>` prints, plus the Rollback
+        check's actual comparison result (format_version >= 2 only) automatically, without an
+        extra passphrase prompt (`cl info --check` needs one; this session already is one).
+        Also queries PyPI for the latest released cryptoluggage/cryptography versions, same as
+        `cl info`'s own default - results are cached for the rest of the calendar day, so this
+        is normally a fast, local lookup, not a fresh network call every time. Pass
+        quiet=true to skip it.
+
+        Uses Luggage.rollback_check_at_open - the check as it stood right when this session
+        opened - rather than re-running check_rollback_detector() here, which would just
+        report "valid" forever after the first call (the local record self-heals to match
+        during open, so a live recheck can never again show "not present"/"invalid" for the
+        rest of this session)."""
         info = cryptoluggage.Luggage.inspect(self.luggage.path)
         if info.get("format_version", 0) >= 2:
-            info["rollback_check"] = self.luggage.check_rollback_detector()
-        print_luggage_info(info)
+            info["rollback_check"] = self.luggage.rollback_check_at_open
+        info["secret_count"] = len(self.luggage.secrets)
+        print_luggage_info(info, check_updates=not quiet)
 
-    @AutoFire.exported_function(["check"])
+    @autofire.method("check", category="luggage", surfaces="shell")
     def check_luggage(self):
         """Decrypt and validate every entry in this Luggage, without modifying anything."""
         try:
@@ -926,7 +970,7 @@ class Main(AutoFire):
         print(f"Check OK: format_version {result['format_version']}, "
               f"{result['checked_rows']} entries decrypted successfully; {manifest_note}")
 
-    @AutoFire.exported_function(["backup"])
+    @autofire.method("backup", category="luggage", surfaces="shell")
     def backup_luggage(self, dest_path, force=False):
         """Write a consistent copy of this Luggage to dest_path.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
@@ -941,11 +985,12 @@ class Main(AutoFire):
             return
         print(f"Backed up to {dest_path}.")
 
-    @AutoFire.exported_function(["sign"])
+    @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, message: str, prev_signature_path: str = None):
-        """Authenticate message using this Luggage's master secret (stateless, chainable -
-        see README). Prints the resulting record as JSON; save it yourself if you want to
-        keep it (e.g. `sign "hello" > record.json`).
+        """Authenticate message using this Luggage's master secret.
+
+        Stateless, chainable - see README. Prints the resulting record as JSON; save it
+        yourself if you want to keep it (e.g. `sign "hello" > record.json`).
         :param prev_signature_path: path to a JSON record file (previously produced by this
           command) to chain onto. Omit to start a new chain.
         """
@@ -956,7 +1001,7 @@ class Main(AutoFire):
         record = self.luggage.sign(message, prev_signature=prev_signature)
         print(json.dumps(record, indent=2))
 
-    @AutoFire.exported_function(["verify-signature", "verify_signature"])
+    @autofire.method("verify-signature", "verify_signature", category="signing", surfaces="shell")
     def verify_signature_data(self, message: str, record_path: str,
                               prev_signature_path: str = None):
         """Verify a JSON record (produced by `sign`) against message.
@@ -976,32 +1021,45 @@ class Main(AutoFire):
         else:
             print("INVALID signature.")
 
-    @AutoFire.exported_function(["passgen"])
-    def generate_password(self, length: int = 32, alphabet_type: str = "full") -> str:
+    @autofire.method("passgen", category="utility", surfaces="shell")
+    def generate_password(self, length: int = 32, alphabet_type: str = "full"):
         """Generate and print a random password of given length and type.
         :param length: number of characters in the generated password.
         :param alphabet_type: Password alphabet, i.e., the characters allowed in it. Can be one of:
-        'full' (all printable characters normally accepted by password fields 
+        'full' (all printable characters normally accepted by password fields
             - 80 characters, or about 6.32 bits of entropy),
         'alpha' (only letters and digits - 62 characters, or about 5.95 bits of entropy).
         """
-        length = int(length)
         alphabet_type = alphabet_type.strip().lower()
         if alphabet_type == "full":
             alphabet = r"!@#$%^&*()-_=+[]{}" + string.ascii_letters + string.digits
         elif alphabet_type == "alpha":
             alphabet = string.ascii_letters + string.digits
         else:
-            raise InvalidParametersError(
-                f"Unrecognized password type {type!r}. Supported types are 'full' and 'alpha'.")
+            print(f"Unrecognized password type {alphabet_type!r}. Supported types are 'full' and 'alpha'.")
+            return
         password = ''.join(secrets.choice(alphabet) for _ in range(length))
         print(f"pass: {password}")
 
-    @AutoFire.exported_function(["quit", "exit"])
+    @autofire.method("quit", "exit", category="utility", surfaces="shell")
     def exit_luggage(self):
         """Close the current Luggage and exit."""
+        # Explicit, rather than relying on Luggage.__del__ firing once every reference (this
+        # Main included) goes out of scope: self.fire holds bound methods of self (registered
+        # via autofire.method/expose - see __init__), which is a reference cycle back to this
+        # Main and its Luggage - relying on refcounting alone would defer the actual close()/
+        # file-unlock to the next cyclic GC pass instead of running it deterministically here,
+        # same reasoning as SecretsDict/EncryptedFS's weakref back-references to Luggage.
+        self.luggage.close()
         print("Bye")
         sys.exit(0)
+
+    @autofire.method("help", category="utility", surfaces="shell")
+    def help(self, command=None):
+        """Show available commands, grouped by category.
+
+        Pass a specific command name (e.g. `help scat`) to see its full detail instead."""
+        _print_sectioned_shell_help(self.fire, command)
 
     def parse_secret_name_or_index(self, param):
         """Return a secret's name contained in the luggage.
@@ -1087,8 +1145,162 @@ def _open_luggage_or_exit(luggage_path, legacy=False):
     return luggage
 
 
+# Shared by the interactive shell's per-session registry (Main.__init__'s self.fire) and the
+# top-level CLI's module-level registry (cli_fire below), so both surfaces group commands the
+# same way.
+_CATEGORIES = [
+    ("secrets", "Secrets", 1),
+    ("files", "Files", 2),
+    ("luggage", "Luggage management", 3),
+    ("signing", "Signing", 4),
+    ("utility", "Utility", 5),
+]
+
+
+def _register_categories(fire: autofire.AutoFire) -> None:
+    for name, title, order in _CATEGORIES:
+        fire.category(name, title=title, order=order)
+
+
+# These commands used to take *args specifically to allow spaces in a secret name without
+# shell-quoting (e.g. `scat my secret`); autofire doesn't support variadic params, so the
+# interactive prompt loop rejoins any trailing tokens into one string itself before dispatch -
+# see the loop in __main__().
+_TRAILING_TOKENS_REJOIN = frozenset({"scat", "sprint", "sset", "srm", "rmsecret"})
+
+
+def _sectioned_command_box(fire: autofire.AutoFire, surface: str, extra_commands=()) -> None:
+    """Print every `surface`-exposed command in `fire` (plus any hand-built `extra_commands`,
+    for commands that intentionally bypass autofire - see _EXTRA_CLI_COMMANDS_FOR_DISPLAY),
+    grouped into one box per category, same styling as cl info's boxes. extra_commands are
+    listed first within their category (e.g. open/create/info before repass/upgrade) - the
+    one-shot shortcuts autofire drives for real read as an addendum to the primary commands,
+    not the other way around."""
+    all_commands = list(extra_commands) + list(fire.commands(surface=surface))
+    sections = []
+    for category in fire.categories():
+        rows = [("/".join(cmd.names), cmd.summary)
+                for cmd in all_commands if cmd.category == category.name]
+        if rows:
+            sections.append((category.title, rows))
+    uncategorized = [("/".join(cmd.names), cmd.summary)
+                     for cmd in all_commands if cmd.category is None]
+    if uncategorized:
+        sections.append(("Other", uncategorized))
+    _print_box(sections)
+
+
+def _print_sectioned_shell_help(fire: autofire.AutoFire, command: str = None) -> None:
+    """Interactive `help` (no args: every command, grouped by category) / `help <command>`
+    (that command's full detail)."""
+    if command is not None:
+        cmd = next((c for c in fire.commands(surface="shell") if command in c.names), None)
+        if cmd is None:
+            raise autofire.CommandError(f"no such command: {command}")
+        print_formatted_text(prompt_toolkit.formatted_text.FormattedText(
+            [("bold", "/".join(cmd.names))]), file=sys.stdout)
+        if cmd.summary:
+            print(cmd.summary)
+        if cmd.detail:
+            print()
+            print(textwrap.fill(cmd.detail, width=shutil.get_terminal_size().columns))
+        return
+    _sectioned_command_box(fire, surface="shell")
+
+
+# The top-level, one-shot `cl <command>` registry - built once. Only commands that fit
+# autofire's open-resource -> call -> map-return-to-exit-code -> close shape are registered
+# here for real (repass/upgrade); open/create/info stay hand-written below (see
+# _EXTRA_CLI_COMMANDS_FOR_DISPLAY) since none of them fit that shape.
+cli_fire = autofire.AutoFire()
+_register_categories(cli_fire)
+
+
+@contextlib.contextmanager
+def _open_luggage_resource(luggage_path):
+    luggage = _open_luggage_or_exit(luggage_path)
+    try:
+        yield luggage
+    finally:
+        luggage.close()
+
+
+def _exit_code_from_bool(rv: bool) -> int:
+    return 0 if rv else 1
+
+
+@cli_fire.command(category="luggage", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def repass(luggage):
+    """Change a Luggage's passphrase without entering the interactive shell.
+
+    One-shot equivalent of `cl open` + `passwd` + `quit`.
+    """
+    return Main(luggage=luggage).change_password()
+
+
+@cli_fire.command(category="luggage", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def upgrade(luggage):
+    """Upgrade a Luggage's on-disk format in place without entering the interactive shell.
+
+    One-shot equivalent of `cl open` + `upgrade-format` + `quit`.
+    """
+    return Main(luggage=luggage).upgrade_format()
+
+
+# open/create/info don't fit cli_fire.command()'s resource=-driven shape at all (open falls
+# into the whole interactive loop rather than returning; create prompts for two passphrases
+# before any Luggage exists; info's path is optional, which autofire's signature-derived CLI
+# args can't express, and most of its flags have no interactive-command equivalent) - they
+# stay hand-written in __main__() below exactly as before. These entries exist ONLY so the
+# sectioned `cl --help` overview lists them alongside the real cli_fire-driven commands -
+# func=None, never registered into cli_fire, never dispatchable through it.
+_EXTRA_CLI_COMMANDS_FOR_DISPLAY = [
+    autofire.Command(
+        name="open", aliases=(), func=None, category="luggage", surfaces=frozenset({"cli"}),
+        summary="Open an existing Luggage and start the interactive shell.", detail="",
+        params=(), resource=None, resource_params=(), result=None, meta={}),
+    autofire.Command(
+        name="create", aliases=(), func=None, category="luggage", surfaces=frozenset({"cli"}),
+        summary="Create a new Luggage and start the interactive shell.", detail="",
+        params=(), resource=None, resource_params=(), result=None, meta={}),
+    autofire.Command(
+        name="info", aliases=(), func=None, category="luggage", surfaces=frozenset({"cli"}),
+        summary="Show information about a Luggage (or this machine) without opening it.",
+        detail="", params=(), resource=None, resource_params=(), result=None, meta={}),
+]
+
+
+def _print_sectioned_cli_help() -> None:
+    _sectioned_command_box(cli_fire, surface="cli", extra_commands=_EXTRA_CLI_COMMANDS_FOR_DISPLAY)
+    # flush=True: print_formatted_text's own writes (inside the box above) bypass Python's
+    # regular stdout buffer, so an unflushed print() here can land BEFORE the box once stdout
+    # isn't a TTY (block-buffered) instead of after it, as intended.
+    print(flush=True)
+    print("Usage: cl <command> [options] [arguments]. Pass -h after a command for its own "
+          "options, e.g. `cl repass -h`.")
+
+
 def __main__():
-    invocation_parser = argparse.ArgumentParser()
+    argv = sys.argv[1:]
+    # Route commands cli_fire owns for real (repass/upgrade today, more as they get promoted -
+    # see ROADMAP.md's "Unified command-definition system") straight to its own generated
+    # argparse subparsers/exit-code wiring; per-subcommand `-h` (e.g. `cl repass -h`) is
+    # handled natively there too. Everything else - including a bare `cl`/`cl -h`/`cl --help`,
+    # intercepted next for a sectioned overview instead of argparse's flat default - falls
+    # through to the hand-written open/create/info setup below, unchanged.
+    cli_command_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
+    if argv and argv[0] in cli_command_names:
+        sys.exit(cli_fire.run_cli(argv, prog="cl"))
+    if not argv or argv[0] in ("-h", "--help"):
+        _print_sectioned_cli_help()
+        if not argv:
+            print()
+            print("Error: Insufficient commands\n")
+        sys.exit(-1 if not argv else 0)
+
+    invocation_parser = argparse.ArgumentParser(prog="cl", add_help=False)
     invocation_subparsers = invocation_parser.add_subparsers(dest="command")
     open_parser = invocation_subparsers.add_parser("open")
     open_parser.add_argument("luggage_path")
@@ -1099,15 +1311,6 @@ def __main__():
              "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
     create_parser = invocation_subparsers.add_parser("create")
     create_parser.add_argument("luggage_path")
-    repass_parser = invocation_subparsers.add_parser(
-        "repass", help="Change a Luggage's passphrase without entering the interactive "
-                        "shell - one-shot equivalent of `cl open` + `passwd` + `quit`.")
-    repass_parser.add_argument("luggage_path")
-    upgrade_parser = invocation_subparsers.add_parser(
-        "upgrade", help="Upgrade a Luggage's on-disk format in place without entering the "
-                         "interactive shell - one-shot equivalent of `cl open` + "
-                         "`upgrade-format` + `quit`.")
-    upgrade_parser.add_argument("luggage_path")
     info_parser = invocation_subparsers.add_parser("info")
     info_parser.add_argument("luggage_path", nargs="?", default=None)
     info_parser.add_argument(
@@ -1117,36 +1320,26 @@ def __main__():
              "table view also shows for convenience.")
     info_parser.add_argument(
         "--check", action="store_true", default=False,
-        help="format_version >= 2 only: also report whether this machine's local "
-             "rollback-detector record confirms this Luggage's current state (and detect an "
-             "actual rollback, with generation numbers, if not). Requires the passphrase "
-             "(prompted) - cl info never asks for one otherwise, so this is opt-in and, "
-             "unlike a regular open, never writes to the local record.")
+        help="format_version >= 2 only: also verify this machine's local rollback-detector "
+             "record against this Luggage's current state, shown as the Rollback check row's "
+             "valid/not present/invalid. Requires the passphrase (prompted) - cl info never "
+             "asks for one otherwise, so this is opt-in and, unlike a regular open, never "
+             "writes to the local record.")
     info_parser.add_argument(
-        "-v", action="store_true", default=False, dest="check_updates",
-        help="Query PyPI for the latest released cryptoluggage/cryptography versions and "
-             "color those rows OK/WARN accordingly. The only case where cl info touches the "
-             "network at all - off by default. Degrades to 'unknown' (not an error) if "
-             "offline or PyPI is unreachable.")
+        "-q", "--quiet", action="store_true", default=False, dest="quiet",
+        help="Skip querying PyPI for the latest released cryptoluggage/cryptography versions. "
+             "By default cl info always checks (results are cached for the rest of the "
+             "calendar day - see README - so this is normally a fast, local lookup, not a "
+             "fresh network call every time), coloring those rows OK/WARN accordingly and "
+             "degrading to 'unknown' (not an error) if offline or PyPI is unreachable. The "
+             "only case where cl info touches the network at all.")
 
-    options = invocation_parser.parse_args()
-    if options.command is None:
-        invocation_parser.print_help()
-        print()
-        print("Error: Insufficient commands\n")
-        sys.exit(-1)
-    elif options.command == "open":
+    # argv is always non-empty and starts with a valid subcommand token by this point (empty/
+    # -h/--help/a cli_fire command were all handled above; anything else invalid is rejected by
+    # parse_args() itself, via the subparsers' own restricted choices, before returning).
+    options = invocation_parser.parse_args(argv)
+    if options.command == "open":
         luggage = _open_luggage_or_exit(options.luggage_path, legacy=options.legacy)
-    elif options.command == "repass":
-        luggage = _open_luggage_or_exit(options.luggage_path)
-        success = Main(luggage=luggage).change_password()
-        luggage.close()
-        sys.exit(0 if success else -1)
-    elif options.command == "upgrade":
-        luggage = _open_luggage_or_exit(options.luggage_path)
-        success = Main(luggage=luggage).upgrade_format()
-        luggage.close()
-        sys.exit(0 if success else -1)
     elif options.command == "create":
         passphrase = getpass_bytes("Passphrase: ")
         confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
@@ -1176,7 +1369,7 @@ def __main__():
             zero_bytearray(confirmed_passphrase)
     elif options.command == "info":
         if options.luggage_path is None:
-            print_luggage_info(None, as_json=options.json, check_updates=options.check_updates)
+            print_luggage_info(None, as_json=options.json, check_updates=not options.quiet)
             sys.exit(0)
         try:
             info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))
@@ -1192,6 +1385,7 @@ def __main__():
                     update_rollback_detector=False)
                 try:
                     info["rollback_check"] = luggage.check_rollback_detector()
+                    info["secret_count"] = len(luggage.secrets)
                 finally:
                     luggage.close()
             except cryptoluggage.BadPasswordOrCorruptedException:
@@ -1199,7 +1393,7 @@ def __main__():
                 sys.exit(-1)
             finally:
                 zero_bytearray(passphrase)
-        print_luggage_info(info, as_json=options.json, check_updates=options.check_updates)
+        print_luggage_info(info, as_json=options.json, check_updates=not options.quiet)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
@@ -1232,14 +1426,29 @@ def __main__():
                 session.prompt(formatted_text, auto_suggest=prompt_toolkit.auto_suggest.AutoSuggestFromHistory()))
             if not commands:
                 continue
+            name, *rest = commands
+            if name in _TRAILING_TOKENS_REJOIN and len(rest) > 1:
+                # Accept spaces in secret names unquoted (e.g. `scat my secret`) - autofire
+                # itself doesn't support variadic args, so the trailing tokens are rejoined
+                # into one here rather than in each command's own body.
+                rest = [" ".join(rest)]
             try:
-                main.fire(commands[0], *commands[1:])
-            except CommandNotFoundError:
-                print(f"Unrecognized command {commands[0]!r}. Type 'help' to see available commands.")
+                main.fire.dispatch(name, *rest)
+            except autofire.UnknownCommandError:
+                _print_message_box(
+                    f"Unrecognized command {name!r}. Type 'help' to see available commands.")
+            except autofire.SurfaceError:
+                # Unreachable today (every command self.fire holds is registered
+                # surfaces="shell") - kept for the same reason autofire itself raises a
+                # distinct type for it: a future command added to this registry without
+                # surfaces="shell" should fail with a clear message, not a KeyError/TypeError.
+                _print_message_box(f"Command {name!r} is not available in the interactive shell.")
+            except autofire.ArgumentError as ex:
+                _print_message_box(
+                    f"Invalid parameters for command {name!r}: {ex}\n"
+                    f"Type 'help {name}' to see usage.")
             except SecretNotFoundError as ex:
-                print(f"Secret {ex.secret_name!r} not found.")
-            except InvalidParametersError:
-                print(f"Invalid parameters for command {commands[0]!r}.\nType 'help {commands[0]}' to see usage.")
+                _print_message_box(f"Secret {ex.secret_name!r} not found.")
         except (KeyboardInterrupt, EOFError):
             main.exit_luggage()
 

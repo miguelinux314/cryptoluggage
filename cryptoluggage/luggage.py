@@ -1729,6 +1729,9 @@ class Luggage:
           equivalently informed caller) has explicitly confirmed the rollback is intentional.
         :raises PossibleRollbackDetected: if the current generation is behind the generation
           recorded in a still-verifying local record, and accept_rollback is False.
+
+        Also sets self.rollback_check_at_open to the same shape check_rollback_detector()
+        returns, snapshotted before the local record below is (re)written.
         """
         # NOTE on granularity: this runs at __init__ time (and right after a re-key), not on
         # every individual write - it records the generation seen when the Luggage was
@@ -1743,6 +1746,17 @@ class Luggage:
 
         verified, stored_info, current_generation = self._read_rollback_detector()
         recorded_generation = stored_info["generation"] if verified else None
+        rollback_detected = (recorded_generation is not None
+                             and current_generation < recorded_generation)
+        # Captured BEFORE the local record is (re)written below, so a caller reporting this
+        # right after open (the interactive shell's auto-display/`info` command) shows what
+        # was actually found - "not present"/"invalid" - rather than the self-healed "valid"
+        # state the record is about to be rewritten to regardless of outcome.
+        self.rollback_check_at_open = {
+            "rollback_detected": rollback_detected,
+            "current_generation": current_generation,
+            "recorded_generation": recorded_generation,
+        }
 
         if recorded_generation is not None and current_generation < recorded_generation:
             if not accept_rollback:
@@ -1808,6 +1822,11 @@ class Luggage:
                 "not be needed again for it.", DeprecationWarning, stacklevel=2)
 
         self.path = path
+        # Populated by _check_and_update_rollback_detector (format_version >= 2,
+        # update_rollback_detector=True only) with the check as observed at open time, before
+        # any self-heal write - see its docstring. None otherwise (format_version 1, no
+        # luggage_id yet, or update_rollback_detector=False).
+        self.rollback_check_at_open = None
         if not os.path.exists(self.path):
             raise FileNotFoundError(
                 f"Luggage file {self.path} does not exist. Use Luggage.create_new() to create one.")

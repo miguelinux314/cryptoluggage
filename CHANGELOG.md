@@ -41,13 +41,24 @@
     already authenticated). `cl open`/`cl create` now also print it automatically once, right
     as the interactive session starts.
   - `cl info`'s rollback-detector presence and `--check` verification are shown as a single
-    "Rollback check" row: colorless "present"/"not present" without `--check` (no judgment, no
-    passphrase asked), and after `--check` (or always, in the interactive shell's `info`) green
-    "no rollback detected (generation N)" / amber "POSSIBLE ROLLBACK (current generation N,
-    previously saw generation M)" / plain "no local record" - same OK/WARN convention already
-    used for Format version/KDF.
-  - The Luggage info box now leads with Name, Format version, and Rollback check - identity
-    and trust at a glance - before Size/SHA-256/Files/KDF/Luggage ID.
+    "Rollback check" row, one of three terse, color-coded words once a verified comparison is
+    available (`--check`, the interactive shell's `info`, or the `cl open`/`cl create`
+    auto-display): green "valid" (a verified record at or before the current generation),
+    amber "not present" (no verifiable local record at all - a new machine, cleared local
+    state, or a legitimate passphrase change since, never a confirmation prompt by itself),
+    or red "invalid" (a genuinely detected rollback - new `_BOX_ERROR_STYLE`, stronger than
+    the amber WARN nudge Format version/KDF use). Without a verified comparison (bare
+    `cl info`, no `--check`, no passphrase asked), only presence is known: colorless
+    "present" or amber "not present". New `Luggage.rollback_check_at_open`: the check as
+    observed right when a normal open/create happened, before the local record's own
+    self-heal write - what the interactive `info` command and the auto-display actually read,
+    since a live re-check afterwards would always just report "valid" once the record has
+    healed.
+  - The Luggage info box now leads with Name, Luggage ID, SHA-256, Format version, and
+    Rollback check - identity and trust at a glance - before Size/Files/KDF.
+  - The KDF row is no longer colored OK/WARN - Format version's own coloring already carries
+    that nudge, and `cl create`/`passwd`/`upgrade-format` all default to the best KDF
+    alongside the best format_version anyway, so a separate KDF color just repeated it.
   - `cl open` now recommends upgrading (`passwd`/`upgrade-format`) when the Luggage isn't yet
     on the strongest format_version/kdf this cryptoluggage version supports - a brief,
     amber-colored single line including a concrete, just-measured benchmark of how long
@@ -101,9 +112,8 @@
   between the title and its rows, and the project's established orange accent throughout.
 - `Luggage.inspect(path)` / `cl info` now always reports (format_version >= 2 only) whether
   THIS machine has any local rollback-detector record for the Luggage at all -
-  `"rollback_record_present"` / the "Rollback check" row showing "present"/"not present",
-  colorless (no judgment on presence alone). Needs no passphrase, just a local
-  file-existence check.
+  `"rollback_record_present"` / the "Rollback check" row showing colorless "present" or amber
+  "not present". Needs no passphrase, just a local file-existence check.
 - Added `Luggage.check_rollback_detector()`: a read-only primitive that reports whether this
   machine's local rollback-detector record shows the Luggage's current generation as behind
   what was previously recorded, without updating the record the way a regular `open` does -
@@ -121,11 +131,11 @@
   distinct state, not lumped into either OK or WARN) - PEP 440-aware comparison throughout,
   not a plain string one. The only case where `cl info` touches the network at all, off by
   default, degrading to "latest: unknown - offline?" rather than erroring if unreachable. The
-  Format version and KDF rows are now always colored OK/WARN too (no flag needed - purely
-  local): green if already the best this cryptoluggage version supports (format_version 2,
-  `argon2id`), amber otherwise - a nudge towards `cl upgrade-format`/re-running `passwd` with
-  `kdf="argon2id"`, not a claim that the current choice is unsafe. New dependency: `packaging`
-  (PEP 440 version comparison).
+  Format version row is now always colored OK/WARN too (no flag needed - purely local): green
+  if already the best this cryptoluggage version supports (format_version 2, `argon2id`),
+  amber otherwise - a nudge towards `cl upgrade-format`/re-running `passwd` with
+  `kdf="argon2id"`, not a claim that the current choice is unsafe. (KDF itself is colorless -
+  see above.) New dependency: `packaging` (PEP 440 version comparison).
 - `Luggage.inspect(path)` / `cl info`: the file's path is now reported as `"name"` (its base
   file name, not the full path - public information about the Luggage itself, not about
   where it happens to live on this particular machine) instead of `"path"`, shown as a
@@ -136,6 +146,60 @@
   still excludes the raw `"row_ids"` list itself (an internal implementation detail).
 - Fixed `pip install -e .` being broken by setuptools mistaking `docker/` for a second
   top-level package.
+- Both command surfaces - the interactive shell's ~22 commands and the top-level one-shot CLI's
+  `repass`/`upgrade` - are now registered through a small, vendored, reusable
+  `cryptoluggage/autofire.py` library instead of the old hand-rolled `AutoFire`/`name_to_fun`
+  dispatcher, closing the ROADMAP.md "Unified command-definition system" item. User-visible
+  effects:
+  - Interactive `help` (and `help <command>`) now shows commands grouped into 5 category boxes
+    (Secrets, Files, Luggage management, Signing, Utility), styled like `cl info`'s boxes,
+    instead of one long flat list.
+  - `cl --help`/`cl -h`/bare `cl` now show the same kind of boxed, categorized overview for the
+    top-level CLI, instead of argparse's default flat listing; individual subcommands' own
+    `-h` (`cl repass -h`, `cl open -h`, ...) is unchanged.
+  - `cl repass`/`cl upgrade` are now generated from the same registration `passwd`/
+    `upgrade-format` already have (rather than hand-wired `elif` branches) - identical CLI
+    behavior, just no longer duplicated by hand for future promotions.
+  - Minor: shell-typed boolean flag arguments (e.g. `esecrets out.csv true`) now accept
+    `true/1/yes/on` / `false/0/no/off` - slightly narrower than the previous
+    `1/true/yes/y/force/--force` vocabulary (`y`/`force`/`--force` no longer parse as `true`
+    when typed at the interactive prompt; unaffected via the CLI's own `--force`-style flags,
+    which never used that vocabulary anyway).
+  - Fixed `exit_luggage`/`quit`: now actually calls `Luggage.close()` (its docstring always
+    claimed this but the code didn't) - surfaced by the new registry holding a reference cycle
+    back to the open Luggage (self.fire's registered bound methods reference `self`), which
+    would otherwise defer the file unlock to the next cyclic GC pass instead of running it
+    deterministically, same reasoning as the existing `SecretsDict`/`EncryptedFS` weakref
+    back-references to `Luggage`.
+  - `cl --help`'s "Luggage management" section now lists `open`/`create`/`info` before
+    `repass`/`upgrade` - the primary commands read first, the one-shot shortcuts as an
+    addendum.
+  - The interactive shell's own dispatch-layer feedback ("Unrecognized command", "Invalid
+    parameters for command", "Secret ... not found") is now shown in the same rounded-corner,
+    orange-accent box style as `cl info`/`help`, via a new `_print_message_box` helper, instead
+    of a bare `print()` - driven by autofire's own `UnknownCommandError`/`SurfaceError`/
+    `ArgumentError` exception hierarchy (each a `CommandError` subclass) rather than
+    re-deriving which case occurred by hand.
+- `cl info`'s "Rollback check" row, without `--check`, now shows `present (unverified: run
+  with --check)` instead of colorless `present` - only "present"/"unverified" colored blue
+  (a nudge that real verification is one flag away, not just a fact), the rest of the text
+  left uncolored. New `_BOX_INFO_STYLE` (`"#3399ff bold"`), and `_print_box` rows can now
+  carry a list of `(style, text)` fragments instead of one plain string, for this kind of
+  mixed-color value within a single row.
+- **`cl info -v` is gone - PyPI version lookups (`cryptoluggage`/`cryptography`) are now
+  automatic by default**, both for `cl info` and the interactive shell's `info` command (and
+  its auto-display on `cl open`/`cl create`). New `-q`/`--quiet` flag (`cl info`) and
+  `quiet=true` param (interactive `info`) opt back out. This is affordable now because lookups
+  are cached for the rest of the calendar day, in a small JSON file under the platform's
+  per-user cache directory (`CRYPTOLUGGAGE_CACHE_DIR` overrides it, same pattern as the
+  rollback detector's `CRYPTOLUGGAGE_ANCHOR_DIR`) - repeated calls the same day no longer
+  re-hit the network. A failed lookup is never cached, so the next call still retries rather
+  than staying "unknown" until tomorrow.
+- `cl info`'s Luggage info box: **Files** now leads right after **Name** (previously near the
+  bottom, next to Size); new **Secrets** row (secret count) shown when the session is
+  authenticated - `cl info --check` or the interactive shell's `info` command - since, unlike
+  Files (visible from row roles alone, no passphrase needed), the secret count requires
+  decrypting the Luggage. Never shown for a bare, unauthenticated `cl info`.
 
 ## v4.0.0 - Under development
 

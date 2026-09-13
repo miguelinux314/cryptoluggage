@@ -57,6 +57,14 @@ _MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-anchors-")
 os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _MODULE_ANCHOR_DIR
 atexit.register(shutil.rmtree, _MODULE_ANCHOR_DIR, True)
 
+# Same reasoning, for `cl info -v`'s daily PyPI-version cache (_fetch_latest_pypi_version) -
+# CRYPTOLUGGAGE_CACHE_DIR keeps every test in this module off the developer's real per-user
+# cache directory, and off each other (a version cached by one test must never make a
+# different test's mocked urlopen()-failure case return a cached value instead of None).
+_MODULE_CACHE_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-cache-")
+os.environ["CRYPTOLUGGAGE_CACHE_DIR"] = _MODULE_CACHE_DIR
+atexit.register(shutil.rmtree, _MODULE_CACHE_DIR, True)
+
 import cryptoluggage
 from cryptoluggage import Luggage, LuggageParams
 from cryptoluggage import model
@@ -80,12 +88,20 @@ from cryptoluggage.__main__ import (
     print_upgrade_recommendation_if_needed,
     _format_size_human,
     _print_box,
+    _print_message_box,
     _box_widths,
     _system_info_rows,
     _fetch_latest_pypi_version,
     _BOX_OK_STYLE,
     _BOX_WARN_STYLE,
     _BOX_DEV_STYLE,
+    _BOX_ERROR_STYLE,
+    _BOX_INFO_STYLE,
+    _BOX_VALUE_STYLE,
+    autofire,
+    cli_fire,
+    _TRAILING_TOKENS_REJOIN,
+    SecretNotFoundError,
 )
 
 
@@ -3192,16 +3208,17 @@ class TestInteractiveInfoCommand(unittest.TestCase):
     ROADMAP.md's Interface section."""
 
     def _luggage_info_rows(self, main):
-        """Call main.print_info(), intercepting _print_box to return the raw
+        """Call main.print_info(quiet=True), intercepting _print_box to return the raw
         ("Luggage info" section's) rows list - same pattern as
-        TestLuggageInfoBoxesAndJson._luggage_info_rows."""
+        TestLuggageInfoBoxesAndJson._luggage_info_rows. quiet=True: these tests are about row
+        content, not the PyPI version check, which would otherwise touch the real network."""
         captured = {}
 
         def fake_print_box(sections, widths=None):
             captured["sections"] = sections
 
         with unittest.mock.patch("cryptoluggage.__main__._print_box", fake_print_box):
-            main.print_info()
+            main.print_info(quiet=True)
         return dict((title, rows) for title, rows in captured["sections"])["Luggage info"]
 
     def test_print_info_format_v1_shows_na_rollback_check_no_check_row(self):
@@ -3213,7 +3230,7 @@ class TestInteractiveInfoCommand(unittest.TestCase):
                 main = Main(luggage=l)
                 rows_by_label = {row[0]: row for row in self._luggage_info_rows(main)}
                 self.assertEqual(rows_by_label["Rollback check"],
-                                ("Rollback check", "N/A (format v1)"))
+                                ("Rollback check", "N/A (format v1) (>= v4.0.0)"))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -3222,7 +3239,8 @@ class TestInteractiveInfoCommand(unittest.TestCase):
         """Unlike `cl info` (which needs --check and its own passphrase prompt),
         the interactive `info` command already has an authenticated, open Luggage - so it
         includes the actual rollback-detector comparison for free, with no extra prompt of
-        any kind."""
+        any kind. A brand-new Luggage genuinely has no prior local record on this machine
+        (create_new's own internal open is the FIRST open) - "not present", not "valid"."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -3233,8 +3251,7 @@ class TestInteractiveInfoCommand(unittest.TestCase):
                         side_effect=AssertionError("info must not prompt for a passphrase")):
                     rows_by_label = {row[0]: row for row in self._luggage_info_rows(main)}
                 self.assertEqual(rows_by_label["Rollback check"],
-                                ("Rollback check", "no rollback detected (generation 0)",
-                                 _BOX_OK_STYLE))
+                                ("Rollback check", "not present", _BOX_WARN_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -3250,10 +3267,26 @@ class TestInteractiveInfoCommand(unittest.TestCase):
                 detector_path = _rollback_detector_path_for(luggage_id)
                 before = open(detector_path, "rb").read()
                 main = Main(luggage=l)
-                main.print_info()
-                main.print_info()
+                main.print_info(quiet=True)
+                main.print_info(quiet=True)
                 after = open(detector_path, "rb").read()
                 self.assertEqual(before, after)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_interactive_info_shows_secret_count(self):
+        """Unlike bare `cl info` (never authenticated), the interactive info command always
+        has an open, decrypted Luggage - so it can show (and does show) the actual secret
+        count, unlike Files (which needs no passphrase, visible from row roles alone)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k1"] = "v1"
+                main = Main(luggage=l)
+                rows_by_label = {row[0]: row for row in self._luggage_info_rows(main)}
+                self.assertEqual(rows_by_label["Secrets"], ("Secrets", "1"))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -3274,7 +3307,7 @@ class TestInteractiveInfoCommand(unittest.TestCase):
             self.assertIn("System info", result.stdout)
             self.assertIn("Luggage info", result.stdout)
             self.assertIn("Rollback check", result.stdout)
-            self.assertIn("no rollback detected", result.stdout)
+            self.assertIn("valid", result.stdout)
             # The info boxes print before the first interactive prompt line ("◐ ... ◑").
             last_box_border_idx = result.stdout.rindex("╰")
             first_prompt_idx = result.stdout.index("◐")
@@ -3292,9 +3325,10 @@ class TestInteractiveInfoCommand(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
             self.assertIn("Luggage info", result.stdout)
-            # A brand-new Luggage's own internal open already writes a local rollback-
-            # detector record - confirmed as "no rollback detected", not just "present".
-            self.assertIn("no rollback detected", result.stdout)
+            # A brand-new Luggage's own internal open IS the first open ever on this
+            # machine - there was genuinely no prior local record, shown as "not present"
+            # (amber warning, no confirmation needed) rather than "valid".
+            self.assertIn("not present", result.stdout)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5152,6 +5186,29 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertEqual(value_fragments["1"], _BOX_WARN_STYLE)
         self.assertNotEqual(value_fragments["2"], _BOX_WARN_STYLE)
 
+    def test_print_box_row_value_as_mixed_style_fragment_list(self):
+        """A row's value may be a list of (style, text) fragments instead of a plain string,
+        for mixed styling within one row's value (e.g. Rollback check's "present (unverified:
+        run with --check)", with only "present"/"unverified" colored) - row[2] is ignored in
+        this case."""
+        captured = {}
+
+        def fake_print_formatted_text(formatted_text, file=None):
+            captured["fragments"] = list(formatted_text)
+
+        value = [(_BOX_WARN_STYLE, "AB"), (_BOX_VALUE_STYLE, "cd")]
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.print_formatted_text", fake_print_formatted_text):
+            _print_box([("Title", [("Row", value)])])
+
+        # The border still lines up - no exception, and the row's rendered fragments
+        # reconstruct to exactly "ABcd" (plus right-padding) with per-fragment styling intact.
+        row_text = "".join(text for style, text in captured["fragments"]
+                           if style in (_BOX_WARN_STYLE, _BOX_VALUE_STYLE))
+        self.assertTrue(row_text.startswith("ABcd"))
+        styled = next(text for style, text in captured["fragments"] if style == _BOX_WARN_STYLE)
+        self.assertEqual(styled, "AB")
+
     # --- _system_info_rows() -------------------------------------------------------------------
 
     def test_system_info_rows_order_and_no_network_by_default(self):
@@ -5209,10 +5266,15 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertIn("unknown", cl_row[1])
 
     def test_fetch_latest_pypi_version_returns_none_on_network_error(self):
-        with unittest.mock.patch(
-                "cryptoluggage.__main__.urllib.request.urlopen",
-                side_effect=OSError("network unreachable")):
-            self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
+        # Own, empty cache dir: some other test in this module may have already cached a real
+        # "cryptoluggage" lookup today (e.g. via an actual, unmocked network call), which
+        # would otherwise short-circuit this test's mocked urlopen() before it's ever called.
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_CACHE_DIR": cache_dir}):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.urllib.request.urlopen",
+                        side_effect=OSError("network unreachable")):
+                    self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
 
     def test_fetch_latest_pypi_version_returns_none_on_malformed_response(self):
         class FakeResponse:
@@ -5225,9 +5287,48 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             def read(self):
                 return b"not json"
 
-        with unittest.mock.patch(
-                "cryptoluggage.__main__.urllib.request.urlopen", return_value=FakeResponse()):
-            self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_CACHE_DIR": cache_dir}):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.urllib.request.urlopen",
+                        return_value=FakeResponse()):
+                    self.assertIsNone(_fetch_latest_pypi_version("cryptoluggage"))
+
+    def test_fetch_latest_pypi_version_caches_for_the_day(self):
+        """A second lookup of the same package on the same day must not hit the network
+        again - see _pypi_cache_dir/_fetch_latest_pypi_version."""
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"info": {"version": "9.9.9"}}'
+
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_CACHE_DIR": cache_dir}):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.urllib.request.urlopen",
+                        return_value=FakeResponse()) as mock_urlopen:
+                    first = _fetch_latest_pypi_version("cryptography")
+                    second = _fetch_latest_pypi_version("cryptography")
+                self.assertEqual(first, "9.9.9")
+                self.assertEqual(second, "9.9.9")
+                self.assertEqual(mock_urlopen.call_count, 1)
+
+    def test_fetch_latest_pypi_version_does_not_cache_a_failed_lookup(self):
+        """A failed lookup must not be cached - the next call (even the same day) should
+        retry the network rather than staying "unknown" until tomorrow."""
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_CACHE_DIR": cache_dir}):
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.urllib.request.urlopen",
+                        side_effect=OSError("network unreachable")) as mock_urlopen:
+                    self.assertIsNone(_fetch_latest_pypi_version("cryptography"))
+                    self.assertIsNone(_fetch_latest_pypi_version("cryptography"))
+                self.assertEqual(mock_urlopen.call_count, 2)
 
     # --- print_luggage_info(None) --------------------------------------------------------------
 
@@ -5355,15 +5456,38 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Format version"][2], _BOX_OK_STYLE)
-            self.assertEqual(rows_by_label["KDF"][2], _BOX_OK_STYLE)
+            # KDF is colorless - format_version already carries the OK/WARN nudge (owner's
+            # request: "format forces our selection anyway").
+            self.assertEqual(rows_by_label["KDF"], ("KDF", "argon2id"))
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_rollback_check_row_present_is_colorless(self):
-        """Without --check, presence alone (rollback_record_present) is shown colorless -
-        it's a factual "is there a local record at all" report, not a judgment; only an
-        actual --check comparison (rollback_check) gets OK/WARN coloring (see below)."""
+    def test_print_luggage_info_leads_with_name_luggage_id_format_version_rollback_check(self):
+        """Owner's request: Files shown right below Name, Luggage ID/SHA-256 after that."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    kdf="argon2id", **self.fast_argon2_kwargs) as l:
+                pass
+            info = Luggage.inspect(path)
+            rows = self._luggage_info_rows(info)
+            leading_labels = [row[0] for row in rows[:6]]
+            self.assertEqual(leading_labels,
+                            ["Name", "Files", "Luggage ID", "SHA-256", "Format version",
+                             "Rollback check"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_rollback_check_row_present_is_info_colored(self):
+        """Without --check, presence alone (rollback_record_present) is shown with only
+        "present"/"unverified" in blue/info-style and the rest of the text uncolored - a
+        nudge to actually verify, not a judgment either way (only an actual --check
+        comparison gets full-row OK/WARN/ERROR coloring, see below). Value is a list of
+        (style, text) fragments (see _print_box) rather than a single string, so mixed
+        styling within the one row is possible."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5372,12 +5496,20 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             info = Luggage.inspect(path)  # no --check: no "rollback_check" key
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
-            self.assertEqual(rows_by_label["Rollback check"], ("Rollback check", "present"))
+            label, value = rows_by_label["Rollback check"]
+            self.assertEqual(label, "Rollback check")
+            self.assertIsInstance(value, list)
+            plain_text = "".join(text for _, text in value)
+            self.assertEqual(plain_text, "present (unverified: run with --check)")
+            styled_words = {text for style, text in value if style == _BOX_INFO_STYLE}
+            self.assertEqual(styled_words, {"present", "unverified"})
+            unstyled_words = {text for style, text in value if style != _BOX_INFO_STYLE}
+            self.assertEqual(unstyled_words, {" (", ": run with --check)"})
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_rollback_check_row_not_present_is_colorless(self):
+    def test_print_luggage_info_rollback_check_row_not_present_is_warn(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5388,7 +5520,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Rollback check"],
-                            ("Rollback check", "not present"))
+                            ("Rollback check", "not present", _BOX_WARN_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5405,8 +5537,10 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             rows_by_label = {row[0]: row for row in rows}
             # Colorless (a 2-tuple, no style override) - N/A is neither OK nor WARN.
             self.assertEqual(rows_by_label["Rollback check"],
-                            ("Rollback check", "N/A (format v1)"))
-            self.assertNotIn("Luggage ID", rows_by_label)  # v1 has no luggage_id either
+                            ("Rollback check", "N/A (format v1) (>= v4.0.0)"))
+            # Shown (not omitted) for v1 too, indicating format v1 simply doesn't record one.
+            self.assertEqual(rows_by_label["Luggage ID"],
+                            ("Luggage ID", "N/A (format v1)"))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5417,7 +5551,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            result = self._run_cli_info([path])
+            result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
             self.assertIn("N/A (format v1)", result.stdout)
@@ -5432,19 +5566,18 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
-            # what --check adds to the dict when no rollback is detected
+            # what --check/rollback_check_at_open puts in the dict when no rollback is detected
             info["rollback_check"] = {"rollback_detected": False, "current_generation": 0,
                                       "recorded_generation": 0}
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Rollback check"],
-                            ("Rollback check", "no rollback detected (generation 0)",
-                             _BOX_OK_STYLE))
+                            ("Rollback check", "valid", _BOX_OK_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_rollback_check_no_local_record_is_colorless(self):
+    def test_print_luggage_info_rollback_check_no_local_record_is_warn(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5456,12 +5589,12 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Rollback check"],
-                            ("Rollback check", "no local record"))
+                            ("Rollback check", "not present", _BOX_WARN_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_rollback_check_detected_is_warn(self):
+    def test_print_luggage_info_rollback_check_detected_is_error(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5472,11 +5605,8 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
                                       "recorded_generation": 3}
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
-            label, value, style = rows_by_label["Rollback check"]
-            self.assertIn("POSSIBLE ROLLBACK", value)
-            self.assertIn("current generation 1", value)
-            self.assertIn("previously saw generation 3", value)
-            self.assertEqual(style, _BOX_WARN_STYLE)
+            self.assertEqual(rows_by_label["Rollback check"],
+                            ("Rollback check", "invalid", _BOX_ERROR_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5491,7 +5621,8 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Format version"][2], _BOX_WARN_STYLE)
-            self.assertEqual(rows_by_label["KDF"][2], _BOX_WARN_STYLE)
+            # KDF is colorless regardless - only Format version carries the OK/WARN nudge.
+            self.assertEqual(rows_by_label["KDF"], ("KDF", "pbkdf2"))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5509,10 +5640,10 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
-            result = self._run_cli_info([path, "--check"], input=f"{password}\n")
+            result = self._run_cli_info([path, "--check", "-q"], input=f"{password}\n")
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
-            self.assertIn("no rollback detected", result.stdout)
+            self.assertIn("valid", result.stdout)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5520,7 +5651,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
     def test_cli_info_check_no_local_record_on_wiped_local_state(self):
         """A wiped local record is silently tolerated (owner's request: missing local state
         is an ordinary, human-explainable situation, never a rollback signal by itself) -
-        "no local record", not a warning."""
+        "not present" (amber warning, no confirmation needed), not an error."""
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
@@ -5532,10 +5663,10 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             self.assertTrue(os.path.exists(detector_path))
             os.remove(detector_path)
 
-            result = self._run_cli_info([path, "--check"], input=f"{password}\n")
+            result = self._run_cli_info([path, "--check", "-q"], input=f"{password}\n")
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
-            self.assertIn("no local record", result.stdout)
+            self.assertIn("not present", result.stdout)
             # --check must never write to the local record, even after reporting it missing.
             self.assertFalse(os.path.exists(detector_path))
         finally:
@@ -5550,7 +5681,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
                 pass
             # create_new's own internal open already writes a local record, so this machine
             # has one - default view says "present", not a verdict about it.
-            result = self._run_cli_info([path])
+            result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
             self.assertIn("present", result.stdout)
@@ -5567,7 +5698,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
             os.remove(_rollback_detector_path_for(luggage_id))
-            result = self._run_cli_info([path])
+            result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
             self.assertIn("not present", result.stdout)
@@ -5581,7 +5712,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            result = self._run_cli_info([path, "--check"], input="definitely-wrong-password\n")
+            result = self._run_cli_info([path, "--check", "-q"], input="definitely-wrong-password\n")
             self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         finally:
             if os.path.exists(path):
@@ -5593,7 +5724,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            result = self._run_cli_info([path, "--check", "--json"], input=f"{password}\n")
+            result = self._run_cli_info([path, "--check", "--json", "-q"], input=f"{password}\n")
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             parsed = json.loads(result.stdout)
             self.assertIn("rollback_check", parsed)
@@ -5603,19 +5734,66 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_info_check_updates_flag_does_not_crash_regardless_of_connectivity(self):
+    def test_cli_info_without_check_never_shows_secret_count(self):
+        """The secret count needs an authenticated session (unlike Files, visible from row
+        roles alone) - bare `cl info <path>` never asks for a passphrase, so it must never
+        show a "Secrets" row at all."""
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["k"] = "v"
+            result = self._run_cli_info([path, "-q"])
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertNotIn("Secrets", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_check_shows_secret_count(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["k1"] = "v1"
+                l.secrets["k2"] = "v2"
+            result = self._run_cli_info([path, "--check", "-q"], input=f"{password}\n")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Secrets", result.stdout)
+            self.assertIn("2", result.stdout)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_check_json_includes_secret_count(self):
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["k1"] = "v1"
+                l.secrets["k2"] = "v2"
+                l.secrets["k3"] = "v3"
+            result = self._run_cli_info([path, "--check", "--json", "-q"], input=f"{password}\n")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            parsed = json.loads(result.stdout)
+            self.assertEqual(parsed["secret_count"], 3)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_info_checks_for_updates_by_default_without_crashing(self):
         # Deliberately does not assert OK/WARN/"unknown" - this environment's actual network
         # reachability is not something this test should depend on. Only exercises the
-        # argparse wiring (-v -> print_luggage_info(check_updates=True)) and that
-        # _fetch_latest_pypi_version's failure handling degrades cleanly rather than crashing
-        # cl info when offline.
-        result = self._run_cli_info(["-v"])
+        # argparse wiring (no flag needed anymore -> print_luggage_info(check_updates=True) by
+        # default) and that _fetch_latest_pypi_version's failure handling degrades cleanly
+        # rather than crashing cl info when offline.
+        result = self._run_cli_info([])
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("cryptoluggage version", result.stdout)
         self.assertTrue("(latest" in result.stdout)
 
-    def test_cli_info_without_check_updates_never_shows_latest(self):
-        result = self._run_cli_info([])
+    def test_cli_info_quiet_flag_never_shows_latest(self):
+        result = self._run_cli_info(["-q"])
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertNotIn("(latest", result.stdout)
 
@@ -5624,7 +5802,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             self.assertEqual(
                 [f for f in os.listdir(empty_dir) if f.endswith(".lug")], [])
-            result = self._run_cli_info([], cwd=empty_dir)
+            result = self._run_cli_info(["-q"], cwd=empty_dir)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
             self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
@@ -5641,7 +5819,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            result = self._run_cli_info([path, "--json"])
+            result = self._run_cli_info([path, "--json", "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             parsed = json.loads(result.stdout)
             self.assertEqual(parsed["name"], os.path.basename(path))
@@ -5666,7 +5844,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            result = self._run_cli_info([path])
+            result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             lines = result.stdout.splitlines()
             box_starts = [i for i, line in enumerate(lines) if line.startswith("╭")]
@@ -5692,7 +5870,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
     def test_cli_info_no_path_with_json_flag_behaves_like_without(self):
         empty_dir = tempfile.mkdtemp(prefix="cryptoluggage-test-empty-")
         try:
-            result = self._run_cli_info(["--json"], cwd=empty_dir)
+            result = self._run_cli_info(["--json", "-q"], cwd=empty_dir)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
             self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
@@ -5747,6 +5925,173 @@ class TestCliCreateDefaults(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+
+class TestAutoFireIntegration(unittest.TestCase):
+    """Both command surfaces (the interactive shell's 22 commands, the top-level CLI's
+    repass/upgrade) are now registered through the vendored cryptoluggage/autofire.py rather
+    than the old hand-rolled AutoFire/name_to_fun dispatcher - see ROADMAP.md's "Unified
+    command-definition system" follow-up. self_check() automatically covers every current and
+    future @autofire.method(...)/@cli_fire.command(...) registration's plumbing (names/aliases
+    resolve, categories exist, the CLI argparser builds) with no bespoke test needed per
+    command - only the two tests below are needed for that half of the ask; actual command
+    *behavior* is still covered by each command's own existing tests elsewhere in this file."""
+
+    def test_autofire_cli_registry_self_check(self):
+        cli_fire.self_check()
+
+    def test_autofire_shell_registry_self_check(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                Main(luggage=l).fire.self_check()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shell_registry_has_all_22_commands_plus_help(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                names = {cmd.name for cmd in Main(luggage=l).fire.commands(surface="shell")}
+                self.assertEqual(names, {
+                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
+                    "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
+                    "backup", "sign", "verify-signature", "passgen", "quit", "help",
+                })
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_registry_has_exactly_repass_and_upgrade(self):
+        """open/create/info are deliberately NOT registered into cli_fire for real (they
+        don't fit its resource=-driven open/call/exit-code/close shape) - only shown via
+        _EXTRA_CLI_COMMANDS_FOR_DISPLAY for the sectioned `cl --help` overview, never
+        dispatchable through cli_fire.run_cli()/dispatch()."""
+        self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")},
+                         {"repass", "upgrade"})
+
+    def test_multi_word_secret_name_via_shell_dispatch(self):
+        """scat/sset/srm used to take *args to let an unquoted secret name contain spaces;
+        autofire itself doesn't support variadic params, so the interactive prompt loop
+        rejoins trailing shlex tokens into one string before dispatch (_TRAILING_TOKENS_REJOIN)
+        - this reproduces that loop's own rejoin logic to confirm the end-to-end behavior is
+        unchanged. Uses scat/srm (no interactive prompt involved) rather than sset, which
+        needs a real terminal for its multiline edit prompt."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["my secret"] = "hello world"
+                main = Main(luggage=l)
+
+                def dispatch_line(line):
+                    name, *rest = line.split()
+                    if name in _TRAILING_TOKENS_REJOIN and len(rest) > 1:
+                        rest = [" ".join(rest)]
+                    return main.fire.dispatch(name, *rest)
+
+                printed = self._capture(dispatch_line, "scat my secret")
+                self.assertIn("hello world", printed)
+                with self.assertRaises(SecretNotFoundError):
+                    dispatch_line("scat does not exist as one word")
+                dispatch_line("srm my secret")
+                self.assertNotIn("my secret", l.secrets)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shell_dispatch_unrecognized_vs_invalid_params(self):
+        """autofire raises distinct CommandError subclasses for these two cases (see its
+        UnknownCommandError/SurfaceError/ArgumentError hierarchy) - the interactive prompt
+        loop's except clauses rely on this to show the right message, without re-deriving
+        "is this name known" itself."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                main = Main(luggage=l)
+                with self.assertRaises(autofire.UnknownCommandError):
+                    main.fire.dispatch("not-a-real-command")
+                known_names = {n for cmd in main.fire.commands(surface="shell") for n in cmd.names}
+                self.assertNotIn("not-a-real-command", known_names)
+                with self.assertRaises(autofire.ArgumentError):
+                    main.fire.dispatch("mv", "onlyonearg")
+                self.assertIn("mv", known_names)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_sectioned_help_lists_every_category_and_command_once(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                main = Main(luggage=l)
+                printed = self._capture(main.fire.dispatch, "help")
+                for title in ("Secrets", "Files", "Luggage management", "Signing", "Utility"):
+                    self.assertIn(title, printed)
+                for cmd in main.fire.commands(surface="shell"):
+                    if cmd.name == "help":
+                        continue
+                    self.assertIn(cmd.name, printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_sectioned_help_for_one_command_shows_its_detail(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                main = Main(luggage=l)
+                printed = self._capture(main.fire.dispatch, "help", "passwd")
+                self.assertIn("passwd", printed)
+                self.assertIn("Also resets the kdf/argon2 settings", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_sectioned_help_lists_repass_upgrade_open_create_info(self):
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "--help"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        for name in ("repass", "upgrade", "open", "create", "info"):
+            self.assertIn(name, result.stdout)
+        self.assertIn("Luggage management", result.stdout)
+
+    def test_cli_bare_invocation_shows_help_and_exits_nonzero(self):
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("repass", result.stdout)
+        self.assertIn("Insufficient commands", result.stdout)
+
+    def test_print_message_box_wraps_text_in_a_rounded_box(self):
+        """The interactive shell's dispatch-layer feedback (unrecognized command/invalid
+        parameters/secret not found) is boxed like cl info/help, not a bare print() - see
+        the prompt loop in __main__()."""
+        printed = self._capture(_print_message_box, "Unrecognized command 'xyz'.")
+        self.assertIn("╭", printed)
+        self.assertIn("╰", printed)
+        self.assertIn("Unrecognized command 'xyz'.", printed)
+
+    def test_print_message_box_wraps_long_lines(self):
+        long_text = "word " * 40
+        printed = self._capture(_print_message_box, long_text)
+        content_lines = [line for line in printed.splitlines() if line.startswith("│")]
+        self.assertGreater(len(content_lines), 1)
+        for line in printed.splitlines():
+            self.assertLessEqual(len(line), 104)  # max_width (100) + box decoration
+
+    @staticmethod
+    def _capture(fn, *args, **kwargs):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(*args, **kwargs)
+        return buf.getvalue()
 
 
 if __name__ == "__main__":

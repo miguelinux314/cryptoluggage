@@ -6054,6 +6054,36 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_sectioned_help_for_one_command_is_boxed_card_with_no_cl_prefix(self):
+        """The interactive `help <command>` uses the same card style as a CLI subcommand's
+        -h/--help (Summary/Usage rows in a box - see _print_autofire_command_help), but
+        without a "cl " prefix in the title/Usage line, since you type the bare command name
+        inside an already-open session, never `cl <name>`."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                main = Main(luggage=l)
+                printed = self._capture(main.fire.dispatch, "help", "scat")
+                self.assertIn("╭", printed)
+                self.assertIn("Summary", printed)
+                self.assertIn("Usage", printed)
+                self.assertIn("scat/sprint", printed)
+                self.assertNotIn("cl scat", printed)
+                self.assertNotIn("cl ", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_repass_help_shows_cl_prefix_interactive_help_does_not(self):
+        """Cross-surface consistency check: the SAME repass-flavored plumbing shows "cl
+        repass" from the CLI (genuinely how you'd type it) - contrast with the interactive
+        card above, which never shows a "cl " prefix at all."""
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "repass", "-h"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("cl repass", result.stdout)
+
     def test_cli_sectioned_help_lists_repass_upgrade_open_create_info(self):
         result = subprocess.run([sys.executable, "-m", "cryptoluggage", "--help"],
                                 capture_output=True, text=True)

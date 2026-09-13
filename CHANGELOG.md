@@ -205,7 +205,12 @@
   plain default text - built from the same `argparse` parser/`help=` strings for
   `open`/`create`/`info` (single source of truth, no separate copy), or from the same
   `autofire.Command` metadata the sectioned `cl --help` overview already uses for `repass`/
-  `upgrade` (which have no long-lived parser object of their own).
+  `upgrade` (which have no long-lived parser object of their own). The interactive shell's own
+  `help <command>` now shows this exact same card (a `Summary`/`Usage` box) instead of its
+  previous plain bold-name-then-text rendering - without the `cl ` prefix, since inside that
+  already-open session you type the bare command name (`passwd`, not `cl passwd`); the `cl `
+  prefix is kept for the top-level `repass`/`upgrade`/`open`/`create`/`info`, which genuinely
+  are typed that way.
 
 ## v4.0.0 - Under development
 

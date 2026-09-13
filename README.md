@@ -25,10 +25,12 @@ Luggages are created an opened from the CLI using the `create` and `open` comman
 The `cl` tool is an alias for `python -m cryptoluggage`, so both commands are equivalent.
 
 Bare `cl`, `cl -h`/`cl --help`, and `cl <command> -h`/`--help` all show the same rounded-corner, orange-accent
-box style used throughout the CLI (`cl info`, the interactive `help` command) instead of argparse's plain
-default text - `cl --help` groups every top-level command into the same categories the interactive shell
-uses; `cl <command> -h` shows that one command's usage and, for `open`/`create`/`info` (which take real
-flags), each flag's description.
+box style used throughout the CLI (`cl info`) instead of argparse's plain default text - `cl --help` groups
+every top-level command into the same categories the interactive shell uses; `cl <command> -h` shows that
+one command's summary and usage in a small card, plus, for `open`/`create`/`info` (which take real flags),
+each flag's own description. The interactive shell's `help <command>` shows this exact same kind of card
+(see "More commands..." below) - just without the `cl ` prefix, since you type the bare command name inside
+an already-open session.
 
 ### Create and open a new Luggage at `<luggage_path>` from the CLI
 
@@ -349,7 +351,8 @@ pass: kw8iYbCV
 You can use the `help` command to get a list of all available commands within an opened Luggage,
 shown in one box per category (Secrets, Files, Luggage management, Signing, Utility) - the same
 `cl info`-styled box, with each command's name(s) and a one-line summary. Pass a specific command
-name (e.g. `help srm`) to see its full detail instead of the summary. These include:
+name (e.g. `help srm`) to see that command's own card instead - a small Summary/Usage box, plus
+its full detail text below if there is one. These include:
 
 - `srm <secret_name>`: Remove the specified secret.
 - `esecrets <output_csv_path>`: Export all secrets to an unencrypted CSV file at `<output_csv_path>`.

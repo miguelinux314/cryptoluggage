@@ -1192,18 +1192,14 @@ def _sectioned_command_box(fire: autofire.AutoFire, surface: str, extra_commands
 
 def _print_sectioned_shell_help(fire: autofire.AutoFire, command: str = None) -> None:
     """Interactive `help` (no args: every command, grouped by category) / `help <command>`
-    (that command's full detail)."""
+    (that command's own card - same box style as a CLI subcommand's --help, see
+    _print_autofire_command_help - but with no "cl " prefix, since inside this already-open
+    session you just type the bare command name)."""
     if command is not None:
         cmd = next((c for c in fire.commands(surface="shell") if command in c.names), None)
         if cmd is None:
             raise autofire.CommandError(f"no such command: {command}")
-        print_formatted_text(prompt_toolkit.formatted_text.FormattedText(
-            [("bold", "/".join(cmd.names))]), file=sys.stdout)
-        if cmd.summary:
-            print(cmd.summary)
-        if cmd.detail:
-            print()
-            print(textwrap.fill(cmd.detail, width=shutil.get_terminal_size().columns))
+        _print_autofire_command_help(cmd)
         return
     _sectioned_command_box(fire, surface="shell")
 
@@ -1213,21 +1209,17 @@ _COMMAND_HELP_BOX_VALUE_WIDTH = 64
 
 def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
                             arg_rows: list) -> None:
-    """One CLI subcommand's `-h`/`--help`, boxed like cl info - a bold name/summary header,
-    a Usage-plus-per-argument box, and the full detail text (if any) wrapped below. Shared by
-    both real cli_fire-driven commands (repass/upgrade - see _print_autofire_command_help)
-    and the hand-written ones (open/create/info - see _print_argparse_command_help).
+    """One CLI subcommand's `-h`/`--help`, boxed like cl info - a Summary/Usage/per-argument
+    box (name as the title), and the full detail text (if any) wrapped below. Shared by both
+    real cli_fire-driven commands (repass/upgrade - see _print_autofire_command_help) and the
+    hand-written ones (open/create/info - see _print_argparse_command_help).
 
     Each row's value is wrapped to _COMMAND_HELP_BOX_VALUE_WIDTH (continuation lines get an
     empty label) - unlike cl info's rows (short, fixed-shape values), a flag's help= text can
     be a full sentence, and _print_box itself never wraps a value onto multiple lines."""
-    header = [("bold", name)]
-    if summary:
-        header.append(("", f" - {summary}"))
-    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(header), file=sys.stdout)
-    print()
+    all_rows = ([("Summary", summary)] if summary else []) + [("Usage", usage)] + arg_rows
     rows = []
-    for label, text in [("Usage", usage)] + arg_rows:
+    for label, text in all_rows:
         lines = textwrap.wrap(text, width=_COMMAND_HELP_BOX_VALUE_WIDTH) or [""]
         rows.append((label, lines[0]))
         rows.extend(("", line) for line in lines[1:])
@@ -1254,15 +1246,23 @@ def _print_argparse_command_help(parser: argparse.ArgumentParser) -> None:
                             parser.prog + " " + " ".join(usage_bits), arg_rows)
 
 
-def _print_autofire_command_help(cmd: "autofire.Command") -> None:
-    """--help for a cli_fire-driven command (repass/upgrade) - built from the same Command
-    metadata the sectioned `cl --help` overview uses (no long-lived argparse parser object
-    exists per command - cli_fire.build_argparser() builds one on demand instead)."""
+def _print_autofire_command_help(cmd: "autofire.Command", prefix: str = "") -> None:
+    """Card-style help for one autofire Command, built from its own summary/detail/params -
+    no argparse parser object exists per command to introspect the way
+    _print_argparse_command_help does (cli_fire.build_argparser() only builds one on demand
+    inside run_cli(); shell commands never had one to begin with). Shared by:
+    - cli_fire-driven top-level commands (repass/upgrade): prefix="cl " - that's genuinely
+      how you'd type them, from a shell prompt outside any Luggage session.
+    - the interactive shell's `help <command>` (every other command): prefix="" (the
+      default) - inside that prompt you just type the bare name, e.g. `passwd`, never
+      `cl passwd`.
+    """
     usage_bits = []
     for p in cmd.resource_params + cmd.params:
         usage_bits.append(f"<{p.name}>" if (p.required and not p.is_flag) else f"[--{p.name}]")
-    _print_command_help_box(f"cl {cmd.name}", cmd.summary, cmd.detail,
-                            f"cl {cmd.name} " + " ".join(usage_bits), [])
+    title = prefix + "/".join(cmd.names)
+    _print_command_help_box(title, cmd.summary, cmd.detail,
+                            f"{prefix}{cmd.name} " + " ".join(usage_bits), [])
 
 
 # The top-level, one-shot `cl <command>` registry - built once. Only commands that fit
@@ -1360,7 +1360,7 @@ def __main__():
     if argv[0] in cli_command_names:
         if wants_help:
             cmd = next(c for c in cli_fire.commands(surface="cli") if argv[0] in c.names)
-            _print_autofire_command_help(cmd)
+            _print_autofire_command_help(cmd, prefix="cl ")
             sys.exit(0)
         sys.exit(cli_fire.run_cli(argv, prog="cl"))
 

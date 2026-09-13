@@ -1208,6 +1208,63 @@ def _print_sectioned_shell_help(fire: autofire.AutoFire, command: str = None) ->
     _sectioned_command_box(fire, surface="shell")
 
 
+_COMMAND_HELP_BOX_VALUE_WIDTH = 64
+
+
+def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
+                            arg_rows: list) -> None:
+    """One CLI subcommand's `-h`/`--help`, boxed like cl info - a bold name/summary header,
+    a Usage-plus-per-argument box, and the full detail text (if any) wrapped below. Shared by
+    both real cli_fire-driven commands (repass/upgrade - see _print_autofire_command_help)
+    and the hand-written ones (open/create/info - see _print_argparse_command_help).
+
+    Each row's value is wrapped to _COMMAND_HELP_BOX_VALUE_WIDTH (continuation lines get an
+    empty label) - unlike cl info's rows (short, fixed-shape values), a flag's help= text can
+    be a full sentence, and _print_box itself never wraps a value onto multiple lines."""
+    header = [("bold", name)]
+    if summary:
+        header.append(("", f" - {summary}"))
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(header), file=sys.stdout)
+    print()
+    rows = []
+    for label, text in [("Usage", usage)] + arg_rows:
+        lines = textwrap.wrap(text, width=_COMMAND_HELP_BOX_VALUE_WIDTH) or [""]
+        rows.append((label, lines[0]))
+        rows.extend(("", line) for line in lines[1:])
+    _print_box([(name, rows)])
+    if detail:
+        print()
+        print(textwrap.fill(detail, width=shutil.get_terminal_size().columns))
+
+
+def _print_argparse_command_help(parser: argparse.ArgumentParser) -> None:
+    """--help for a hand-written subcommand (open/create/info), sourced directly from its own
+    argparse parser - positional/optional names and each flag's help= text - so there is
+    exactly one place each flag's description lives, not a separate copy to keep in sync.
+    parser.description is used as the one-line summary (argparse sets parser.prog to
+    "cl <name>" automatically for a subparser, used as-is for the box title/usage prefix)."""
+    positionals = [a for a in parser._actions if not a.option_strings]
+    optionals = [a for a in parser._actions
+                if a.option_strings and "-h" not in a.option_strings]
+    usage_bits = [(f"[{a.dest}]" if a.nargs == "?" else f"<{a.dest}>") for a in positionals]
+    usage_bits += [f"[{a.option_strings[-1]}]" for a in optionals]
+    arg_rows = [(a.dest, a.help) for a in positionals if a.help]
+    arg_rows += [("/".join(a.option_strings), a.help or "") for a in optionals]
+    _print_command_help_box(parser.prog, parser.description or "", "",
+                            parser.prog + " " + " ".join(usage_bits), arg_rows)
+
+
+def _print_autofire_command_help(cmd: "autofire.Command") -> None:
+    """--help for a cli_fire-driven command (repass/upgrade) - built from the same Command
+    metadata the sectioned `cl --help` overview uses (no long-lived argparse parser object
+    exists per command - cli_fire.build_argparser() builds one on demand instead)."""
+    usage_bits = []
+    for p in cmd.resource_params + cmd.params:
+        usage_bits.append(f"<{p.name}>" if (p.required and not p.is_flag) else f"[--{p.name}]")
+    _print_command_help_box(f"cl {cmd.name}", cmd.summary, cmd.detail,
+                            f"cl {cmd.name} " + " ".join(usage_bits), [])
+
+
 # The top-level, one-shot `cl <command>` registry - built once. Only commands that fit
 # autofire's open-resource -> call -> map-return-to-exit-code -> close shape are registered
 # here for real (repass/upgrade); open/create/info stay hand-written below (see
@@ -1286,32 +1343,43 @@ def __main__():
     argv = sys.argv[1:]
     # Route commands cli_fire owns for real (repass/upgrade today, more as they get promoted -
     # see ROADMAP.md's "Unified command-definition system") straight to its own generated
-    # argparse subparsers/exit-code wiring; per-subcommand `-h` (e.g. `cl repass -h`) is
-    # handled natively there too. Everything else - including a bare `cl`/`cl -h`/`cl --help`,
-    # intercepted next for a sectioned overview instead of argparse's flat default - falls
-    # through to the hand-written open/create/info setup below, unchanged.
+    # argparse subparsers/exit-code wiring. Everything else - including a bare `cl`/`cl -h`/
+    # `cl --help`, intercepted next for a sectioned overview instead of argparse's flat
+    # default - falls through to the hand-written open/create/info setup below, unchanged.
+    # `-h`/`--help` for ANY subcommand (either kind) is intercepted before it ever reaches
+    # argparse's own handling, in favor of a box matching cl info's styling instead of plain
+    # argparse text - see _print_argparse_command_help/_print_autofire_command_help.
     cli_command_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
-    if argv and argv[0] in cli_command_names:
-        sys.exit(cli_fire.run_cli(argv, prog="cl"))
     if not argv or argv[0] in ("-h", "--help"):
         _print_sectioned_cli_help()
         if not argv:
             print()
             print("Error: Insufficient commands\n")
         sys.exit(-1 if not argv else 0)
+    wants_help = any(a in ("-h", "--help") for a in argv[1:])
+    if argv[0] in cli_command_names:
+        if wants_help:
+            cmd = next(c for c in cli_fire.commands(surface="cli") if argv[0] in c.names)
+            _print_autofire_command_help(cmd)
+            sys.exit(0)
+        sys.exit(cli_fire.run_cli(argv, prog="cl"))
 
     invocation_parser = argparse.ArgumentParser(prog="cl", add_help=False)
     invocation_subparsers = invocation_parser.add_subparsers(dest="command")
-    open_parser = invocation_subparsers.add_parser("open")
+    open_parser = invocation_subparsers.add_parser(
+        "open", description="Open an existing Luggage and start the interactive shell.")
     open_parser.add_argument("luggage_path")
     open_parser.add_argument(
         "--legacy", action="store_true", default=False,
         help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
              "available directly here (unpickling attacker-influenced bytes is never fully "
              "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
-    create_parser = invocation_subparsers.add_parser("create")
+    create_parser = invocation_subparsers.add_parser(
+        "create", description="Create a new Luggage and start the interactive shell.")
     create_parser.add_argument("luggage_path")
-    info_parser = invocation_subparsers.add_parser("info")
+    info_parser = invocation_subparsers.add_parser(
+        "info",
+        description="Show information about a Luggage (or this machine) without opening it.")
     info_parser.add_argument("luggage_path", nargs="?", default=None)
     info_parser.add_argument(
         "--json", action="store_true", default=False,
@@ -1333,6 +1401,11 @@ def __main__():
              "fresh network call every time), coloring those rows OK/WARN accordingly and "
              "degrading to 'unknown' (not an error) if offline or PyPI is unreachable. The "
              "only case where cl info touches the network at all.")
+
+    if wants_help and argv[0] in ("open", "create", "info"):
+        _print_argparse_command_help(
+            {"open": open_parser, "create": create_parser, "info": info_parser}[argv[0]])
+        sys.exit(0)
 
     # argv is always non-empty and starts with a valid subcommand token by this point (empty/
     # -h/--help/a cli_fire command were all handled above; anything else invalid is rejected by

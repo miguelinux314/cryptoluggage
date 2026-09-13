@@ -200,6 +200,12 @@
   authenticated - `cl info --check` or the interactive shell's `info` command - since, unlike
   Files (visible from row roles alone, no passphrase needed), the secret count requires
   decrypting the Luggage. Never shown for a bare, unauthenticated `cl info`.
+- Every top-level CLI command's own `-h`/`--help` (`cl open -h`, `cl info --help`, `cl repass
+  -h`, ...) is now boxed like `cl info`/the interactive `help` command, instead of argparse's
+  plain default text - built from the same `argparse` parser/`help=` strings for
+  `open`/`create`/`info` (single source of truth, no separate copy), or from the same
+  `autofire.Command` metadata the sectioned `cl --help` overview already uses for `repass`/
+  `upgrade` (which have no long-lived parser object of their own).
 
 ## v4.0.0 - Under development
 

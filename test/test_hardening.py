@@ -6069,6 +6069,55 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertIn("repass", result.stdout)
         self.assertIn("Insufficient commands", result.stdout)
 
+    def test_cli_open_help_is_boxed_not_plain_argparse(self):
+        """cl open -h (and every other subcommand's -h) is boxed like cl info, sourced from
+        the same argparse parser/help= text rather than argparse's own plain output - see
+        _print_argparse_command_help."""
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "open", "-h"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("╭", result.stdout)
+        self.assertIn("╰", result.stdout)
+        self.assertIn("cl open", result.stdout)
+        self.assertIn("--legacy", result.stdout)
+        self.assertIn("One-time migration", result.stdout)
+        self.assertNotIn("usage:", result.stdout)  # argparse's own plain-text marker
+
+    def test_cli_info_help_lists_all_three_flags(self):
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "info", "--help"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        for flag, snippet in (("--json", "machine-readable"), ("--check", "rollback-detector"),
+                              ("--quiet", "Skip querying PyPI")):
+            self.assertIn(flag, result.stdout)
+            self.assertIn(snippet, result.stdout)
+
+    def test_cli_create_help_is_boxed(self):
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "create", "-h"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("╭", result.stdout)
+        self.assertIn("luggage_path", result.stdout)
+
+    def test_cli_repass_help_is_boxed_from_autofire_command(self):
+        """repass/upgrade have no argparse parser object of their own (cli_fire builds one on
+        demand) - their -h is built from the autofire Command's own summary/detail/params
+        instead - see _print_autofire_command_help."""
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "repass", "-h"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("╭", result.stdout)
+        self.assertIn("cl repass", result.stdout)
+        self.assertIn("luggage_path", result.stdout)
+        self.assertIn("One-shot equivalent", result.stdout)
+
+    def test_cli_upgrade_help_is_boxed_from_autofire_command(self):
+        result = subprocess.run([sys.executable, "-m", "cryptoluggage", "upgrade", "--help"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("╭", result.stdout)
+        self.assertIn("cl upgrade", result.stdout)
+
     def test_print_message_box_wraps_text_in_a_rounded_box(self):
         """The interactive shell's dispatch-layer feedback (unrecognized command/invalid
         parameters/secret not found) is boxed like cl info/help, not a bare print() - see

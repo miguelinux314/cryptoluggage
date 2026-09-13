@@ -24,6 +24,12 @@ the sandboxed Docker tool; `create_new` on an existing path raises instead of ex
 Luggages are created an opened from the CLI using the `create` and `open` commands of the `cl` tool.
 The `cl` tool is an alias for `python -m cryptoluggage`, so both commands are equivalent.
 
+Bare `cl`, `cl -h`/`cl --help`, and `cl <command> -h`/`--help` all show the same rounded-corner, orange-accent
+box style used throughout the CLI (`cl info`, the interactive `help` command) instead of argparse's plain
+default text - `cl --help` groups every top-level command into the same categories the interactive shell
+uses; `cl <command> -h` shows that one command's usage and, for `open`/`create`/`info` (which take real
+flags), each flag's description.
+
 ### Create and open a new Luggage at `<luggage_path>` from the CLI
 
 `cl create <luggage_path>`

@@ -5981,7 +5981,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_shell_registry_has_all_23_commands_plus_help(self):
+    def test_shell_registry_has_all_27_commands_plus_help(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5990,20 +5990,21 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertEqual(names, {
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
                     "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
-                    "backup", "compact", "sign", "verify-signature", "passgen", "quit",
-                    "help",
+                    "backup", "compact", "keys", "key-add", "key-revoke", "enable-envelope",
+                    "sign", "verify-signature", "passgen", "quit", "help",
                 })
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_registry_has_exactly_repass_upgrade_and_compact(self):
+    def test_cli_registry_has_exactly_the_one_shot_commands(self):
         """open/create/info are deliberately NOT registered into cli_fire for real (they
         don't fit its resource=-driven open/call/exit-code/close shape) - only shown via
         _EXTRA_CLI_COMMANDS_FOR_DISPLAY for the sectioned `cl --help` overview, never
         dispatchable through cli_fire.run_cli()/dispatch()."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")},
-                         {"repass", "upgrade", "compact"})
+                         {"repass", "upgrade", "compact",
+                          "keys", "key-add", "key-revoke", "enable-envelope"})
 
     def test_multi_word_secret_name_via_shell_dispatch(self):
         """scat/sset/srm used to take *args to let an unquoted secret name contain spaces;

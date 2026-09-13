@@ -417,20 +417,12 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                 rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
                 rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
                 rows.append(("  Argon2id parallelism", str(info["argon2_parallelism"])))
-            # Envelope encryption: whether the master key is a random key wrapped in keyslots
-            # (and how many there are), or derived straight from the passphrase as it was
-            # before this existed. Amber when absent - like Format version, a nudge towards
-            # `enable-envelope`, not a claim that a passphrase-derived master key is unsafe.
-            if info.get("envelope_version") is not None:
-                keyslot_note = (f", {info['keyslot_count']} keyslot(s)"
-                                if "keyslot_count" in info else "")
-                rows.append(("Envelope", f"v{info['envelope_version']}{keyslot_note}",
-                            _BOX_OK_STYLE))
-                if "keyslot_error" in info:
-                    rows.append(("  Keyslots", info["keyslot_error"], _BOX_ERROR_STYLE))
-            else:
-                rows.append(("Envelope", "none (master key derived from the passphrase)",
-                            _BOX_WARN_STYLE))
+            # There is deliberately no separate "Envelope" row any more: envelope encryption
+            # (a random master key wrapped under keyslots) IS part of what format_version 2
+            # means, so the "Format version" row above already says it, and its OK/WARN styling
+            # is already the nudge towards `cl upgrade-format` that a v1 Luggage needs. How many
+            # keyslots a Luggage has stays behind the passphrase, in `keys` - never in this
+            # unauthenticated box.
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
@@ -926,10 +918,12 @@ class Main:
         """Upgrade this Luggage's on-disk format in place.
 
         Currently: format_version 1 -> 2, keeping the same passphrase. Takes a backup first.
-        Also resets kdf/argon2 settings to this cryptoluggage version's current strongest
-        (Argon2id by default) regardless of what this Luggage used before - same reasoning as
-        passwd. kdf="pbkdf2" is deprecated and refused (use the Python API's
-        allow_pbkdf2=True if you specifically need it).
+        This also gives the Luggage a random master key wrapped under an initial passphrase
+        keyslot (that is simply what format_version 2 is), so `keys`/`key-add` work on it
+        afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
+        this cryptoluggage version's current strongest (Argon2id by default) regardless of what
+        this Luggage used before - same reasoning as passwd. kdf="pbkdf2" is deprecated and
+        refused (use the Python API's allow_pbkdf2=True if you specifically need it).
 
         :return: True if the format is at (or was just brought to) the latest supported
           format_version - includes the idempotent "already there, nothing to do" case, same
@@ -1052,10 +1046,12 @@ class Main:
         A keyslot is one independent way in: a passphrase today, a hardware security key or
         the TPM in later versions. They all wrap the same master key, so any one of them opens
         the Luggage on its own, and adding or removing one never re-encrypts its contents.
+        Every format_version 2 Luggage has keyslots; a format_version 1 one has none at all
+        (run `upgrade-format` to move it to format_version 2).
 
         Each slot's type and device fingerprint are decrypted with the master key here - they
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
-        which (or whose) keys are enrolled in it.
+        which (or whose) keys are enrolled in it, or even what kind of key they are.
         """
         try:
             slots = self.luggage.list_keyslots()
@@ -1065,7 +1061,9 @@ class Main:
         print(f"{len(slots)} keyslot(s):")
         for slot in slots:
             if "label_error" in slot:
-                print(f"  {slot['slot_id']}  {slot['type']}  "
+                # A slot's type lives only inside its label, so an unreadable label means the
+                # type is genuinely unknown here - there is no plaintext copy to fall back on.
+                print(f"  {slot['slot_id']}  (type unknown)  "
                       f"UNREADABLE LABEL ({slot['label_error']})")
                 continue
             unlocked_note = (" (this session)"
@@ -1120,44 +1118,6 @@ class Main:
             return False
         print(f"Revoked keyslot {slot_id}.")
         return True
-
-    @autofire.method("enable-envelope", "enable_envelope", category="keyslots", surfaces="shell")
-    def enable_envelope(self) -> bool:
-        """Give this (older) Luggage a random master key wrapped under keyslots.
-
-        Only needed for a Luggage created before cryptoluggage 4.0.0, which derives its master
-        key directly from its passphrase; every Luggage created since already has this. It is
-        what lets additional keyslots (`key-add`, and hardware keys later) be enrolled at all.
-        Re-encrypts every row under the new master key, in a single transaction, after taking
-        a backup - the passphrase itself does not change.
-
-        :return: True if the envelope is now active (including "it already was"); False if the
-          command was aborted.
-        """
-        if self.luggage.envelope_active:
-            print("This Luggage already uses envelope encryption; nothing to do.")
-            return True
-        passphrase = getpass_bytes(prompt="Current passphrase: ")
-        try:
-            backup_path = self.luggage.path + ".bak"
-            self.luggage.backup(backup_path, overwrite=True)
-            print(f"Backed up the current luggage to {backup_path} before re-encrypting.")
-            try:
-                self.luggage.enable_envelope(factor=PassphraseFactor(passphrase))
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                print("Cannot enable the envelope: incorrect passphrase. Nothing was changed.")
-                return False
-            except KeyslotError as ex:
-                print(f"{ex}")
-                return False
-            print("Envelope encryption enabled. Run `keys` to see the initial keyslot, and "
-                  "`key-add` to enroll another one.")
-            # Same reasoning as passwd/upgrade-format: every row was just rewritten and a
-            # backup taken, so compacting on top of it costs comparatively little.
-            self.luggage.compact(force=True)
-            return True
-        finally:
-            zero_bytearray(passphrase)
 
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, message: str, prev_signature_path: str = None):
@@ -1509,17 +1469,6 @@ def key_revoke(luggage, slot_id):
     One-shot equivalent of `cl open` + `key-revoke <slot_id>` + `quit`.
     """
     return Main(luggage=luggage).revoke_keyslot(slot_id)
-
-
-@cli_fire.command("enable-envelope", category="keyslots", surfaces="cli",
-                   resource=_open_luggage_resource, result=_exit_code_from_bool)
-def enable_envelope(luggage):
-    """Give an older Luggage a random master key wrapped under keyslots.
-
-    One-shot equivalent of `cl open` + `enable-envelope` + `quit`. Only needed for a Luggage
-    created before cryptoluggage 4.0.0 - newer ones already have one.
-    """
-    return Main(luggage=luggage).enable_envelope()
 
 
 @cli_fire.command(category="luggage", surfaces="cli", resource=_open_luggage_resource)

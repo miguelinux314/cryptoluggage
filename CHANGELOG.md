@@ -295,46 +295,55 @@ See `README.md`'s "Security model" section for the full rationale behind each of
     matching `reclaimable_bytes` key. Unauthenticated like Size/Files: it reads sqlite's own
     freelist bookkeeping, nothing encrypted, so no passphrase is needed - and no `VACUUM` has
     to be run just to find out what one would save.
-- **Envelope encryption (LUKS-style), on by default for every newly created Luggage.** A
-  Luggage's master key is now a genuinely random, independent key rather than whatever the
-  passphrase derives to; it is stored wrapped once per enrolled *keyslot*, in a new row whose
-  structure has to be plaintext (the master key isn't known yet when an unlock attempt
-  starts) but whose meaningful fields are each encrypted: `wrapped_key` under that slot's own
-  key-encryption key, `label` under the master key itself. Unlocking derives the factor's KEK
-  and tries it against each slot in turn, taking whichever authenticates - the same trial
-  approach LUKS uses, and what lets a keyslot store nothing identifying a key or a device in
-  the clear. Marked by a new `envelope_version` field in the (plaintext) parameters row.
+- **Envelope encryption (LUKS-style), now part of what `format_version` 2 is.** A
+  format_version 2 Luggage's master key is a genuinely random, independent key rather than
+  whatever the passphrase derives to; it is stored wrapped once per enrolled *keyslot*, in a
+  new row whose structure has to be plaintext (the master key isn't known yet when an unlock
+  attempt starts) but whose meaningful fields are each encrypted: `wrapped_key` under that
+  slot's own key-encryption key, `label` under the master key itself. Unlocking derives the
+  factor's KEK and tries it against every slot in turn, taking whichever authenticates - the
+  same trial approach LUKS uses, and what lets a keyslot store nothing identifying a key or a
+  device in the clear, not even which *kind* of key it is (the slot's type lives inside the
+  encrypted label, and nowhere else).
   - **Why**: it is the groundwork for unlocking a Luggage with a hardware security key
     (FIDO2) or the TPM, each of which becomes one more `KeyslotFactor` subclass plugging into
     the same wrapping/storage/unlock/integrity machinery - those keyslot types themselves are
     still to come. It also makes a passphrase change cheap: the master key never changes, so
     only one keyslot is rewrapped and not a single content row is rewritten.
   - New API: `Luggage.enroll_keyslot(factor)`, `revoke_keyslot(slot_id)`, `list_keyslots()`,
-    `find_keyslot_for_factor(factor)`, `enable_envelope(...)`, `Luggage.envelope_active`, and
-    the `KeyslotFactor`/`PassphraseFactor` abstraction. New commands `keys`, `key-add`,
-    `key-revoke` and `enable-envelope`, on both the interactive shell and the one-shot CLI.
-  - **Orthogonal to `format_version`, exactly like `kdf`**: an envelope Luggage works at
-    either format version, and none of this needs (or gets) a format version bump. Purely
-    additive: every existing Luggage keeps opening exactly as it does today, forever, and
-    nothing activates an envelope behind the user's back - `enable_envelope()` /
-    `enable-envelope` is an explicit, one-way, opt-in retrofit that re-encrypts every row
-    under the new random master key (after taking a backup, from the CLI). Pass
-    `Luggage.create_new(..., envelope=False)` for a new Luggage that must stay readable by an
-    older cryptoluggage.
-  - The last remaining keyslot cannot be revoked - an envelope Luggage with no keyslot has no
-    way in at all, and there is no passphrase fallback to drop back to. Note that revoking a
-    keyslot removes a way *in*; it does not re-key the contents. There is deliberately **no**
-    "deep" master-key rotation operation: it was designed and then dropped, because any
-    keyslot whose factor isn't physically present at rotation time (a hardware key not
-    plugged in) would be silently lost rather than carried forward.
-  - Integrity: the keyslot row is covered by the authenticated manifest (format_version >= 2)
-    via a new `keyslots_digest` field, so deleting or corrupting a keyslot is detected at the
-    next open - the same protection every other row already had. The digest is cached per
-    open session and refreshed only when this code itself enrolls or revokes, rather than
-    re-hashing the row on every write.
-  - `Luggage.check()` now also reports `envelope_version`/`keyslot_count` and verifies every
-    keyslot label; `Luggage.inspect()`/`cl info` report the envelope and how many keyslots
-    there are (never anything identifying them), as a new **Envelope** row.
+    `find_keyslot_for_factor(factor)`, `Luggage.envelope_active`, and the
+    `KeyslotFactor`/`PassphraseFactor` abstraction. New commands `keys`, `key-add` and
+    `key-revoke`, on both the interactive shell and the one-shot CLI.
+  - **Not a separate, independently-versioned switch.** An earlier iteration of this work made
+    the envelope optional, marked by its own `envelope_version` parameters field and activated
+    by a standalone `enable_envelope()`/`enable-envelope`. That was folded into
+    `format_version` 2 itself before v2 ever shipped in a release: **format_version 2 =
+    AES-256-GCM + authenticated manifest + envelope/keyslots, always, with no opt-out**, and
+    `format_version` 1 is untouched by any of it (no envelope, forever, exactly as it always
+    has been). There is consequently no `envelope_version` field, no `envelope=` argument to
+    `Luggage.create_new()`, and no `enable_envelope`/`enable-envelope` command: **upgrading a
+    Luggage to format_version 2 and giving it keyslots are now one single operation**,
+    `upgrade_format()` / `upgrade-format`, which re-encrypts every row under a fresh random
+    master key and writes the initial passphrase keyslot in the same transaction.
+  - The last remaining keyslot cannot be revoked - a Luggage with no keyslot has no way in at
+    all, and there is no passphrase fallback to drop back to. Note that revoking a keyslot
+    removes a way *in*; it does not re-key the contents. There is deliberately **no** "deep"
+    master-key rotation operation: it was designed and then dropped, because any keyslot whose
+    factor isn't physically present at rotation time (a hardware key not plugged in) would be
+    silently lost rather than carried forward.
+  - Integrity: the keyslot row is covered by the authenticated manifest via a new
+    `keyslots_digest` field, so deleting or corrupting a keyslot is detected at the next open -
+    the same protection every other row already had. The digest is cached per open session and
+    refreshed only when this code itself enrolls or revokes, rather than re-hashing the row on
+    every write.
+  - `Luggage.check()` now also reports `keyslot_count` and verifies every keyslot label.
+    `Luggage.inspect()`/`cl info` deliberately report nothing about keyslots at all: whether a
+    Luggage has an envelope is exactly what its **Format version** row already says, and how
+    many ways into it exist stays behind the passphrase, in `keys`.
+  - `Luggage.create_new()`/`upgrade_format()`'s `kdf`/`argon2_*` arguments now actually apply
+    to the keyslot they create (which, for a format_version 2 Luggage, is the only thing left
+    that derives anything from the passphrase); they were previously ignored there, leaving
+    every initial slot on the library defaults regardless of what was asked for.
   - Fixed along the way, applicable to every Luggage: a failed open now releases the advisory
     file lock for *any* failure reason, not just malformed parameters - retrying after a wrong
     passphrase could previously raise `LuggageInUseError` instead of failing cleanly.

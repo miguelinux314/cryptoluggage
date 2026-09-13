@@ -130,20 +130,20 @@ class TestFS(unittest.TestCase):
         if os.path.exists(random_path):
             os.remove(random_path)
 
-        # params + secrets + root + the keyslot row every Luggage created by cryptoluggage
-        # >= 4.0.0 carries (envelope encryption, on by default).
+        # params + secrets + root. No keyslot row: that (like the manifest row) belongs to
+        # format_version 2, and format_version 1 has neither.
         with Luggage.create_new(path=random_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-            assert len(l) == 4
+            assert len(l) == 3
             l.encrypted_fs["/a/b/c.txt"] = __file__
-            assert len(l) == 5
+            assert len(l) == 4
 
         with Luggage(path=random_path, passphrase=self.test_password) as l:
-            assert len(l) == 5, len(l)
+            assert len(l) == 4, len(l)
             del l.encrypted_fs["/a/b/c.txt"]
-            assert len(l) == 4
+            assert len(l) == 3
 
         with Luggage(path=random_path, passphrase=self.test_password) as l:
-            assert len(l) == 4
+            assert len(l) == 3
             try:
                 l.encrypted_fs["/a/b/c.txt"]
                 raise Exception("l.encrypted_fs['/a/b/c.txt'] should have raised exception. "
@@ -161,7 +161,7 @@ class TestFS(unittest.TestCase):
                 l.encrypted_fs["/a/x/y2/z2.txt"] = f
 
         with Luggage(path=random_path, passphrase=self.test_password) as l:
-            assert len(l) == 8
+            assert len(l) == 7
             with open(__file__, "rb") as f:
                 read = l.encrypted_fs["/a/x/y2/z1.txt"]
                 expected = f.read()
@@ -169,7 +169,7 @@ class TestFS(unittest.TestCase):
             del l.encrypted_fs["/a/x/y1"]
 
         with Luggage(path=random_path, passphrase=self.test_password) as l:
-            assert len(l) == 6
+            assert len(l) == 5
             for p in ["/a/x/y1/z1.txt", "/a/x/y1/z2.txt", "/a/x/y1"]:
                 try:
                     l.encrypted_fs[p]

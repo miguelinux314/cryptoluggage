@@ -7,6 +7,9 @@ from .luggage import BadPathException
 from .luggage import InvalidLuggageParamsError
 from .luggage import LuggageIntegrityError
 from .luggage import PossibleRollbackDetected
+from .luggage import KeyslotError
+from .luggage import KeyslotFactor
+from .luggage import PassphraseFactor
 from . import model
 from .model import Secret
 from .model import Node

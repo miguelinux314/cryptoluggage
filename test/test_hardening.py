@@ -6596,10 +6596,13 @@ class TestCompaction(unittest.TestCase):
                 [sys.executable, "-m", "cryptoluggage", "info", path, "-q"],
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            self.assertIn("Reclaimable space", result.stdout)
+            # Folded into the Size row itself (e.g. "... bytes (... KiB), N reclaimable (X%)"),
+            # not a separate row.
+            self.assertIn("reclaimable", result.stdout)
             row = next(line for line in result.stdout.splitlines()
-                       if "Reclaimable space" in line)
+                       if "Size" in line)
             self.assertIn("bytes", row)
+            self.assertIn("reclaimable", row)
             self.assertRegex(row, r"\d+\.\d%")
             # The same figure, machine-readable, in --json.
             result_json = subprocess.run(

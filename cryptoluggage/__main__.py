@@ -371,26 +371,26 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         print(json.dumps({k: v for k, v in info.items() if k != "row_ids"}, indent=2))
         return
 
+    size_text = (f"{info['file_size_bytes']} bytes "
+                f"({_format_size_human(info['file_size_bytes'])})")
+    # How much `cl compact` would give back, folded into the Size row itself rather than a
+    # separate row - it's a property of the same number, not a separate fact. Unauthenticated
+    # like the rest of Size/Files: it comes from sqlite's own freelist bookkeeping, not from
+    # anything encrypted (see Luggage.reclaimable_bytes_of). Colorless - a large figure is
+    # normal right after deleting a lot, and compaction happens on its own soon enough; it's
+    # information, not a warning.
+    if "reclaimable_bytes" in info:
+        reclaimable = info["reclaimable_bytes"]
+        percentage = (100.0 * reclaimable / info["file_size_bytes"]
+                      if info["file_size_bytes"] else 0.0)
+        size_text += f", {_format_size_human(reclaimable)} reclaimable ({percentage:.1f}%)"
     rows = [("Name", info["name"]),
-            ("Size", f"{info['file_size_bytes']} bytes "
-                     f"({_format_size_human(info['file_size_bytes'])})"),
+            ("Size", size_text),
             ("SHA-256", info["sha256"])]
     if "error" in info:
         rows.append(("Error", info["error"]))
     else:
         rows.append(("Files", str(info["file_row_count"])))
-        # How much `cl compact` would give back. Unauthenticated like Size/Files: it comes
-        # from sqlite's own freelist bookkeeping, not from anything encrypted (see
-        # Luggage.reclaimable_bytes_of). Colorless - a large figure is normal right after
-        # deleting a lot, and compaction happens on its own soon enough; it's information,
-        # not a warning.
-        if "reclaimable_bytes" in info:
-            reclaimable = info["reclaimable_bytes"]
-            percentage = (100.0 * reclaimable / info["file_size_bytes"]
-                          if info["file_size_bytes"] else 0.0)
-            rows.append(("Reclaimable space",
-                         f"{reclaimable} bytes ({_format_size_human(reclaimable)}, "
-                         f"{percentage:.1f}%)"))
         # Unlike Files (visible from row roles alone, no passphrase needed - see
         # Luggage.inspect()), the actual secret count requires an authenticated session:
         # shown only when info["secret_count"] was set by a caller that already has one -
@@ -472,7 +472,8 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     # couldn't even be read, or its params didn't parse) - everything else (Size,
     # Secrets/Error/Parameters, KDF and its Argon2id sub-rows) follows in its existing
     # relative order.
-    _lead_labels = ("Name", "Files", "Luggage ID", "SHA-256", "Format version", "Rollback check")
+    _lead_labels = ("Name", "Files", "Secrets", "Luggage ID", "SHA-256", "Format version",
+                    "Rollback check")
     rows = ([row for label in _lead_labels for row in rows if row[0] == label]
            + [row for row in rows if row[0] not in _lead_labels])
 

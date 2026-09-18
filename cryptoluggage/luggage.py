@@ -443,13 +443,20 @@ class AEADKeyslotFactor(KeyslotFactor):
 
     def _cached_kek(self, luggage_id, slot_params: dict) -> bytes:
         try:
+            cache = self._kek_cache
+        except AttributeError:
+            # A subclass __init__ that skipped super().__init__(). Created lazily rather than
+            # raising: for a non-passphrase factor, an AttributeError here would be swallowed
+            # by the unlock trial loop and misreported as "this device does not open any slot".
+            cache = self._kek_cache = {}
+        try:
             cache_key = (luggage_id, json.dumps(slot_params, sort_keys=True))
         except (TypeError, ValueError):
             # Not JSON-serializable at all - too malformed to be worth caching; just derive.
             return self.kek(luggage_id, slot_params)
-        if cache_key not in self._kek_cache:
-            self._kek_cache[cache_key] = self.kek(luggage_id, slot_params)
-        return self._kek_cache[cache_key]
+        if cache_key not in cache:
+            cache[cache_key] = self.kek(luggage_id, slot_params)
+        return cache[cache_key]
 
     def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
         kek = self._cached_kek(luggage_id, slot_params)
@@ -457,9 +464,16 @@ class AEADKeyslotFactor(KeyslotFactor):
             master_key, aad=_keyslot_wrap_aad(luggage_id, slot_id))
 
     def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
+        """Returns None - per KeyslotFactor.unwrap's contract - when this factor's KEK is simply
+        not the one the slot was wrapped with (AEAD tag mismatch, or a malformed token): the
+        routine outcome for every slot that belongs to another factor. Whatever kek() raises
+        (KeyslotError for parameters it cannot work from, or a genuine failure) propagates."""
         kek = self._cached_kek(luggage_id, slot_params)
-        master_key = LuggageAEAD(kek).decrypt_binary(
-            wrapped, aad=_keyslot_wrap_aad(luggage_id, slot_id))
+        try:
+            master_key = LuggageAEAD(kek).decrypt_binary(
+                wrapped, aad=_keyslot_wrap_aad(luggage_id, slot_id))
+        except BadPasswordOrCorruptedException:
+            return None
         if len(master_key) != LuggageAEAD.key_length_bytes:
             return None
         return master_key

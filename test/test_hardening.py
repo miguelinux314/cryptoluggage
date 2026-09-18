@@ -81,6 +81,7 @@ from cryptoluggage.luggage import (
     LuggageFernet,
     KeyslotError,
     KeyslotFactor,
+    AEADKeyslotFactor,
     PassphraseFactor,
     _keyslot_wrap_aad,
     _keyslot_label_aad,
@@ -7200,6 +7201,38 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                     slots=slots,
                     factors=[self._NeverMatchesFactor(), PassphraseFactor(_random_password())],
                     luggage_id=luggage_id)
+
+    def test_aead_factor_unwrap_returns_none_for_a_wrong_kek_and_tolerates_a_skipped_init(self):
+        """Two contracts every AEADKeyslotFactor subclass (FIDO2 next) is built on: a KEK that
+        is simply not the slot's returns None from unwrap() (the documented "ordinary failure"
+        outcome, never an exception the subclass has to know to catch); and a subclass whose
+        __init__ forgot super().__init__() still works rather than raising an AttributeError
+        that the unlock trial loop would swallow into last_error as a mere non-match."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slot = luggage._read_keyslots()[0]
+                luggage_id = luggage.params.luggage_id
+                expected_master_key = bytes(luggage.master_aead.key)
+            wrapped = base64.b64decode(slot["wrapped_key"])
+
+            self.assertIsNone(PassphraseFactor(_random_password()).unwrap(
+                wrapped, luggage_id, slot["slot_id"], slot["params"]))
+            self.assertIsNone(PassphraseFactor(password).unwrap(
+                wrapped, luggage_id, "not-this-slot-id", slot["params"]))
+
+            right_kek = PassphraseFactor(password).kek(luggage_id, slot["params"])
+
+            class _NoSuperInitFactor(AEADKeyslotFactor):
+                slot_type = "no-super-init"
+
+                def __init__(self):
+                    pass  # deliberately no super().__init__()
+
+                def kek(self, luggage_id, slot_params):
+                    return right_kek
+
+            self.assertEqual(_NoSuperInitFactor().unwrap(
+                wrapped, luggage_id, slot["slot_id"], slot["params"]), expected_master_key)
 
     # --- Integrity ---------------------------------------------------------------------------
 

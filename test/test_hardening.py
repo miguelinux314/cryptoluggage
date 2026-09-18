@@ -80,6 +80,8 @@ from cryptoluggage.luggage import (
     LuggageAEAD,
     LuggageFernet,
     KeyslotError,
+    KeyslotFactor,
+    AEADKeyslotFactor,
     PassphraseFactor,
     _keyslot_wrap_aad,
     _keyslot_label_aad,
@@ -7095,6 +7097,142 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                 listed = luggage.list_keyslots()[0]
                 self.assertIn("label_error", listed)
                 self.assertIsNone(listed["type"])
+
+    # --- _master_key_from_keyslots: the ordered-list-of-factors trial loop --------------------
+    #
+    # PassphraseFactor is the only factor type this cryptoluggage version actually ships, so the
+    # public API (Luggage(path=..., passphrase=...)) only ever exercises _master_key_from_keyslots
+    # with a single-element factors list. These call the classmethod directly with more than one,
+    # standing in for what a future CLI open (passphrase + TPM + FIDO2) will do, and for the
+    # trial loop's per-exception-type handling (KeyslotFactor.unwrap/wrap()'s docstring).
+
+    class _NeverMatchesFactor(KeyslotFactor):
+        """A minimal non-AEAD factor whose unwrap() always raises KeyslotError - stands in for
+        a device that simply isn't the right one for this slot."""
+        slot_type = "never-matches"
+
+        def wrap(self, master_key, luggage_id, slot_id, slot_params):
+            raise NotImplementedError
+
+        def unwrap(self, wrapped, luggage_id, slot_id, slot_params):
+            raise KeyslotError("this factor never matches anything")
+
+        def new_slot_params(self):
+            return {}
+
+    class _BuggyFactor(KeyslotFactor):
+        """A minimal non-AEAD factor whose unwrap() raises something other than KeyslotError/
+        BadPasswordOrCorruptedException - stands in for a hardware factor hitting an unexpected
+        error (device I/O failure, say) rather than a plain non-match."""
+        slot_type = "buggy"
+
+        def wrap(self, master_key, luggage_id, slot_id, slot_params):
+            raise NotImplementedError
+
+        def unwrap(self, wrapped, luggage_id, slot_id, slot_params):
+            raise RuntimeError("simulated device failure")
+
+        def new_slot_params(self):
+            return {}
+
+    def test_master_key_from_keyslots_tries_factors_in_order_until_one_matches(self):
+        """The outer loop is over FACTORS, not just slots: a factor that matches nothing (here,
+        one that always raises KeyslotError) must not stop a later factor in the list from
+        being tried."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slots = luggage._read_keyslots()
+                luggage_id = luggage.params.luggage_id
+                expected_master_key = bytes(luggage.master_aead.key)
+                expected_slot_id = luggage._unlocked_slot_id
+
+            master_key, slot_id, slot_type = Luggage._master_key_from_keyslots(
+                slots=slots,
+                factors=[self._NeverMatchesFactor(), PassphraseFactor(password)],
+                luggage_id=luggage_id)
+            self.assertEqual(master_key, expected_master_key)
+            self.assertEqual(slot_id, expected_slot_id)
+            # The winning factor's slot_type comes back as a plain string - never the factor
+            # object itself.
+            self.assertEqual(slot_type, "passphrase")
+            self.assertIsInstance(slot_type, str)
+
+    def test_master_key_from_keyslots_records_last_error_for_a_non_passphrase_factor_bug(self):
+        """A non-passphrase factor's unexpected exception must not abort the whole unlock trial
+        - it is recorded on last_error and treated as a miss, so a later factor still gets its
+        chance (see KeyslotFactor.unwrap's docstring)."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slots = luggage._read_keyslots()
+                luggage_id = luggage.params.luggage_id
+
+            buggy = self._BuggyFactor()
+            master_key, slot_id, slot_type = Luggage._master_key_from_keyslots(
+                slots=slots, factors=[buggy, PassphraseFactor(password)],
+                luggage_id=luggage_id)
+            self.assertEqual(slot_type, "passphrase")
+            self.assertIsNotNone(buggy.last_error)
+            self.assertIn("RuntimeError", buggy.last_error)
+
+    def test_master_key_from_keyslots_reraises_a_passphrase_factor_bug_loudly(self):
+        """The one carve-out: PassphraseFactor's own exceptions must stay loud rather than being
+        swallowed like a hardware factor's would be - a passphrase-path bug must not silently
+        look like a wrong password."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slots = luggage._read_keyslots()
+                luggage_id = luggage.params.luggage_id
+
+            with unittest.mock.patch.object(
+                    PassphraseFactor, "kek", side_effect=RuntimeError("simulated bug")):
+                with self.assertRaises(RuntimeError):
+                    Luggage._master_key_from_keyslots(
+                        slots=slots, factors=[PassphraseFactor(password)],
+                        luggage_id=luggage_id)
+
+    def test_master_key_from_keyslots_raises_when_no_factor_matches_any_slot(self):
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slots = luggage._read_keyslots()
+                luggage_id = luggage.params.luggage_id
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage._master_key_from_keyslots(
+                    slots=slots,
+                    factors=[self._NeverMatchesFactor(), PassphraseFactor(_random_password())],
+                    luggage_id=luggage_id)
+
+    def test_aead_factor_unwrap_returns_none_for_a_wrong_kek_and_tolerates_a_skipped_init(self):
+        """Two contracts every AEADKeyslotFactor subclass (FIDO2 next) is built on: a KEK that
+        is simply not the slot's returns None from unwrap() (the documented "ordinary failure"
+        outcome, never an exception the subclass has to know to catch); and a subclass whose
+        __init__ forgot super().__init__() still works rather than raising an AttributeError
+        that the unlock trial loop would swallow into last_error as a mere non-match."""
+        with self._lug() as (password, path, luggage):
+            with luggage:
+                slot = luggage._read_keyslots()[0]
+                luggage_id = luggage.params.luggage_id
+                expected_master_key = bytes(luggage.master_aead.key)
+            wrapped = base64.b64decode(slot["wrapped_key"])
+
+            self.assertIsNone(PassphraseFactor(_random_password()).unwrap(
+                wrapped, luggage_id, slot["slot_id"], slot["params"]))
+            self.assertIsNone(PassphraseFactor(password).unwrap(
+                wrapped, luggage_id, "not-this-slot-id", slot["params"]))
+
+            right_kek = PassphraseFactor(password).kek(luggage_id, slot["params"])
+
+            class _NoSuperInitFactor(AEADKeyslotFactor):
+                slot_type = "no-super-init"
+
+                def __init__(self):
+                    pass  # deliberately no super().__init__()
+
+                def kek(self, luggage_id, slot_params):
+                    return right_kek
+
+            self.assertEqual(_NoSuperInitFactor().unwrap(
+                wrapped, luggage_id, slot["slot_id"], slot["params"]), expected_master_key)
 
     # --- Integrity ---------------------------------------------------------------------------
 

@@ -354,29 +354,38 @@ def _keyslot_label_aad(luggage_id, slot_id: str, format_version: int) -> bytes:
 
 
 class KeyslotFactor:
-    """An independent way of supplying one keyslot's key-encryption key (KEK).
+    """An independent way of supplying one keyslot's key-encryption key (KEK), or - more
+    generally - of wrapping/unwrapping one keyslot's copy of the master key.
 
     Subclasses exist per keyslot type: PassphraseFactor today; FIDO2 (hmac-secret) and TPM
     factors are separate, later workstreams that plug in here without touching anything else.
     A factor is a *capability*, not an identity - it is never matched against a slot by any
-    plaintext identifier, because a slot carries none: unlocking tries the factor's KEK
-    against EVERY enrolled slot's wrapped key in turn and takes whichever one authenticates
-    (the same trial approach LUKS uses). There is deliberately no plaintext "type" tag to
-    pre-filter on - the set of factor types this cryptoluggage version can even attempt is
-    fixed and known, so trying them all costs a handful of derivations and keeps the
-    pre-unlock, publicly-visible part of a slot as close to opaque as it can be.
+    plaintext identifier, because a slot carries none: unlocking tries wrap()/unwrap() against
+    EVERY enrolled slot in turn and takes whichever one authenticates (the same trial approach
+    LUKS uses). There is deliberately no plaintext "type" tag to pre-filter on - the set of
+    factor types this cryptoluggage version can even attempt is fixed and known, so trying them
+    all costs a handful of derivations and keeps the pre-unlock, publicly-visible part of a slot
+    as close to opaque as it can be.
+
+    Most factors do not need to implement wrap()/unwrap() directly - see AEADKeyslotFactor,
+    which implements both in terms of a simpler kek() method for any factor that can produce a
+    key-encryption key (a passphrase, FIDO2's hmac-secret). A factor with a native "wrap this
+    for me" primitive (a TPM seal) implements wrap()/unwrap() itself instead.
 
     Subclasses must provide:
       - slot_type: the string recorded inside the slot's ENCRYPTED label (never in plaintext).
-      - kek(luggage_id, slot_params): the 32 bytes wrapping/unwrapping this slot's copy of the
-        master key. luggage_id is the per-Luggage challenge for challenge-response factors
-        (each Luggage therefore gets an independent KEK from the same physical device);
-        slot_params is whatever new_slot_params() stored for this slot (e.g. a passphrase
-        slot's KDF settings), so an existing slot is always unwrapped with the parameters it
-        was actually enrolled with. Since every factor is now tried against every slot, this
-        will routinely be handed another factor type's (or a corrupted) slot_params: it must
-        raise KeyslotError for anything it cannot make sense of, which the trial loop treats
-        exactly like a failed unwrap and skips - never any other exception.
+      - wrap(master_key, luggage_id, slot_id, slot_params): encrypt master_key for a new slot
+        being enrolled with this factor, returning the opaque bytes to store (base64-encoded by
+        the caller for JSON storage). slot_params is whatever new_slot_params() returned for
+        this same enrollment.
+      - unwrap(wrapped, luggage_id, slot_id, slot_params): the inverse, given an existing slot's
+        wrapped_key bytes and its stored slot_params. Returns the master key bytes on success,
+        or None for any *ordinary* failure (wrong factor type, corrupted slot, wrong passphrase,
+        device absent, hardware refuses) - since every factor is now tried against every slot,
+        this is reached routinely and legitimately for slots that do not belong to it. Whatever
+        it raises instead of returning None is caught by the unlock trial loop
+        (Luggage._master_key_from_keyslots) and treated as None too, except for PassphraseFactor,
+        whose exceptions stay loud (a passphrase-path bug must not be silently swallowed).
       - new_slot_params(): the per-slot public parameters to store when enrolling THIS factor.
       - device_id(): a stable fingerprint of the physical device behind this factor, or None
         for factors with no device (a passphrase). For a challenge-response device this is the
@@ -384,10 +393,20 @@ class KeyslotFactor:
         challenge, so it is constant across every Luggage that device ever touches while the
         KEK differs per Luggage. It is stored ONLY inside the encrypted label, never in
         plaintext.
+      - label_extra(): extra fields merged into the slot's ENCRYPTED label at enrollment (e.g.
+        a FIDO2 slot's rp_id/uv policy). Defaults to none.
+
+    last_error: set by a factor that caught its own ordinary failure during an unwrap() it
+    raised out of instead of returning None from; read by the CLI to explain why an automatic,
+    non-passphrase unlock attempt (FIDO2, TPM) did not work.
     """
     slot_type = None
+    last_error = None
 
-    def kek(self, luggage_id, slot_params: dict) -> bytes:
+    def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
+        raise NotImplementedError
+
+    def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
         raise NotImplementedError
 
     def new_slot_params(self) -> dict:
@@ -396,8 +415,71 @@ class KeyslotFactor:
     def device_id(self):
         return None
 
+    def label_extra(self) -> dict:
+        return {}
 
-class PassphraseFactor(KeyslotFactor):
+
+class AEADKeyslotFactor(KeyslotFactor):
+    """A KeyslotFactor that wraps/unwraps via an ordinary LuggageAEAD token, given only a
+    key-encryption key (KEK) - the shape every factor with no native "wrap this for me"
+    primitive needs (a passphrase, FIDO2's hmac-secret). A factor that can seal/unseal directly
+    (a TPM) implements KeyslotFactor.wrap()/unwrap() itself instead of subclassing this.
+
+    Subclasses provide kek(luggage_id, slot_params) -> bytes instead of wrap()/unwrap()
+    directly. wrap()/unwrap() are implemented here in terms of it.
+
+    Caches derived KEKs per instance, keyed by (luggage_id, slot_params): several slots can
+    share identical parameters (most commonly the same slot tried twice, once from wrap() at
+    enrollment and once from unwrap() at the immediate post-enrollment verification, or several
+    unrelated slots that happen to use the same KDF settings), and an expensive derivation
+    (Argon2id) must not be paid for twice for the same parameters.
+    """
+
+    def __init__(self):
+        self._kek_cache = {}
+
+    def kek(self, luggage_id, slot_params: dict) -> bytes:
+        raise NotImplementedError
+
+    def _cached_kek(self, luggage_id, slot_params: dict) -> bytes:
+        try:
+            cache = self._kek_cache
+        except AttributeError:
+            # A subclass __init__ that skipped super().__init__(). Created lazily rather than
+            # raising: for a non-passphrase factor, an AttributeError here would be swallowed
+            # by the unlock trial loop and misreported as "this device does not open any slot".
+            cache = self._kek_cache = {}
+        try:
+            cache_key = (luggage_id, json.dumps(slot_params, sort_keys=True))
+        except (TypeError, ValueError):
+            # Not JSON-serializable at all - too malformed to be worth caching; just derive.
+            return self.kek(luggage_id, slot_params)
+        if cache_key not in cache:
+            cache[cache_key] = self.kek(luggage_id, slot_params)
+        return cache[cache_key]
+
+    def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
+        kek = self._cached_kek(luggage_id, slot_params)
+        return LuggageAEAD(kek).encrypt_binary(
+            master_key, aad=_keyslot_wrap_aad(luggage_id, slot_id))
+
+    def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
+        """Returns None - per KeyslotFactor.unwrap's contract - when this factor's KEK is simply
+        not the one the slot was wrapped with (AEAD tag mismatch, or a malformed token): the
+        routine outcome for every slot that belongs to another factor. Whatever kek() raises
+        (KeyslotError for parameters it cannot work from, or a genuine failure) propagates."""
+        kek = self._cached_kek(luggage_id, slot_params)
+        try:
+            master_key = LuggageAEAD(kek).decrypt_binary(
+                wrapped, aad=_keyslot_wrap_aad(luggage_id, slot_id))
+        except BadPasswordOrCorruptedException:
+            return None
+        if len(master_key) != LuggageAEAD.key_length_bytes:
+            return None
+        return master_key
+
+
+class PassphraseFactor(AEADKeyslotFactor):
     """The passphrase keyslot: KEK = KDF(passphrase, this slot's own KDF parameters).
 
     Every passphrase slot carries its own salt and KDF settings, independent of the Luggage's
@@ -411,6 +493,7 @@ class PassphraseFactor(KeyslotFactor):
           generated unless params carries one). Ignored when unwrapping an existing slot,
           which always uses the parameters stored in that slot. Defaults to this
           cryptoluggage version's strongest KDF settings (LuggageParams' own defaults)."""
+        super().__init__()
         self.passphrase = passphrase
         self.params = params if params is not None else LuggageParams()
 
@@ -2180,84 +2263,70 @@ class Luggage:
                        (self.keyslots_id, raw))
         self._keyslots_digest = self._keyslots_digest_of(raw)
 
-    @staticmethod
-    def _wrap_master_key(master_key: bytes, kek: bytes, luggage_id, slot_id: str) -> str:
-        """Encrypt master_key under this slot's KEK, returned base64-encoded for JSON storage.
-
-        A random nonce is deliberately right here (rather than a counter): every KEK is unique
-        to one slot - a passphrase slot derives its own fresh salt at enrollment, a device slot
-        its own per-Luggage challenge response - and encrypts exactly one message under it, so
-        there is no counter to keep, and nothing to collide with.
-        """
-        token = LuggageAEAD(kek).encrypt_binary(
-            master_key, aad=_keyslot_wrap_aad(luggage_id, slot_id))
-        return base64.b64encode(token).decode("utf-8")
-
-    @staticmethod
-    def _unwrap_master_key(slot: dict, kek: bytes, luggage_id):
-        """Try to unwrap slot's master key with kek. Returns the master key bytes, or None if
-        this KEK is not the one this slot was wrapped with (AEAD tag mismatch) or the slot is
-        malformed - never raises for either, since trying every slot in turn until one
-        authenticates IS the unlock procedure (see KeyslotFactor)."""
+    @classmethod
+    def _unwrap_master_key(cls, slot: dict, factor: KeyslotFactor, luggage_id):
+        """Try to unwrap slot's master key with factor.unwrap(). Returns the master key bytes,
+        or None if the slot is malformed (missing/invalid wrapped_key or slot_id) or
+        factor.unwrap() itself returned None (an ordinary "this factor does not open this
+        slot" outcome - e.g. wrong KEK, AEAD tag mismatch). Whatever factor.unwrap() raises
+        instead of returning None propagates to the caller - the trial loop in
+        _master_key_from_keyslots decides how to treat it (see KeyslotFactor.unwrap)."""
         try:
-            token = base64.b64decode(slot["wrapped_key"], validate=True)
+            wrapped = base64.b64decode(slot["wrapped_key"], validate=True)
             slot_id = slot["slot_id"]
             if not isinstance(slot_id, str):
                 return None
         except (KeyError, TypeError, ValueError, binascii.Error):
             return None
-        try:
-            master_key = LuggageAEAD(kek).decrypt_binary(
-                token, aad=_keyslot_wrap_aad(luggage_id, slot_id))
-        except BadPasswordOrCorruptedException:
+        master_key = factor.unwrap(wrapped, luggage_id, slot_id, slot.get("params", {}))
+        if master_key is None:
             return None
-        if len(master_key) != LuggageAEAD.key_length_bytes:
+        if not isinstance(master_key, (bytes, bytearray)) \
+                or len(master_key) != LuggageAEAD.key_length_bytes:
             return None
-        return master_key
+        return bytes(master_key)
 
     @classmethod
-    def _master_key_from_keyslots(cls, slots: list, factor: KeyslotFactor, luggage_id) -> tuple:
-        """Unlock: derive factor's KEK for EVERY enrolled slot, try it against that slot's
-        wrapped key, and return the first master key that authenticates.
+    def _master_key_from_keyslots(cls, slots: list, factors: list, luggage_id) -> tuple:
+        """Unlock: try each factor, in order, against EVERY enrolled slot, and return the
+        first master key that authenticates.
 
         No plaintext identifier is ever consulted to pick a slot - the trial IS the lookup (the
         same approach LUKS uses for its own passphrase keyslots), which is what lets a keyslot
         store no identifying information in the clear at all, not even which kind of factor it
-        belongs to. A slot this factor cannot even derive a KEK for (another factor type's
-        params, or a corrupted slot - it raises KeyslotError) is skipped exactly like a slot
-        whose tag simply does not match. Cheap in practice: a Luggage realistically has a
-        handful of slots, and identical parameters are derived only once (see kek_cache).
+        belongs to. A slot a factor cannot make sense of (another factor type's params, or a
+        corrupted slot) is skipped exactly like a slot whose tag simply does not match. Cheap in
+        practice: a Luggage realistically has a handful of slots, and identical parameters are
+        derived only once per factor instance (see AEADKeyslotFactor's KEK cache).
 
-        :return: (master_key, slot_id) - which slot actually opened is remembered so that a
-          later change_passphrase knows which one to rewrap.
-        :raises BadPasswordOrCorruptedException: if no enrolled slot accepts this factor - the
-          same exception a wrong passphrase produces on a non-envelope Luggage, so every
-          caller's existing error handling keeps working unchanged.
+        :param factors: an ORDERED list of factors to try (e.g. [PassphraseFactor(passphrase)]
+          today; a future CLI open might try [PassphraseFactor(...), Tpm2Factor(), Fido2Factor(...)]
+          - passphrase first, so an API caller who supplied one never pays for a hardware
+          attempt unless it turns out to be wrong). Outer loop over factors, inner over slots.
+        :return: (master_key, slot_id, slot_type) - which slot actually opened, and the winning
+          factor's slot_type as a plain STRING, never the factor object itself (a retained
+          PassphraseFactor would keep the passphrase and its cached KEK alive for the whole
+          session - see Luggage._open).
+        :raises BadPasswordOrCorruptedException: if no enrolled slot accepts any of the given
+          factors - the same exception a wrong passphrase produces on a non-envelope Luggage,
+          so every caller's existing error handling keeps working unchanged.
         """
-        kek_cache = {}
-        for slot in slots:
-            slot_params = slot.get("params", {})
-            # Two slots enrolled with identical KDF parameters (unusual, but possible) must not
-            # pay for the same expensive derivation twice.
-            try:
-                cache_key = json.dumps(slot_params, sort_keys=True)
-            except (TypeError, ValueError):
-                continue
-            if cache_key not in kek_cache:
+        for factor in factors:
+            for slot in slots:
                 try:
-                    kek_cache[cache_key] = factor.kek(luggage_id, slot_params)
-                except KeyslotError:
-                    # Not parameters this factor can work from - cached as "no KEK" so several
-                    # slots sharing them (e.g. every slot of some other factor type) do not each
-                    # re-attempt the same derivation.
-                    kek_cache[cache_key] = None
-            if kek_cache[cache_key] is None:
-                continue
-            master_key = cls._unwrap_master_key(slot, kek_cache[cache_key], luggage_id)
-            if master_key is not None:
-                return master_key, slot.get("slot_id")
+                    master_key = cls._unwrap_master_key(slot, factor, luggage_id)
+                except (KeyslotError, BadPasswordOrCorruptedException):
+                    master_key = None
+                except Exception as ex:
+                    if isinstance(factor, PassphraseFactor):
+                        raise
+                    factor.last_error = (
+                        f"{type(ex).__name__}: {str(ex).splitlines()[0] if str(ex) else ''}")
+                    master_key = None
+                if master_key is not None:
+                    return master_key, slot.get("slot_id"), factor.slot_type
         raise BadPasswordOrCorruptedException(
-            "No enrolled keyslot accepted this passphrase (or this device).")
+            "No enrolled keyslot accepted any of the given factors.")
 
     @staticmethod
     def _label_aead(master_key: bytes) -> LuggageAEAD:
@@ -2283,8 +2352,13 @@ class Luggage:
         """
         slot_id = secrets.token_hex(16)
         slot_params = factor.new_slot_params()
-        kek = factor.kek(luggage_id, slot_params)
-        label = json.dumps({
+        # wrap() (which, for an AEADKeyslotFactor, derives the KEK) is called BEFORE
+        # device_id(): a challenge-response factor's device_id() may depend on state that only
+        # this call populates (e.g. a per-luggage_id assertion cache), so this order must not
+        # change.
+        wrapped_key = base64.b64encode(
+            factor.wrap(master_key, luggage_id, slot_id, slot_params)).decode("utf-8")
+        label_fields = {
             # The ONLY place a slot's factor type is recorded - deliberately inside the
             # master-key-encrypted label, never in the plaintext structure (see keyslots_id).
             "type": factor.slot_type,
@@ -2295,11 +2369,13 @@ class Luggage:
             # a passphrase. Stored ONLY here, inside the master-key-encrypted label.
             "device_id": factor.device_id(),
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        }).encode("utf-8")
+        }
+        label_fields.update(factor.label_extra())
+        label = json.dumps(label_fields).encode("utf-8")
         return {
             "slot_id": slot_id,
             "params": slot_params,
-            "wrapped_key": cls._wrap_master_key(master_key, kek, luggage_id, slot_id),
+            "wrapped_key": wrapped_key,
             "label": base64.b64encode(cls._label_aead(master_key).encrypt_binary(
                 label, aad=_keyslot_label_aad(luggage_id, slot_id, format_version),
                 nonce=label_nonce)).decode("utf-8"),
@@ -2365,13 +2441,13 @@ class Luggage:
         current = self._raw_master_key_bytes()
         for slot in self._read_keyslots():
             # Every slot is tried, not just ones of a matching type: a slot carries no
-            # plaintext type at all (see keyslots_id). Parameters this factor cannot work from
-            # raise KeyslotError and are skipped, exactly as in _master_key_from_keyslots.
+            # plaintext type at all (see keyslots_id). Parameters/slots this factor cannot work
+            # from raise KeyslotError/BadPasswordOrCorruptedException and are skipped, exactly
+            # as in _master_key_from_keyslots.
             try:
-                kek = factor.kek(self.params.luggage_id, slot.get("params", {}))
-            except KeyslotError:
+                candidate = self._unwrap_master_key(slot, factor, self.params.luggage_id)
+            except (KeyslotError, BadPasswordOrCorruptedException):
                 continue
-            candidate = self._unwrap_master_key(slot, kek, self.params.luggage_id)
             if candidate is not None and hmac.compare_digest(candidate, current):
                 return slot.get("slot_id")
         return None
@@ -2529,6 +2605,7 @@ class Luggage:
         self.db_conn.commit()
         self.params = params
         self._unlocked_slot_id = new_slot["slot_id"]
+        self._unlocked_slot_type = PassphraseFactor.slot_type
         # The master key did not change, so the signing key the rollback record is signed with
         # did not either - unlike the non-envelope path, there is nothing to re-sign here.
         self._maybe_auto_compact()
@@ -3206,6 +3283,7 @@ class Luggage:
         self.master_aead = new_master_aead
         self._keyslots_digest = keyslots_digest
         self._unlocked_slot_id = slot["slot_id"]
+        self._unlocked_slot_type = PassphraseFactor.slot_type
 
         # Record the initial rollback-detector state (item 16) for this newly-assigned
         # luggage_id, right away rather than waiting for the next open.
@@ -3581,12 +3659,14 @@ class Luggage:
         #     here; each keyslot carries its own.
         self._keyslots_digest = None
         self._unlocked_slot_id = None
+        self._unlocked_slot_type = None
         if self.params.format_version >= 2:
             raw_keyslots = self._read_keyslots_raw_from(conn)
             self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
-            master_key, self._unlocked_slot_id = self._master_key_from_keyslots(
-                slots=self._parse_keyslots(raw_keyslots),
-                factor=PassphraseFactor(passphrase), luggage_id=self.params.luggage_id)
+            master_key, self._unlocked_slot_id, self._unlocked_slot_type = \
+                self._master_key_from_keyslots(
+                    slots=self._parse_keyslots(raw_keyslots),
+                    factors=[PassphraseFactor(passphrase)], luggage_id=self.params.luggage_id)
             master_fernet = None
             master_aead = LuggageAEAD(key=master_key)
         else:

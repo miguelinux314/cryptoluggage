@@ -9,6 +9,7 @@ from .luggage import LuggageIntegrityError
 from .luggage import PossibleRollbackDetected
 from .luggage import KeyslotError
 from .luggage import KeyslotFactor
+from .luggage import AEADKeyslotFactor
 from .luggage import PassphraseFactor
 from . import model
 from .model import Secret

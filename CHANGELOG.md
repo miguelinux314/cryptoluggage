@@ -39,6 +39,13 @@ See "Command reference" in the README for the tree.
   arguments.
 - **Fix:** the guard that refuses removing a keyslot down to only a session-scoped TPM slot read a key
   (`scope`) that TPM slots do not report (`auth_scope`), so it never fired; it does now.
+- **`cl sign` is redirectable:** on the command line the JSON record is the only thing it writes to stdout (the
+  System info/Luggage info boxes and the passphrase prompt go to stderr), so `cl sign <luggage_path> <file> >
+  record.json` saves exactly the record.
+- The word `force` is accepted at the prompt as `--force` by `secret export`, `file extract`, `luggage backup` and
+  `key remove-*` (`true`/`false` keep working); `luggage backup`'s overwrite refusal now exits 1 on the command
+  line like the other refusals. argparse's own error output names commands as the user typed them (`usage: cl
+  key remove-tpm ...`), never by their internal registry names.
 
 ### Breaking changes
 

@@ -8454,6 +8454,122 @@ class TestCommandGroups(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    # --- review additions ------------------------------------------------------------------------
+
+    def test_cli_sign_stdout_is_exactly_the_record(self):
+        """`cl sign <path> <file> > record.json` must save a loadable record: the banner, the
+        Luggage info box and everything else the open path prints go to stderr."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        data = path + ".data"
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2):
+                pass
+            with open(data, "wb") as f:
+                f.write(b"payload")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = self._cl_run(["sign", path, data], [password])
+            self.assertEqual(code, 0)
+            record = json.loads(out)     # nothing but the record on stdout
+            self.assertEqual(record["version"], "cryptoluggage-signature-v1")
+            self.assertIn("System info", err.getvalue())
+            self.assertIn("Luggage info", err.getvalue())
+            # the other luggage commands keep the boxes on stdout, as documented
+            with contextlib.redirect_stderr(io.StringIO()):
+                code, out = self._cl_run(["sign", "info", path], [password])
+            self.assertIn("System info", out)
+        finally:
+            for p in (path, data):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_cli_argparse_errors_use_the_visible_command_names(self):
+        """argparse's own usage/error lines (missing or unrecognized arguments) must name
+        commands as the user types them, never by the internal registry names, and never
+        list the internal names as choices."""
+        import cryptoluggage.__main__ as main_module
+        internal = [c.name for c in main_module.cli_fire.commands(surface="cli")
+                    if cli_groups.is_hidden(c)]
+        self.assertTrue(internal)
+        for argv, expected in ((["sign", "verify", "x.lug"], "usage: cl sign verify"),
+                               (["key", "add-tpm", "x.lug", "--session=1"], "usage: cl key add-tpm"),
+                               (["key", "remove-tpm", "x.lug", "extra"], "usage: cl <group> <subcommand>"),
+                               (["key", "add-tpm", "x.lug", "--bind", "none"], "usage: cl <group> <subcommand>"),
+                               (["secret", "cat", "x.lug"], "usage: cl scat")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = self._cl_run(argv, [])
+            text = out + err.getvalue()
+            self.assertEqual(code, 2, msg=argv)
+            self.assertIn(expected, text, msg=argv)
+            for name in internal:
+                self.assertNotIn(name, text, msg=(argv, name))
+
+    def test_force_word_and_backup_refusal_exit_code(self):
+        """README: `secret export out.csv force` at the prompt; `file extract`/`luggage backup`
+        too, and `true` still works. A refused overwrite is a failing exit code on the CLI."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        out_csv = path + ".csv"
+        backup = path + ".copy"
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["k"] = "v"
+                main = Main(luggage=l)
+                self._capture(main.dispatch_tokens, ["secret", "export", out_csv])
+                text = self._capture(main.dispatch_tokens, ["secret", "export", out_csv])
+                self.assertIn("already exists", text)
+                self.assertEqual(self._capture(main.dispatch_tokens, ["secret", "export", out_csv, "force"]), "")
+                self.assertEqual(self._capture(main.dispatch_tokens, ["secret", "export", out_csv, "true"]), "")
+                self.assertEqual(self._capture(main.dispatch_tokens, ["esecrets", out_csv, "true"]), "")
+                self.assertIn("Backed up", self._capture(main.dispatch_tokens, ["luggage", "backup", backup]))
+                self.assertIn("already exists", self._capture(main.dispatch_tokens, ["luggage", "backup", backup]))
+                self.assertIn("Backed up", self._capture(main.dispatch_tokens, ["luggage", "backup", backup, "force"]))
+            code, out = self._cl_run(["luggage", "backup", path, backup], [password])
+            self.assertEqual(code, 1)
+            self.assertIn("--force", out)
+            code, out = self._cl_run(["luggage", "backup", path, backup, "--force"], [password])
+            self.assertEqual(code, 0)
+        finally:
+            for p in (path, out_csv, backup):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_cli_group_usage_line_omits_the_luggage_path_for_machine_level_commands(self):
+        code, out = self._cl_run(["help", "utility"])
+        self.assertEqual(code, 0)
+        self.assertIn("Usage: cl utility <subcommand> [arguments]", out)
+        self.assertNotIn("<luggage_path>", out)
+        code, out = self._cl_run(["help", "key"])
+        self.assertIn("Usage: cl key <subcommand> <luggage_path> [arguments] (no luggage path for "
+                      "`key tpm install`, `key tpm uninstall`, `key tpm info`)", out)
+        code, out = self._cl_run(["help", "secret"])
+        self.assertIn("Usage: cl secret <subcommand> <luggage_path> [arguments];", out)
+
+    def test_prompt_loop_messages_name_the_words_the_user_typed(self):
+        """The prompt loop's own error boxes (through _dispatch_prompt_line, the loop body):
+        a bad `help` topic is reported as that topic, a bad group subcommand points at that
+        group's help, and argument errors name the grouped command."""
+        import cryptoluggage.__main__ as main_module
+        with self._lug() as (main, l, password, path):
+            def run(line):
+                return " ".join(self._capture(main_module._dispatch_prompt_line, main,
+                                              shlex.split(line)).split())
+            self.assertIn("Unrecognized command 'nope'", run("help nope"))
+            self.assertIn("Unrecognized command 'key-info'", run("help key-info"))
+            text = run("help key nope")
+            self.assertIn("Unknown subcommand 'nope' for 'key'", text)
+            self.assertIn("Type 'help key'", text)
+            self.assertIn("Type 'help luggage'", run("help luggage open"))
+            text = run("key add-tpm none")
+            self.assertIn("Invalid parameters for command 'key add-tpm'", text)
+            self.assertIn("Type 'help key add-tpm'", text)
+            self.assertIn("Type 'help key tpm install'", run("key tpm install a b"))
+            self.assertIn("Unrecognized command 'keys'", run("keys"))
+            self.assertIn("Secret 'zzz' not found", run("secret cat zzz"))
+            self.assertIn("Type 'help sls'", run("sls --filter"))
+
 
 if __name__ == "__main__":
     unittest.main()

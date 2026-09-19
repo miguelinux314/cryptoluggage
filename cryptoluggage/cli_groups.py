@@ -62,7 +62,9 @@ class Group:
         return next((s for s in self.subs if s.path == path), None)
 
 
-_REMOVE_BARE = ("force",)
+# `force` as a bare word (`secret export out.csv force`, `key remove-tpm force`) is the same as
+# `--force`; `true`/`false` keep working as positional values through the same parameter.
+_FORCE_BARE = ("force",)
 
 GROUPS = (
     Group("secret", "named text secrets", (
@@ -74,7 +76,7 @@ GROUPS = (
         Sub(("qr",), "qr", "Show a secret and a QR code for its 'prefix: value' lines.",
             top_level=("qr",)),
         Sub(("export",), "esecrets", "Export all secrets to an UNENCRYPTED csv file.",
-            top_level=("esecrets",)),
+            top_level=("esecrets",), bare_flags=_FORCE_BARE),
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),
     )),
@@ -83,7 +85,8 @@ GROUPS = (
         Sub(("tree",), "tree", "Show the stored files as a tree.", top_level=("tree",)),
         Sub(("import",), "icp", "Insert a disk file or folder into the luggage.",
             top_level=("icp",)),
-        Sub(("extract",), "ecp", "Extract a stored file or folder to disk.", top_level=("ecp",)),
+        Sub(("extract",), "ecp", "Extract a stored file or folder to disk.", top_level=("ecp",),
+            bare_flags=_FORCE_BARE),
         Sub(("mv",), "mv", "Move or rename a stored file or folder.", top_level=("mv",)),
         Sub(("rm",), "frm", "Delete a stored file or folder.", top_level=("rm",)),
         Sub(("info",), "file-info", "Number of files and folders and their stored size."),
@@ -102,7 +105,7 @@ GROUPS = (
         Sub(("compact",), "compact", "Reclaim unused space in the file.", top_level=("compact",)),
         Sub(("check",), "check", "Decrypt and validate every entry.", top_level=("check",)),
         Sub(("backup",), "backup", "Write a consistent copy of the luggage.",
-            top_level=("backup",)),
+            top_level=("backup",), bare_flags=_FORCE_BARE),
     )),
     Group("key", "keyslots, passphrase, hardware key, TPM", (
         Sub(("info",), "key-info", "List the keyslots, with a summary by type.",
@@ -114,10 +117,10 @@ GROUPS = (
             bare_flags=("machine", "os", "session"),
             usage_shell="<machine|os|session>", usage_cli="<--machine|--os|--session>"),
         Sub(("remove-passphrase",), "key-remove-passphrase", "Remove a passphrase keyslot.",
-            bare_flags=_REMOVE_BARE),
+            bare_flags=_FORCE_BARE),
         Sub(("remove-hw-key",), "key-remove-hw-key", "Remove a hardware-key keyslot.",
-            bare_flags=_REMOVE_BARE),
-        Sub(("remove-tpm",), "key-remove-tpm", "Remove a TPM keyslot.", bare_flags=_REMOVE_BARE),
+            bare_flags=_FORCE_BARE),
+        Sub(("remove-tpm",), "key-remove-tpm", "Remove a TPM keyslot.", bare_flags=_FORCE_BARE),
         Sub(("tpm", "install"), "key-tpm-install",
             "Install the cryptoluggage-tpmd broker service (asks for sudo).",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
@@ -147,6 +150,16 @@ GROUPS = (
 )
 
 GROUP_BY_NAME = {g.name: g for g in GROUPS}
+
+
+def display_words(command: str) -> Optional[list]:
+    """The user-visible words of a canonical command name that is only reachable through its
+    group (`key-remove-tpm` -> ["key", "remove-tpm"]); None for a top-level name."""
+    for group in GROUPS:
+        for sub in group.subs:
+            if command in (sub.command, sub.cli_command) and command not in sub.top_level:
+                return [group.name, *sub.path]
+    return None
 
 
 @dataclasses.dataclass
@@ -307,12 +320,25 @@ def bind_arguments(cmd: "autofire.Command", args) -> dict:
 
 class KebabFlagFire(autofire.AutoFire):
     """AutoFire whose generated CLI flags are kebab-case (`--prev-signature`, not
-    `--prev_signature`); the parameter names (and the parsed namespace) are unchanged."""
+    `--prev_signature`); the parameter names (and the parsed namespace) are unchanged.
+
+    argparse's own error output is also kept in user-visible terms: a grouped command's
+    subparser is named after its words (`usage: cl key remove-tpm ...`, never the internal
+    `cl key-remove-tpm`), and the top-level usage line (printed on e.g. an unrecognized
+    argument) is the generic `cl <group> <subcommand> ...` form instead of a `{scat,...}`
+    choice list that would spell out every internal name."""
 
     def build_argparser(self, prog=None, color=None):
         parser = super().build_argparser(prog=prog, color=color)
+        prog = parser.prog
+        parser.usage = (f"{prog} <group> <subcommand> <luggage_path> [arguments]  "
+                        f"(`{prog} help -v` lists them)")
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):
+                for name, sp in action.choices.items():
+                    words = display_words(name)
+                    if words is not None and sp.prog.endswith(" " + name):
+                        sp.prog = sp.prog[:-len(name)] + " ".join(words)
                 for sp in {id(p): p for p in action.choices.values()}.values():
                     for a in sp._actions:
                         old = list(a.option_strings)

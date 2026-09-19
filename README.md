@@ -874,9 +874,12 @@ No key material is ever printed, and there is no chain to show - chains are your
 
 `verify` and `info` are subcommand names and win over a file of the same name: sign such a file as `./verify`.
 
-`sign` only prints the record (this is the `cl` interactive prompt, not a real shell - there's no `>`
-redirection); copy/save the printed JSON to a file yourself if you want to keep it or chain onto it later. (The
-record's JSON format is unchanged from earlier versions; only the message is now always a file's bytes.)
+At the prompt, `sign` only prints the record (this is the `cl` interactive prompt, not a real shell - there's no
+`>` redirection); copy/save the printed JSON to a file yourself if you want to keep it or chain onto it later. On
+the command line the record is the only thing `cl sign` writes to stdout - the System info and Luggage info
+boxes and the passphrase prompt go to stderr - so `cl sign <luggage_path> <file> > record.json` saves exactly
+the record. (The record's JSON format is unchanged from earlier versions; only the message is now always a
+file's bytes.)
 
 This is a symmetric authentication primitive (a keyed MAC, not a cryptographic signature in the
 non-repudiation sense): verifying a record requires this Luggage's own passphrase, the same as producing one -

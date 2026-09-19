@@ -1037,6 +1037,65 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             self.assertTrue(os.path.exists(path + ".bak"))
             os.remove(path + ".bak")
 
+    # --- review additions ------------------------------------------------------------------------
+
+    def test_force_never_bypasses_the_reauth_guard(self):
+        """`--force` (or the word `force`) only skips the tier-3 typed confirmation: from a
+        session not opened by a passphrase, removing the passphrase slot must still re-prove
+        the passphrase first, and a wrong one is refused with the slot intact."""
+        with self._tpm_session() as (password, path, lug):
+            main = Main(luggage=lug)
+            for line in ("key remove-passphrase --force", "key remove-passphrase force"):
+                out, mocks = self._run(main, line, prompt="unused",
+                                       getpass=[bytearray(b"totally wrong")])
+                self.assertIn("Incorrect passphrase", out, msg=line)
+                mocks[0].assert_not_called()
+                self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]),
+                                 1, msg=line)
+            # the right passphrase passes the guard, and --force then skips only the prompt
+            out, mocks = self._run(main, "key remove-passphrase --force", prompt="unused",
+                                   getpass=[bytearray(password.encode())])
+            mocks[0].assert_not_called()
+            self.assertIn("Revoked keyslot", out)
+            self.assertEqual([s["type"] for s in lug.list_keyslots()], ["tpm2"])
+
+    def test_session_only_guard_does_not_over_refuse(self):
+        """The fixed guard (auth_scope) fires only when EVERY remaining slot is session-scoped:
+        a persistent TPM slot next to a session one leaves the ordinary tier-3 confirmation,
+        and a persistent-only remainder is never mistaken for a session one."""
+        with self._lug() as (password, path, lug):
+            main = Main(luggage=lug)
+            lug.enroll_keyslot(Tpm2Factor(bind="none", session=True))
+            lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong")
+            self.assertNotIn("session-scoped slot remaining", out)
+            self.assertIn("I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE",
+                          mocks[0].call_args.args[0])
+            self.assertIn("Keyslot not revoked", out)
+            self.assertEqual(len(lug.list_keyslots()), 3)
+        with self._lug() as (password, path, lug):
+            main = Main(luggage=lug)
+            lug.enroll_keyslot(Tpm2Factor(bind="none"))    # the old persistent unbound level
+            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong")
+            self.assertNotIn("session-scoped slot remaining", out)
+            self.assertIn("Keyslot not revoked", out)
+
+    def test_old_persistent_unbound_slot_still_lists_and_removes(self):
+        """A pre-existing bind=none, persistent slot (no longer creatable from the CLI) still
+        opens the Luggage (see _tpm_session), shows in `key info` and is removable by
+        `key remove-tpm` - including as this session's own slot, with no re-auth needed."""
+        with self._tpm_session() as (password, path, lug):
+            main = Main(luggage=lug)
+            out, _ = self._run(main, "key info")
+            self.assertIn("bind=none scope=persistent", out)
+            self.assertIn("(this session)", out)
+            self.assertIn("Summary: 1 passphrase, 1 tpm2 (TPM).", out)
+            out, mocks = self._run(main, "key remove-tpm", prompt="unused",
+                                   getpass=[bytearray(b"never asked")])
+            self.assertIn("Revoked keyslot", out)
+            mocks[1].assert_not_called()
+            self.assertEqual([s["type"] for s in lug.list_keyslots()], ["passphrase"])
+
 
 # --- Review additions: daemon concurrency regressions --------------------------------------------
 

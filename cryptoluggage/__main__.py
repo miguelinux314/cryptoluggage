@@ -1234,8 +1234,8 @@ class Main:
             self.luggage.backup(dest_path, overwrite=parse_bool_flag(force))
         except OverwriteRefuseError:
             print(f"{dest_path!r} already exists. Pass 'true' as the second argument (force) "
-                  f"to overwrite. Nothing was backed up.")
-            return
+                  f"(--force on the command line) to overwrite. Nothing was backed up.")
+            return False
         print(f"Backed up to {dest_path}.")
 
     @autofire.method("compact", category="luggage", surfaces="shell")
@@ -1257,7 +1257,8 @@ class Main:
             print(f"Nothing to compact: only "
                   f"{_format_size_human(result['reclaimable_before'])} reclaimable out of "
                   f"{_format_size_human(result['size_before'])}. Pass 'true' as the first "
-                  f"argument (force) to compact anyway.")
+                  f"argument (force) at the prompt, or drop --lazy on the command line, to "
+                  f"compact anyway.")
             return
         saved = result["size_before"] - result["size_after"]
         print(f"Compacted: {_format_size_human(result['size_before'])} -> "
@@ -1865,7 +1866,9 @@ class Main:
 
         The message is the file's bytes. Stateless, chainable - see README. Prints the
         resulting record as JSON; save it yourself if you want to keep it (e.g.
-        `sign data.bin` at the prompt).
+        `sign data.bin` at the prompt). On the command line the record is the only thing
+        written to stdout (the System info/Luggage info boxes and the passphrase prompt go to
+        stderr), so `cl sign <luggage_path> <file> > record.json` saves exactly the record.
 
         `sign verify` and `sign info` are subcommands: a file literally named `verify` or
         `info` is reached as `./verify`.
@@ -2632,7 +2635,18 @@ def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
     _print_box([_group_section(group, fire, surface)])
     print(flush=True)
     if surface == "cli":
-        print(f"Usage: cl {group.name} <subcommand> <luggage_path> [arguments]; optional "
+        visible = [s for s in group.subs if s.cli]
+        machine_level = [s for s in visible if s.machine_level]
+        if len(machine_level) == len(visible):
+            path_note = ""
+            path_word = ""
+        else:
+            path_word = " <luggage_path>"
+            path_note = ("" if not machine_level else
+                         " (no luggage path for " +
+                         ", ".join(f"`{group.name} {' '.join(s.path)}`" for s in machine_level)
+                         + ")")
+        print(f"Usage: cl {group.name} <subcommand>{path_word} [arguments]{path_note}; optional "
               "arguments are --flags. `cl help " + group.name + " <subcommand>` (or -h after "
               "it) shows one subcommand's detail.")
     else:
@@ -2763,6 +2777,25 @@ def _open_luggage_resource(luggage_path):
         luggage.close()
 
 
+# The one-shot commands whose stdout is a document meant to be redirected or piped (`cl sign
+# <luggage_path> <file> > record.json`): everything the open path prints ahead of it - the
+# System info banner, the Luggage info box, "Trying the TPM..." and the rest - goes to
+# stderr instead, so stdout holds exactly the command's own output. On a terminal both
+# streams land in the same place and nothing looks different.
+_DATA_STDOUT_METHODS = frozenset({"sign_data"})
+
+
+@contextlib.contextmanager
+def _open_luggage_resource_boxes_to_stderr(luggage_path):
+    with contextlib.redirect_stdout(sys.stderr):
+        luggage = _open_luggage_or_exit(luggage_path)
+        _print_open_luggage_box(luggage)
+    try:
+        yield luggage
+    finally:
+        luggage.close()
+
+
 def _exit_code_from_bool(rv: bool) -> int:
     return 0 if rv else 1
 
@@ -2820,9 +2853,11 @@ _CLI_WRAPPED_METHODS = (
 def _register_cli_wrappers() -> None:
     for method_name in _CLI_WRAPPED_METHODS:
         spec = getattr(Main, method_name)._autofire_method
+        resource = (_open_luggage_resource_boxes_to_stderr
+                    if method_name in _DATA_STDOUT_METHODS else _open_luggage_resource)
         cli_fire.command(
             *spec.names, category=spec.category, surfaces="cli",
-            resource=_open_luggage_resource, result=_exit_code_lenient,
+            resource=resource, result=_exit_code_lenient,
             **spec.meta)(_make_cli_wrapper(method_name))
 
 
@@ -2944,6 +2979,15 @@ def _build_invocation_parser():
 _HANDWRITTEN_TOPLEVEL_NAMES = frozenset({"open", "create", "info", "help"})
 
 
+def _command_words(tokens) -> list:
+    """The command words of a token list, for messages: ["key", "add-tpm"] for a grouped line
+    (["key", "tpm", "info"] for a sub-subcommand), or just the first word."""
+    resolution = cli_groups.resolve(tokens, "shell")
+    if resolution.kind == "command" and resolution.sub.path:
+        return [resolution.group.name, *resolution.sub.path]
+    return [tokens[0]]
+
+
 def _run_help_or_exit(words, verbose: bool) -> None:
     try:
         _print_help("cli", words, verbose=verbose)
@@ -2995,10 +3039,16 @@ def __main__():
 
     # System info first, on every command - except the info family (`info`, `luggage info`,
     # `utility info`), which prints its own System info box (and must stay clean for --json).
+    # For a command whose stdout is a document (`cl sign ... > record.json`) the banner goes
+    # to stderr, like the boxes its resource prints (see _open_luggage_resource_boxes_to_stderr).
     banner_printed = name != "info"
+    cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
+    banner_to_stderr = (cli_command is not None
+                        and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
     if banner_printed:
-        _print_system_banner()
-    if any(name in cmd.names for cmd in cli_fire.commands(surface="cli")):
+        with contextlib.redirect_stdout(sys.stderr) if banner_to_stderr else contextlib.nullcontext():
+            _print_system_banner()
+    if cli_command is not None:
         sys.exit(cli_fire.run_cli([name, *args], prog="cl"))
 
     invocation_parser, _ = _build_invocation_parser()
@@ -3103,28 +3153,38 @@ def __main__():
                 session.prompt(formatted_text, auto_suggest=prompt_toolkit.auto_suggest.AutoSuggestFromHistory()))
             if not commands:
                 continue
-            name = commands[0]
-            try:
-                main.dispatch_tokens(commands)
-            except autofire.UnknownCommandError:
-                _print_message_box(
-                    f"Unrecognized command {name!r}. Type 'help' to see available commands.")
-            except cli_groups.GroupError as ex:
-                _print_message_box(f"{ex} Type 'help {name}' to see the group.")
-            except autofire.SurfaceError:
-                # Unreachable today (every command self.fire holds is registered
-                # surfaces="shell") - kept for the same reason autofire itself raises a
-                # distinct type for it: a future command added to this registry without
-                # surfaces="shell" should fail with a clear message, not a KeyError/TypeError.
-                _print_message_box(f"Command {name!r} is not available in the interactive shell.")
-            except autofire.ArgumentError as ex:
-                _print_message_box(
-                    f"Invalid parameters for command {name!r}: {ex}\n"
-                    f"Type 'help {name}' to see usage.")
-            except SecretNotFoundError as ex:
-                _print_message_box(f"Secret {ex.secret_name!r} not found.")
+            _dispatch_prompt_line(main, commands)
         except (KeyboardInterrupt, EOFError):
             main.exit_luggage()
+
+
+def _dispatch_prompt_line(main: Main, commands: list) -> None:
+    """One prompt line (already split): dispatch it and turn the dispatch-layer errors into
+    the prompt's message boxes. Anything else a command raises propagates, exactly as it did
+    when this body lived inline in the loop."""
+    # The words the messages below name: the group and subcommand for a grouped line (`key
+    # add-tpm`), the group a `help <group> ...` line asked about, or the bare first word.
+    name = " ".join(_command_words(commands))
+    group_word = (commands[1] if commands[0] == "help" and len(commands) > 1
+                  else commands[0])
+    try:
+        main.dispatch_tokens(commands)
+    except autofire.UnknownCommandError as ex:
+        _print_message_box(
+            f"Unrecognized command {ex.name or name!r}. Type 'help' to see available commands.")
+    except cli_groups.GroupError as ex:
+        _print_message_box(f"{ex} Type 'help {group_word}' to see the group.")
+    except autofire.SurfaceError:
+        # Unreachable today (every command self.fire holds is registered surfaces="shell") -
+        # kept for the same reason autofire itself raises a distinct type for it: a future
+        # command added to this registry without surfaces="shell" should fail with a clear
+        # message, not a KeyError/TypeError.
+        _print_message_box(f"Command {name!r} is not available in the interactive shell.")
+    except autofire.ArgumentError as ex:
+        _print_message_box(
+            f"Invalid parameters for command {name!r}: {ex}\nType 'help {name}' to see usage.")
+    except SecretNotFoundError as ex:
+        _print_message_box(f"Secret {ex.secret_name!r} not found.")
 
 
 if __name__ == '__main__':

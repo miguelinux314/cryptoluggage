@@ -5983,7 +5983,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_shell_registry_has_all_30_commands_plus_help(self):
+    def test_shell_registry_has_all_32_commands_plus_help(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5993,7 +5993,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
                     "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
                     "backup", "compact", "keys", "key-add", "key-revoke", "trust-hw-key",
-                    "trust-machine", "tpm-status",
+                    "trust-machine", "tpm-status", "tpm-install", "tpm-uninstall",
                     "sign", "verify-signature", "passgen", "quit", "help",
                 })
         finally:
@@ -6007,7 +6007,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         dispatchable through cli_fire.run_cli()/dispatch()."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")},
                          {"repass", "upgrade", "compact",
-                          "keys", "key-add", "key-revoke", "trust-hw-key"})
+                          "keys", "key-add", "key-revoke", "trust-hw-key", "trust-machine"})
 
     def test_multi_word_secret_name_via_shell_dispatch(self):
         """scat/sset/srm used to take *args to let an unquoted secret name contain spaces;

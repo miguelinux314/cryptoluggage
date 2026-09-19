@@ -368,7 +368,7 @@ def _format_version_label(format_version: int) -> str:
 
 
 def print_luggage_info(info: dict = None, as_json: bool = False,
-                       check_updates: bool = False) -> None:
+                       check_updates: bool = False, include_system: bool = True) -> None:
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
     be present and when - and a "System info" section describing the currently-running
     environment (never mixed into the Luggage's own info or its --json output, since that's
@@ -384,6 +384,8 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     :param check_updates: if True, System info's library version rows also query PyPI for
       the latest release and are colored OK/WARN accordingly - see _system_info_rows. The
       only case where cl info touches the network at all; False by default.
+    :param include_system: False skips the System info box, for a caller that already
+      printed it (see _print_system_banner) and only wants the Luggage's own box now.
     """
     if info is None:
         _print_box([("System info", _system_info_rows(check_updates=check_updates))])
@@ -509,9 +511,34 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     system_section = ("System info", _system_info_rows(check_updates=check_updates))
     luggage_section = ("Luggage info", rows)
     widths = _box_widths([system_section, luggage_section])
-    _print_box([system_section], widths=widths)
+    if include_system:
+        _print_box([system_section], widths=widths)
+        print(flush=True)
+        _print_box([luggage_section], widths=widths)
+    else:
+        _print_box([luggage_section], widths=_box_widths([luggage_section]))
+
+
+def _print_system_banner() -> None:
+    """The System info box, printed first by every `cl` command (ahead of any prompt) so the
+    environment - versions, TPM/hardware-key support - is always in view. Local only: it never
+    queries PyPI (that stays an explicit `cl info`/interactive `info` thing), so it adds no
+    network access and no noticeable delay to any command."""
+    _print_box([("System info", _system_info_rows(check_updates=False))])
     print(flush=True)
-    _print_box([luggage_section], widths=widths)
+
+
+def _print_open_luggage_box(luggage, check_updates: bool = False,
+                            include_system: bool = False) -> None:
+    """The detailed Luggage info box for an already-opened (so, password-authenticated)
+    Luggage - the same rows `info` shows in the interactive shell, including the secret count
+    and the rollback check as it stood when this session opened."""
+    info = cryptoluggage.Luggage.inspect(luggage.path)
+    if info.get("format_version", 0) >= 2:
+        info["rollback_check"] = luggage.rollback_check_at_open
+    info["secret_count"] = len(luggage.secrets)
+    print_luggage_info(info, check_updates=check_updates, include_system=include_system)
+    print(flush=True)
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
@@ -1115,11 +1142,14 @@ class Main:
         report "valid" forever after the first call (the local record self-heals to match
         during open, so a live recheck can never again show "not present"/"invalid" for the
         rest of this session)."""
+        self._print_session_info(quiet=quiet, include_system=True)
+
+    def _print_session_info(self, quiet: bool, include_system: bool) -> None:
         info = cryptoluggage.Luggage.inspect(self.luggage.path)
         if info.get("format_version", 0) >= 2:
             info["rollback_check"] = self.luggage.rollback_check_at_open
         info["secret_count"] = len(self.luggage.secrets)
-        print_luggage_info(info, check_updates=not quiet)
+        print_luggage_info(info, check_updates=not quiet, include_system=include_system)
 
     @autofire.method("check", category="luggage", surfaces="shell")
     def check_luggage(self):
@@ -1575,6 +1605,39 @@ class Main:
             return False
         print(f"Enrolled TPM keyslot {slot_id} (bind={bind}, session={session}). It can now "
               f"open this Luggage on its own.")
+        return True
+
+    @autofire.method("tpm-install", "tpm_install", category="keyslots", surfaces="shell")
+    def tpm_install(self, print_only: bool = False) -> bool:
+        """Install cryptoluggage-tpmd, the small system service that lets an unprivileged
+        account use a TPM keyslot without holding raw access to the TPM (see "TPM keyslot" in
+        the README). Prints the exact root install script, then asks for a typed confirmation
+        before running it via sudo; nothing on this machine changes without that confirmation.
+        Pass print_only=true to just print the script (also what a non-Debian/non-systemd
+        system gets automatically).
+
+        :return: True if the script was printed/run successfully; False otherwise.
+        """
+        return self._run_tpm_service_command(_cli_tpm_install, parse_bool_flag(print_only))
+
+    @autofire.method("tpm-uninstall", "tpm_uninstall", category="keyslots", surfaces="shell")
+    def tpm_uninstall(self, print_only: bool = False) -> bool:
+        """Remove cryptoluggage-tpmd. Touches no users, groups, or enrolled keyslots - TPM
+        keyslots simply stop working until it is reinstalled; passphrase and FIDO2 keyslots
+        are unaffected. Same print-then-typed-confirmation flow as tpm-install.
+
+        :return: True if the script was printed/run successfully; False otherwise.
+        """
+        return self._run_tpm_service_command(_cli_tpm_uninstall, parse_bool_flag(print_only))
+
+    @staticmethod
+    def _run_tpm_service_command(command, print_only: bool) -> bool:
+        # The shared CLI helpers report through sys.exit; inside the interactive shell that
+        # must end the command, not the whole session.
+        try:
+            command(print_only=print_only)
+        except SystemExit as ex:
+            return ex.code in (None, 0)
         return True
 
     @autofire.method("tpm-status", "tpm_status", category="keyslots", surfaces="shell")
@@ -2165,6 +2228,7 @@ _register_categories(cli_fire)
 @contextlib.contextmanager
 def _open_luggage_resource(luggage_path):
     luggage = _open_luggage_or_exit(luggage_path)
+    _print_open_luggage_box(luggage)
     try:
         yield luggage
     finally:
@@ -2225,6 +2289,18 @@ def trust_hw_key(luggage):
     return Main(luggage=luggage).trust_hw_key()
 
 
+@cli_fire.command("trust-machine", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def trust_machine(luggage, bind="none", session=False):
+    """Enroll this machine's TPM as an additional way to unlock a Luggage.
+
+    One-shot equivalent of `cl open` + `trust-machine` + `quit`. bind is none, machine
+    (PCR 0-3) or os (PCR 4,7); session stores the local secret in tmpfs, so the slot stops
+    working at the next reboot.
+    """
+    return Main(luggage=luggage).trust_machine(bind=bind, session=session)
+
+
 @cli_fire.command("key-revoke", category="keyslots", surfaces="cli",
                    resource=_open_luggage_resource, result=_exit_code_from_bool)
 def key_revoke(luggage, slot_id, force=False):
@@ -2267,6 +2343,21 @@ _EXTRA_CLI_COMMANDS_FOR_DISPLAY = [
         name="info", aliases=(), func=None, category="luggage", surfaces=frozenset({"cli"}),
         summary="Show information about a Luggage (or this machine) without opening it.",
         detail="", params=(), resource=None, resource_params=(), result=None, meta={}),
+    autofire.Command(
+        name="tpm-install", aliases=(), func=None, category="keyslots",
+        surfaces=frozenset({"cli"}),
+        summary="Install cryptoluggage-tpmd, the TPM access-broker service (asks for sudo).",
+        detail="", params=(), resource=None, resource_params=(), result=None, meta={}),
+    autofire.Command(
+        name="tpm-status", aliases=(), func=None, category="keyslots",
+        surfaces=frozenset({"cli"}),
+        summary="Report which TPM access route this machine has (read-only, no root).",
+        detail="", params=(), resource=None, resource_params=(), result=None, meta={}),
+    autofire.Command(
+        name="tpm-uninstall", aliases=(), func=None, category="keyslots",
+        surfaces=frozenset({"cli"}),
+        summary="Remove cryptoluggage-tpmd (touches no users, groups or keyslots).",
+        detail="", params=(), resource=None, resource_params=(), result=None, meta={}),
 ]
 
 
@@ -2298,6 +2389,11 @@ def __main__():
             print("Error: Insufficient commands\n")
         sys.exit(-1 if not argv else 0)
     wants_help = any(a in ("-h", "--help") for a in argv[1:])
+    # System info first, on every command - except -h (help boxes only) and `info`, which
+    # prints its own System info box (and must stay clean for --json).
+    banner_printed = not wants_help and argv[0] != "info"
+    if banner_printed:
+        _print_system_banner()
     if argv[0] in cli_command_names:
         if wants_help:
             cmd = next(c for c in cli_fire.commands(surface="cli") if argv[0] in c.names)
@@ -2479,7 +2575,7 @@ def __main__():
     # Show the same System info/Luggage info boxes `info` prints, once, right as the
     # interactive session starts - immediate context (format version, KDF, size, signature
     # chain...) about the Luggage just opened/created, without the user having to ask.
-    main.print_info()
+    main._print_session_info(quiet=False, include_system=not banner_printed)
     print()
     print_upgrade_recommendation_if_needed(luggage)
     while True:

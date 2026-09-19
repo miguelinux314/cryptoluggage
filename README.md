@@ -12,17 +12,22 @@ concrete gap this implies.
 A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
 pickle, `cl upgrade-format`), opt-in Argon2id (now the default for new Luggages, alongside format version 2),
 a local rollback-detector warning, envelope encryption with keyslots as part of format version 2 (a random
-master key wrapped under one or more independent ways in - `keys`/`key-add`/`key-revoke`, groundwork for
-hardware-key and TPM unlocking),
-new `check`/`backup`/`info`/`repass`/`upgrade` commands, boxed/sectioned
-help on every command and surface, and a few breaking changes (`open` on a missing path now raises instead of
-creating one; `--legacy` requires the sandboxed Docker tool; `create_new` on an existing path raises instead
-of exiting). Full details in [`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in
-"Security model" below.
+master key wrapped under one or more independent ways in - `keys`/`key-add`/`key-revoke`), a FIDO2 hardware
+security key as an additional keyslot (`trust-hw-key` - touch-only by default, see "Hardware key (FIDO2)"
+below), new `check`/`backup`/`info`/`repass`/`upgrade` commands, boxed/sectioned help on every command and
+surface, and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy`
+requires the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting; the Python
+floor is raised to 3.10, and `fido2>=2.0,<3` is now a plain, non-optional dependency). Full details in
+[`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
 
 ## Installation
 
 `pip install cryptoluggage`
+
+This now always installs `fido2` too (a plain dependency since v4.0.0, needed for the hardware-key keyslot -
+see "Hardware key (FIDO2)" below); it is pure Python with no C extension, so this is a light addition
+regardless of whether you ever use a hardware key. `cl info` shows a "Hardware key support" line confirming
+it installed correctly.
 
 ## Creating and opening Luggages:
 
@@ -537,9 +542,10 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`keys` lists them, `key-add` enrolls another passphrase, `key-revoke <slot_id>` removes one. Each is also
-available as a one-shot `cl keys`/`cl key-add`/`cl key-revoke <luggage_path> <slot_id>` outside the
-interactive shell.
+`keys` lists them, `key-add` enrolls another passphrase, `trust-hw-key` enrolls a FIDO2 hardware security key
+(see "Hardware key (FIDO2)" below), `key-revoke <slot_id>` removes one. Each is also available as a one-shot
+`cl keys`/`cl key-add`/`cl trust-hw-key`/`cl key-revoke <luggage_path> <slot_id>` outside the interactive
+shell.
 
 ```
 ◐ Luggage ◑ keys
@@ -566,6 +572,76 @@ format version 2: it takes a backup, generates the random master key, re-encrypt
 writes the initial passphrase keyslot, all in a single transaction - an interruption partway through leaves
 the original untouched. Your passphrase doesn't change. This is never automatic: an existing Luggage keeps
 working exactly as it is, forever, unless you ask for this explicitly.
+
+### Hardware key (FIDO2)
+
+A FIDO2 security key (a YubiKey or similar) can be enrolled as an additional keyslot, alongside your
+passphrase - not instead of it. `pip install`ing cryptoluggage now always pulls in `fido2` (`fido2>=2.0,<3`,
+a plain dependency since v4.0.0, not an optional extra) - `cl info`'s "Hardware key support" line confirms
+it is actually available.
+
+```
+◐ Luggage ◑ trust-hw-key
+Found: YubiKey 5 NFC (AAGUID ...)
+this key has no PIN or biometric capability at all - it will always be touch-only, and cannot later start
+demanding a PIN.
+Your passphrase (and any other keyslot) keeps working - nothing is re-encrypted. This key's own secret
+derives the unlock key internally; nothing about it is stored in the clear, not even that a hardware key is
+enrolled at all. Opening will need only this key plugged in and a touch - no PIN, no password - so anyone
+who can physically touch this key while it is plugged in can open this Luggage; a locked screen is what
+stands between them and it. It survives copying this file elsewhere. A lost or reset key takes every
+Luggage it was ever enrolled into down at once, with no warning and no recovery from the key's side (a plain
+'ykman fido reset' done for an unrelated website login is enough) - enroll a second, backup key while both
+are in hand. Type exactly the following to proceed:
+I TRUST THIS HARDWARE KEY
+> I TRUST THIS HARDWARE KEY
+Enrolled keyslot 9c4e...1a (2 touch(es)). It can now open this Luggage on its own.
+```
+
+**What it actually is.** Not an authentication mechanism - the key is used purely as a non-extractable PRF,
+via the FIDO2 `hmac-secret` extension. The exact same touch that would unlock a LUKS-encrypted disk on Linux
+via `systemd-cryptenroll --fido2-device` derives cryptoluggage's own key-encryption key, per Luggage,
+without the key ever leaving the device. Every Luggage a key is enrolled into shares one resident
+(discoverable) credential on that key - `cl open`/`trust-hw-key` never store which credential or which
+device in the clear; they simply try the connected key and see if it opens something.
+
+**Touch-only, and what that accepts.** By default, opening needs the key plugged in and a touch - no PIN, no
+password. This is a deliberate trade against PIN-entry friction on every unlock, and it narrows the security
+boundary to "the key is present and someone touched it" - for a key left permanently plugged in, that is
+close to no secret at all, only possession. If you want a stronger boundary, set a PIN on the key yourself
+(`ykman fido access change-pin`, or similar) - cryptoluggage does not lower a key's own PIN/UV requirement,
+it simply doesn't add one of its own.
+
+**The `alwaysUv` drift warning.** Some keys (a YubiKey Bio, or any key with "Always Require UV" turned on)
+never honour touch-only in the first place - `trust-hw-key` detects this from the same no-touch capability
+check it already makes, and tells you up front which of three cases applies: no PIN/biometric capability at
+all (this key will always be touch-only); a PIN/biometric it doesn't have configured *yet* (a genuine risk -
+if one gets configured later, by cryptoluggage or by anything else, this keyslot can silently stop
+unlocking, for every Luggage that key is enrolled into, at once); or a PIN/biometric already active (every
+unlock through this key will ask for it, regardless of cryptoluggage's own policy). If a key's PIN policy
+changes after enrollment in a way that invalidates the recorded state, opening through it fails cleanly with
+a message pointing back at `trust-hw-key` - re-run it to re-enroll.
+
+**The reset/lockout warning, stated plainly.** A FIDO2 keyslot fails in one way a passphrase (or the TPM)
+never does: resetting the key (`ykman fido reset`, or 8 wrong PIN attempts *from any application*, not just
+cryptoluggage) erases every credential on it - and therefore this keyslot, in every Luggage that key was
+ever enrolled into, simultaneously, with no warning and no recovery. `key-revoke` only removes this
+Luggage's own wrapped copy of the key; it never touches the credential on the device itself, since other
+Luggages may still depend on it - `ykman fido credentials delete` is the manual, cross-Luggage-destructive
+way to actually remove it from the key.
+
+**Backup-key advice.** Because of the above, treat a FIDO2-only Luggage as strictly riskier than a
+passphrase-protected one: keep at least one passphrase keyslot you cannot lose, or enroll a second physical
+key while both are in hand, before relying on hardware-only access.
+
+`cl open` tries an enrolled FIDO2 key automatically, before asking for a passphrase at all (if the key does
+not open the Luggage, or you press Ctrl-C during the touch wait, it falls back to the ordinary passphrase
+prompt; `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<seconds>` changes the 30s touch deadline) - `--no-fido2` (or
+`CRYPTOLUGGAGE_NO_FIDO2=1`) skips this entirely,
+`--fido2` forces the attempt even if a PIN-retry budget would otherwise skip it, and `--fido2-device N`
+picks a specific key when more than one is connected (cryptoluggage otherwise refuses to guess, rather than
+risk offering the wrong PIN to the wrong key). `keys --identify` touches a connected key once and marks
+which slot it opens.
 
 ### Information about the open Luggage
 

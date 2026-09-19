@@ -5242,9 +5242,13 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             mock_fetch.assert_not_called()
         labels = [row[0] for row in rows]
         self.assertEqual(labels, ["Hostname", "Python version",
-                                  "cryptoluggage version", "cryptography version"])
-        # Default (check_updates=False): plain 2-tuples, no OK/WARN styling.
-        self.assertTrue(all(len(row) == 2 for row in rows))
+                                  "cryptoluggage version", "cryptography version",
+                                  "Hardware key support"])
+        # Default (check_updates=False): plain 2-tuples for every row that depends on the
+        # (skipped) network check - "Hardware key support" is a local, no-network check, so
+        # it is always styled, check_updates or not.
+        self.assertTrue(all(len(row) == 2 for row in rows if row[0] != "Hardware key support"))
+        self.assertEqual(len(next(row for row in rows if row[0] == "Hardware key support")), 3)
 
     def test_system_info_rows_check_updates_ok_when_up_to_date(self):
         with unittest.mock.patch(
@@ -5974,7 +5978,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_shell_registry_has_all_27_commands_plus_help(self):
+    def test_shell_registry_has_all_28_commands_plus_help(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5983,7 +5987,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertEqual(names, {
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
                     "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
-                    "backup", "compact", "keys", "key-add", "key-revoke",
+                    "backup", "compact", "keys", "key-add", "key-revoke", "trust-hw-key",
                     "sign", "verify-signature", "passgen", "quit", "help",
                 })
         finally:
@@ -5997,7 +6001,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         dispatchable through cli_fire.run_cli()/dispatch()."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")},
                          {"repass", "upgrade", "compact",
-                          "keys", "key-add", "key-revoke"})
+                          "keys", "key-add", "key-revoke", "trust-hw-key"})
 
     def test_multi_word_secret_name_via_shell_dispatch(self):
         """scat/sset/srm used to take *args to let an unquoted secret name contain spaces;

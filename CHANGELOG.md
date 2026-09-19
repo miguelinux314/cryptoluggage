@@ -347,6 +347,47 @@ See `README.md`'s "Security model" section for the full rationale behind each of
   - Fixed along the way, applicable to every Luggage: a failed open now releases the advisory
     file lock for *any* failure reason, not just malformed parameters - retrying after a wrong
     passphrase could previously raise `LuggageInUseError` instead of failing cleanly.
+- **FIDO2 hardware security key as a keyslot** - the first concrete `KeyslotFactor` built on
+  top of the envelope/keyslot machinery above. A YubiKey or similar can now be enrolled
+  (`trust-hw-key`) as an additional, independent way to unlock a format_version 2 Luggage,
+  alongside (never instead of) your passphrase.
+  - Not an authentication mechanism: the device is used purely as a non-extractable PRF via
+    the FIDO2 `hmac-secret` extension - the same pattern `systemd-cryptenroll --fido2-device`
+    uses for LUKS. Every Luggage a key is enrolled into shares one resident (discoverable)
+    credential on that key; nothing about which device or credential is enrolled is ever
+    stored in the clear, matching every other keyslot type.
+  - **Touch-only by default, no PIN/UV required** - a deliberate trade against PIN-entry
+    friction, explicitly accepted as narrowing the security boundary to "the key is present
+    and someone touched it" for a permanently-plugged-in key; stated plainly in
+    `trust-hw-key`'s confirmation text and the README, not as a footnote. A key whose own
+    policy (`alwaysUv`, or a PIN already configured) escalates past this still works -
+    `trust-hw-key` classifies and warns about this drift risk at enrollment time, from a
+    no-touch capability check.
+  - `cl open` tries an enrolled FIDO2 key automatically before falling back to a passphrase
+    prompt, gated on device presence/count and a PIN-retry budget so it never turns an
+    almost-locked-out key into an actually-locked-out one without being asked
+    (`--no-fido2`/`--fido2`/`--fido2-device`, `CRYPTOLUGGAGE_NO_FIDO2`;
+    `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<seconds>` overrides the 30s touch deadline). The device the
+    gates checked is the one the open then uses (no second enumeration in between); a
+    Ctrl-C during the touch wait is reported as cancelled, not as a timeout; and a failed
+    attempt names why (no credential on this key, wrong PIN, no touch, UV state possibly
+    changed since enrollment).
+  - The UV-consistency post-check applies wherever "does this key open this slot" is asked
+    (unlock, `keys --identify`, the revocation re-auth guard, and `trust-hw-key`'s
+    already-enrolled check - so a key whose PIN/UV state drifted since enrollment can be
+    re-enrolled rather than refused as a duplicate). A FIDO2 slot whose label is damaged
+    still opens (the label is not load-bearing; `keys` reports it as `label_error`).
+  - New module `cryptoluggage/fido2_keyslot.py` (`Fido2Factor`, `Fido2Interaction`) - the
+    `fido2` package is imported lazily throughout, so a Luggage/session with no FIDO2 slot
+    never pays for it.
+  - The non-passphrase-session re-authentication guard (originally scoped to the passphrase
+    slot alone) is broadened: revoking any keyslot other than the one that opened the current
+    session, from a session with no passphrase slot, now also needs a fresh re-verification.
+  - **Packaging**: the Python floor is raised to `>=3.10` and `fido2>=2.0,<3` is now a plain
+    dependency (not an optional extra) - `cl info` gained a "Hardware key support" line.
+  - New `test/fake_fido2.py`: a software CTAP2.1 authenticator (real `python-fido2` client
+    code runs against it - CBOR, `ClientPin`, the `hmac-secret` extension's real ECDH/AES) for
+    testing the whole flow without real hardware.
 
 ## v3.1.4 - 2025/12/31
 

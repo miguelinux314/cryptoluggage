@@ -39,6 +39,12 @@ from cryptoluggage import autofire
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
                                    KeyslotError, PassphraseFactor)
+# fido2_keyslot.py never imports the `fido2` package at module level (see its own
+# docstring), so importing these names costs nothing on a path that never touches FIDO2 -
+# only actually calling into a Fido2Factor does.
+from cryptoluggage.fido2_keyslot import (
+    Fido2Factor, Fido2Interaction, Fido2NotAvailableError,
+    DEFAULT_ENROLL_TIMEOUT_MS, uv_capability_message)
 
 
 def parse_bool_flag(value) -> bool:
@@ -182,6 +188,17 @@ def _system_info_rows(check_updates: bool = False) -> list:
         else:
             style = _BOX_OK_STYLE
         rows.append((label, f"{installed} (latest: {latest})", style))
+    try:
+        from cryptoluggage.fido2_keyslot import _require_fido2
+        _require_fido2()
+    except Fido2NotAvailableError as ex:
+        # fido2 is a plain (non-optional) dependency since cryptoluggage >= 4.0.0, so this
+        # is rare - a broken venv, an offline install, or a manually removed package - but
+        # worth a clear line here rather than a raw ImportError the first time a FIDO2
+        # command actually needs it.
+        rows.append(("Hardware key support", f"not installed ({ex})", _BOX_WARN_STYLE))
+    else:
+        rows.append(("Hardware key support", "available", _BOX_OK_STYLE))
     return rows
 
 
@@ -558,6 +575,112 @@ def warn_if_weak_passphrase(passphrase):
               f"guessable one safe. Consider `passgen` for a strong random one.")
 
 
+class CliFido2Interaction(Fido2Interaction):
+    """PIN entry for a FIDO2 key, via the CLI - reached only on a key whose own alwaysUv
+    policy (or a PIN it already has configured) escalates past cryptoluggage's touch-only
+    default (see ROADMAP.md's UV/PIN policy).
+
+    Single-shot-with-memoization-until-rejection: a fresh-device enrollment genuinely needs
+    several separate request_pin calls (CTAP 2.1 clears a pinUvAuthToken's mc/ga permissions
+    after each operation, by design, so a token cannot be reused across them) - the entered
+    PIN is re-offered to each one, but dropped for the rest of this command's run the instant
+    reject_pin() is called (see _reject_pin_if_needed below) - so a PIN the key already
+    ACCEPTED seconds earlier is never blindly retried, which could never decrement the
+    key's own retry counter anyway.
+
+    Honest residual, not claimed away: the PIN is held here as a plain str (get_pin_token()
+    takes one) for the rest of this command's run - the same class of residual the README
+    already documents for getpass.getpass() fallbacks.
+    """
+
+    def __init__(self):
+        self._pin = None
+
+    def prompt_up(self) -> None:
+        print("Touch your security key now...")
+
+    def request_pin(self, permissions, rp_id):
+        if self._pin is not None:
+            return self._pin
+        buf = getpass_bytes(prompt="Security key PIN: ")
+        try:
+            self._pin = buf.decode("utf-8")
+        finally:
+            zero_bytearray(buf)
+        return self._pin
+
+    def request_uv(self, permissions, rp_id) -> bool:
+        return True
+
+    def reject_pin(self) -> None:
+        self._pin = None
+
+
+def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> None:
+    """Best-effort: if ex (or anything it was raised from) is a CTAP PIN_INVALID/
+    PIN_AUTH_INVALID/PIN_BLOCKED/PIN_AUTH_BLOCKED, drop the memoized PIN (see
+    CliFido2Interaction) so it is never blindly re-offered. Never raises.
+
+    Two ways to recognise one: the exception chain (trust-hw-key's KeyslotError is raised
+    `from` the ClientError, whose .cause is the CtapError), and the message - the
+    BadPasswordOrCorruptedException a failed open raises has NO chain to the CtapError
+    (Luggage._master_key_from_keyslots catches and discards each factor's KeyslotError, and
+    only folds the factor's last_error TEXT into its own message), but that text names the
+    CTAP code (Fido2Factor formats it from CtapError.code.name), so the code names are
+    looked for there too."""
+    try:
+        from fido2.ctap import CtapError
+    except ImportError:
+        return
+    rejecting_codes = {CtapError.ERR.PIN_INVALID, CtapError.ERR.PIN_AUTH_INVALID,
+                       CtapError.ERR.PIN_BLOCKED, CtapError.ERR.PIN_AUTH_BLOCKED}
+    seen = set()
+    cause = ex
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, CtapError) and cause.code in rejecting_codes:
+            interaction.reject_pin()
+            return
+        if any(code.name in str(cause) for code in rejecting_codes):
+            interaction.reject_pin()
+            return
+        cause = getattr(cause, "cause", None) or cause.__cause__
+
+
+def _fido2_udev_diagnostic() -> str:
+    """A hint for `trust-hw-key`/`cl open` when zero FIDO2 devices were found: true-positive
+    check (ROADMAP.md) - a hidraw node whose report descriptor carries the FIDO usage-page
+    byte triplet 06 D0 F1 exists but is not readable by this user. Best-effort; any error
+    here just means no hint is printed (most Linux desktops have unrelated, root-only
+    hidraw nodes for keyboards/mice with no FIDO usage page at all, which must NOT trigger
+    this)."""
+    try:
+        base = "/sys/class/hidraw"
+        if not os.path.isdir(base):
+            return ""
+        for name in os.listdir(base):
+            desc_path = os.path.join(base, name, "device", "report_descriptor")
+            try:
+                with open(desc_path, "rb") as f:
+                    descriptor = f.read()
+            except OSError:
+                continue
+            if b"\x06\xd0\xf1" not in descriptor:
+                continue
+            try:
+                with open(os.path.join("/dev", name), "rb"):
+                    pass
+            except PermissionError:
+                return ("A FIDO-capable device is connected, but not readable by this "
+                       "user - install libu2f-udev (Debian/Ubuntu) or libfido2/fido2-udev "
+                       "(Fedora/Arch), then re-insert the key.")
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return ""
+
+
 _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _SPINNER_INTERVAL_SECONDS = 0.08
 
@@ -867,6 +990,8 @@ class Main:
           mismatched passphrases) - used by the top-level `cl repass` command to report an
           accurate exit code; ignored by the interactive shell.
         """
+        if not self._reauth_guard():
+            return False
         best_format_version = max(LuggageParams.supported_format_versions)
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
@@ -1041,24 +1166,36 @@ class Main:
               f"({_format_size_human(saved)} reclaimed).")
 
     @autofire.method("keys", category="keyslots", surfaces="shell")
-    def list_keyslots(self):
+    def list_keyslots(self, identify=False):
         """List the keyslots that can unlock this Luggage.
 
-        A keyslot is one independent way in: a passphrase today, a hardware security key or
-        the TPM in later versions. They all wrap the same master key, so any one of them opens
-        the Luggage on its own, and adding or removing one never re-encrypts its contents.
-        Every format_version 2 Luggage has keyslots; a format_version 1 one has none at all
-        (run `upgrade-format` to move it to format_version 2).
+        A keyslot is one independent way in: a passphrase today, a FIDO2 hardware security
+        key, or the TPM in a later version. They all wrap the same master key, so any one of
+        them opens the Luggage on its own, and adding or removing one never re-encrypts its
+        contents. Every format_version 2 Luggage has keyslots; a format_version 1 one has
+        none at all (run `upgrade-format` to move it to format_version 2).
 
         Each slot's type and device fingerprint are decrypted with the master key here - they
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
         which (or whose) keys are enrolled in it, or even what kind of key they are.
+
+        :param identify: if true, also touch a connected FIDO2 key (one touch, a PIN prompt
+          only if the key's own policy demands it) and mark whichever slot it opens with
+          "<- this key" - the master-key-authenticated version of "is this physical device
+          the one behind slot N", not a plaintext comparison.
         """
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
             print(f"{ex}")
             return
+        identified_slot_id = None
+        if parse_bool_flag(identify):
+            try:
+                identified_slot_id = self.luggage.find_keyslot_for_factor(
+                    Fido2Factor(interaction=CliFido2Interaction()))
+            except (KeyslotError, Fido2NotAvailableError) as ex:
+                print(f"Could not identify a connected FIDO2 key: {ex}")
         print(f"{len(slots)} keyslot(s):")
         for slot in slots:
             if "label_error" in slot:
@@ -1070,8 +1207,15 @@ class Main:
             unlocked_note = (" (this session)"
                              if slot["slot_id"] == self.luggage._unlocked_slot_id else "")
             device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
-            print(f"  {slot['slot_id']}  {slot['type']}{device_note}  "
-                  f"created {slot.get('created')}{unlocked_note}")
+            fido2_note = ""
+            if slot.get("type") == "fido2":
+                fido2_note = (f"  uv={slot.get('uv')}  uv_capability={slot.get('uv_capability')}"
+                             f"  product={slot.get('product')!r}")
+            identify_note = (" <- this key"
+                             if identified_slot_id is not None
+                             and slot["slot_id"] == identified_slot_id else "")
+            print(f"  {slot['slot_id']}  {slot['type']}{device_note}{fido2_note}  "
+                  f"created {slot.get('created')}{unlocked_note}{identify_note}")
 
     @autofire.method("key-add", "key_add", category="keyslots", surfaces="shell")
     def add_keyslot(self) -> bool:
@@ -1101,8 +1245,71 @@ class Main:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
 
+    def _reauth_guard(self, exempt_slot_id: str = None) -> bool:
+        """Broadened non-passphrase-session re-authentication guard (ROADMAP.md, restated
+        generically from the original TPM-specific one and extended for FIDO2). Guards
+        change_password and revoke_keyslot: from a session NOT opened via a passphrase,
+        touching the passphrase slot (change_password always does) or revoking a keyslot
+        other than the one that opened this session must re-prove something, so that
+        someone at an unlocked, non-passphrase-authenticated desktop cannot silently
+        replace the owner's passphrase or revoke their backup key.
+
+        :param exempt_slot_id: the slot_id about to be revoked (None for change_password,
+          which has no single target - it always touches the sole passphrase slot). No
+          guard is needed if this is the slot that opened the CURRENT session - that factor
+          was just proven, seconds ago, to open this Luggage.
+        :return: True if the caller may proceed (already re-authenticated, or no guard
+          applies); False if it should abort (a message has already been printed).
+        """
+        if not self.luggage.envelope_active:
+            # format_version 1: no keyslots, no non-passphrase session possible - this guard
+            # does not apply at all (change_password/revoke_keyslot's own format_version 1
+            # handling is unaffected either way).
+            return True
+        if exempt_slot_id is not None and exempt_slot_id == self.luggage._unlocked_slot_id:
+            return True
+        if self.luggage._unlocked_slot_type == "passphrase":
+            return True
+        try:
+            slots = self.luggage.list_keyslots()
+        except KeyslotError:
+            slots = []
+        if any(slot.get("type") == "passphrase" for slot in slots):
+            current_passphrase = getpass_bytes(
+                prompt="Current passphrase (re-authentication required): ")
+            try:
+                verified = self.luggage.find_keyslot_for_factor(
+                    PassphraseFactor(current_passphrase)) is not None
+            finally:
+                zero_bytearray(current_passphrase)
+            if not verified:
+                print("Incorrect passphrase - refusing.")
+            return verified
+        if self.luggage._unlocked_slot_type == "fido2":
+            # Weaker than a full re-authentication under the touch-only policy (ROADMAP.md,
+            # stated honestly there too): this proves the specific enrolled key is present
+            # right now, not that a human re-entered a secret - a fresh Fido2Factor instance
+            # is used rather than .forget()-ing the session's own factor, which this caller
+            # never held a reference to in the first place (_master_key_from_keyslots
+            # returns only the winning slot_type string - see its own docstring).
+            try:
+                matched = self.luggage.find_keyslot_for_factor(
+                    Fido2Factor(interaction=CliFido2Interaction()))
+            except (KeyslotError, Fido2NotAvailableError) as ex:
+                print(f"Could not re-verify this session's FIDO2 key: {ex}")
+                return False
+            if matched != self.luggage._unlocked_slot_id:
+                print("This session's FIDO2 key could not be re-verified just now (a "
+                      "different key answered, or none did) - refusing.")
+                return False
+            return True
+        # No passphrase slot exists, and this session's own factor type has no way to be
+        # re-touched here (a future TPM slot needs no human input at all, so it would be
+        # vacuous) - the typed tier-3 confirmation in revoke_keyslot is the only guard left.
+        return True
+
     @autofire.method("key-revoke", "key_revoke", category="keyslots", surfaces="shell")
-    def revoke_keyslot(self, slot_id: str) -> bool:
+    def revoke_keyslot(self, slot_id: str, force: bool = False) -> bool:
         """Remove one keyslot, so whatever it held (a passphrase, a device) no longer opens
         this Luggage. Run `keys` first to see the slot ids.
 
@@ -1110,14 +1317,136 @@ class Main:
         way in at all, permanently. Note this removes a way in; it does not re-key the
         contents, so it is not a remedy for a master key someone already extracted.
 
+        Keyslot revocation guard (ROADMAP.md, three tiers beyond the always-on "never leave
+        zero keyslots" rule the library itself enforces): revoking down to only a
+        session-scoped slot with no passphrase is refused outright (a guaranteed lockout on
+        a short timer); revoking down to a persistent non-passphrase slot (or slots) with no
+        passphrase is allowed, but needs a typed confirmation (or --force).
+
+        :param force: skip the tier-3 typed confirmation - for the one-shot CLI surface,
+          where no interactive prompt is assumed.
         :return: True if the keyslot was revoked; False if the command was aborted.
         """
+        if not self._reauth_guard(exempt_slot_id=slot_id):
+            return False
+        try:
+            slots = self.luggage.list_keyslots()
+        except KeyslotError as ex:
+            print(f"{ex}")
+            return False
+        remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
+        if remaining and not any(slot.get("type") == "passphrase" for slot in remaining):
+            session_scoped = [slot for slot in remaining if slot.get("scope") == "session"]
+            if len(session_scoped) == len(remaining):
+                print("Refusing: revoking this keyslot would leave the Luggage "
+                      "passphrase-free with only a session-scoped slot remaining, which "
+                      "stops working at the very next reboot by design - a guaranteed "
+                      "lockout on a short timer, not a risk worth weighing. Enroll a "
+                      "persistent keyslot first.")
+                return False
+            fido2_remaining = [slot for slot in remaining if slot.get("type") == "fido2"]
+            device_ids = {slot.get("device_id") for slot in fido2_remaining}
+            if len(fido2_remaining) == len(remaining) and len(device_ids) == 1:
+                device_id = next(iter(device_ids))
+                product = fido2_remaining[0].get("product") or "this key"
+                confirm_text = "I ACCEPT LOSING THIS LUGGAGE WITH THAT KEY"
+                prompt_text = (
+                    f"After this, the only way to open this Luggage will be {product!r} "
+                    f"(device {device_id}) - no passphrase, no backup key. Losing, "
+                    f"resetting, or breaking it (including automatically, after 8 wrong "
+                    f"PIN attempts from ANY application) loses this Luggage permanently. "
+                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+            else:
+                confirm_text = "I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE"
+                names = ", ".join(
+                    f"{slot.get('type')} (device {slot.get('device_id')})"
+                    if slot.get("device_id") else str(slot.get("type"))
+                    for slot in remaining)
+                prompt_text = (
+                    f"After this, this Luggage will have no passphrase - only: {names}. "
+                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+            if not parse_bool_flag(force):
+                typed = prompt_toolkit.prompt(prompt_text)
+                if typed != confirm_text:
+                    print("Typed text did not match. Keyslot not revoked.")
+                    return False
         try:
             self.luggage.revoke_keyslot(slot_id)
         except KeyslotError as ex:
             print(f"{ex}")
             return False
         print(f"Revoked keyslot {slot_id}.")
+        return True
+
+    @autofire.method("trust-hw-key", "trust_hw_key", category="keyslots", surfaces="shell")
+    def trust_hw_key(self) -> bool:
+        """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as an additional way to
+        unlock this Luggage - touch-only, no PIN, by default (see README's "Hardware key
+        (FIDO2)" section for the accepted risk this implies).
+
+        The key's own secret (its cryptoluggage credential's hmac-secret output) derives the
+        unlock key internally - nothing about it is stored in the clear, not even that a
+        hardware key is enrolled at all. `key-revoke` removes this Luggage's keyslot without
+        touching the credential on the device itself (other Luggages may still need it) -
+        `ykman fido credentials delete` is the manual, cross-Luggage-destructive way to
+        actually remove it from the key.
+
+        :return: True if a keyslot was enrolled; False if the command was aborted.
+        """
+        if not self.luggage.envelope_active:
+            print("This is a format_version 1 Luggage, so keyslots (including a FIDO2 one) "
+                  "cannot be enrolled on it. Run upgrade-format first.")
+            return False
+        interaction = CliFido2Interaction()
+        factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS)
+        try:
+            info = factor.info()
+        except Fido2NotAvailableError as ex:
+            print(str(ex))
+            return False
+        except KeyslotError as ex:
+            print(f"{ex}")
+            hint = _fido2_udev_diagnostic()
+            if hint:
+                print(hint)
+            return False
+        if "hmac-secret" not in info.extensions:
+            print("This device does not support the hmac-secret extension, which "
+                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+            return False
+        if not info.options.get("rk"):
+            print("This device does not support resident (discoverable) credentials, which "
+                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+            return False
+        product = factor.product_name or "this security key"
+        print(f"Found: {product} (AAGUID {info.aaguid})")
+        print(uv_capability_message(factor.uv_capability()))
+        confirm_text = "I TRUST THIS HARDWARE KEY"
+        typed = prompt_toolkit.prompt(
+            "Your passphrase (and any other keyslot) keeps working - nothing is "
+            "re-encrypted. This key's own secret derives the unlock key internally; "
+            "nothing about it is stored in the clear, not even that a hardware key is "
+            "enrolled at all. Opening will need only this key plugged in and a touch - no "
+            "PIN, no password - so anyone who can physically touch this key while it is "
+            "plugged in can open this Luggage; a locked screen is what stands between them "
+            "and it. It survives copying this file elsewhere. A lost or reset key takes "
+            "every Luggage it was ever enrolled into down at once, with no warning and no "
+            "recovery from the key's side (a plain 'ykman fido reset' done for an unrelated "
+            "website login is enough) - enroll a second, backup key while both are in "
+            f"hand. Type exactly the following to proceed:\n{confirm_text}\n> ")
+        if typed != confirm_text:
+            print("Typed text did not match. No key was enrolled.")
+            return False
+        try:
+            result = factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
+            slot_id = self.luggage.enroll_keyslot(factor)
+        except KeyslotError as ex:
+            _reject_pin_if_needed(interaction, ex)
+            print(f"{ex}")
+            return False
+        touches = 2 if result["created"] else 1
+        print(f"Enrolled keyslot {slot_id} ({touches} touch(es)). It can now open this "
+              f"Luggage on its own.")
         return True
 
     @autofire.method("sign", category="signing", surfaces="shell")
@@ -1210,11 +1539,106 @@ class Main:
         return param
 
 
-def _open_luggage_or_exit(luggage_path, legacy=False):
-    """Shared by the open/repass/upgrade top-level commands: prompts for the passphrase, opens
-    the Luggage, and handles the rollback typed-confirmation flow identically everywhere it
-    can come up - factored out so repass/upgrade don't have to duplicate (or drift from)
-    open's own handling of it.
+def _fido2_device_source_for_index(index):
+    """A Fido2Factor device_source that returns only the INDEX-th enumerated device (0-based)
+    - the --fido2-device escape hatch for "more than one key connected". None (the default,
+    no --fido2-device given) means ordinary enumeration/refusal (see Fido2Factor._resolve_device)."""
+    if index is None:
+        return None
+
+    def source():
+        from cryptoluggage.fido2_keyslot import _require_fido2
+        _require_fido2()
+        from fido2.hid import CtapHidDevice
+        devices = list(CtapHidDevice.list_devices())
+        if not 0 <= index < len(devices):
+            return []
+        return [devices[index]]
+
+    return source
+
+
+def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollback=False,
+                    fido2_device_index=None):
+    """The FIDO2 gates and attempt (ROADMAP.md's `cl open` integration), tried BEFORE the
+    ordinary passphrase prompt.
+
+    :param force_fido2: from `--fido2` - an explicit ask, so gates that would otherwise just
+      silently fall through to the passphrase prompt instead print why and exit(-1); also
+      passed to Fido2Factor as allow_low_pin_retries (bypasses the PIN-retry-budget gate).
+    :return: an opened Luggage, or None to fall through to the ordinary passphrase prompt
+      (gate 0/1/2/3 not met, or the device didn't accept - never for LuggageInUseError/
+      LuggageIntegrityError/PossibleRollbackDetected/FileNotFoundError/
+      InvalidLuggageParamsError, which propagate to the caller's own handlers exactly as
+      they do for the passphrase attempt).
+    """
+    if no_fido2 or os.environ.get("CRYPTOLUGGAGE_NO_FIDO2"):
+        return None
+    if not cryptoluggage.Luggage.fido2_keyslots_present(expanded_path):  # gate 1
+        return None
+    interaction = CliFido2Interaction()
+    factor = Fido2Factor(interaction=interaction, allow_low_pin_retries=force_fido2,
+                         device_source=_fido2_device_source_for_index(fido2_device_index))
+    try:
+        factor.info()  # gate 2 (device enumeration/refusal lives in Fido2Factor itself)
+    except Fido2NotAvailableError as ex:
+        if force_fido2:
+            print(str(ex))
+            sys.exit(-1)
+        return None
+    except KeyslotError as ex:
+        if force_fido2:
+            print(str(ex))
+            hint = _fido2_udev_diagnostic()
+            if hint:
+                print(hint)
+            sys.exit(-1)
+        return None
+    if not force_fido2:
+        try:
+            retries = factor.pin_retries()
+        except KeyslotError:
+            retries = None
+        if retries is not None:
+            count, power_cycle_state = retries
+            if count <= 2:
+                print(f"This security key has only {count} PIN attempt(s) left before it "
+                      f"locks - skipping the automatic FIDO2 attempt. Use the passphrase, "
+                      f"or 'cl open --fido2' if you are sure.")
+                return None
+            if power_cycle_state:
+                print("This security key needs to be unplugged and reinserted before "
+                      "another PIN attempt - skipping the automatic FIDO2 attempt.")
+                return None
+    print("Trying the FIDO2 security key (touch it now if it blinks)...")
+    try:
+        # The very device object gates 2/3 just checked is handed over (fido2_device=),
+        # never a second enumeration: a key plugged in or swapped between the gates and
+        # this open could otherwise resolve to a different device than the one whose
+        # PIN-retry budget was just read - and the multi-device refusal would then rest on
+        # a re-check rather than on the check the user saw.
+        return cryptoluggage.Luggage(
+            path=expanded_path, passphrase=None, legacy=legacy, try_fido2=True,
+            fido2_interaction=interaction, accept_rollback=accept_rollback,
+            fido2_device=factor.device())
+    except cryptoluggage.BadPasswordOrCorruptedException as ex:
+        _reject_pin_if_needed(interaction, ex)
+        print(f"FIDO2 attempt did not open this Luggage ({ex}) - falling back to a "
+              f"passphrase.")
+        return None
+    except KeyboardInterrupt:
+        print()
+        print("FIDO2 attempt cancelled - falling back to a passphrase.")
+        return None
+
+
+def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido2=False,
+                          fido2_device_index=None):
+    """Shared by the open/repass/upgrade top-level commands: tries an enrolled FIDO2 keyslot
+    first (see _try_fido2_open), falls back to prompting for the passphrase, opens the
+    Luggage, and handles the rollback typed-confirmation flow identically everywhere it can
+    come up - factored out so repass/upgrade don't have to duplicate (or drift from) open's
+    own handling of it.
 
     :return: the opened Luggage. Never returns on failure - every failure mode prints a
       message and calls sys.exit(-1) (or raises SystemExit via a declined confirmation)
@@ -1231,16 +1655,24 @@ def _open_luggage_or_exit(luggage_path, legacy=False):
               "too), isolated in a network-disabled container so a worst-case exploit of "
               "the unpickler cannot reach anything beyond that one file.")
         sys.exit(-1)
+    expanded_path = os.path.expanduser(luggage_path)
+    passphrase = None
     try:
-        passphrase = getpass_bytes("Passphrase: ")
-    except KeyboardInterrupt:
-        print()
-        sys.exit(-1)
-    try:
+        luggage = _try_fido2_open(expanded_path, legacy=legacy, no_fido2=no_fido2,
+                                  force_fido2=force_fido2,
+                                  fido2_device_index=fido2_device_index)
+        if luggage is not None:
+            return luggage
+        try:
+            passphrase = getpass_bytes("Passphrase: ")
+        except KeyboardInterrupt:
+            print()
+            sys.exit(-1)
         luggage = cryptoluggage.Luggage(
-            path=os.path.expanduser(luggage_path),
+            path=expanded_path,
             passphrase=passphrase,
-            legacy=legacy)
+            legacy=legacy,
+            try_fido2=False)
     except cryptoluggage.BadPasswordOrCorruptedException:
         print(f"Cannot open {luggage_path}. Is the password OK?")
         sys.exit(-1)
@@ -1256,11 +1688,22 @@ def _open_luggage_or_exit(luggage_path, legacy=False):
             print("Typed text did not match. Refusing to open.")
             sys.exit(-1)
         try:
-            luggage = cryptoluggage.Luggage(
-                path=os.path.expanduser(luggage_path),
-                passphrase=passphrase,
-                legacy=legacy,
-                accept_rollback=True)
+            if passphrase is not None:
+                luggage = cryptoluggage.Luggage(
+                    path=expanded_path,
+                    passphrase=passphrase,
+                    legacy=legacy,
+                    try_fido2=False,
+                    accept_rollback=True)
+            else:
+                # The rollback was detected on the FIDO2 attempt itself - retry the same way,
+                # now that the confirmation above has been given.
+                luggage = _try_fido2_open(expanded_path, legacy=legacy, no_fido2=no_fido2,
+                                          force_fido2=force_fido2, accept_rollback=True,
+                                          fido2_device_index=fido2_device_index)
+                if luggage is None:
+                    print(f"Cannot open {luggage_path}.")
+                    sys.exit(-1)
         except cryptoluggage.BadPasswordOrCorruptedException:
             print(f"Cannot open {luggage_path}. Is the password OK?")
             sys.exit(-1)
@@ -1276,7 +1719,8 @@ def _open_luggage_or_exit(luggage_path, legacy=False):
         print(f"Cannot open {luggage_path!r}: {ex}")
         sys.exit(-1)
     finally:
-        zero_bytearray(passphrase)
+        if passphrase is not None:
+            zero_bytearray(passphrase)
     return luggage
 
 
@@ -1462,14 +1906,26 @@ def key_add(luggage):
     return Main(luggage=luggage).add_keyslot()
 
 
+@cli_fire.command("trust-hw-key", category="keyslots", surfaces="cli",
+                   resource=_open_luggage_resource, result=_exit_code_from_bool)
+def trust_hw_key(luggage):
+    """Enroll a FIDO2 hardware security key as an additional way to unlock a Luggage.
+
+    One-shot equivalent of `cl open` + `trust-hw-key` + `quit`.
+    """
+    return Main(luggage=luggage).trust_hw_key()
+
+
 @cli_fire.command("key-revoke", category="keyslots", surfaces="cli",
                    resource=_open_luggage_resource, result=_exit_code_from_bool)
-def key_revoke(luggage, slot_id):
+def key_revoke(luggage, slot_id, force=False):
     """Remove one keyslot from a Luggage (see `cl keys` for the slot ids).
 
-    One-shot equivalent of `cl open` + `key-revoke <slot_id>` + `quit`.
+    One-shot equivalent of `cl open` + `key-revoke <slot_id>` + `quit`. Pass force=true to
+    skip the typed confirmation this needs when it would leave the Luggage passphrase-free
+    (no interactive prompt is assumed on this one-shot surface).
     """
-    return Main(luggage=luggage).revoke_keyslot(slot_id)
+    return Main(luggage=luggage).revoke_keyslot(slot_id, force=parse_bool_flag(force))
 
 
 @cli_fire.command(category="luggage", surfaces="cli", resource=_open_luggage_resource)
@@ -1550,6 +2006,20 @@ def __main__():
         help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
              "available directly here (unpickling attacker-influenced bytes is never fully "
              "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
+    open_parser.add_argument(
+        "--no-fido2", action="store_true", default=False, dest="no_fido2",
+        help="Never try an enrolled FIDO2 keyslot automatically - go straight to the "
+             "passphrase prompt. Same effect as CRYPTOLUGGAGE_NO_FIDO2=1.")
+    open_parser.add_argument(
+        "--fido2", action="store_true", default=False, dest="force_fido2",
+        help="Try the FIDO2 attempt even if the PIN-retry-budget gate would otherwise skip "
+             "it automatically (a key close to a PIN lockout) - an explicit ask, so a "
+             "missing/ambiguous device is reported and this exits, rather than silently "
+             "falling back to the passphrase prompt.")
+    open_parser.add_argument(
+        "--fido2-device", type=int, default=None, dest="fido2_device_index", metavar="INDEX",
+        help="With more than one FIDO2 security key connected, use the INDEX-th one "
+             "(0-based, in enumeration order) instead of refusing.")
     create_parser = invocation_subparsers.add_parser(
         "create", description="Create a new Luggage and start the interactive shell.")
     create_parser.add_argument("luggage_path")
@@ -1588,7 +2058,9 @@ def __main__():
     # parse_args() itself, via the subparsers' own restricted choices, before returning).
     options = invocation_parser.parse_args(argv)
     if options.command == "open":
-        luggage = _open_luggage_or_exit(options.luggage_path, legacy=options.legacy)
+        luggage = _open_luggage_or_exit(
+            options.luggage_path, legacy=options.legacy, no_fido2=options.no_fido2,
+            force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index)
     elif options.command == "create":
         passphrase = getpass_bytes("Passphrase: ")
         confirmed_passphrase = getpass_bytes("Confirm passphrase: ")

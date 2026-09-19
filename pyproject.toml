@@ -12,7 +12,7 @@ authors = [
 ]
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = [
     "cryptography",
     "sortedcontainers",
@@ -20,7 +20,8 @@ dependencies = [
     "qrcode",
     "portalocker",
     "platformdirs",
-    "packaging"
+    "packaging",
+    "fido2>=2.0,<3"
 ]
 classifiers = [
     "Programming Language :: Python :: 3",

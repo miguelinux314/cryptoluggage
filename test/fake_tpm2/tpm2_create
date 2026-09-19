@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-C", "-g", "-u", "-r", "-i", "-p", "-L", "-a"])
+    for flag in ("-C", "-g", "-u", "-r", "-i", "-p", "-a"):
+        if not opts[flag]:
+            _common.die(f"Missing {flag}")
+    primary = _common.read_json(opts["-C"])
+    primary_key = bytes.fromhex(primary["primary_key"])
+
+    kind, _session, auth_path = _common.read_auth_spec(opts["-p"])
+    if kind != "file":
+        _common.die("tpm2_create only accepts a plain file: auth spec.")
+    auth_secret_hex = _common.read_bytes(auth_path).decode("ascii").strip()
+
+    plaintext = _common.read_bytes(opts["-i"])
+
+    policy_digest_hex = None
+    if opts["-L"]:
+        with open(opts["-L"], "r") as f:
+            policy_digest_hex = f.read().strip()
+
+    auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_secret_hex.encode())
+    seal_key = _common.hmac_sha256(primary_key, b"seal", auth_secret_hex.encode())
+    stream = _common.keystream(seal_key, len(plaintext))
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+
+    integrity = _common.hmac_sha256(
+        primary_key, ciphertext, opts["-a"].encode(), opts["-g"].encode(),
+        (policy_digest_hex or "").encode())
+
+    _common.write_json(opts["-u"], {
+        "attributes": opts["-a"], "name_alg": opts["-g"],
+        "policy_digest": policy_digest_hex, "integrity": integrity.hex(),
+    })
+    _common.write_json(opts["-r"], {
+        "ciphertext": ciphertext.hex(), "auth_hash": auth_hash.hex(),
+    })
+
+
+if __name__ == "__main__":
+    main()

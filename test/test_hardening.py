@@ -5237,13 +5237,19 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
 
     def test_system_info_rows_order_and_no_network_by_default(self):
         with unittest.mock.patch(
-                "cryptoluggage.__main__._fetch_latest_pypi_version") as mock_fetch:
+                "cryptoluggage.__main__._fetch_latest_pypi_version") as mock_fetch, \
+                unittest.mock.patch(
+                    "cryptoluggage.tpm_keyslot.select_backend", return_value=None):
             rows = _system_info_rows()
             mock_fetch.assert_not_called()
         labels = [row[0] for row in rows]
         self.assertEqual(labels, ["Hostname", "Python version",
-                                  "cryptoluggage version", "cryptography version"])
-        # Default (check_updates=False): plain 2-tuples, no OK/WARN styling.
+                                  "cryptoluggage version", "cryptography version",
+                                  "TPM support"])
+        # Default (check_updates=False): plain 2-tuples, no OK/WARN styling - including TPM
+        # support, forced unavailable above so this assertion is deterministic across machines
+        # (ROADMAP.md Workstream E: _system_info_rows never touches the TPM itself, only
+        # reports whether an access route exists).
         self.assertTrue(all(len(row) == 2 for row in rows))
 
     def test_system_info_rows_check_updates_ok_when_up_to_date(self):
@@ -5974,7 +5980,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_shell_registry_has_all_27_commands_plus_help(self):
+    def test_shell_registry_has_all_29_commands_plus_help(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5984,6 +5990,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
                     "ecp", "icp", "mv", "frm", "passwd", "upgrade-format", "info", "check",
                     "backup", "compact", "keys", "key-add", "key-revoke",
+                    "trust-machine", "tpm-status",
                     "sign", "verify-signature", "passgen", "quit", "help",
                 })
         finally:

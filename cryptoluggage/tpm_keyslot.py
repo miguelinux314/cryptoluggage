@@ -1,0 +1,420 @@
+"""The TPM keyslot (ROADMAP.md Workstream D): Tpm2Factor and the backend seam it uses.
+
+Tpm2Factor seals/unseals the Luggage's master key DIRECTLY (subclassing KeyslotFactor, not
+AEADKeyslotFactor) - TPM sealing already provides AEAD-equivalent protection (confidentiality +
+integrity, chip-managed), so deriving a KEK and re-wrapping with LuggageAEAD would be a
+redundant second layer.
+
+Backend seam: Tpm2Factor never calls subprocess/tpm2-tools directly. It calls a Tpm2Backend
+(hello/seal/unseal) - DaemonBackend (the cryptoluggage-tpmd broker over a Unix socket) or
+DirectBackend (in-process cryptoluggage.tpmd.tpm_ops, for a caller who already has direct
+/dev/tpmrm0 access). Both ultimately run exactly Workstream D's command chains, via exactly one
+module (cryptoluggage.tpmd.tpm_ops) - never a second, potentially-drifting copy.
+"""
+
+import base64
+import datetime
+import json
+import os
+import secrets
+import socket
+import time
+
+import portalocker
+
+from cryptoluggage import luggage as _luggage_module
+from cryptoluggage.luggage import (
+    KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic)
+from cryptoluggage.tpmd import protocol
+
+TPM2_SLOT_TYPE = "tpm2"
+
+# The only two PCR selections this cryptoluggage version will ever build a policy for (a closed
+# enum everywhere in this codebase - see ROADMAP.md).
+_PCR_FOR_BIND = {"none": None, "machine": protocol.PCR_MACHINE, "os": protocol.PCR_OS}
+BIND_LEVELS = frozenset(_PCR_FOR_BIND)
+
+_HELLO_TIMEOUT_S = 10
+_SEAL_TIMEOUT_S = 45   # queue-wait + chain deadline (30s seal), per ROADMAP.md
+_UNSEAL_TIMEOUT_S = 35  # queue-wait + chain deadline (20s unseal)
+
+
+class Tpm2BackendUnavailable(Exception):
+    """No TPM access route exists on this machine right now (no daemon socket, no direct
+    device access, or CRYPTOLUGGAGE_NO_TPM). Deliberately NOT a KeyslotError: the unlock trial
+    loop treats KeyslotError as a silent miss with no last_error recorded, but "TPM support is
+    unavailable" is exactly the kind of thing cl open's automatic-attempt failure line should
+    be able to say - so this is left as a plain Exception, which the trial loop DOES record to
+    factor.last_error."""
+
+
+# --- Backend seam -----------------------------------------------------------------------------
+
+class Tpm2Backend:
+    def hello(self) -> dict:
+        raise NotImplementedError
+
+    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+        raise NotImplementedError
+
+    def unseal(self, container: dict, auth_secret_hex: str) -> "bytes | None":
+        """Returns None (not raises) for an ordinary refusal (wrong auth, PCR drift, device
+        absent) - the same "fail closed, no exception for the routine case" contract
+        Tpm2Factor.unwrap() itself follows."""
+        raise NotImplementedError
+
+
+class DirectBackend(Tpm2Backend):
+    """A caller who already has direct /dev/tpmrm0 access for some other reason - a dev
+    workstation, an appliance. Not a security boundary for anyone else (see ROADMAP.md): a user
+    with direct device access already has full tpm2_clear-level capability regardless of
+    whether cryptoluggage exists."""
+
+    def hello(self) -> dict:
+        from cryptoluggage.tpmd import tpm_ops
+        probe = tpm_ops.probe()
+        return {"ok": True, "tpm_reachable": bool(probe.get("tpm_reachable")),
+                "param_encryption": False}
+
+    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+        from cryptoluggage.tpmd import tpm_ops
+        try:
+            if profile == "unbound":
+                return tpm_ops.seal_unbound(auth_secret_hex, plaintext)
+            return tpm_ops.seal_pcr(pcrs, auth_secret_hex, plaintext)
+        except tpm_ops.TpmOpsError as ex:
+            raise KeyslotError(f"TPM seal failed: {ex}") from ex
+
+    def unseal(self, container: dict, auth_secret_hex: str):
+        from cryptoluggage.tpmd import tpm_ops
+        try:
+            return tpm_ops.unseal(container, auth_secret_hex)
+        except tpm_ops.TpmOpsError:
+            return None
+
+
+class DaemonBackend(Tpm2Backend):
+    """Talks to cryptoluggage-tpmd over its Unix socket. No exception ever escapes this class
+    for a transport-level failure - see ROADMAP.md ("every transport-level failure becomes
+    KeyslotError + last_error, matching the unwrap() contract exactly") - except that seal()
+    (an explicit, foreground enrollment operation) raises KeyslotError loudly rather than
+    failing silently, matching wrap()'s contract."""
+
+    def __init__(self, socket_path: str = None):
+        self.socket_path = socket_path or protocol.SOCKET_PATH
+
+    def _call_once(self, request: dict, timeout: float) -> dict:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(timeout)
+            sock.connect(self.socket_path)
+            sock.sendall(protocol.pack_frame(request))
+            prefix = self._recv_exact(sock, 4)
+            length = protocol.read_length_prefix(prefix)
+            body = self._recv_exact(sock, length) if length else b""
+            return protocol.unpack_frame(body)
+        finally:
+            sock.close()
+
+    @staticmethod
+    def _recv_exact(sock: socket.socket, n: int) -> bytes:
+        data = b""
+        while len(data) < n:
+            chunk = sock.recv(n - len(data))
+            if not chunk:
+                raise EOFError("Connection closed before a full frame arrived.")
+            data += chunk
+        return data
+
+    def _call(self, request: dict, timeout: float) -> dict:
+        # "Daemon dies mid-request" retry-once, on a fresh connection, ONLY on EOF/short read -
+        # never on a received error code (a timeout means the chip did real work).
+        try:
+            return self._call_once(request, timeout)
+        except (EOFError, ConnectionError, OSError, protocol.ProtocolError) as ex:
+            try:
+                return self._call_once(request, timeout)
+            except (EOFError, ConnectionError, OSError, protocol.ProtocolError) as ex2:
+                raise Tpm2BackendUnavailable(
+                    f"Could not reach cryptoluggage-tpmd: {ex2}") from ex2
+
+    def hello(self) -> dict:
+        return self._call({"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "hello"},
+                          timeout=_HELLO_TIMEOUT_S)
+
+    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+        request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "seal", "profile": profile,
+                  "auth_secret": auth_secret_hex,
+                  "plaintext": base64.b64encode(plaintext).decode("ascii")}
+        if profile == "pcr":
+            request["pcrs"] = pcrs
+        response = self._call(request, timeout=_SEAL_TIMEOUT_S)
+        if not response.get("ok"):
+            raise KeyslotError(
+                f"cryptoluggage-tpmd refused to seal: {response.get('error')} "
+                f"({response.get('detail', '')})")
+        return response["container"]
+
+    def unseal(self, container: dict, auth_secret_hex: str):
+        request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "unseal", "container": container,
+                  "auth_secret": auth_secret_hex}
+        response = self._call(request, timeout=_UNSEAL_TIMEOUT_S)
+        if not response.get("ok"):
+            return None
+        return base64.b64decode(response["plaintext"], validate=True)
+
+
+def _socket_connectable(path: str) -> bool:
+    if not path or not os.path.exists(path):
+        return False
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(1.0)
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def select_backend(socket_path: str = None) -> "Tpm2Backend | None":
+    """Backend selection order (ROADMAP.md Workstream E), exactly:
+      CRYPTOLUGGAGE_NO_TPM=1 -> None;
+      CRYPTOLUGGAGE_TPM_BACKEND explicit override ("none"/"daemon"/"direct");
+      socket connectable -> DaemonBackend;
+      else direct device access -> DirectBackend;
+      else None (unavailable).
+    """
+    if os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
+        return None
+    override = os.environ.get("CRYPTOLUGGAGE_TPM_BACKEND")
+    if override == "none":
+        return None
+    if override == "daemon":
+        return DaemonBackend(socket_path)
+    if override == "direct":
+        return DirectBackend()
+    path = socket_path or protocol.SOCKET_PATH
+    if _socket_connectable(path):
+        return DaemonBackend(path)
+    if os.access("/dev/tpmrm0", os.R_OK | os.W_OK):
+        return DirectBackend()
+    return None
+
+
+# --- Local per-user auth secret (ROADMAP.md: paths, shape, locking) ---------------------------
+
+def _runtime_dir_base(create: bool):
+    base = os.environ.get("CRYPTOLUGGAGE_RUNTIME_DIR") or os.environ.get("XDG_RUNTIME_DIR")
+    if not base:
+        candidate = f"/run/user/{os.getuid()}"
+        if os.path.isdir(candidate):
+            base = candidate
+    if not base:
+        return None
+    path = os.path.join(base, "cryptoluggage")
+    if create:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    elif not os.path.isdir(path):
+        return None
+    return path
+
+
+def _auth_secret_path(luggage_id: str, session: bool, create: bool):
+    if session:
+        base = _runtime_dir_base(create=create)
+        if base is None:
+            return None
+    else:
+        base = _local_state_dir()
+    return os.path.join(base, f"tpm-slot-{luggage_id}.json")
+
+
+def _load_auth_state(path) -> dict:
+    if not path or not os.path.exists(path):
+        return {"version": 1, "slots": {}}
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("slots"), dict):
+            return {"version": 1, "slots": {}}
+        return data
+    except (OSError, ValueError):
+        return {"version": 1, "slots": {}}
+
+
+def write_local_auth_secret(luggage_id: str, slot_id: str, auth_secret_hex: str,
+                            pcr_binding: str, session: bool) -> None:
+    """Persist BEFORE sealing, fsync'd (see wrap() below) - a crash then leaves only a harmless
+    orphan entry, never a committed keyslot whose secret was never written.
+    :raises KeyslotError: if session=True and no runtime directory is available at all - refuses
+      rather than silently falling back to the persistent directory.
+    """
+    path = _auth_secret_path(luggage_id, session=session, create=True)
+    if path is None:
+        raise KeyslotError(
+            "No runtime directory available ($CRYPTOLUGGAGE_RUNTIME_DIR/$XDG_RUNTIME_DIR/"
+            "/run/user/<uid> all absent) for a session-scoped TPM auth secret. Refusing rather "
+            "than silently falling back to persistent storage.")
+    lock_path = path + ".lock"
+    with portalocker.Lock(lock_path, timeout=5):
+        data = _load_auth_state(path)
+        data["version"] = 1
+        data["luggage_id"] = luggage_id
+        data.setdefault("slots", {})[slot_id] = {
+            "auth_secret": auth_secret_hex,
+            "pcr_binding": pcr_binding,
+            "scope": "session" if session else "persistent",
+            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        _write_local_state_atomic(path, data)
+
+
+def read_local_auth_secret(luggage_id: str, slot_id: str):
+    """Read-only: never creates a runtime dir (create=False) - a missing runtime dir on the
+    read side just means "no session-scoped entry", not an error. Tries persistent then
+    session scope."""
+    for session in (False, True):
+        path = _auth_secret_path(luggage_id, session=session, create=False)
+        if path is None:
+            continue
+        entry = _load_auth_state(path).get("slots", {}).get(slot_id)
+        if isinstance(entry, dict) and isinstance(entry.get("auth_secret"), str):
+            return entry["auth_secret"]
+    return None
+
+
+def forget_local_auth_secret(luggage_id: str, slot_id: str) -> None:
+    """Best-effort removal from both scopes; deletes the file entirely once empty. Never
+    raises - a leftover orphan entry is inert, never a correctness issue."""
+    for session in (False, True):
+        path = _auth_secret_path(luggage_id, session=session, create=False)
+        if path is None:
+            continue
+        try:
+            with portalocker.Lock(path + ".lock", timeout=5):
+                data = _load_auth_state(path)
+                if slot_id in data.get("slots", {}):
+                    del data["slots"][slot_id]
+                    if data["slots"]:
+                        _write_local_state_atomic(path, data)
+                    else:
+                        try:
+                            os.remove(path)
+                        except FileNotFoundError:
+                            pass
+        except (OSError, portalocker.exceptions.LockException):
+            pass
+
+
+# --- Tpm2Factor ---------------------------------------------------------------------------
+
+class Tpm2Factor(KeyslotFactor):
+    """A TPM-sealed keyslot. Not an AEADKeyslotFactor - see this module's docstring."""
+
+    slot_type = TPM2_SLOT_TYPE
+
+    def __init__(self, bind: str = "none", session: bool = False, backend: Tpm2Backend = None):
+        if bind not in BIND_LEVELS:
+            raise ValueError(f"bind must be one of {sorted(BIND_LEVELS)}, got {bind!r}.")
+        self.bind = bind
+        self.session = bool(session)
+        self._backend = backend
+        self.last_error = None
+
+    def _get_backend(self) -> Tpm2Backend:
+        if self._backend is None:
+            self._backend = select_backend()
+        if self._backend is None:
+            raise Tpm2BackendUnavailable(
+                "No TPM access route is available (no cryptoluggage-tpmd socket, no direct "
+                "/dev/tpmrm0 access, or CRYPTOLUGGAGE_NO_TPM is set).")
+        return self._backend
+
+    def new_slot_params(self) -> dict:
+        # Everything this factor needs is inside the wrapped_key container itself (ROADMAP.md);
+        # params stays {}, exactly like a FIDO2 slot.
+        return {}
+
+    def device_id(self):
+        return None  # the TPM is "the machine itself" - no separate device fingerprint.
+
+    def label_extra(self) -> dict:
+        return {"pcr_binding": self.bind, "auth_scope": "session" if self.session else "persistent"}
+
+    def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
+        backend = self._get_backend()
+        auth_secret_hex = secrets.token_hex(32)
+        # Ordering matters (ROADMAP.md): persist the auth secret, fsync'd, BEFORE the sealing
+        # subprocess/RPC runs and before the keyslot row commits.
+        write_local_auth_secret(luggage_id, slot_id, auth_secret_hex, self.bind, self.session)
+        profile = "unbound" if self.bind == "none" else "pcr"
+        pcrs = _PCR_FOR_BIND[self.bind]
+        container = backend.seal(profile, pcrs, auth_secret_hex, master_key)
+        protocol.validate_container(container)
+        return json.dumps(container, separators=(",", ":")).encode("utf-8")
+
+    def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
+        """Never raises - always None (an ordinary miss/refusal) or the master key. See
+        Tpm2BackendUnavailable's docstring for why "no backend" is recorded to last_error
+        without going through the noisier exception path."""
+        try:
+            container = json.loads(wrapped.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(container, dict):
+            return None
+        try:
+            protocol.validate_container(container)
+        except protocol.ProtocolError as ex:
+            self.last_error = f"Malformed TPM container: {ex}"
+            return None
+
+        auth_secret_hex = read_local_auth_secret(luggage_id, slot_id)
+        if auth_secret_hex is None:
+            self.last_error = (
+                "No local TPM auth secret for this Luggage on this machine/session - this "
+                "slot was likely enrolled elsewhere, or trust-machine --session has expired "
+                "since reboot.")
+            return None
+
+        try:
+            backend = self._get_backend()
+        except Tpm2BackendUnavailable as ex:
+            self.last_error = str(ex)
+            return None
+
+        try:
+            plaintext = backend.unseal(container, auth_secret_hex)
+        except KeyslotError as ex:
+            self.last_error = str(ex)
+            return None
+        if plaintext is None:
+            self.last_error = "The TPM refused to unseal this slot (wrong auth secret or PCR state changed)."
+            return None
+        if len(plaintext) != LuggageAEAD.key_length_bytes:
+            self.last_error = "TPM unsealed a value of the wrong length."
+            return None
+        return plaintext
+
+    def find_matching_slot(self, luggage) -> "str | None":
+        """The "already enrolled" check (ROADMAP.md's fix): a slot this factor CAN unseal AND
+        whose decrypted label matches this factor's OWN label_extra() exactly - not merely "any
+        slot this factor happens to be able to open" (which would refuse a legitimate second
+        TPM slot at a different PCR level, since any TPM factor instance can unseal every slot
+        whose local auth secret still exists on this machine, regardless of self.bind).
+        """
+        wanted = self.label_extra()
+        for slot in luggage.list_keyslots():
+            if slot.get("type") != self.slot_type:
+                continue
+            if all(slot.get(k) == v for k, v in wanted.items()):
+                return slot.get("slot_id")
+        return None
+
+
+# Registers "tpm2" as a recognized slot type (ROADMAP.md item 3) purely by import side effect -
+# this module is only ever imported lazily (see Luggage._open), so KEYSLOT_FACTOR_TYPES never
+# gains this entry on a code path with no TPM slot involved at all.
+_luggage_module.KEYSLOT_FACTOR_TYPES[Tpm2Factor.slot_type] = Tpm2Factor

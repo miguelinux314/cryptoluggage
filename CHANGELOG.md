@@ -348,6 +348,42 @@ See `README.md`'s "Security model" section for the full rationale behind each of
     file lock for *any* failure reason, not just malformed parameters - retrying after a wrong
     passphrase could previously raise `LuggageInUseError` instead of failing cleanly.
 
+### New: TPM keyslot and its access broker (`cryptoluggage-tpmd`)
+
+- New keyslot type: `trust-machine`/`trust` (`cl trust-machine <luggage_path>` one-shot form
+  not provided - it is a shell-only command, since installing/trusting is a consequential
+  action best done inside an explicit interactive session) seals the Luggage's master key
+  directly inside the local TPM (`Tpm2Factor`, a `KeyslotFactor` subclass - not an
+  `AEADKeyslotFactor`, since TPM sealing already provides AEAD-equivalent protection on its
+  own). `--bind none|machine|os` optionally binds the seal to this machine's PCR state
+  (firmware/Secure-Boot settings, or the boot chain); `--session` stores the required local
+  auth secret in the runtime directory instead of the home directory. `cl open` tries an
+  enrolled TPM keyslot automatically before prompting for a passphrase; `--no-tpm`/
+  `CRYPTOLUGGAGE_NO_TPM=1` disables this.
+- New system service, `cryptoluggage-tpmd`: a small, stdlib-only, socket-activated Unix-socket
+  daemon that alone holds `tss`-group access to the TPM, exposing only three operations
+  (`hello`/`seal`/`unseal`) scoped exactly to cryptoluggage's own sealed-object format -
+  structurally incapable of ever issuing `TPM2_Clear` or any hierarchy/NV/persistence/import/
+  export/sign/quote command. Humans join a separate `cryptoluggage-tpm` group (socket access
+  only), never `tss`. New CLI commands `cl tpm-install [--print-only] [--uninstall]`,
+  `cl tpm-status` (also a shell command; read-only, no root), `cl tpm-uninstall
+  [--print-only]` - install/uninstall are CLI-only and require a typed confirmation.
+  Debian/systemd only for now; other systems get the install script printed for manual review
+  instead of being auto-run. A secondary `DirectBackend` stays available for a caller who
+  already has direct `/dev/tpmrm0` access for some other reason (a dev workstation, an
+  appliance) - not a security boundary for anyone else, just a convenience route.
+- A TPM-unlocked session can no longer silently orphan the passphrase: `cl passwd` and
+  `cl key-revoke` on a passphrase keyslot now require typing the current passphrase first when
+  the session was not itself unlocked with one.
+- `cl info`'s System info box gains a **TPM support** row (which access route, if any, is
+  currently available - never touches the TPM itself, just reports whether a route exists);
+  `keys` shows a TPM slot's PCR binding/auth scope.
+- New modules: `cryptoluggage/tpm_keyslot.py` (the factor and the `Tpm2Backend`/
+  `DaemonBackend`/`DirectBackend` seam) and the `cryptoluggage.tpmd` subpackage
+  (`protocol.py`/`tpm_ops.py`/`server.py`/`units.py`) - the daemon's wire protocol, the single
+  home of every `tpm2-tools` invocation in the project, the socket server, and the systemd
+  unit/install-script generator (never executes anything itself).
+
 ## v3.1.4 - 2025/12/31
 
 - Added comprehensive documentation into the README.md file.

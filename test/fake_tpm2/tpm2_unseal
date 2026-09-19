@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-c", "-p"])
+    if not opts["-c"] or not opts["-p"]:
+        _common.die("Missing -c/-p")
+    obj = _common.read_json(opts["-c"])
+    primary_key = bytes.fromhex(obj["primary_key"])
+    attrs = set(obj["attributes"].split("|"))
+
+    kind, session_path, auth_path = _common.read_auth_spec(opts["-p"])
+    auth_secret_hex = _common.read_bytes(auth_path).decode("ascii").strip()
+    auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_secret_hex.encode())
+
+    if kind == "session":
+        session = _common.read_json(session_path)
+        if obj["policy_digest"] is None:
+            _common.die("TPM_RC_POLICY_FAIL: object has no authPolicy; a policy session "
+                        "cannot satisfy authorization on it.")
+        if session["digest"] != obj["policy_digest"]:
+            _common.die("TPM_RC_POLICY_FAIL: policy digest mismatch (wrong/incomplete policy "
+                        "command sequence, or PCR state changed since sealing).")
+        if not hmac_compare(auth_hash, bytes.fromhex(obj["auth_hash"])):
+            _common.die("TPM_RC_AUTH_FAIL: wrong auth secret for PolicyAuthValue.")
+    else:
+        if "userwithauth" not in attrs:
+            _common.die("TPM_RC_AUTH_TYPE: this object requires a policy session; no direct "
+                        "auth route is available (userwithauth is cleared).")
+        if not hmac_compare(auth_hash, bytes.fromhex(obj["auth_hash"])):
+            _common.die("TPM_RC_AUTH_FAIL: wrong auth secret.")
+
+    seal_key = _common.hmac_sha256(primary_key, b"seal", auth_secret_hex.encode())
+    ciphertext = bytes.fromhex(obj["ciphertext"])
+    stream = _common.keystream(seal_key, len(ciphertext))
+    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream))
+    sys.stdout.buffer.write(plaintext)
+
+
+def hmac_compare(a: bytes, b: bytes) -> bool:
+    import hmac
+    return hmac.compare_digest(a, b)
+
+
+if __name__ == "__main__":
+    main()

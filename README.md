@@ -241,7 +241,7 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
 | `secret` | named text secrets | `ls [filter]`, `cat <name\|index>`, `set <name>`, `rm <name\|index>`, `qr <name> [prefix]`, `export <csv> [force]`, `import <csv>`, `info` |
 | `file` | the encrypted filesystem | `ls [filter]`, `tree [filter]`, `import <disk> <virtual>`, `extract <virtual> <disk> [force]`, `mv <src> <dst>`, `rm <virtual>`, `info` |
 | `luggage` | the vault file itself | `create <path>` and `open <path>` (command line only: they start the prompt), `info [path]`, `upgrade [kdf]`, `compact [force]`, `check`, `backup <dest> [force]` |
-| `key` | keyslots, passphrase, hardware key, TPM | `info`, `passwd`, `add-passphrase`, `add-hw-key`, `add-tpm <machine\|os\|session>`, `remove-passphrase [slot_id]`, `remove-hw-key [slot_id]`, `remove-tpm [slot_id]`, `tpm install [--print-only]`, `tpm uninstall [--print-only]`, `tpm info` |
+| `key` | keyslots, passphrase, hardware key, TPM | `list`, `add`, `passwd`, `add-passphrase`, `add-hw-key`, `add-tpm <machine\|os\|session>`, `remove-passphrase [slot_id]`, `remove-hw-key [slot_id]`, `remove-tpm [slot_id]`, `tpm install [--print-only]`, `tpm uninstall [--print-only]`, `tpm info` |
 | `sign` | authenticate data with the luggage's master secret | `<file> [prev_signature]`, `verify <file> <signature> [prev_signature]`, `info` |
 | `util` | passgen, system info, help | `passgen [length] [type]`, `help`, `quit` (prompt only), `info` |
 
@@ -584,21 +584,27 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`key list` lists them, `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
+`key list` lists them (id, **label**, type, details, creation time), `key rename <id or label> [--label X]` changes a key's label, `key add` adds one **step by step** (its label, then its type -
+`password`, `tpm` or `fido` - then that type's options; for now only the TPM has one, its scope), `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
 security key (see "Hardware key (FIDO2)" below), `key add-tpm` a TPM (see "TPM keyslot"), and
 `key remove-passphrase`/`key remove-hw-key`/`key remove-tpm [slot_id]` remove one - by type: with a `slot_id` it
 must be a slot of that type (anything else is refused), without one the only slot of that type is removed, or, if
 there are several, they are listed and the `slot_id` is asked for. Each is also available as a one-shot
-`cl key list <luggage_path>`, `cl key add-passphrase <luggage_path>`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
+`cl key list <luggage_path>`, `cl key add <luggage_path>`, `cl key add-passphrase <luggage_path> [--label X]`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
 outside the interactive shell.
+
+Every key has a **label** - a name you will recognise it by ("laptop TPM", "blue yubikey"), required when it is added: the
+guided `key add` asks for it first, and `key add-passphrase`/`add-hw-key`/`add-tpm` take `--label` or ask when it is not
+given (1 to 64 printable characters). It is stored only inside the slot's encrypted private_info, next to its type, so
+`key list` needs the password to show it; `cl create` asks for the first passphrase's label (Enter for `password`), and
+changing the passphrase keeps its label. Keys enrolled before labels existed have the empty label (shown as `-`); `key rename` gives them one.
 
 ```
 ◐ Luggage ◑ key list
-╭───────────────────────────────────┬────────────┬─────────┬──────────────────╮
-│ ID                                │ TYPE       │ DETAILS │ CREATED (UTC)    │
-├───────────────────────────────────┼────────────┼─────────┼──────────────────┤
-│ 1f0a...c3                         │ passphrase │ -       │ 2026-09-13 18:43 │
-╰───────────────────────────────────┴────────────┴─────────┴──────────────────╯
+╭──────────────────────────────────────────────────────────────────────╮
+│ ID                                 LABEL      TYPE         DETAILS   │
+│ 1f0a...c3                          main       passphrase   -         │
+╰──────────────────────────────────────────────────────────────────────╯
 Summary: 1 (1 passphrase).
 
 ◐ Luggage ◑ key add-passphrase

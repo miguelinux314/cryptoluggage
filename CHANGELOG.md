@@ -44,6 +44,17 @@ See "Command reference" in the README for the tree.
   snapshot is still `Luggage.backup()` in the library. New `Luggage.clone_to(dest, new_passphrase)`.
 - **`luggage check` reports the rollback check** (as at open) and fails on INVALID; there is no chain verification
   command, because the Luggage tracks no chains.
+- **Every key has a human label, and `key add` is a guided wizard.** `key add` asks for the label, then the type
+  (`password`, `tpm` or `fido`), then the type's options (today only the TPM's scope: machine, os or session), then
+  continues as the dedicated command does. `key add-passphrase`/`add-hw-key`/`add-tpm` take `--label` (asked for when
+  missing); `cl create` asks for the first passphrase's label (default `password`); `luggage upgrade` and a passphrase change
+  keep a label. The label (1-64 printable characters) lives inside the encrypted private_info; `key list` has a LABEL column
+  (`-` for keys enrolled before). Library: `enroll_keyslot(factor, label=)`, `create_new(key_label=)`,
+  `upgrade_format(key_label=)`, `validate_key_label()`. A regression test checks that no AES-GCM nonce repeats among all
+  ciphertexts under a master key across creation, enrollment, passphrase changes, revocation and upgrade.
+- **`key rename <id or label> [--label X]`** changes a key's label (library: `rename_keyslot(slot_id, label)`): only the slot's
+  encrypted private_info is rewritten (fresh counter nonce, padded); the key keeps its id and keeps opening the Luggage. A slot
+  without a label has the empty one (`list_keyslots()` always has a `label`).
 - **Keyslot `label` is now `private_info`, padded.** The encrypted per-slot description (type, device fingerprint,
   creation time, factor-specific fields) is stored under the field name `private_info` and padded to at least 512
   bytes of plaintext (256-byte steps above that), so its encrypted length no longer differs between passphrase,

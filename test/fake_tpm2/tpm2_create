@@ -17,7 +17,13 @@ def main():
     kind, _session, auth_path = _common.read_auth_spec(opts["-p"])
     if kind != "file":
         _common.die("tpm2_create only accepts a plain file: auth spec.")
-    auth_secret_hex = _common.read_bytes(auth_path).decode("ascii").strip()
+    auth_value = _common.read_auth_value(auth_path)
+    # Real TPM2 semantics (TPM2_Create -> AdjustAuthSize): the authValue may be no larger than
+    # the digest size of the object's nameAlg - 32 bytes for sha256. A 64-character hex string
+    # written verbatim as the auth (twice that) is refused by every real chip; modeled here so
+    # the no-hardware suite fails on that regression too.
+    if len(auth_value) > _common.MAX_AUTH_VALUE_BYTES.get(opts["-g"], 32):
+        _common.die("TPM_RC_SIZE: authValue larger than the nameAlg digest size.")
 
     plaintext = _common.read_bytes(opts["-i"])
 
@@ -26,8 +32,8 @@ def main():
         with open(opts["-L"], "r") as f:
             policy_digest_hex = f.read().strip()
 
-    auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_secret_hex.encode())
-    seal_key = _common.hmac_sha256(primary_key, b"seal", auth_secret_hex.encode())
+    auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_value)
+    seal_key = _common.hmac_sha256(primary_key, b"seal", auth_value)
     stream = _common.keystream(seal_key, len(plaintext))
     ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
 

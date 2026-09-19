@@ -2367,8 +2367,16 @@ class Luggage:
                     master_key = None
                 if master_key is not None:
                     return master_key, slot.get("slot_id"), factor.slot_type
-        raise BadPasswordOrCorruptedException(
+        ex = BadPasswordOrCorruptedException(
             "No enrolled keyslot accepted any of the given factors.")
+        # For the CLI's one-line "why the automatic (TPM/hardware-key) attempt did not work":
+        # the first line of the LAST non-passphrase factor's own last_error, if any - a short
+        # fixed string set by the factor itself, never raw tool output. Carried as an attribute
+        # (not in the message) so every existing caller's handling stays byte-identical.
+        details = [str(f.last_error).splitlines()[0] for f in factors
+                   if not isinstance(f, PassphraseFactor) and f.last_error]
+        ex.factor_detail = details[-1] if details else None
+        raise ex
 
     @staticmethod
     def _label_aead(master_key: bytes) -> LuggageAEAD:
@@ -2510,6 +2518,13 @@ class Luggage:
             try:
                 candidate = self._unwrap_master_key(slot, factor, self.params.luggage_id)
             except (KeyslotError, BadPasswordOrCorruptedException):
+                continue
+            except Exception:
+                # Same rule as the unlock trial loop (_master_key_from_keyslots): a
+                # non-passphrase factor's unexpected exception is an ordinary miss for THIS
+                # slot; a passphrase-path bug must stay loud.
+                if isinstance(factor, PassphraseFactor):
+                    raise
                 continue
             if candidate is not None and hmac.compare_digest(candidate, current):
                 matches.append(slot.get("slot_id"))

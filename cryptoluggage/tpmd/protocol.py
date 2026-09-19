@@ -113,16 +113,21 @@ def validate_request(msg: dict) -> None:
     if not isinstance(v, int) or isinstance(v, bool):
         raise ProtocolError("Missing/invalid protocol version.")
     op = msg.get("op")
-    if op not in ("hello", "seal", "unseal"):
-        raise ProtocolError(f"Unknown operation: {op!r}")
+    if not isinstance(op, str) or op not in ("hello", "seal", "unseal"):
+        raise ProtocolError("Unknown operation.")
     if op == "hello":
         return
     if op == "seal":
         profile = msg.get("profile")
-        if profile not in PROFILES:
+        # isinstance BEFORE the frozenset membership test, here and for pcrs below: `[...] in
+        # frozenset` raises TypeError (unhashable), which is not a ProtocolError and used to
+        # escape the daemon's reader thread entirely (found in review) - a client could hang
+        # itself and leak its own in-flight slot with one crafted frame.
+        if not isinstance(profile, str) or profile not in PROFILES:
             raise ProtocolError("Invalid or missing profile.")
         if profile == "pcr":
-            if msg.get("pcrs") not in ALLOWED_PCRS:
+            pcrs = msg.get("pcrs")
+            if not isinstance(pcrs, str) or pcrs not in ALLOWED_PCRS:
                 raise ProtocolError("Invalid or missing pcrs selection for profile=pcr.")
         elif "pcrs" in msg:
             raise ProtocolError("pcrs is only valid for profile=pcr.")
@@ -172,7 +177,8 @@ def validate_container(container: dict) -> None:
     """
     if not isinstance(container, dict):
         raise ProtocolError("Container is not a JSON object.")
-    if container.get("v") != CONTAINER_VERSION or container.get("t") != CONTAINER_TYPE:
+    if (type(container.get("v")) is not int or container.get("v") != CONTAINER_VERSION
+            or container.get("t") != CONTAINER_TYPE):
         raise ProtocolError("Unrecognized container version/type.")
 
     primary = container.get("primary")
@@ -204,7 +210,7 @@ def validate_container(container: dict) -> None:
                 "would let anyone who satisfies the PCR policy alone unseal it, with no auth "
                 "secret required at all (see ROADMAP.md's auth-value-gating fix).")
         pcrs = container.get("pcrs")
-        if pcrs not in ALLOWED_PCRS:
+        if not isinstance(pcrs, str) or pcrs not in ALLOWED_PCRS:
             raise ProtocolError("PCR-bound object has an invalid/missing pcrs selection.")
     else:
         raise ProtocolError("Container 'object.attributes' does not match a known shape.")

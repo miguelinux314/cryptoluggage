@@ -126,17 +126,25 @@ class DaemonBackend(Tpm2Backend):
             data += chunk
         return data
 
+    # "Daemon died mid-request" and nothing else: a clean EOF/short read before a complete
+    # response frame, or the peer resetting the stream. NOT a socket timeout (the chip may be
+    # doing real work for us right now - retrying immediately just doubles the wait, exactly
+    # the case ROADMAP.md rules out for the daemon's own `timeout` error code), NOT a refused
+    # connection (nothing is listening; a second connect buys nothing), NOT a malformed frame.
+    _RETRY_ONCE_ON = (EOFError, ConnectionResetError, BrokenPipeError)
+    _TRANSPORT_ERRORS = (EOFError, OSError, protocol.ProtocolError)
+
     def _call(self, request: dict, timeout: float) -> dict:
-        # "Daemon dies mid-request" retry-once, on a fresh connection, ONLY on EOF/short read -
-        # never on a received error code (a timeout means the chip did real work).
         try:
             return self._call_once(request, timeout)
-        except (EOFError, ConnectionError, OSError, protocol.ProtocolError) as ex:
+        except self._RETRY_ONCE_ON as ex:
             try:
                 return self._call_once(request, timeout)
-            except (EOFError, ConnectionError, OSError, protocol.ProtocolError) as ex2:
+            except self._TRANSPORT_ERRORS as ex2:
                 raise Tpm2BackendUnavailable(
                     f"Could not reach cryptoluggage-tpmd: {ex2}") from ex2
+        except self._TRANSPORT_ERRORS as ex:
+            raise Tpm2BackendUnavailable(f"Could not reach cryptoluggage-tpmd: {ex}") from ex
 
     def hello(self) -> dict:
         return self._call({"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "hello"},
@@ -148,20 +156,38 @@ class DaemonBackend(Tpm2Backend):
                   "plaintext": base64.b64encode(plaintext).decode("ascii")}
         if profile == "pcr":
             request["pcrs"] = pcrs
-        response = self._call(request, timeout=_SEAL_TIMEOUT_S)
+        try:
+            response = self._call(request, timeout=_SEAL_TIMEOUT_S)
+        except Tpm2BackendUnavailable as ex:
+            raise KeyslotError(str(ex)) from ex  # wrap()'s loud-but-typed contract
         if not response.get("ok"):
             raise KeyslotError(
                 f"cryptoluggage-tpmd refused to seal: {response.get('error')} "
                 f"({response.get('detail', '')})")
-        return response["container"]
+        container = response.get("container")
+        if not isinstance(container, dict):
+            raise KeyslotError("cryptoluggage-tpmd returned no container.")
+        return container
 
     def unseal(self, container: dict, auth_secret_hex: str):
+        """None for the daemon's own "the TPM refused" (wrong auth secret / PCR drift - the
+        ordinary miss); KeyslotError (carrying the wire error code, never any secret) for
+        everything else the daemon can answer - rate_limited/busy/timeout/internal - so the
+        CLI's one-line reason says "busy", not "wrong auth secret". Transport failures raise
+        Tpm2BackendUnavailable, which Tpm2Factor.unwrap records the same way."""
         request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "unseal", "container": container,
                   "auth_secret": auth_secret_hex}
         response = self._call(request, timeout=_UNSEAL_TIMEOUT_S)
         if not response.get("ok"):
-            return None
-        return base64.b64decode(response["plaintext"], validate=True)
+            error = response.get("error")
+            if error == "tpm_refused":
+                return None
+            raise KeyslotError(
+                f"cryptoluggage-tpmd did not unseal: {error} ({response.get('detail', '')})")
+        try:
+            return base64.b64decode(response.get("plaintext", ""), validate=True)
+        except (TypeError, ValueError) as ex:
+            raise KeyslotError("cryptoluggage-tpmd returned a malformed plaintext.") from ex
 
 
 def _socket_connectable(path: str) -> bool:
@@ -343,9 +369,21 @@ class Tpm2Factor(KeyslotFactor):
     def label_extra(self) -> dict:
         return {"pcr_binding": self.bind, "auth_scope": "session" if self.session else "persistent"}
 
+    @staticmethod
+    def _new_auth_secret_hex() -> str:
+        # 32 random bytes, hex-encoded for the wire/local-state form; the daemon hands the TPM
+        # the 32 RAW bytes (a sha256-nameAlg object's authValue is capped at 32 bytes). The
+        # last raw byte is kept non-zero: a real TPM strips trailing zero bytes from an
+        # authValue at creation (AdjustAuthSize), so a secret ending in 0x00 could be stored
+        # shorter than the value later presented for a policy/HMAC session and fail to unseal.
+        while True:
+            raw = secrets.token_bytes(32)
+            if raw[-1] != 0:
+                return raw.hex()
+
     def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
         backend = self._get_backend()
-        auth_secret_hex = secrets.token_hex(32)
+        auth_secret_hex = self._new_auth_secret_hex()
         # Ordering matters (ROADMAP.md): persist the auth secret, fsync'd, BEFORE the sealing
         # subprocess/RPC runs and before the keyslot row commits.
         write_local_auth_secret(luggage_id, slot_id, auth_secret_hex, self.bind, self.session)
@@ -387,8 +425,13 @@ class Tpm2Factor(KeyslotFactor):
 
         try:
             plaintext = backend.unseal(container, auth_secret_hex)
-        except KeyslotError as ex:
+        except (KeyslotError, Tpm2BackendUnavailable) as ex:
             self.last_error = str(ex)
+            return None
+        except Exception as ex:
+            # "Never raises" means never: an unexpected backend failure is an ordinary miss
+            # with a one-line reason, exactly what the unlock trial loop would record anyway.
+            self.last_error = f"{type(ex).__name__}: {str(ex).splitlines()[0] if str(ex) else ''}"
             return None
         if plaintext is None:
             self.last_error = "The TPM refused to unseal this slot (wrong auth secret or PCR state changed)."
@@ -399,15 +442,20 @@ class Tpm2Factor(KeyslotFactor):
         return plaintext
 
     def find_matching_slot(self, luggage) -> "str | None":
-        """The "already enrolled" check (ROADMAP.md's fix): a slot this factor CAN unseal AND
-        whose decrypted label matches this factor's OWN label_extra() exactly - not merely "any
-        slot this factor happens to be able to open" (which would refuse a legitimate second
-        TPM slot at a different PCR level, since any TPM factor instance can unseal every slot
-        whose local auth secret still exists on this machine, regardless of self.bind).
+        """The "already enrolled" check (ROADMAP.md's fix), as the CLI's pre-confirmation
+        courtesy check: a slot this factor CAN unseal (a real unseal, on this machine, with the
+        local auth secret) AND whose decrypted label matches this factor's OWN label_extra()
+        exactly - the same rule Luggage.enroll_keyslot enforces. Not "any slot this factor
+        happens to be able to open" (which would refuse a legitimate second TPM slot at a
+        different PCR level), and not "any slot whose label merely matches" either (found in
+        review: a label-only comparison refused re-trusting a machine whose earlier slot was
+        dead - enrolled on another machine, or lapsed after a PCR change - the very case the
+        library rule deliberately allows).
         """
         wanted = self.label_extra()
+        unsealable = set(luggage._find_all_keyslots_for_factor(self))
         for slot in luggage.list_keyslots():
-            if slot.get("type") != self.slot_type:
+            if slot.get("slot_id") not in unsealable or slot.get("type") != self.slot_type:
                 continue
             if all(slot.get(k) == v for k, v in wanted.items()):
                 return slot.get("slot_id")

@@ -97,6 +97,13 @@ class _RateLimiter:
             if self._in_flight[uid] <= 0:
                 del self._in_flight[uid]
 
+    def total_in_flight(self) -> int:
+        """Every accepted connection not yet answered (queued OR executing) - the idle-exit
+        gate: the daemon must never exit while a job is still executing (its response would be
+        lost with the process), not merely while the queue is non-empty."""
+        with self._lock:
+            return sum(self._in_flight.values())
+
 
 class _Job:
     __slots__ = ("conn", "uid", "request", "queued_at")
@@ -110,10 +117,52 @@ class _Job:
 
 def _send_response(conn: socket.socket, payload: dict) -> None:
     try:
+        frame = protocol.pack_frame(payload)
+    except protocol.ProtocolError:
+        # Never expected (every response is small and fixed-shape) - but if a response could
+        # not be framed, the client gets a clean "internal" rather than silence, and the
+        # exception never escapes into the worker thread.
+        frame = protocol.pack_frame(_error_response("internal", "Internal error."))
+    try:
         conn.settimeout(SEND_DEADLINE_S)
-        conn.sendall(protocol.pack_frame(payload))
+        conn.sendall(frame)
     except OSError:
         pass  # a client that stopped reading loses its response; it will retry on EOF.
+
+
+def _close_quietly(conn: socket.socket) -> None:
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+
+def _client_gone(conn: socket.socket) -> bool:
+    """Non-blocking peek before dispatch (ROADMAP.md): a client that already hung up while its
+    request sat in the queue is dropped without spending any TPM time on it. Only a clean EOF
+    counts as gone; "would block" (no bytes, still connected) and any other error leave the
+    decision to the ordinary send path."""
+    try:
+        previous_timeout = conn.gettimeout()
+        # Genuinely non-blocking: with a timeout set (the reader thread left one), Python's
+        # recv() polls for readability for that long BEFORE applying MSG_DONTWAIT, and a
+        # waiting client has nothing more to send - that would stall the worker and then
+        # misreport the client as gone on the resulting socket.timeout.
+        conn.setblocking(False)
+        try:
+            return conn.recv(1, socket.MSG_PEEK) == b""
+        finally:
+            conn.settimeout(previous_timeout)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+# Per-op TPM budget (seconds) - what the whole chain is allowed, matching tpm_ops.py's own
+# per-request deadlines (Workstream D's 20s unseal / 30s seal; the hello probe is 5s).
+_JOB_BUDGET_S = {"hello": tpm_ops.PROBE_DEADLINE_S, "seal": tpm_ops.SEAL_DEADLINE_S,
+                 "unseal": tpm_ops.UNSEAL_DEADLINE_S}
 
 
 def _error_response(code: str, detail: str = "") -> dict:
@@ -164,15 +213,14 @@ def _process_job(job: _Job) -> None:
             response = _handle_unseal(request)
         else:
             response = _error_response("unknown_op")
+    except tpm_ops.TpmOpsTimeout:
+        response = _error_response("timeout", "The TPM operation timed out.")
     except tpm_ops.TpmOpsError:
         response = _error_response("tpm_refused", "The TPM refused or was unreachable.")
     except Exception:
         response = _error_response("internal", "Internal error.")
     _send_response(job.conn, response)
-    try:
-        job.conn.close()
-    except OSError:
-        pass
+    _close_quietly(job.conn)
 
 
 class Server:
@@ -194,29 +242,51 @@ class Server:
         self.queue.put(None)  # unblock the worker
 
     def pending_work(self) -> bool:
-        return not self.queue.empty()
+        """True while ANY accepted connection is still unanswered - queued, being read, or
+        executing on the worker. Not merely "queue non-empty": a job the worker has already
+        dequeued but not finished is still pending (found in review: the earlier queue-only
+        check let idle exit fire in the middle of an executing chain, whose response then died
+        with the process - the client saw EOF and had to retry the whole TPM operation)."""
+        return self.rate_limiter.total_in_flight() > 0 or not self.queue.empty()
 
     def _worker_loop(self) -> None:
         while True:
             job = self.queue.get()
             if job is None:
                 return
-            self.rate_limiter.leave(job.uid)
-            if time.monotonic() - job.queued_at > DISPATCH_DEADLINE_S:
-                _send_response(job.conn, _error_response(
-                    "busy", "Queued too long without starting."))
-                try:
-                    job.conn.close()
-                except OSError:
-                    pass
-                continue
-            with self._current_job_lock:
-                self._current_job_deadline = time.monotonic() + STUCK_GUARD_MARGIN_S + 30.0
             try:
-                _process_job(job)
+                self._run_one(job)
+            except Exception:
+                # Nothing below is expected to raise (every handler is wrapped), but the worker
+                # is the only thread that ever drains the queue: if it died, every later
+                # request would sit unanswered forever and idle exit could never fire. Answer
+                # "internal" and carry on instead.
+                _send_response(job.conn, _error_response("internal", "Internal error."))
+                _close_quietly(job.conn)
             finally:
-                with self._current_job_lock:
-                    self._current_job_deadline = None
+                # The in-flight slot is released only once the job is fully answered (or
+                # dropped) - it is what pending_work()/idle exit count.
+                self.rate_limiter.leave(job.uid)
+
+    def _run_one(self, job: _Job) -> None:
+        if time.monotonic() - job.queued_at > DISPATCH_DEADLINE_S:
+            _send_response(job.conn, _error_response(
+                "busy", "Queued too long without starting."))
+            _close_quietly(job.conn)
+            return
+        if _client_gone(job.conn):
+            _close_quietly(job.conn)
+            return
+        budget = _JOB_BUDGET_S.get(job.request.get("op"), tpm_ops.SEAL_DEADLINE_S)
+        with self._current_job_lock:
+            # Measured from chain execution start, never from queue time; fires only if the
+            # chain's own per-request subprocess deadline failed to actually return.
+            self._current_job_deadline = time.monotonic() + budget + STUCK_GUARD_MARGIN_S
+        try:
+            _process_job(job)
+        finally:
+            with self._current_job_lock:
+                self._current_job_deadline = None
 
     def is_wedged(self) -> bool:
         with self._current_job_lock:
@@ -234,65 +304,62 @@ class Server:
 
 
 def _read_exact(conn: socket.socket, n: int, deadline: float) -> bytes:
-    conn.settimeout(max(0.0, deadline - time.monotonic()))
     data = b""
     while len(data) < n:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise protocol.ProtocolError("Frame not received within the deadline.")
+        conn.settimeout(remaining)
         chunk = conn.recv(n - len(data))
         if not chunk:
             raise protocol.ProtocolError("Connection closed before a full frame arrived.")
         data += chunk
-        conn.settimeout(max(0.0, deadline - time.monotonic()))
     return data
 
 
 def _reader_thread(server: Server, conn: socket.socket, uid: int) -> None:
-    """Every return path from here on MUST release the in-flight slot _peer_uid's accept-loop
-    caller acquired via rate_limiter.try_enter(uid) - the worker thread only does so for a job
-    it actually dequeued (_worker_loop). An early return that skipped this (a real bug, caught
-    in review) would leak that uid's in-flight slot forever for a client that merely sends one
-    malformed frame - a self-inflicted rate-limit lockout, not exploitable against another uid,
-    but a real correctness bug within a single daemon lifetime."""
+    """Reads, validates and queues exactly one request frame, then exits.
+
+    Ownership rule: the in-flight slot the accept loop acquired via rate_limiter.try_enter(uid)
+    is released by whoever ANSWERS the connection - the worker thread once the job it dequeued
+    is done, or this thread on every path that answers (or drops) the connection itself. A
+    single structured exit path (below) does that, instead of one hand-written cleanup per
+    early return: the first version of this function had a leak per early-return path (the
+    in-flight slot) and, worse, no handler at all for a non-ProtocolError exception out of
+    validate_request (a TypeError from an unhashable field, found in review) - that killed
+    this thread with the slot leaked AND the connection never answered, so the client hung
+    until its own timeout."""
     deadline = time.monotonic() + FRAME_READ_DEADLINE_S
+    response = None
+    submitted = False
     try:
-        prefix = _read_exact(conn, 4, deadline)
-        length = protocol.read_length_prefix(prefix)
-        body = _read_exact(conn, length, deadline) if length else b""
-        request = protocol.unpack_frame(body)
-        protocol.validate_request(request)
-    except protocol.ProtocolError as ex:
-        _send_response(conn, _error_response("bad_request", str(ex)))
-        server.rate_limiter.leave(uid)
         try:
-            conn.close()
+            prefix = _read_exact(conn, 4, deadline)
+            length = protocol.read_length_prefix(prefix)
+            body = _read_exact(conn, length, deadline) if length else b""
+            request = protocol.unpack_frame(body)
+            protocol.validate_request(request)
+        except protocol.ProtocolError as ex:
+            response = _error_response("bad_request", str(ex))
         except OSError:
-            pass
-        return
-    except OSError:
-        server.rate_limiter.leave(uid)
-        try:
-            conn.close()
-        except OSError:
-            pass
-        return
-
-    if request.get("v") not in protocol.PROTOCOL_VERSIONS:
-        _send_response(conn, {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": False,
-                              "error": "unsupported_version",
-                              "supported": sorted(protocol.PROTOCOL_VERSIONS)})
-        server.rate_limiter.leave(uid)
-        try:
-            conn.close()
-        except OSError:
-            pass
-        return
-
-    if not server.submit(conn, uid, request):
-        _send_response(conn, _error_response("busy", "Queue is full."))
-        server.rate_limiter.leave(uid)
-        try:
-            conn.close()
-        except OSError:
-            pass
+            response = None  # peer went away / read timed out: nothing to answer
+        except Exception:
+            response = _error_response("bad_request", "Malformed request.")
+        else:
+            if request.get("v") not in protocol.PROTOCOL_VERSIONS:
+                response = {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": False,
+                            "error": "unsupported_version",
+                            "supported": sorted(protocol.PROTOCOL_VERSIONS)}
+            elif server.submit(conn, uid, request):
+                submitted = True  # the worker now owns conn and the in-flight slot
+            else:
+                response = _error_response("busy", "Queue is full.")
+    finally:
+        if not submitted:
+            if response is not None:
+                _send_response(conn, response)
+            _close_quietly(conn)
+            server.rate_limiter.leave(uid)
 
 
 def _peer_uid(conn: socket.socket) -> int:
@@ -334,8 +401,13 @@ def serve_forever(listener: socket.socket, idle_timeout: float = IDLE_TIMEOUT_S,
     """Runs until idle exit. NEVER calls listener.shutdown() - only listener.close(), right
     before returning - see the module docstring's idle-exit rationale."""
     server = Server()
+    # Non-blocking, and NOTHING may set it back: an earlier `listener.settimeout(None)` right
+    # after this line silently re-enabled blocking mode (settimeout(None) IS blocking mode in
+    # Python's socket API), so after the first accepted connection the inner accept() loop
+    # below blocked forever waiting for the next client - the idle exit and the stuck guard
+    # were both unreachable from then on (found in review, reproduced against the installed
+    # layout: READY=1 came, hello answered, STOPPING=1 never).
     listener.setblocking(False)
-    listener.settimeout(None)
     sel = selectors.DefaultSelector()
     sel.register(listener, selectors.EVENT_READ)
     last_activity = time.monotonic()
@@ -368,15 +440,15 @@ def serve_forever(listener: socket.socket, idle_timeout: float = IDLE_TIMEOUT_S,
                                           daemon=True).start()
                 except BlockingIOError:
                     pass
-            if server.is_wedged():
-                # A wedged tpm2-tools child that ignored its own subprocess timeout: exit hard
-                # rather than let one stuck worker silently wedge every future request. systemd
+            if server.is_wedged() or not server.worker_thread.is_alive():
+                # A wedged tpm2-tools child that ignored its own subprocess timeout, or a
+                # worker thread that died outright: exit hard rather than let one stuck worker
+                # silently wedge every future request (a dead worker would otherwise leave every
+                # queued client unanswered forever, with idle exit never able to fire). systemd
                 # restarts a fresh instance on the next connection.
                 sd_notify("STOPPING=1")
                 os._exit(1)
-            if (time.monotonic() - last_activity > idle_timeout
-                    and not server.pending_work() and server.worker_thread.is_alive()
-                    and server.queue.empty()):
+            if time.monotonic() - last_activity > idle_timeout and not server.pending_work():
                 break
     finally:
         sd_notify("STOPPING=1")

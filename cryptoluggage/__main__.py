@@ -1431,6 +1431,16 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     if print_only:
         print(script)
         return
+    unsupported = _installer_unsupported_reason(group)
+    if unsupported is not None:
+        # ROADMAP.md: on an unrecognized system the installer refuses to auto-run and prints
+        # the script for manual review/adaptation instead - never a half-applied root script
+        # that stops at a missing `systemd-sysusers` after the payload is already installed.
+        print(f"Refusing to run the installer automatically on this system: {unsupported}\n"
+              "Debian/systemd is the only auto-install target for now. The generated script "
+              "follows for manual review/adaptation (same as --print-only):\n")
+        print(script)
+        sys.exit(-1)
     print(
         "This will install cryptoluggage-tpmd, a small system service, so this account can "
         "use a TPM keyslot without holding raw access to the TPM itself. It will:\n"
@@ -1455,6 +1465,20 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     bootstrap_argv = units.build_root_bootstrap(script)
     result = subprocess.run(bootstrap_argv, input=script.encode("utf-8"))
     sys.exit(result.returncode)
+
+
+def _installer_unsupported_reason(device_group: str) -> "str | None":
+    """None when this looks like the supported Debian/systemd target; otherwise a one-line
+    reason (no systemd-sysusers/systemctl, systemd not the running init, /dev/tpmrm0 owned by
+    an unexpected group), per ROADMAP.md's "detects the mismatch and refuses to auto-run"."""
+    for tool in ("systemd-sysusers", "systemctl"):
+        if shutil.which(tool) is None:
+            return f"`{tool}` not found (no systemd?)."
+    if not os.path.isdir("/run/systemd/system"):
+        return "systemd is not the running init (/run/systemd/system absent)."
+    if device_group != "tss":
+        return f"/dev/tpmrm0 is owned by group {device_group!r}, not the expected 'tss'."
+    return None
 
 
 def _cli_tpm_uninstall(print_only: bool) -> None:
@@ -1526,8 +1550,13 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_tpm=False):
             try:
                 luggage = cryptoluggage.Luggage(
                     path=expanded_path, passphrase=None, legacy=legacy, try_tpm=True)
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                print("The TPM did not unlock this Luggage - falling back to a passphrase.")
+            except cryptoluggage.BadPasswordOrCorruptedException as ex:
+                # One line naming the reason (the factor's own last_error, carried on the
+                # exception as factor_detail - never a raw traceback or raw tpm2-tools stderr).
+                reason = getattr(ex, "factor_detail", None)
+                print("The TPM did not unlock this Luggage"
+                      + (f" ({reason})" if reason else "")
+                      + " - falling back to a passphrase.")
 
         if luggage is None:
             try:

@@ -118,6 +118,17 @@ def read_auth_spec(spec: str):
     die(f"Unsupported auth spec: {spec!r}")
 
 
+# nameAlg -> maximum authValue size (the digest size), as a real TPM enforces at TPM2_Create.
+MAX_AUTH_VALUE_BYTES = {"sha1": 20, "sha256": 32, "sha384": 48, "sha512": 64}
+
+
+def read_auth_value(path: str) -> bytes:
+    """The RAW bytes of a `file:` auth, exactly as tpm2-tools' own loader takes them - no
+    decoding, no stripping (a trailing newline would be part of the auth value on a real
+    chip too)."""
+    return read_bytes(path)
+
+
 def read_bytes(path: str) -> bytes:
     if path == "-":
         return sys.stdin.buffer.read()

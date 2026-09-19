@@ -163,8 +163,21 @@ def render_units(invoking_user: str, device_group: str) -> dict:
     }
 
 
+def _fresh_delimiter(text: str) -> str:
+    """A random heredoc delimiter that provably does not occur anywhere in text (a line equal
+    to the delimiter would end the heredoc early and turn the rest of the payload into shell
+    commands run as root). 128 random bits make a collision astronomically unlikely; the
+    check makes it impossible rather than unlikely."""
+    while True:
+        delimiter = "CL_TPMD_" + secrets.token_hex(16).upper()
+        if delimiter not in text:
+            return delimiter
+
+
 def _heredoc_block(delimiter: str, dest_var: str, content_bytes: bytes) -> str:
     text = content_bytes.decode("utf-8")
+    if delimiter in text:
+        raise UnitsError("Heredoc delimiter collides with the payload - refusing.")
     digest = hashlib.sha256(content_bytes).hexdigest()
     return (
         f"{dest_var}=$(mktemp)\n"
@@ -172,7 +185,7 @@ def _heredoc_block(delimiter: str, dest_var: str, content_bytes: bytes) -> str:
         f"{text}"
         f"{delimiter}\n"
         f"echo '{digest}  '\"${dest_var}\" | sha256sum -c - >/dev/null || {{ "
-        f"echo 'Payload hash mismatch for {dest_var} - refusing to install.' >&2; exit 1; }}\n"
+        f"echo 'Payload hash mismatch for {dest_var} - refusing to install.' >&2; exit 1; }}"
     )
 
 
@@ -200,12 +213,18 @@ def build_install_script(invoking_user: str, device_group: str) -> str:
         f"INVOKING_USER={shlex.quote(invoking_user)}",
         f"DEVICE_GROUP={shlex.quote(device_group)}",
         "",
-        f"mkdir -p {shlex.quote(INSTALL_DIR)}",
+        # umask pinned and the directory mode set explicitly: with a plain `mkdir -p` the
+        # install directory inherited the invoking user's umask through sudo (sudo's default
+        # is the union of both), so a 077 umask produced a root-only 0700 directory the daemon
+        # user could not read - a crash-looping service, indistinguishable from "not
+        # installed" (found in review).
+        "umask 022",
+        f"install -d -m 0755 {shlex.quote(INSTALL_DIR)}",
     ]
 
     for installed_name, content in payload.items():
         var = "PAYLOAD_" + re.sub(r"\W", "_", installed_name).upper()
-        delimiter = "CL_TPMD_" + secrets.token_hex(16).upper()
+        delimiter = _fresh_delimiter(content.decode("utf-8"))
         lines.append(_heredoc_block(delimiter, var, content))
         lines.append(f"install -m 0755 \"${var}\" {shlex.quote(os.path.join(INSTALL_DIR, installed_name))}")
         lines.append(f"rm -f \"${var}\"")
@@ -213,7 +232,7 @@ def build_install_script(invoking_user: str, device_group: str) -> str:
 
     for filename, content in units.items():
         var = "UNIT_" + re.sub(r"\W", "_", filename).upper()
-        delimiter = "CL_TPMD_" + secrets.token_hex(16).upper()
+        delimiter = _fresh_delimiter(content)
         content_bytes = content.encode("utf-8")
         dest = ("/etc/systemd/system/" + filename if filename.endswith((".service", ".socket"))
                 else "/etc/sysusers.d/" + filename)
@@ -260,11 +279,13 @@ def build_root_bootstrap(script: str, dest_path: str = "/root/.cryptoluggage-tpm
     """
     script_bytes = script.encode("utf-8")
     digest = hashlib.sha256(script_bytes).hexdigest()
+    dest = shlex.quote(dest_path)
     remote = (
-        f"set -eu; "
-        f"cat > {shlex.quote(dest_path)}; "
-        f"echo '{digest}  '{shlex.quote(dest_path)} | sha256sum -c - >/dev/null; "
-        f"sh {shlex.quote(dest_path)}; "
-        f"status=$?; rm -f {shlex.quote(dest_path)}; exit $status"
+        f"set -eu; umask 077; "
+        f"cat > {dest}; "
+        f"echo '{digest}  '{dest} | sha256sum -c - >/dev/null; "
+        # `|| status=$?` rather than a bare `sh ...; status=$?`: under `set -e` a failing
+        # script would otherwise abort this line before the rm, leaving the copy behind.
+        f"status=0; sh {dest} || status=$?; rm -f {dest}; exit $status"
     )
     return ["/usr/bin/sudo", "/bin/sh", "-c", remote]

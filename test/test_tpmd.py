@@ -491,6 +491,19 @@ class TestServer(unittest.TestCase):
         self.assertFalse(resp["ok"])
         self.assertEqual(resp["error"], "bad_request")
 
+    def test_malformed_requests_do_not_leak_the_in_flight_rate_limit_slot(self):
+        """Regression test for a bug caught in review: an early return from _reader_thread
+        (bad_request/unsupported_version) used to skip rate_limiter.leave(uid), permanently
+        consuming one of this uid's IN_FLIGHT_CAP_PER_UID=2 slots per malformed request - a
+        self-inflicted lockout after just two bad frames, all from the same test-process uid."""
+        for _ in range(server.IN_FLIGHT_CAP_PER_UID + 2):
+            resp = self._call({"v": 1, "op": "not_a_real_op"})
+            self.assertEqual(resp["error"], "bad_request")
+        # If the in-flight slot leaked, this legitimate request would get "rate_limited"
+        # instead of a real answer.
+        resp = self._call({"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"])
+
     def test_pcr_bound_without_authvalue_container_rejected_by_daemon_itself(self):
         tampered = {
             "v": 1, "t": "tpm2-sealed",

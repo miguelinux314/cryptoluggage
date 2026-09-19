@@ -246,6 +246,12 @@ def _read_exact(conn: socket.socket, n: int, deadline: float) -> bytes:
 
 
 def _reader_thread(server: Server, conn: socket.socket, uid: int) -> None:
+    """Every return path from here on MUST release the in-flight slot _peer_uid's accept-loop
+    caller acquired via rate_limiter.try_enter(uid) - the worker thread only does so for a job
+    it actually dequeued (_worker_loop). An early return that skipped this (a real bug, caught
+    in review) would leak that uid's in-flight slot forever for a client that merely sends one
+    malformed frame - a self-inflicted rate-limit lockout, not exploitable against another uid,
+    but a real correctness bug within a single daemon lifetime."""
     deadline = time.monotonic() + FRAME_READ_DEADLINE_S
     try:
         prefix = _read_exact(conn, 4, deadline)
@@ -255,12 +261,14 @@ def _reader_thread(server: Server, conn: socket.socket, uid: int) -> None:
         protocol.validate_request(request)
     except protocol.ProtocolError as ex:
         _send_response(conn, _error_response("bad_request", str(ex)))
+        server.rate_limiter.leave(uid)
         try:
             conn.close()
         except OSError:
             pass
         return
     except OSError:
+        server.rate_limiter.leave(uid)
         try:
             conn.close()
         except OSError:
@@ -271,6 +279,7 @@ def _reader_thread(server: Server, conn: socket.socket, uid: int) -> None:
         _send_response(conn, {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": False,
                               "error": "unsupported_version",
                               "supported": sorted(protocol.PROTOCOL_VERSIONS)})
+        server.rate_limiter.leave(uid)
         try:
             conn.close()
         except OSError:

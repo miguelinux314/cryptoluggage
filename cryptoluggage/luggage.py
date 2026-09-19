@@ -964,7 +964,7 @@ def _write_local_state_atomic(path: str, data: dict) -> None:
 # state (device id + operation counter - see _next_local_signing_nonce) so the shipped AEAD
 # nonce never repeats even across a very large number of signatures. format_version 1 (no
 # luggage_id to key that local state by) keeps the original random-nonce construction,
-# unchanged. Used directly by callers (`cl sign`/`cl verify-signature`) AND internally by the
+# unchanged. Used directly by callers (`cl sign`/`cl sign verify`) AND internally by the
 # rollback detector below (a single always-fresh, never-chained record - see there for why).
 
 _SIGNATURE_VERSION = "cryptoluggage-signature-v1"
@@ -3669,7 +3669,7 @@ class Luggage:
             # master key is wrapped in keyslots is no longer an independent fact worth its own
             # field: it is exactly what format_version >= 2 means, so "format_version": 2
             # already says it. How MANY keyslots there are is a property of who can open the
-            # Luggage, which belongs behind a passphrase (Luggage.list_keyslots / `cl keys`, and
+            # Luggage, which belongs behind a passphrase (Luggage.list_keyslots / `cl key info`, and
             # Luggage.check()'s "keyslot_count"), not in this deliberately unauthenticated view.
             if params.kdf == "argon2id":
                 info["argon2_memory_cost_kib"] = params.argon2_memory_cost_kib

@@ -5,6 +5,48 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### Command groups (breaking: command names changed)
+
+The command surface is restructured into six groups - `secret`, `file`, `luggage`, `key`, `sign` and
+`utility` - on both the one-shot CLI (`cl <group> <subcommand> <luggage_path> [args]`) and the interactive
+prompt (`<group> <subcommand> [args]`). Every command, alias and flag is now kebab-case (the underscore
+duplicates `upgrade_format`, `key_add`, `trust_machine`, `tpm_status`, ... are gone). The secret and file
+commands stay available as top-level words exactly as before (`scat`, `sls`, `sset`, `srm`, `qr`, `esecrets`,
+`isecrets`, `ls`, `tree`, `icp`, `ecp`, `mv`, `rm`, with their aliases), now also as one-shot CLI commands
+(`cl scat <luggage_path> <name>`); so do `compact`, `check`, `backup`, `upgrade-format`, `passgen` and `sign`.
+See "Command reference" in the README for the tree.
+
+- **Removed, with no aliases:** `keys` -> `key info`; `key-add` -> `key add-passphrase`; `key-revoke` -> `key
+  remove-passphrase|remove-hw-key|remove-tpm [slot_id]` (by type: a `slot_id` of another type is refused, and no
+  `slot_id` removes the only slot of that type, or lists them if several - every guard of the old command
+  still applies); `trust-hw-key` -> `key add-hw-key`; `trust-machine`/`trust` -> `key add-tpm`; `repass` and
+  `passwd` -> `key passwd`; `upgrade` (CLI) -> `luggage upgrade` (`upgrade-format` stays as the prompt/top-level
+  name); `tpm-install`/`tpm-status`/`tpm-uninstall` -> `key tpm install`/`info`/`uninstall` (machine-level: no
+  luggage path or passphrase; also available at the prompt, with the same typed confirmation); `verify-signature` ->
+  `sign verify`. The entries below describe the commands under the names they had when they were added.
+- **`key add-tpm` needs exactly one level:** `machine` (PCR 0-3), `os` (PCR 4,7) or `session` (unbound but
+  ephemeral: tmpfs secret, gone at the next reboot), as a bare word at the prompt or a `--flag` on the CLI; none or
+  several enrolls nothing. The old persistent PCR-unbound level (bind none, not session) can no longer be created
+  through the CLI (the library's `Tpm2Factor` still supports it, and existing slots keep working).
+- **`sign` signs a file's contents:** `sign <file> [prev_signature]`, `sign verify <file> <signature>
+  [prev_signature]` (exit code 1 when invalid), `sign info`. The old message-as-string argument is gone; the JSON
+  record format is unchanged.
+- **New `info` in every group:** `secret info`, `file info`, `luggage info` (the existing `cl info`), `key info`
+  (keyslot list plus a summary by type), `sign info` (local signing state, no key material), `utility info` (the
+  System info box).
+- **Help:** `cl`/`cl -h`/`help` list the groups; `-v` expands them; `help <group>`, `<group> -h` and
+  `help <group> <subcommand>` show one group or command. The prompt also accepts `--flag` spellings of optional
+  arguments.
+- **Fix:** the guard that refuses removing a keyslot down to only a session-scoped TPM slot read a key
+  (`scope`) that TPM slots do not report (`auth_scope`), so it never fired; it does now.
+- **`cl sign` is redirectable:** on the command line the JSON record is the only thing it writes to stdout (the
+  System info/Luggage info boxes and the passphrase prompt go to stderr), so `cl sign <luggage_path> <file> >
+  record.json` saves exactly the record.
+- The word `force` is accepted at the prompt as `--force` by `secret export`, `file extract`, `luggage backup` and
+  `key remove-*` (`true`/`false` keep working); `luggage backup`'s overwrite refusal now exits 1 on the command
+  line like the other refusals. argparse's own error output names commands as the user typed them (`usage: cl
+  key remove-tpm ...`), never by their internal registry names.
+
 ### Breaking changes
 
 - `Luggage(path)` on a nonexistent path now raises `FileNotFoundError` instead of silently

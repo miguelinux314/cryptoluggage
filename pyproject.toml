@@ -37,6 +37,6 @@ cl = "cryptoluggage.__main__:__main__"
 [tool.setuptools]
 # "cryptoluggage.tpmd" must be listed explicitly - setuptools does not discover subpackages
 # from a literal packages= list on its own, and silently omitting it here would drop the TPM
-# access-broker daemon from the wheel with no error until a user actually tries `cl tpm-install`
+# access-broker daemon from the wheel with no error until a user actually tries `cl key tpm install`
 # on a pip-installed copy (see ROADMAP.md Workstream E).
 packages = ["cryptoluggage", "cryptoluggage.tpmd"]

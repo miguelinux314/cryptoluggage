@@ -634,8 +634,10 @@ way to actually remove it from the key.
 passphrase-protected one: keep at least one passphrase keyslot you cannot lose, or enroll a second physical
 key while both are in hand, before relying on hardware-only access.
 
-`cl open` tries an enrolled FIDO2 key automatically (after the passphrase attempt would have failed, before
-falling back to a passphrase prompt) - `--no-fido2` (or `CRYPTOLUGGAGE_NO_FIDO2=1`) skips this entirely,
+`cl open` tries an enrolled FIDO2 key automatically, before asking for a passphrase at all (if the key does
+not open the Luggage, or you press Ctrl-C during the touch wait, it falls back to the ordinary passphrase
+prompt; `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<seconds>` changes the 30s touch deadline) - `--no-fido2` (or
+`CRYPTOLUGGAGE_NO_FIDO2=1`) skips this entirely,
 `--fido2` forces the attempt even if a PIN-retry budget would otherwise skip it, and `--fido2-device N`
 picks a specific key when more than one is connected (cryptoluggage otherwise refuses to guess, rather than
 risk offering the wrong PIN to the wrong key). `keys --identify` touches a connected key once and marks

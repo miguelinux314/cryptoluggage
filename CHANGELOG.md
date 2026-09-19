@@ -366,7 +366,17 @@ See `README.md`'s "Security model" section for the full rationale behind each of
   - `cl open` tries an enrolled FIDO2 key automatically before falling back to a passphrase
     prompt, gated on device presence/count and a PIN-retry budget so it never turns an
     almost-locked-out key into an actually-locked-out one without being asked
-    (`--no-fido2`/`--fido2`/`--fido2-device`, `CRYPTOLUGGAGE_NO_FIDO2`).
+    (`--no-fido2`/`--fido2`/`--fido2-device`, `CRYPTOLUGGAGE_NO_FIDO2`;
+    `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<seconds>` overrides the 30s touch deadline). The device the
+    gates checked is the one the open then uses (no second enumeration in between); a
+    Ctrl-C during the touch wait is reported as cancelled, not as a timeout; and a failed
+    attempt names why (no credential on this key, wrong PIN, no touch, UV state possibly
+    changed since enrollment).
+  - The UV-consistency post-check applies wherever "does this key open this slot" is asked
+    (unlock, `keys --identify`, the revocation re-auth guard, and `trust-hw-key`'s
+    already-enrolled check - so a key whose PIN/UV state drifted since enrollment can be
+    re-enrolled rather than refused as a duplicate). A FIDO2 slot whose label is damaged
+    still opens (the label is not load-bearing; `keys` reports it as `label_error`).
   - New module `cryptoluggage/fido2_keyslot.py` (`Fido2Factor`, `Fido2Interaction`) - the
     `fido2` package is imported lazily throughout, so a Luggage/session with no FIDO2 slot
     never pays for it.

@@ -88,11 +88,16 @@ class FakeCtap2Device(CtapDevice):
     :param always_uv: models "Always Require UV" - every DISCOURAGED request is escalated
       to REQUIRED (CTAP2_ERR_PUAT_REQUIRED, matching what Fido2Client's own retry handles).
     :param aaguid: 16 bytes, defaults to a fixed test value (stable across a test run).
+    :param single_cred_random: models a CTAP 2.0-era hmac-secret implementation, which keeps
+      ONE CredRandom per credential regardless of whether user verification was performed
+      (CTAP 2.1 introduced the CredRandomWithUV/CredRandomWithoutUV split). On such a key a
+      UV-drifted assertion still derives the same KEK - the only case in which
+      Fido2Factor.verify_post_unlock's mismatch branch is actually reachable.
     """
 
     def __init__(self, product_name="Fake FIDO2 Key", supports_rk=True,
                  has_pin_capability=True, pin=None, always_uv=False,
-                 aaguid=b"\x01" * 16, pin_retries=8):
+                 aaguid=b"\x01" * 16, pin_retries=8, single_cred_random=False):
         self.product_name = product_name
         self.supports_rk = supports_rk
         self.has_pin_capability = has_pin_capability
@@ -100,6 +105,7 @@ class FakeCtap2Device(CtapDevice):
         self.always_uv = always_uv
         self.aaguid = aaguid
         self.pin_retries = pin_retries
+        self.single_cred_random = single_cred_random
         self.power_cycle_state = False
 
         self.credentials: "dict[bytes, _Credential]" = {}
@@ -417,7 +423,8 @@ class FakeCtap2Device(CtapDevice):
                 raise _CtapFail(CtapError.ERR.INVALID_PARAMETER)
             salts = protocol.decrypt(shared_secret, salt_enc)
             salt1, salt2 = salts[:32], salts[32:64]
-            cred_random = (credential.cred_random_uv if pending.verified_uv
+            cred_random = (credential.cred_random_uv
+                          if pending.verified_uv and not self.single_cred_random
                           else credential.cred_random_no_uv)
             output1 = hmac.new(cred_random, salt1, hashlib.sha256).digest()
             output2 = (hmac.new(cred_random, salt2, hashlib.sha256).digest()

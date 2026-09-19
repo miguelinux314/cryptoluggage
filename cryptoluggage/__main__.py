@@ -619,7 +619,15 @@ class CliFido2Interaction(Fido2Interaction):
 def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> None:
     """Best-effort: if ex (or anything it was raised from) is a CTAP PIN_INVALID/
     PIN_AUTH_INVALID/PIN_BLOCKED/PIN_AUTH_BLOCKED, drop the memoized PIN (see
-    CliFido2Interaction) so it is never blindly re-offered. Never raises."""
+    CliFido2Interaction) so it is never blindly re-offered. Never raises.
+
+    Two ways to recognise one: the exception chain (trust-hw-key's KeyslotError is raised
+    `from` the ClientError, whose .cause is the CtapError), and the message - the
+    BadPasswordOrCorruptedException a failed open raises has NO chain to the CtapError
+    (Luggage._master_key_from_keyslots catches and discards each factor's KeyslotError, and
+    only folds the factor's last_error TEXT into its own message), but that text names the
+    CTAP code (Fido2Factor formats it from CtapError.code.name), so the code names are
+    looked for there too."""
     try:
         from fido2.ctap import CtapError
     except ImportError:
@@ -631,6 +639,9 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
         if isinstance(cause, CtapError) and cause.code in rejecting_codes:
+            interaction.reject_pin()
+            return
+        if any(code.name in str(cause) for code in rejecting_codes):
             interaction.reject_pin()
             return
         cause = getattr(cause, "cause", None) or cause.__cause__
@@ -1601,10 +1612,15 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
                 return None
     print("Trying the FIDO2 security key (touch it now if it blinks)...")
     try:
+        # The very device object gates 2/3 just checked is handed over (fido2_device=),
+        # never a second enumeration: a key plugged in or swapped between the gates and
+        # this open could otherwise resolve to a different device than the one whose
+        # PIN-retry budget was just read - and the multi-device refusal would then rest on
+        # a re-check rather than on the check the user saw.
         return cryptoluggage.Luggage(
             path=expanded_path, passphrase=None, legacy=legacy, try_fido2=True,
             fido2_interaction=interaction, accept_rollback=accept_rollback,
-            fido2_device_source=_fido2_device_source_for_index(fido2_device_index))
+            fido2_device=factor.device())
     except cryptoluggage.BadPasswordOrCorruptedException as ex:
         _reject_pin_if_needed(interaction, ex)
         print(f"FIDO2 attempt did not open this Luggage ({ex}) - falling back to a "

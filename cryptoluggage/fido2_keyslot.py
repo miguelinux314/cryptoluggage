@@ -25,6 +25,7 @@ ever one at enrollment time), unwrap() tries every candidate in turn.
 """
 import contextlib
 import hashlib
+import os
 import secrets
 import signal
 import threading
@@ -51,6 +52,21 @@ _FIDO2_DEVID_DISPLAY = b"cryptoluggage-fido2-device-id-display-v1"
 
 DEFAULT_UNLOCK_TIMEOUT_MS = 30_000
 DEFAULT_ENROLL_TIMEOUT_MS = 90_000
+
+
+def unlock_timeout_ms() -> int:
+    """The touch-wait deadline for an unlock: DEFAULT_UNLOCK_TIMEOUT_MS unless the
+    CRYPTOLUGGAGE_FIDO2_TIMEOUT environment variable (seconds) overrides it (ROADMAP.md);
+    an unparsable/non-positive value falls back to the default rather than raising."""
+    raw = os.environ.get("CRYPTOLUGGAGE_FIDO2_TIMEOUT")
+    if raw:
+        try:
+            seconds = float(raw)
+            if seconds > 0:
+                return int(seconds * 1000)
+        except ValueError:
+            pass
+    return DEFAULT_UNLOCK_TIMEOUT_MS
 
 
 class Fido2NotAvailableError(Exception):
@@ -189,32 +205,49 @@ class Fido2Interaction:
 _Candidate = namedtuple("_Candidate", ["output1", "output2", "uv"])
 
 
-class _CancelledByUser(Exception):
-    """Internal: raised inside the cancellable() context on a first Ctrl-C, purely so the
-    caller can tell "the user cancelled" apart from "the device/library raised its own
-    error" without inspecting fido2's own exception types."""
+class _Cancellation:
+    """What cancellable() yields: the threading.Event to hand a blocking FIDO2 call as its
+    `event=` argument, plus the one fact the SIGINT handler alone can record - whether the
+    user cancelled. A cancelled wait and an expired deadline both surface from fido2 as the
+    same ClientError.ERR.TIMEOUT, so this flag is the only way to tell them apart."""
+
+    def __init__(self, timeout_ms: int):
+        self.event = threading.Event()
+        self.timeout_ms = timeout_ms
+        self.interrupts = 0
+
+    @property
+    def cancelled(self) -> bool:
+        return self.interrupts > 0
+
+    def describe_timeout(self) -> str:
+        """The human-readable reason for a ClientError.ERR.TIMEOUT seen inside this
+        context: cancelled by the user, or the deadline expired."""
+        if self.cancelled:
+            return "cancelled (Ctrl-C) while waiting for a touch"
+        return f"no touch within {self.timeout_ms / 1000:g}s"
 
 
 @contextlib.contextmanager
 def cancellable(timeout_ms: int):
-    """A threading.Event a blocking FIDO2 call can be handed as its `event=` argument, tied
-    to SIGINT: the first Ctrl-C during the wait sets the event (fido2 treats this as a clean
-    cancellation), a second Ctrl-C re-raises KeyboardInterrupt immediately, matching the
-    TPM workstream's own cancellation pattern. A no-op (no signal handler installed) off
-    the main thread, where signal.signal() would raise.
+    """A _Cancellation whose .event a blocking FIDO2 call can be handed as its `event=`
+    argument, tied to SIGINT: the first Ctrl-C during the wait sets the event (fido2 treats
+    this as a clean cancellation) and records it in .interrupts, a second Ctrl-C re-raises
+    KeyboardInterrupt immediately, matching the TPM workstream's own cancellation pattern.
+    A no-op (no signal handler installed) off the main thread, where signal.signal() would
+    raise. The previous SIGINT handler is always restored on exit.
 
     fido2.client.Fido2Client itself starts a Timer against this same event when the
     options dict's "timeout" (ms) is set, so passing timeout_ms through there too is what
     actually enforces the deadline - this context manager only wires up cancellation.
     """
-    event = threading.Event()
-    state = {"interrupts": 0}
+    cancellation = _Cancellation(timeout_ms)
 
     def handler(signum, frame):
-        state["interrupts"] += 1
-        if state["interrupts"] >= 2:
+        cancellation.interrupts += 1
+        if cancellation.interrupts >= 2:
             raise KeyboardInterrupt()
-        event.set()
+        cancellation.event.set()
 
     on_main_thread = threading.current_thread() is threading.main_thread()
     old_handler = None
@@ -224,10 +257,31 @@ def cancellable(timeout_ms: int):
         except (ValueError, RuntimeError):
             on_main_thread = False
     try:
-        yield event
+        yield cancellation
     finally:
         if on_main_thread and old_handler is not None:
             signal.signal(signal.SIGINT, old_handler)
+
+
+def _describe_client_error(ex, cancellation: "_Cancellation" = None) -> str:
+    """One line naming a fido2 ClientError precisely enough to act on: the outer code, plus
+    the CTAP cause code when there is one (ClientError folds PIN_INVALID, PIN_BLOCKED,
+    PUAT_REQUIRED, ... all into BAD_REQUEST, and both a cancelled wait and an expired
+    deadline into TIMEOUT - neither of which is actionable on its own). Nothing here is
+    secret: error-code names and a fixed message only, never a PIN or key material."""
+    from fido2.client import ClientError
+    from fido2.ctap import CtapError
+    code_name = ex.code.name
+    cause = getattr(ex, "cause", None)
+    if ex.code == ClientError.ERR.TIMEOUT and cancellation is not None:
+        return f"{code_name}: {cancellation.describe_timeout()}"
+    if isinstance(cause, CtapError):
+        return f"{code_name} ({cause.code.name})"
+    if isinstance(cause, str) and cause:
+        # e.g. PinRequiredError("PIN required but not provided"), or
+        # CONFIGURATION_UNSUPPORTED("User verification not configured/supported").
+        return f"{code_name} ({cause})"
+    return code_name
 
 
 class Fido2Factor(AEADKeyslotFactor):
@@ -242,14 +296,15 @@ class Fido2Factor(AEADKeyslotFactor):
     slot_type = FIDO2_SLOT_TYPE
 
     def __init__(self, interaction: "Fido2Interaction" = None, device=None,
-                 timeout_ms: int = DEFAULT_UNLOCK_TIMEOUT_MS,
+                 timeout_ms: int = None,
                  allow_low_pin_retries: bool = False, device_source=None):
         """
         :param interaction: a Fido2Interaction (or duck-type-compatible object). Defaults to
           a silent, refusing Fido2Interaction() - see its docstring.
         :param device: an already-resolved fido2 CtapDevice to use, skipping enumeration.
         :param timeout_ms: deadline for a blocking touch-wait (enrollment should pass a
-          longer one - see DEFAULT_ENROLL_TIMEOUT_MS).
+          longer one - see DEFAULT_ENROLL_TIMEOUT_MS). None means unlock_timeout_ms() -
+          DEFAULT_UNLOCK_TIMEOUT_MS, or the CRYPTOLUGGAGE_FIDO2_TIMEOUT override.
         :param allow_low_pin_retries: bypass the CLI's PIN-retry-budget gate (an explicit
           `cl open --fido2`/`trust-hw-key`, never the automatic `cl open` attempt).
         :param device_source: callable returning an iterable of candidate CtapDevices -
@@ -257,7 +312,7 @@ class Fido2Factor(AEADKeyslotFactor):
         """
         super().__init__()
         self.interaction = interaction if interaction is not None else Fido2Interaction()
-        self.timeout_ms = timeout_ms
+        self.timeout_ms = timeout_ms if timeout_ms is not None else unlock_timeout_ms()
         self.allow_low_pin_retries = allow_low_pin_retries
         self._device_source = device_source
         self._device = device
@@ -286,8 +341,10 @@ class Fido2Factor(AEADKeyslotFactor):
                 return list(CtapHidDevice.list_devices())
         devices = list(source())
         if not devices:
+            self.last_error = "no FIDO2 security key found"
             raise KeyslotError("No FIDO2 security key found.")
         if len(devices) > 1:
+            self.last_error = f"{len(devices)} FIDO2 security keys connected at once - refusing to guess"
             raise KeyslotError(
                 f"{len(devices)} FIDO2 security keys are connected at once. Unplug all but "
                 f"the one you mean, or pass --fido2-device, and try again - trying each in "
@@ -296,6 +353,15 @@ class Fido2Factor(AEADKeyslotFactor):
         self._device = devices[0]
         self.product_name = getattr(self._device, "product_name", None)
         return self._device
+
+    def device(self):
+        """The one CtapDevice this factor uses - resolving (enumerating, and refusing on
+        zero or more than one) on first use, then fixed for this instance's lifetime. A
+        caller that has already gated on this factor (e.g. `cl open`'s device-count and
+        PIN-retry gates) should hand the SAME object to the Luggage open that follows
+        (Luggage(fido2_device=...)), so no second enumeration can resolve to a different
+        key than the one just checked."""
+        return self._resolve_device()
 
     def _client(self):
         if self._client_obj is not None:
@@ -357,16 +423,18 @@ class Fido2Factor(AEADKeyslotFactor):
                 "salt1": _kek_salt(luggage_id), "salt2": _device_id_salt()}},
         }
         try:
-            with cancellable(self.timeout_ms) as event:
-                selection = client.get_assertion(options, event=event)
+            with cancellable(self.timeout_ms) as cancellation:
+                selection = client.get_assertion(options, event=cancellation.event)
         except ClientError as ex:
             cause = getattr(ex, "cause", None)
             if (ex.code == ClientError.ERR.DEVICE_INELIGIBLE
                     and getattr(cause, "code", None) == CtapError.ERR.NO_CREDENTIALS):
+                self.last_error = "this key holds no cryptoluggage credential"
                 raise Fido2NoCredentialError(
                     "This device holds no cryptoluggage credential.") from ex
-            self.last_error = f"{type(ex).__name__}: {ex.code.name}"
-            raise KeyslotError(f"FIDO2 assertion failed: {ex.code.name}") from ex
+            detail = _describe_client_error(ex, cancellation)
+            self.last_error = f"{type(ex).__name__}: {detail}"
+            raise KeyslotError(f"FIDO2 assertion failed: {detail}") from ex
 
         assertions = selection.get_assertions()
         candidates = []
@@ -382,6 +450,7 @@ class Fido2Factor(AEADKeyslotFactor):
                 # which returns no extension output at all - must not be misread as "wrong
                 # device" (a KeyslotError, tried-and-skipped) rather than this explicit
                 # refusal.
+                self.last_error = "this key returned no hmac-secret output (U2F-only key?)"
                 raise KeyslotError(
                     "This device returned no hmac-secret output for its cryptoluggage "
                     "credential - it may be a U2F-only key that cryptoluggage cannot use "
@@ -390,8 +459,10 @@ class Fido2Factor(AEADKeyslotFactor):
                 output1=hmac_output.output1, output2=hmac_output.output2,
                 uv=assertion.auth_data.is_user_verified()))
         if not candidates:
+            self.last_error = "this key holds no cryptoluggage credential"
             raise Fido2NoCredentialError("This device holds no cryptoluggage credential.")
         self._assertion_cache[luggage_id] = candidates
+        self.last_error = None
         return candidates
 
     def _candidate_keks(self, luggage_id, slot_params: dict):
@@ -423,7 +494,8 @@ class Fido2Factor(AEADKeyslotFactor):
 
     def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
         self._luggage_id = luggage_id
-        for kek, candidate in self._candidate_keks(luggage_id, slot_params):
+        candidates = self._candidate_keks(luggage_id, slot_params)
+        for kek, candidate in candidates:
             try:
                 master_key = LuggageAEAD(kek).decrypt_binary(
                     wrapped, aad=_keyslot_wrap_aad(luggage_id, slot_id))
@@ -432,7 +504,21 @@ class Fido2Factor(AEADKeyslotFactor):
             if len(master_key) != LuggageAEAD.key_length_bytes:
                 continue
             self._last_unwrap_uv[slot_id] = candidate.uv
+            self.last_error = None
             return master_key
+        # The key answered (it holds a cryptoluggage credential and produced hmac-secret
+        # output) but that output opened nothing. Either it is simply not enrolled in this
+        # Luggage, or - on a CTAP 2.1 key, which keeps one CredRandom per UV state - its
+        # PIN/UV state changed since enrollment, so the assertion derived from the "other"
+        # CredRandom: the drift trust-hw-key's enrollment-time warning describes. The label
+        # (which records the enrollment-time state) is unreadable here, so this cannot tell
+        # the two apart; say so, naming both, rather than a bare "did not open".
+        uv_words = "performed" if candidates[0][1].uv else "not performed"
+        self.last_error = (
+            f"this key answered (user verification {uv_words}) but its output opened no "
+            f"keyslot - it is not enrolled in this Luggage, or its PIN/UV state changed "
+            f"since it was enrolled (then: open another way, key-revoke the old slot and "
+            f"re-run trust-hw-key)")
         return None
 
     def device_id(self):
@@ -472,11 +558,15 @@ class Fido2Factor(AEADKeyslotFactor):
         recorded = label.get("uv")
         observed = "required" if observed_uv else "discouraged"
         if recorded not in (None, observed):
+            # Reachable on a key with a single CredRandom (CTAP 2.0 hmac-secret), where the
+            # drifted assertion still unwraps; a CTAP 2.1 key's drifted assertion never
+            # gets this far (different CredRandom, different KEK - see unwrap()).
             raise BadPasswordOrCorruptedException(
                 f"This FIDO2 keyslot's user-verification state has changed since it was "
                 f"enrolled (recorded {recorded!r}, observed {observed!r} just now) - "
                 f"{uv_capability_message(label.get('uv_capability', 'unconfigured'))} "
-                f"Re-run trust-hw-key to re-enroll this key.")
+                f"Open this Luggage another way (your passphrase), re-run trust-hw-key to "
+                f"re-enroll this key under its current state, then key-revoke the old slot.")
 
     def forget(self):
         """Drop every cached result, forcing the next wrap()/unwrap()/device_id() call to
@@ -526,9 +616,10 @@ class Fido2Factor(AEADKeyslotFactor):
             "extensions": {"hmacCreateSecret": True},
         }
         try:
-            with cancellable(DEFAULT_ENROLL_TIMEOUT_MS) as event:
-                client.make_credential(options, event=event)
+            with cancellable(DEFAULT_ENROLL_TIMEOUT_MS) as cancellation:
+                client.make_credential(options, event=cancellation.event)
         except ClientError as ex:
-            self.last_error = f"{type(ex).__name__}: {ex.code.name}"
+            detail = _describe_client_error(ex, cancellation)
+            self.last_error = f"{type(ex).__name__}: {detail}"
             raise KeyslotError(
-                f"Could not create a FIDO2 credential on this device: {ex.code.name}") from ex
+                f"Could not create a FIDO2 credential on this device: {detail}") from ex

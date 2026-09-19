@@ -2402,6 +2402,45 @@ class Luggage:
         raise BadPasswordOrCorruptedException(message)
 
     @staticmethod
+    def _factor_has_post_check(factor: KeyslotFactor) -> bool:
+        """Whether factor overrides KeyslotFactor.verify_post_unlock - the one extra label
+        decrypt it costs is skipped entirely for a factor that does not (PassphraseFactor,
+        today), so the ubiquitous passphrase-only path pays nothing for the hook."""
+        return type(factor).verify_post_unlock is not KeyslotFactor.verify_post_unlock
+
+    def _run_post_unlock_check(self, factor: KeyslotFactor, slot: dict,
+                               master_key: bytes) -> None:
+        """Decrypt slot's label with master_key (just unwrapped from that very slot by
+        factor) and hand it to factor.verify_post_unlock(). Shared by _open and
+        find_keyslot_for_factor, so "this factor opens this slot" means the same thing
+        wherever it is asked (unlock, `keys --identify`, the revocation re-auth guard, the
+        already-enrolled check) - a factor the post-check rejects opens nothing, anywhere.
+
+        A label that does not decrypt/parse (corrupted, or - if the manifest check that
+        follows every open does not already catch it - tampered with) skips the check
+        rather than failing it: the label only carries what the post-check compares
+        against, so with none there is nothing to compare, and refusing here would turn a
+        master key that WAS just recovered into a permanent lockout of a device-only Luggage
+        over one damaged, non-secret, non-load-bearing row - list_keyslots reports such a
+        label as label_error for the same reason. Any exception verify_post_unlock itself
+        raises propagates untouched.
+
+        :raises BadPasswordOrCorruptedException: from verify_post_unlock, on a mismatch.
+        """
+        try:
+            label_token = base64.b64decode(slot["label"], validate=True)
+            label_plaintext = self._label_aead(master_key).decrypt_binary(
+                label_token, aad=_keyslot_label_aad(
+                    self.params.luggage_id, slot.get("slot_id"), self.params.format_version))
+            label = json.loads(label_plaintext)
+            if not isinstance(label, dict):
+                return
+        except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
+                binascii.Error, json.JSONDecodeError):
+            return
+        factor.verify_post_unlock(slot.get("slot_id"), label)
+
+    @staticmethod
     def _label_aead(master_key: bytes) -> LuggageAEAD:
         """The cipher for a keyslot's label: AES-256-GCM under the Luggage's master key.
         Labels are therefore readable by, and only by, whoever has already unlocked the Luggage
@@ -2497,7 +2536,10 @@ class Luggage:
                     binascii.Error, json.JSONDecodeError) as ex:
                 entry["label_error"] = str(ex) or type(ex).__name__
             else:
-                entry.update(label)
+                # Verbatim pass-through of every label field - except that the plaintext
+                # structure's own slot_id (the one every keyslot operation addresses the
+                # slot by) is never shadowed by a same-named label field.
+                entry.update({key: value for key, value in label.items() if key != "slot_id"})
             listed.append(entry)
         return listed
 
@@ -2514,6 +2556,7 @@ class Luggage:
                 "This is a format_version 1 Luggage: it has no keyslots to match a factor "
                 "against.")
         current = self._raw_master_key_bytes()
+        has_post_check = self._factor_has_post_check(factor)
         for slot in self._read_keyslots():
             # Every slot is tried, not just ones of a matching type: a slot carries no
             # plaintext type at all (see keyslots_id). Parameters/slots this factor cannot work
@@ -2524,6 +2567,18 @@ class Luggage:
             except (KeyslotError, BadPasswordOrCorruptedException):
                 continue
             if candidate is not None and hmac.compare_digest(candidate, current):
+                if has_post_check:
+                    # The same post-check _open applies (see _run_post_unlock_check): a
+                    # factor that would be refused at unlock time must not count as
+                    # "opening" this slot here either - otherwise `keys --identify` and the
+                    # revocation re-auth guard would vouch for a key that cannot actually
+                    # open the Luggage, and enroll_keyslot's already-enrolled check would
+                    # block re-enrolling a drifted key, the very fix the post-check's own
+                    # message prescribes.
+                    try:
+                        self._run_post_unlock_check(factor, slot, current)
+                    except BadPasswordOrCorruptedException:
+                        continue
                 return slot.get("slot_id")
         return None
 
@@ -3806,20 +3861,12 @@ class Luggage:
             # hook (PassphraseFactor, today) - no behavior change, and no cost, on the
             # ubiquitous passphrase-only path.
             needs_post_check = (
-                winning_factor is not None
-                and type(winning_factor).verify_post_unlock
-                is not KeyslotFactor.verify_post_unlock)
+                winning_factor is not None and self._factor_has_post_check(winning_factor))
             winning_slot = next(
                 (slot for slot in slots if slot.get("slot_id") == self._unlocked_slot_id), None
             ) if needs_post_check else None
             if winning_slot is not None:
-                label_token = base64.b64decode(winning_slot["label"], validate=True)
-                label_plaintext = LuggageAEAD(master_key).decrypt_binary(
-                    label_token, aad=_keyslot_label_aad(
-                        self.params.luggage_id, self._unlocked_slot_id,
-                        self.params.format_version))
-                winning_factor.verify_post_unlock(
-                    self._unlocked_slot_id, json.loads(label_plaintext))
+                self._run_post_unlock_check(winning_factor, winning_slot, master_key)
         else:
             # A format_version 1 params row alongside a keyslot row means the params row was
             # rewritten (or swapped, or downgraded) - format_version 1 never writes keyslots.

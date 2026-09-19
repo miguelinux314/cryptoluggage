@@ -220,6 +220,11 @@ def build_install_script(invoking_user: str, device_group: str) -> str:
         # installed" (found in review).
         "umask 022",
         f"install -d -m 0755 {shlex.quote(INSTALL_DIR)}",
+        # Debian ships /usr/lib/sysusers.d but not /etc/sysusers.d, and `install` (unlike
+        # `install -D`) does not create missing parent directories - the first real run
+        # failed here with "No such file or directory". Every directory a later line installs
+        # into is created explicitly, up front.
+        "install -d -m 0755 /etc/sysusers.d /etc/systemd/system",
     ]
 
     for installed_name, content in payload.items():

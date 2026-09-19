@@ -1325,6 +1325,32 @@ class TestUnitsHardening(unittest.TestCase):
         self.assertNotIn(script, remote)  # the script travels over stdin, not argv
 
 
+class TestInstallScriptCreatesItsDirectories(unittest.TestCase):
+    """Regression: the first real run failed with "cannot create regular file
+    '/etc/sysusers.d/cryptoluggage-tpmd.conf': No such file or directory" - Debian does not
+    ship /etc/sysusers.d, and `install` does not create parent directories. Mocked tests
+    could never see it; this pins the property instead: every directory the script installs
+    into is created (install -d) on an earlier line."""
+
+    def test_every_install_destination_directory_is_created_first(self):
+        from cryptoluggage.tpmd import units
+        script = units.build_install_script("someuser", "tss")
+        created = set()
+        for line in script.splitlines():
+            parts = shlex.split(line) if line.startswith("install ") else []
+            if not parts:
+                continue
+            args = [a for a in parts[1:] if not a.startswith("-")]
+            if "-d" in parts:
+                # `install -d -m 0755 DIR...`: every non-option, non-mode argument is a dir.
+                created.update(a for a in args if a.startswith("/"))
+                continue
+            destination = args[-1]
+            self.assertIn(
+                os.path.dirname(destination), created,
+                f"{destination} is installed before its directory is created")
+
+
 class TestCliTpmInstallRefusals(unittest.TestCase):
     def _patches(self):
         return [

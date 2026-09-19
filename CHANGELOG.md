@@ -8,7 +8,7 @@ version bump: a few of these are breaking behavior changes, called out below.
 ### Command groups (breaking: command names changed)
 
 The command surface is restructured into six groups - `secret`, `file`, `luggage`, `key`, `sign` and
-`utility` - on both the one-shot CLI (`cl <group> <subcommand> <luggage_path> [args]`) and the interactive
+`util` - on both the one-shot CLI (`cl <group> <subcommand> <luggage_path> [args]`) and the interactive
 prompt (`<group> <subcommand> [args]`). Every command, alias and flag is now kebab-case (the underscore
 duplicates `upgrade_format`, `key_add`, `trust_machine`, `tpm_status`, ... are gone). The secret and file
 commands stay available as top-level words exactly as before (`scat`, `sls`, `sset`, `srm`, `qr`, `esecrets`,
@@ -16,7 +16,7 @@ commands stay available as top-level words exactly as before (`scat`, `sls`, `ss
 (`cl scat <luggage_path> <name>`); so do `compact`, `check`, `backup`, `upgrade-format`, `passgen` and `sign`.
 See "Command reference" in the README for the tree.
 
-- **Removed, with no aliases:** `keys` -> `key info`; `key-add` -> `key add-passphrase`; `key-revoke` -> `key
+- **Removed, with no aliases:** `keys` -> `key list`; `key-add` -> `key add-passphrase`; `key-revoke` -> `key
   remove-passphrase|remove-hw-key|remove-tpm [slot_id]` (by type: a `slot_id` of another type is refused, and no
   `slot_id` removes the only slot of that type, or lists them if several - every guard of the old command
   still applies); `trust-hw-key` -> `key add-hw-key`; `trust-machine`/`trust` -> `key add-tpm`; `repass` and
@@ -28,11 +28,38 @@ See "Command reference" in the README for the tree.
   ephemeral: tmpfs secret, gone at the next reboot), as a bare word at the prompt or a `--flag` on the CLI; none or
   several enrolls nothing. The old persistent PCR-unbound level (bind none, not session) can no longer be created
   through the CLI (the library's `Tpm2Factor` still supports it, and existing slots keep working).
+- **`utility` is `util`**; its subcommands (`passgen`, `help`, `info`, `quit`) also stay available as top-level words.
+  `keys` is silently accepted as another spelling of the `key` group (not listed anywhere).
+- **Main help** lists the groups plus the top-level secret and file commands in one box (no footer text); `-v` expands
+  every group; a command's help card now shows its whole first docstring paragraph as the summary (it used to be cut
+  after the first line, spilling the rest outside the box).
+- **`key list` is a table** with column headers (ID, TYPE, DETAILS, CREATED (UTC), STATUS) and a summary footer.
+- **`cl info`** shows `Keyslots (public)` for a format-2 file without a password - only what the file's plaintext
+  structure reveals (passphrase-shaped, TPM container, other = hardware key; inferred, unauthenticated) - and the exact
+  `Keyslots` counts by type wherever a password was given (the box printed after unlocking, the prompt's `info`,
+  `cl info --check`).
+- **`luggage backup` writes a new, independent Luggage** (new password asked twice, new luggage id and master key,
+  contents copied): TPM and hardware-key keyslots do not carry over (a warning says so before the prompt). The exact
+  snapshot is still `Luggage.backup()` in the library. New `Luggage.clone_to(dest, new_passphrase)`.
+- **`luggage check` reports the rollback check** (as at open) and fails on INVALID; there is no chain verification
+  command, because the Luggage tracks no chains.
+- **Keyslot `label` is now `private_info`, padded.** The encrypted per-slot description (type, device fingerprint,
+  creation time, factor-specific fields) is stored under the field name `private_info` and padded to at least 512
+  bytes of plaintext (256-byte steps above that), so its encrypted length no longer differs between passphrase,
+  hardware-key and TPM slots. Files written earlier (field `label`, unpadded) are still read and keep working; only
+  newly enrolled slots are padded. The slot's public `params` and `wrapped_key` still hint at the kind of factor
+  (a passphrase's KDF settings, a TPM container's readable structure). `list_keyslots()` reports an unreadable one
+  as `private_info_error` instead of `label_error`.
+- **Unlock status lines** finish with the outcome: `Trying the TPM... *click* (unlocked!)` or `... Error (reason) -
+  falling back to a passphrase`; the same for the FIDO2 key and for the passphrase (`Unlocking with the
+  passphrase...`). On a terminal an animated `◐ ◓ ◑ ◒` indicator with the elapsed seconds runs while the key, the TPM or
+  the key derivation is working (it steps aside for the touch and PIN prompts); when output is not a terminal it prints
+  plain text only.
 - **`sign` signs a file's contents:** `sign <file> [prev_signature]`, `sign verify <file> <signature>
   [prev_signature]` (exit code 1 when invalid), `sign info`. The old message-as-string argument is gone; the JSON
   record format is unchanged.
-- **New `info` in every group:** `secret info`, `file info`, `luggage info` (the existing `cl info`), `key info`
-  (keyslot list plus a summary by type), `sign info` (local signing state, no key material), `utility info` (the
+- **New `info` in every group:** `secret info`, `file info`, `luggage info` (the existing `cl info`), `key list`
+  (keyslot list plus a summary by type), `sign info` (local signing state, no key material), `util info` (the
   System info box).
 - **Help:** `cl`/`cl -h`/`help` list the groups; `-v` expands them; `help <group>`, `<group> -h` and
   `help <group> <subcommand>` show one group or command. The prompt also accepts `--flag` spellings of optional

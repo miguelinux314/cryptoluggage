@@ -12,9 +12,9 @@ concrete gap this implies.
 A security-hardening pass: an opt-in format version 2 (AES-256-GCM, authenticated manifest, JSON instead of
 pickle, `cl luggage upgrade`), opt-in Argon2id (now the default for new Luggages, alongside format version 2),
 a local rollback-detector warning, envelope encryption with keyslots as part of format version 2 (a random
-master key wrapped under one or more independent ways in - `key info`/`key add-passphrase`/`key remove-passphrase`), a FIDO2 hardware
+master key wrapped under one or more independent ways in - `key list`/`key add-passphrase`/`key remove-passphrase`), a FIDO2 hardware
 security key as an additional keyslot (`key add-hw-key` - touch-only by default, see "Hardware key (FIDO2)"
-below), commands organised in groups (`secret`, `file`, `luggage`, `key`, `sign`, `utility` - see "Command reference"
+below), commands organised in groups (`secret`, `file`, `luggage`, `key`, `sign`, `util` - see "Command reference"
 below), new `luggage check`/`luggage backup`/`luggage info`/`key passwd`/`luggage upgrade` commands, boxed/sectioned help on every command and
 surface, and a few breaking changes (`open` on a missing path now raises instead of creating one; `--legacy`
 requires the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting; the Python
@@ -243,7 +243,7 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
 | `luggage` | the vault file itself | `create <path>` and `open <path>` (command line only: they start the prompt), `info [path]`, `upgrade [kdf]`, `compact [force]`, `check`, `backup <dest> [force]` |
 | `key` | keyslots, passphrase, hardware key, TPM | `info`, `passwd`, `add-passphrase`, `add-hw-key`, `add-tpm <machine\|os\|session>`, `remove-passphrase [slot_id]`, `remove-hw-key [slot_id]`, `remove-tpm [slot_id]`, `tpm install [--print-only]`, `tpm uninstall [--print-only]`, `tpm info` |
 | `sign` | authenticate data with the luggage's master secret | `<file> [prev_signature]`, `verify <file> <signature> [prev_signature]`, `info` |
-| `utility` | passgen, system info, help | `passgen [length] [type]`, `help`, `quit` (prompt only), `info` |
+| `util` | passgen, system info, help | `passgen [length] [type]`, `help`, `quit` (prompt only), `info` |
 
 - **Top-level shortcuts.** The secret and file commands also stay available as top-level words, exactly as
   before, with their aliases: `scat` (`sprint`), `sls` (`slist`), `sset`, `srm` (`rmsecret`), `qr`, `esecrets`
@@ -253,8 +253,8 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
   `quit` and `sign`.
 - **`info` in every group.** `secret info` (number of secrets and their total size), `file info` (files,
   folders and their stored, encrypted size), `luggage info` (the Luggage info box, i.e. `cl info`: needs no
-  passphrase on the command line), `key info` (the keyslot list plus a summary by type; `key info identify` /
-  `--identify` also touches a connected FIDO2 key), `sign info` (the local signing state) and `utility info`
+  passphrase on the command line), `key list` (the keyslot list plus a summary by type; `key list identify` /
+  `--identify` also touches a connected FIDO2 key), `sign info` (the local signing state) and `util info`
   (the System info box). None of them ever prints a secret value.
 - **Help.** `cl`, `cl -h` and `help` list the groups; add `-v` (`cl -h -v`, `cl help -v`, `help -v`) to expand
   every group with all its subcommands and the top-level shortcuts. `help <group>` (or just `<group>`, or
@@ -264,7 +264,7 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
   `--slot-id`); the old underscore duplicates (`upgrade_format`, `key_add`, `trust_machine`, ...) are gone.
 - **Removed names** (no aliases): `keys`, `key-add`, `key-revoke`, `trust-hw-key`, `trust-machine` (and
   `trust`), `repass`, `upgrade` (the old command-line name), `tpm-install`, `tpm-status`, `tpm-uninstall`,
-  `verify-signature` and `passwd`. Their replacements: `key info`, `key add-passphrase`, `key remove-passphrase|
+  `verify-signature` and `passwd`. Their replacements: `key list`, `key add-passphrase`, `key remove-passphrase|
   remove-hw-key|remove-tpm`, `key add-hw-key`, `key add-tpm`, `key passwd` (for both `passwd` and `repass`),
   `luggage upgrade` (`upgrade-format` at the prompt), `key tpm install|info|uninstall` and `sign verify`.
 
@@ -383,7 +383,7 @@ Then use the `qr` command to display the QR code (using a screenshot here to sho
 
 ### Generate a strong password
 
-You can use the `passgen <length=32> <type='full'>` command (also `utility passgen`) to generate a strong random password 
+You can use the `passgen <length=32> <type='full'>` command (also `util passgen`) to generate a strong random password 
 of the specified length and type. The generated password is simply displayed on the screen (you can then
 copy it and paste it wherever you need it, e.g., into a new secret using `sset`).
 
@@ -403,7 +403,7 @@ pass: kw8iYbCV
 ### More commands to manipulate secrets
 
 You can use the `help` command to get a list of all available commands within an opened Luggage,
-organised in groups (secret, file, luggage, key, sign, utility) - the same `cl info`-styled
+organised in groups (secret, file, luggage, key, sign, util) - the same `cl info`-styled
 box, one line per group; `help -v` expands every group, `help secret` shows one. Pass a specific command
 name (e.g. `help srm`, `help secret rm`) to see that command's own card instead - a small Summary/Usage box, plus
 its full detail text below if there is one. These include:
@@ -584,16 +584,16 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`key info` lists them, `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
+`key list` lists them, `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
 security key (see "Hardware key (FIDO2)" below), `key add-tpm` a TPM (see "TPM keyslot"), and
 `key remove-passphrase`/`key remove-hw-key`/`key remove-tpm [slot_id]` remove one - by type: with a `slot_id` it
 must be a slot of that type (anything else is refused), without one the only slot of that type is removed, or, if
 there are several, they are listed and the `slot_id` is asked for. Each is also available as a one-shot
-`cl key info <luggage_path>`, `cl key add-passphrase <luggage_path>`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
+`cl key list <luggage_path>`, `cl key add-passphrase <luggage_path>`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
 outside the interactive shell.
 
 ```
-◐ Luggage ◑ key info
+◐ Luggage ◑ key list
 1 keyslot(s):
   1f0a...c3  passphrase  created 2026-09-13T18:43:18+00:00 (this session)
 Summary: 1 passphrase.
@@ -686,7 +686,7 @@ prompt; `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<seconds>` changes the 30s touch deadline) 
 `CRYPTOLUGGAGE_NO_FIDO2=1`) skips this entirely,
 `--fido2` forces the attempt even if a PIN-retry budget would otherwise skip it, and `--fido2-device N`
 picks a specific key when more than one is connected (cryptoluggage otherwise refuses to guess, rather than
-risk offering the wrong PIN to the wrong key). `key info identify` (`cl key info <luggage_path> --identify`) touches a connected key once and marks
+risk offering the wrong PIN to the wrong key). `key list identify` (`cl key list <luggage_path> --identify`) touches a connected key once and marks
 which slot it opens.
 
 ### TPM keyslot
@@ -736,8 +736,8 @@ prints the same report at the prompt as on the command line.
 ◐ Luggage ◑ key add-tpm session
 This seals your Luggage's master key inside this one physical TPM chip. [...]
 Type exactly the following to proceed:
-I TRUST THIS MACHINE
-> I TRUST THIS MACHINE
+I TRUST THIS MACHINE UNTIL REBOOT
+> I TRUST THIS MACHINE UNTIL REBOOT
 Enrolled TPM keyslot 9f2c...1a (bind=none, session=True). It can now open this Luggage on its own.
 ```
 
@@ -747,12 +747,13 @@ enrolls nothing:
 
 - `machine` - the seal is bound to this machine's firmware-level PCR state (PCR 0-3): the slot lapses on a
   firmware update or a change of firmware/Secure-Boot settings, but survives kernel, bootloader and OS updates.
-  Confirmation text: `I TRUST THIS MACHINE UNTIL FIRMWARE CHANGES`.
+  Confirmation text: `I TRUST THIS MACHINE ONLY`.
 - `os` - bound to the boot chain (PCR 4,7): lapses on a shim/GRUB/systemd-boot or Secure Boot certificate
-  update. Confirmation text: `I TRUST THIS MACHINE UNTIL THE BOOT CHAIN CHANGES`.
+  update. Confirmation text: `I TRUST THIS OS ONLY`.
 - `session` - not bound to any PCR, but ephemeral: the required local secret is stored in the runtime directory
   (tmpfs) instead of your home directory, so the slot stops working at the next reboot by design. Confirmation
-  text: `I TRUST THIS MACHINE`.
+  text: `I TRUST THIS MACHINE UNTIL REBOOT`. (The library-only persistent, PCR-unbound level asks for `I TRUST THIS MACHINE
+  PERMANENTLY`.)
 
 (The old persistent, PCR-unbound level - bind none, not session - can no longer be created from the
 command line or prompt; the library's `Tpm2Factor(bind="none")` still can, and slots already enrolled that way
@@ -795,24 +796,32 @@ created with `cl create` ever triggers this (it's already on the strongest setti
 
 ### Check and back up an open Luggage
 
-- `check` (`luggage check`): decrypts and validates every entry in the Luggage, without modifying anything. On a format version 2
+- `check` (`luggage check`): decrypts and validates every entry in the Luggage, without modifying anything, and reports the
+  **rollback check** (format version 2 and up: valid / not present / INVALID, as it stood when the session opened; INVALID makes
+  the check fail). The Luggage keeps no signature chain of its own, so there is no chain to verify. On a format version 2
   Luggage this also verifies the authenticated manifest, so a row having been deleted, injected, or swapped by
   someone with write access to the file (but not the passphrase) is detected here too. Format version 1 has no
   manifest, so this is a best-effort check on those files - every row that exists is decrypted and validated,
   but a row having been deleted outright can't be detected (there's nothing left on disk to compare against).
-- `backup <dest_path> [force]` (`luggage backup`; `cl luggage backup <luggage_path> <dest_path> [--force]`): writes a consistent copy of the Luggage to `<dest_path>`, with `0600`
-  permissions. Refuses to overwrite an existing file at `<dest_path>` unless `force` (`true`) is passed. Uses
-  SQLite's own online backup mechanism rather than a plain file copy, so the snapshot is guaranteed consistent
-  even though the Luggage is open (a raw byte-level copy of a live database file is not guaranteed to avoid
-  landing mid-write on a torn page).
+- `backup <dest_path> [force]` (`luggage backup`; `cl luggage backup <luggage_path> <dest_path> [--force]`): writes
+  a copy of the Luggage's secrets and files to `<dest_path>` (`0600`) as a **new, independent Luggage**: it asks
+  for a new password for the copy (twice), and the copy gets its own luggage id and master key. Because the id
+  differs, this Luggage's **TPM and hardware-key keyslots do not exist on the copy** and cannot open it - a
+  warning says so before the password is asked; enroll them again on the copy (`key add-tpm`, `key add-hw-key`).
+  Refuses to overwrite an existing file unless `force` (`true`) is passed, and builds the copy in a temporary file
+  moved into place only when complete. (The library's `Luggage.backup()` still takes the exact, consistent SQLite
+  snapshot with the same keys; it is what `key passwd`/`luggage upgrade` use for their `.bak`.)
 
 Example:
 
 ```
 ◐ Luggage ◑ check
 Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
+Rollback check: valid (generation 12).
 ◐ Luggage ◑ backup ~/backups/test.lug
-Backed up to /home/user/backups/test.lug.
+New password for the backup:
+Confirm the new password:
+Backed up to /home/user/backups/test.lug as a new Luggage (different id, opened with the new password).
 ```
 
 ### Reclaim unused space (compaction)
@@ -1116,14 +1125,17 @@ every entry has to be re-encrypted, and there is exactly one thing in the world 
 - Each **keyslot** stores its own encrypted copy of that master key, wrapped (AES-256-GCM) under a
   key-encryption key supplied by one independent *factor*: today a passphrase, run through the same KDF
   machinery as before; in later versions a FIDO2 device's `hmac-secret` response or a TPM-unsealed blob,
-  each of which is simply another factor plugging into the same slot format. A slot also carries a **label**
-  (its type, and the device fingerprint where there is one) encrypted under the master key, so it is
-  readable only once the Luggage is already open.
+  each of which is simply another factor plugging into the same slot format. A slot also carries **private_info**
+  (its type, and the device fingerprint where there is one; called `label` in files written before it was
+  renamed, which are still read) encrypted under the master key, so it is readable only once the Luggage is
+  already open. It is padded to a fixed minimum size (512 bytes of plaintext, then 256-byte steps), so its
+  encrypted length is the same for every kind of key and does not hint at the type; slots written earlier keep
+  their unpadded length.
 - **Unlocking does not look anything up.** Whatever factor you supply derives its key-encryption key, and
   that is tried against *every* enrolled slot in turn until one authenticates. A slot whose parameters that
   factor cannot even make sense of is simply skipped, exactly like one that fails to authenticate. This is
   what allows a Luggage to store no identification of any key or device in the clear - not even a tag saying
-  what kind of key a slot holds, which is why the slot's type lives inside its encrypted label and nowhere
+  what kind of key a slot holds, which is why the slot's type lives inside its encrypted private_info and nowhere
   else. (A slot's public key-derivation parameters still have to be readable, so their *shape* can hint at
   the likely factor category; removing the explicit tag does not, and cannot, remove that.)
 
@@ -1304,8 +1316,8 @@ IDs `-3`, `-2` and `-1` are always present:
   its structure is not encrypted, and for the same kind of reason: the master key is not known yet when an
   unlock attempt begins. Everything *meaningful* inside it is, though, and under two different keys: each
   slot's `wrapped_key` (its own encrypted copy of the master key) under the key that slot's own factor
-  supplies, and its `label` (the slot's type and, for a device, its fingerprint) under the master key
-  itself, so a label is readable only once the Luggage is already open. What is left in the clear is only an
+  supplies, and its `private_info` (the slot's type and, for a device, its fingerprint; padded to a
+  fixed minimum size) under the master key itself, so it is readable only once the Luggage is already open. What is left in the clear is only an
   opaque random slot id and that slot's key-derivation parameters - never anything identifying a key, a
   device, or a person, and not even a tag saying what kind of factor the slot belongs to. See "Envelope
   encryption and keyslots" under "Security model" above.

@@ -1,0 +1,19 @@
+"""pytest hooks: reminders printed at the end of every regular run about tests that are
+deliberately not part of it."""
+
+import os
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not (os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"):
+        terminalreporter.section("reminders", sep="-", yellow=True)
+        terminalreporter.write_line(
+            "NOT RUN: real daemon install/uninstall/status tests (root only). Run them "
+            "yourself:\n  sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m unittest -v test.test_tpmd_sudo")
+    if os.environ.get("CRYPTOLUGGAGE_HW_TESTS") != "1":
+        terminalreporter.write_line(
+            "NOT RUN: real-TPM tests. Run them as your normal user (in the cryptoluggage-tpm "
+            "group):\n  CRYPTOLUGGAGE_HW_TESTS=1 python3 -m unittest -v test.test_tpm_hardware")
+    terminalreporter.write_line(
+        "NOT TESTED ON HARDWARE: the FIDO2 keyslot has only run against the software "
+        "authenticator (hw key pending).")

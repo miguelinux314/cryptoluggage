@@ -630,6 +630,9 @@ working exactly as it is, forever, unless you ask for this explicitly.
 
 ### Hardware key (FIDO2)
 
+> **Status: not yet tested on a real security key** (hardware key pending). It has only been exercised against a
+> software CTAP2 authenticator in the test suite; treat it as experimental and keep another way in.
+
 A FIDO2 security key (a YubiKey or similar) can be enrolled as an additional keyslot, alongside your
 passphrase - not instead of it. `pip install`ing cryptoluggage now always pulls in `fido2` (`fido2>=2.0,<3`,
 a plain dependency since v4.0.0, not an optional extra) - `cl info`'s "Hardware key support" line confirms

@@ -5,6 +5,11 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### Tests
+- Opt-in `test/test_tpmd_sudo.py` (root only, `CRYPTOLUGGAGE_SUDO_TESTS=1`): real install/uninstall/status of the TPM
+  daemon; `test/test_tpm_hardware.py` (`CRYPTOLUGGAGE_HW_TESTS=1`): the TPM keyslot against the real chip. Regular runs
+  skip both and print a reminder. The FIDO2 keyslot is not yet tested on real hardware (hw key pending).
+
 ### Command groups (breaking: command names changed)
 
 The command surface is restructured into six groups - `secret`, `file`, `luggage`, `key`, `sign` and

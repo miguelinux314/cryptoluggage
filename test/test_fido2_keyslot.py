@@ -9,6 +9,10 @@ Everything here runs against test/fake_fido2.py's FakeCtap2Device - a software C
 authenticator exercising real python-fido2 code (Fido2Client, Ctap2, CBOR, ClientPin,
 HmacSecretExtension's real ECDH+AES-CBC), not a mock at cryptoluggage's own API level. No
 real hardware exists in this environment or is ever touched by this file.
+
+STATUS: the FIDO2 keyslot has NOT been tested on a real security key yet (hw key pending);
+only this software authenticator has exercised it. Do not read a green run here as hardware
+verification.
 """
 import contextlib
 import io

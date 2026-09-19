@@ -6069,7 +6069,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "ecp", "icp", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
-                    "secret-info", "file-info", "key-list", "key-passwd",
+                    "secret-info", "file-info", "key-list", "key-passwd", "key-add-guided", "key-rename",
                     "key-add-passphrase", "key-add-hw-key", "key-add-tpm",
                     "key-remove-passphrase", "key-remove-hw-key", "key-remove-tpm",
                     "key-tpm-install", "key-tpm-uninstall", "key-tpm-info",
@@ -6113,6 +6113,142 @@ class TestAutoFireIntegration(unittest.TestCase):
                 listed = l.list_keyslots()
                 self.assertTrue(all("pad" not in entry for entry in listed))
                 self.assertIn("chatty", [entry["type"] for entry in listed])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def _every_master_key_nonce(self, path: str) -> list:
+        """The 12-byte nonce of EVERY ciphertext this Luggage has under its master key: each
+        content/manifest row and each keyslot's private_info (the params row and the plaintext
+        keyslot array are not encrypted under it)."""
+        connection = sqlite3.connect(path)
+        try:
+            rows = connection.execute("SELECT id, token FROM token_store").fetchall()
+        finally:
+            connection.close()
+        nonces = []
+        for row_id, token in rows:
+            if row_id == Luggage.params_id:
+                continue
+            if row_id == Luggage.keyslots_id:
+                for slot in json.loads(token):
+                    nonces.append(base64.b64decode(slot["private_info"])[:LuggageAEAD.nonce_length_bytes])
+                continue
+            nonces.append(bytes(token)[:LuggageAEAD.nonce_length_bytes])
+        return nonces
+
+    def test_no_nonce_is_ever_reused_under_the_master_key_across_keyslot_operations(self):
+        """AES-GCM breaks if a (key, nonce) pair repeats. The private_info of every keyslot
+        (which now also carries the human label) is encrypted under the same master key as every
+        content row, with nonces drawn from the one shared counter: after a mix of secrets,
+        files, enrollments, a passphrase change (which rebuilds a slot), a revocation and an
+        upgrade of another luggage, no two ciphertexts under a master key share a nonce."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    key_label="first") as l:
+                for i in range(5):
+                    l.secrets[f"s{i}"] = "v" * (i + 1)
+                l.encrypted_fs["/a/b.bin"] = io.BytesIO(b"x" * 100)
+                second = l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")),
+                                          label="second")
+                l.enroll_keyslot(PassphraseFactor(bytearray(b"third-pass-1234567")), label="third")
+                l.secrets["after"] = "enroll"
+                l.change_passphrase(bytearray(b"rotated-pass-11223344"))
+                l.revoke_keyslot(second)
+                l.enroll_keyslot(PassphraseFactor(bytearray(b"fourth-pass-7654321")), label="fourth")
+                l.rename_keyslot(l.list_keyslots()[1]["slot_id"], "renamed once")
+                l.rename_keyslot(l.list_keyslots()[1]["slot_id"], "renamed twice")
+                l.secrets["last"] = "one"
+            nonces = self._every_master_key_nonce(path)
+            self.assertGreater(len(nonces), 5)
+            self.assertEqual(len(nonces), len(set(nonces)), "a nonce repeats under the master key")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_no_nonce_is_reused_after_upgrading_a_v1_luggage_either(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["a"] = "1"
+                l.encrypted_fs["/f.bin"] = io.BytesIO(b"data")
+                l.upgrade_format(password, key_label="upgraded")
+                l.enroll_keyslot(PassphraseFactor(bytearray(b"another-pass-99887766")), label="more")
+            nonces = self._every_master_key_nonce(path)
+            self.assertEqual(len(nonces), len(set(nonces)))
+            with Luggage(path=path, passphrase=password, try_tpm=False, try_fido2=False) as l:
+                self.assertEqual([slot.get("label") for slot in l.list_keyslots()],
+                                 ["upgraded", "more"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rename_keyslot_changes_only_the_label_and_keeps_the_slot_working(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        second_password = "second-pass-987654"
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    key_label="main") as l:
+                second = l.enroll_keyslot(PassphraseFactor(bytearray(second_password.encode())))
+                before = {s["slot_id"]: s for s in l._read_keyslots()}[second]
+                l.rename_keyslot(second, "  spare  ")
+                after = {s["slot_id"]: s for s in l._read_keyslots()}[second]
+                # only private_info changed (the id, parameters and wrapped key are untouched)
+                self.assertEqual({k: v for k, v in after.items() if k != "private_info"},
+                                 {k: v for k, v in before.items() if k != "private_info"})
+                self.assertNotEqual(after["private_info"], before["private_info"])
+                self.assertEqual({s["slot_id"]: s["label"] for s in l.list_keyslots()}[second], "spare")
+                l.check()
+                for bad in ("", "x" * 65):
+                    with self.assertRaises(ValueError):
+                        l.rename_keyslot(second, bad)
+                with self.assertRaises(KeyslotError):
+                    l.rename_keyslot("0" * 32, "nope")
+            # the renamed slot's own passphrase still opens it, and the label persisted
+            with Luggage(path=path, passphrase=second_password, try_tpm=False,
+                         try_fido2=False) as reopened:
+                self.assertEqual(reopened._unlocked_slot_id, second)
+                self.assertEqual({s["slot_id"]: s["label"] for s in reopened.list_keyslots()}[second], "spare")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rename_keyslot_refuses_a_luggage_without_keyslots(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
+                with self.assertRaises(KeyslotError):
+                    l.rename_keyslot("0" * 32, "x")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_key_labels_are_stored_encrypted_validated_and_kept_across_a_passphrase_change(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+                                    key_label="  main password  ") as l:
+                self.assertEqual(l.list_keyslots()[0]["label"], "main password")   # stripped
+                l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")))  # no label
+                self.assertEqual(l.list_keyslots()[1]["label"], "")     # none: the empty label
+                for bad in ("", "   ", "x" * 65, "tab\there", 5):
+                    with self.assertRaises(ValueError, msg=repr(bad)):
+                        l.enroll_keyslot(PassphraseFactor(bytearray(b"third-pass-1234567")),
+                                         label=bad)
+                self.assertEqual(len(l.list_keyslots()), 2)            # nothing was enrolled
+                l.change_passphrase(bytearray(b"rotated-pass-11223344"))
+                labels = sorted(str(slot.get("label")) for slot in l.list_keyslots())
+                self.assertIn("main password", labels)                 # the re-keyed slot kept it
+            # Never in the clear.
+            self.assertNotIn(b"main password", open(path, "rb").read())
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -6180,8 +6316,9 @@ class TestAutoFireIntegration(unittest.TestCase):
             "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "secret-info",
             "tree", "ls", "ecp", "icp", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
-            "key-list", "key-passwd", "key-add-passphrase", "key-add-hw-key", "key-add-tpm",
-            "key-remove-passphrase", "key-remove-hw-key", "key-remove-tpm",
+            "key-list", "key-passwd", "key-add-guided", "key-rename", "key-add-passphrase",
+            "key-add-hw-key", "key-add-tpm", "key-remove-passphrase", "key-remove-hw-key",
+            "key-remove-tpm",
             "sign", "sign-verify", "sign-info", "passgen",
         })
 
@@ -7725,7 +7862,7 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                 with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
                                          side_effect=[bytearray(second.encode("utf-8")),
                                                       bytearray(second.encode("utf-8"))]):
-                    self.assertTrue(main.add_keyslot())
+                    self.assertTrue(main.add_keyslot(label="second"))
                 self.assertIn("Summary: 2 (2 passphrase).", self._capture(main.list_keyslots))
 
                 new_slot = [s["slot_id"] for s in luggage.list_keyslots()
@@ -7741,7 +7878,7 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                 main = Main(luggage=luggage)
                 with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
                                          side_effect=[bytearray(b"one"), bytearray(b"two")]):
-                    self.assertFalse(main.add_keyslot())
+                    self.assertFalse(main.add_keyslot(label="second"))
                 self.assertEqual(len(luggage.list_keyslots()), 1)
 
     def test_shell_upgrade_format_gives_an_older_luggage_its_keyslots(self):
@@ -8175,15 +8312,126 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug() as (main, l, password, path):
             with self._recording("trust_machine") as calls:
                 for line, expected in (
-                        ("key add-tpm machine", dict(bind="machine", session=False)),
-                        ("key add-tpm --machine", dict(bind="machine", session=False)),
-                        ("key add-tpm os", dict(bind="os", session=False)),
-                        ("key add-tpm --os", dict(bind="os", session=False)),
-                        ("key add-tpm session", dict(bind="none", session=True)),
-                        ("key add-tpm --session", dict(bind="none", session=True))):
+                        ("key add-tpm machine", dict(bind="machine", session=False, label=None)),
+                        ("key add-tpm --machine", dict(bind="machine", session=False, label=None)),
+                        ("key add-tpm os", dict(bind="os", session=False, label=None)),
+                        ("key add-tpm --os", dict(bind="os", session=False, label=None)),
+                        ("key add-tpm session", dict(bind="none", session=True, label=None)),
+                        ("key add-tpm --session", dict(bind="none", session=True, label=None))):
                     del calls[:]
                     self._run(main, line)
                     self.assertEqual(calls, [expected], msg=line)
+
+    # --- key labels and the guided `key add` ---------------------------------------------------
+
+    @contextlib.contextmanager
+    def _answers(self, *answers, passphrases=()):
+        """Patch the prompt (labels, menu choices) and the hidden passphrase prompt."""
+        with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                 side_effect=list(answers)) as prompt, \
+                unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                    side_effect=[bytearray(p.encode()) for p in passphrases]):
+            yield prompt
+
+    def test_guided_add_password_asks_label_then_type(self):
+        with self._lug() as (main, l, password, path):
+            with self._answers("  work laptop  ", "9", "nope", "1",
+                               passphrases=("second-pass-987654", "second-pass-987654")) as prompt:
+                printed = self._run(main, "key add")
+            self.assertEqual(prompt.call_count, 4)
+            self.assertIn("What kind of key?", printed)
+            for kind in ("password", "tpm", "fido"):
+                self.assertIn(kind, printed)
+            self.assertEqual([slot.get("label") for slot in l.list_keyslots()],
+                             ["", "work laptop"])
+
+    def test_guided_add_accepts_type_names_and_routes_each_type(self):
+        for answer, method, params, expected in (
+                ("password", "add_keyslot", ("label",), {"label": "k"}),
+                ("fido", "trust_hw_key", ("label",), {"label": "k"}),
+                ("2", "add_tpm", ("machine", "os", "session", "label"), None)):
+            with self._lug() as (main, l, password, path):
+                with self._recording(method, params=params) as calls:
+                    with self._answers("k", answer, *(("1",) if answer == "2" else ())):
+                        self._run(main, "key add")
+                self.assertEqual(len(calls), 1, msg=answer)
+                if expected is not None:
+                    self.assertEqual(calls[0], expected)
+
+    def test_guided_add_tpm_asks_for_the_scope_and_passes_it_with_the_label(self):
+        for scope_answer, expected in (("1", {"machine": True}), ("os", {"os": True}),
+                                       ("3", {"session": True})):
+            with self._lug() as (main, l, password, path):
+                with self._recording("add_tpm", params=("machine", "os", "session", "label")) \
+                        as calls:
+                    with self._answers("laptop TPM", "tpm", scope_answer) as prompt:
+                        printed = self._run(main, "key add")
+                self.assertEqual(calls, [{**expected, "label": "laptop TPM"}], msg=scope_answer)
+                self.assertIn("Scope of the TPM key?", printed)
+                for scope in ("machine", "os", "session"):
+                    self.assertIn(scope, printed)
+
+    def test_guided_add_needs_a_valid_label_and_a_valid_choice(self):
+        with self._lug() as (main, l, password, path):
+            with self._recording("add_keyslot", params=("label",)) as calls:
+                with self._answers("", "   ", "x" * 70):
+                    printed = self._run(main, "key add")
+                self.assertIn("A key label is required", printed)
+                with self._answers("ok", "x", "y", "z"):
+                    printed = self._run(main, "key add")
+                self.assertIn("No valid choice was made", printed)
+            self.assertEqual(calls, [])
+            self.assertEqual(len(l.list_keyslots()), 1)
+
+    def test_add_commands_take_a_label_flag_or_ask_for_one(self):
+        with self._lug() as (main, l, password, path):
+            with self._answers(passphrases=("second-pass-987654", "second-pass-987654")) as prompt:
+                self._run(main, 'key add-passphrase --label "spare key"')
+            prompt.assert_not_called()                       # given: nothing to ask
+            self.assertEqual(l.list_keyslots()[-1]["label"], "spare key")
+            with self._answers("asked label", passphrases=("third-pass-1234567",) * 2):
+                self._run(main, "key add-passphrase")
+            self.assertEqual(l.list_keyslots()[-1]["label"], "asked label")
+            with self._answers(passphrases=()):
+                printed = self._run(main, "key add-passphrase --label ''")
+            self.assertIn("cannot be empty", printed)
+            self.assertEqual(len(l.list_keyslots()), 3)
+
+    def test_key_list_shows_the_label_column(self):
+        with self._lug() as (main, l, password, path):
+            l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")), label="spare key")
+            printed = self._run(main, "key list")
+            header = next(line for line in printed.splitlines() if "LABEL" in line)
+            self.assertLess(header.index("ID"), header.index("LABEL"))
+            self.assertLess(header.index("LABEL"), header.index("TYPE"))
+            self.assertIn("spare key", printed)
+            self.assertIn(" - ", printed)                    # the slot enrolled without one
+
+    def test_key_rename_by_id_or_by_label_asks_for_a_missing_label(self):
+        with self._lug() as (main, l, password, path):
+            second = l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")),
+                                      label="spare")
+            first_id = next(s["slot_id"] for s in l.list_keyslots() if s["slot_id"] != second)
+            labels = lambda: {s["slot_id"]: s["label"] for s in l.list_keyslots()}
+            self.assertIn("Renamed key", self._run(main, f'key rename {second} "blue yubikey"'))
+            self.assertEqual(labels()[second], "blue yubikey")
+            self.assertIn("Renamed key", self._run(main, 'key rename "blue yubikey" --label spare'))
+            self.assertEqual(labels()[second], "spare")
+            with self._answers("asked for") as prompt:                 # unlabeled slot, no label given
+                self._run(main, f"key rename {first_id}")
+            self.assertEqual(prompt.call_count, 1)
+            self.assertEqual(labels()[first_id], "asked for")
+            self.assertIn("There is no key 'nope'", self._run(main, "key rename nope x"))
+            self.assertIn("at most 64", self._run(main, f"key rename {second} " + "y" * 70))
+            self.assertEqual(labels()[second], "spare")               # nothing changed
+
+    def test_key_rename_with_a_label_shared_by_two_keys_asks_for_the_id(self):
+        with self._lug() as (main, l, password, path):
+            l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")), label="twin")
+            l.enroll_keyslot(PassphraseFactor(bytearray(b"third-pass-1234567")), label="twin")
+            printed = self._run(main, "key rename twin new")
+            self.assertIn("2 keys are labelled 'twin'", printed)
+            self.assertEqual(sorted(s["label"] for s in l.list_keyslots()), ["", "twin", "twin"])
 
     def test_old_persistent_unbound_tpm_level_is_not_reachable_from_add_tpm(self):
         with self._lug() as (main, l, password, path):
@@ -8475,7 +8723,7 @@ class TestCommandGroups(unittest.TestCase):
                     del calls[:]
                     code, out = self._cl_run(["key", "add-tpm", path, *spelling], [password])
                     self.assertEqual(code, 0, msg=spelling)
-                    self.assertEqual(calls, [{"bind": expected[0], "session": expected[1]}])
+                    self.assertEqual(calls, [{"bind": expected[0], "session": expected[1], "label": None}])
         finally:
             if os.path.exists(path):
                 os.remove(path)

@@ -2270,8 +2270,13 @@ class Luggage:
         never raises: this is a hint deciding whether to try, not a trusted fact - the
         cryptographic trial itself is what actually decides.
         """
+        # A sqlite URI filename is percent-encoded: a raw path containing '?', '#' or '%'
+        # would otherwise be cut at the '?' / '#' (or fail to decode), making this gate
+        # silently answer False for a perfectly good Luggage with a FIDO2 slot.
+        import urllib.parse
+        uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(uri, uri=True)
         except sqlite3.Error:
             return False
         try:

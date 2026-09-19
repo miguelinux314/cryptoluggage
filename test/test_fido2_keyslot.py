@@ -823,6 +823,19 @@ class TestFido2KeyslotReview(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_FIDO2_TIMEOUT": "junk"}):
             self.assertEqual(unlock_timeout_ms(), DEFAULT_UNLOCK_TIMEOUT_MS)
 
+    def test_fido2_keyslots_present_gate_survives_uri_special_characters_in_path(self):
+        base = tempfile.mkdtemp(prefix="cryptoluggage-fido2-odd ")
+        path = os.path.join(base, "odd?name#100%.lug")
+        self._paths.append(path)
+        luggage = Luggage.create_new(path=path, passphrase=_random_password(),
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+        with luggage:
+            self.assertFalse(Luggage.fido2_keyslots_present(path))
+            _enroll_fido2(luggage, FakeCtap2Device())
+            self.assertTrue(Luggage.fido2_keyslots_present(path))
+        self.assertFalse(Luggage.fido2_keyslots_present(path + ".missing"))
+        self.assertFalse(Luggage.fido2_keyslots_present(__file__))  # not a sqlite file
+
     def test_list_keyslots_slot_id_cannot_be_shadowed_by_label(self):
         _, path, luggage = self._create_luggage()
         with luggage:

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-C", "-g", "-u", "-r", "-i", "-p", "-L", "-a"])
+    for flag in ("-C", "-g", "-u", "-r", "-i", "-p", "-a"):
+        if not opts[flag]:
+            _common.die(f"Missing {flag}")
+    primary = _common.read_json(opts["-C"])
+    primary_key = bytes.fromhex(primary["primary_key"])
+
+    kind, _session, auth_path = _common.read_auth_spec(opts["-p"])
+    if kind != "file":
+        _common.die("tpm2_create only accepts a plain file: auth spec.")
+    auth_value = _common.read_auth_value(auth_path)
+    # Real TPM2 semantics (TPM2_Create -> AdjustAuthSize): the authValue may be no larger than
+    # the digest size of the object's nameAlg - 32 bytes for sha256. A 64-character hex string
+    # written verbatim as the auth (twice that) is refused by every real chip; modeled here so
+    # the no-hardware suite fails on that regression too.
+    if len(auth_value) > _common.MAX_AUTH_VALUE_BYTES.get(opts["-g"], 32):
+        _common.die("TPM_RC_SIZE: authValue larger than the nameAlg digest size.")
+
+    plaintext = _common.read_bytes(opts["-i"])
+
+    policy_digest_hex = None
+    if opts["-L"]:
+        with open(opts["-L"], "r") as f:
+            policy_digest_hex = f.read().strip()
+
+    auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_value)
+    seal_key = _common.hmac_sha256(primary_key, b"seal", auth_value)
+    stream = _common.keystream(seal_key, len(plaintext))
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+
+    integrity = _common.hmac_sha256(
+        primary_key, ciphertext, opts["-a"].encode(), opts["-g"].encode(),
+        (policy_digest_hex or "").encode())
+
+    _common.write_json(opts["-u"], {
+        "attributes": opts["-a"], "name_alg": opts["-g"],
+        "policy_digest": policy_digest_hex, "integrity": integrity.hex(),
+    })
+    _common.write_json(opts["-r"], {
+        "ciphertext": ciphertext.hex(), "auth_hash": auth_hash.hex(),
+    })
+
+
+if __name__ == "__main__":
+    main()

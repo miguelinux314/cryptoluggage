@@ -1,3 +1,4 @@
 __pycache__
 *.pyc
 venv
+test/fake_tpm2/_fake_tpm_pcr_state.json

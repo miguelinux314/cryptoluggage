@@ -643,6 +643,74 @@ picks a specific key when more than one is connected (cryptoluggage otherwise re
 risk offering the wrong PIN to the wrong key). `keys --identify` touches a connected key once and marks
 which slot it opens.
 
+### TPM keyslot
+
+On Linux, a Luggage can also be enrolled to unlock automatically using this machine's TPM - no
+passphrase typed at open time, as long as the TPM (or its broker) is reachable.
+
+**Why a broker daemon, instead of just joining the `tss` group.** The obvious approach - add
+your user to `tss`, the group that owns `/dev/tpmrm0` - was considered and rejected: `tss`
+access is chip-wide and undifferentiated. It includes `tpm2_clear` (wipes every sealed object
+on the chip, for every user and every application - usually unrestricted, since owner-hierarchy
+auth is rarely set) and the ability to trip dictionary-attack lockout against objects that have
+nothing to do with cryptoluggage. Handing that to an interactive user account just to unlock a
+password manager is too broad a grant. Instead, cryptoluggage installs its own small, dedicated
+system service, `cryptoluggage-tpmd`, which alone holds `tss` membership and exposes only three
+operations (`hello`/`seal`/`unseal`) scoped exactly to cryptoluggage's own sealed-object format -
+structurally incapable of ever issuing `TPM2_Clear`, an NV/persistence/import/export/sign/quote
+command, or anything hierarchy-level. Your own user joins a separate, narrowly-scoped
+`cryptoluggage-tpm` group instead, which only grants access to the daemon's Unix socket. Nothing
+is ever persisted on the chip across requests - every seal/unseal is a self-contained,
+stateless round trip.
+
+**Install / status / uninstall** (Debian/systemd only for now; anything else gets a script
+printed for manual review instead of being auto-run):
+
+```
+$ cl tpm-install          # prints the install script, asks for a typed confirmation, then
+                           # runs it via sudo - creates cryptoluggage-tpmd, its socket unit,
+                           # and adds YOUR user to cryptoluggage-tpm (never tss)
+$ cl tpm-install --print-only   # print the script and do nothing else - the supported route
+                                 # for manual review/adaptation, or on a non-Debian system
+$ cl tpm-status            # read-only, no root - which access route (daemon/direct/none) is
+                            # currently available; useful right after a failed TPM unlock
+$ cl tpm-uninstall         # removes the service; touches no users, groups, or enrolled
+                            # keyslots - they simply stop working until reinstalled
+```
+
+`tpm-install`/`tpm-uninstall` are CLI-only, deliberately: installing or removing a system
+service from inside an already-unlocked Luggage session is the wrong place for a
+consequential, privilege-escalating action. `tpm-status` is also available as a shell command.
+
+**Enrolling and using it**, once the service is installed (or if you already have direct
+`/dev/tpmrm0` access for some other reason - see `--no-tpm`/`CRYPTOLUGGAGE_NO_TPM` below):
+
+```
+◐ Luggage ◑ trust-machine
+This seals your Luggage's master key inside this one physical TPM chip. [...]
+Type exactly the following to proceed:
+I TRUST THIS MACHINE
+> I TRUST THIS MACHINE
+Enrolled TPM keyslot 9f2c...1a (bind=none, session=False). It can now open this Luggage on its own.
+```
+
+`trust-machine --bind machine` and `--bind os` additionally bind the seal to this machine's PCR
+state (firmware/Secure-Boot settings, or the boot chain, respectively) - `trust-machine --help`
+inside the shell explains exactly what each level does and does not survive. `--session` stores
+the required local secret in the runtime directory (tmpfs) instead of your home directory, so
+the slot stops working at the next reboot by design.
+
+Once enrolled, `cl open <luggage_path>` tries the TPM automatically, before ever prompting for a
+passphrase; `--no-tpm` (or `CRYPTOLUGGAGE_NO_TPM=1`) skips that and goes straight to the prompt.
+
+**The lockout warning, stated plainly.** While a TPM keyslot exists, anyone who can run commands
+as your user on this machine can open the Luggage without typing anything - a locked screen is
+what stands between them and it. The keyslot also depends on a local, per-user secret stored
+outside the Luggage file (`~/.local/state/cryptoluggage/`, never backed up with it, never
+synced): losing that file, or moving the Luggage to another machine, disables *this* keyslot
+only - your passphrase (and any other keyslot) is unaffected. As always, keep at least one
+keyslot you cannot lose: a passphrase you remember.
+
 ### Information about the open Luggage
 
 As soon as `cl open` or `cl create` successfully starts an interactive session, it prints the same System

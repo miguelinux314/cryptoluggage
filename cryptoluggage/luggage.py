@@ -2211,6 +2211,48 @@ class Luggage:
         """
         return self.params.format_version >= 2
 
+    @classmethod
+    def tpm_keyslots_present(cls, path: str) -> bool:
+        """Read-only, no-lock, no-passphrase peek at path: does it have at least one keyslot
+        that LOOKS like a TPM container? Used as a gate BEFORE constructing any Luggage at all
+        (see the CLI's cl open integration) - a v1/missing/corrupt file never reaches a TPM
+        attempt. Inferred structurally, since a slot carries no plaintext type tag (see
+        keyslots_id): a slot is TPM-shaped iff its wrapped_key, base64-decoded, parses as a JSON
+        object with "t" == "tpm2-sealed" (cryptoluggage.tpmd.protocol.CONTAINER_TYPE). A
+        mis-classified slot costs at most one pointless (and, with no TPM access, instantly
+        skipped) attempt later - never a correctness problem, since nothing here is trusted
+        before the manifest is verified; it only decides whether to try.
+
+        :return: False on ANY error (missing file, not a Luggage, no keyslot row, malformed
+          JSON, ...) - never raises.
+        """
+        try:
+            from cryptoluggage.tpmd import protocol as _tpm_protocol
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
+                row = cursor.fetchone()
+                if row is None:
+                    return False
+                slots = json.loads(row[0])
+                if not isinstance(slots, list):
+                    return False
+                for slot in slots:
+                    try:
+                        wrapped = base64.b64decode(slot.get("wrapped_key", ""), validate=True)
+                        container = json.loads(wrapped.decode("utf-8"))
+                    except Exception:
+                        continue
+                    if (isinstance(container, dict)
+                            and container.get("t") == _tpm_protocol.CONTAINER_TYPE):
+                        return True
+                return False
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
     @staticmethod
     def _keyslots_digest_of(raw: bytes) -> str:
         """sha256 (hex) of the keyslot row's exact on-disk bytes - what the manifest records so
@@ -2404,7 +2446,15 @@ class Luggage:
         message = "No enrolled keyslot accepted any of the given factors."
         if details:
             message += f" ({details})"
-        raise BadPasswordOrCorruptedException(message)
+        ex = BadPasswordOrCorruptedException(message)
+        # For the CLI's one-line "why the automatic (TPM/hardware-key) attempt did not
+        # work": the first line of the LAST non-passphrase factor's own last_error, a short
+        # fixed string set by the factor itself, never raw tool output. An attribute (not
+        # part of the message) so every existing caller's handling stays byte-identical.
+        factor_details = [str(f.last_error).splitlines()[0] for f in factors
+                          if not isinstance(f, PassphraseFactor) and f.last_error]
+        ex.factor_detail = factor_details[-1] if factor_details else None
+        raise ex
 
     @staticmethod
     def _factor_has_post_check(factor: KeyslotFactor) -> bool:
@@ -2587,6 +2637,32 @@ class Luggage:
                 return slot.get("slot_id")
         return None
 
+    def _find_all_keyslots_for_factor(self, factor: KeyslotFactor) -> list:
+        """Every slot_id factor can unwrap (matching the current master key) - not just the
+        first, unlike find_keyslot_for_factor. Needed for the "already enrolled" check below: a
+        factor that legitimately unwraps SEVERAL distinct slots (e.g. a TPM factor, whose
+        unwrap() succeeds against every TPM slot whose local auth secret is still present on
+        this machine, regardless of which PCR level it is itself configured for) must have every
+        one of those candidates checked against label_extra(), not just whichever one
+        find_keyslot_for_factor happened to reach first in slot order."""
+        current = self._raw_master_key_bytes()
+        matches = []
+        for slot in self._read_keyslots():
+            try:
+                candidate = self._unwrap_master_key(slot, factor, self.params.luggage_id)
+            except (KeyslotError, BadPasswordOrCorruptedException):
+                continue
+            except Exception:
+                # Same rule as the unlock trial loop (_master_key_from_keyslots): a
+                # non-passphrase factor's unexpected exception is an ordinary miss for THIS
+                # slot; a passphrase-path bug must stay loud.
+                if isinstance(factor, PassphraseFactor):
+                    raise
+                continue
+            if candidate is not None and hmac.compare_digest(candidate, current):
+                matches.append(slot.get("slot_id"))
+        return matches
+
     def enroll_keyslot(self, factor: KeyslotFactor) -> str:
         """Add a new keyslot that unlocks this Luggage with factor (a passphrase today; a
         FIDO2/TPM factor once those workstreams land).
@@ -2606,10 +2682,31 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
-        if self.find_keyslot_for_factor(factor) is not None:
-            raise KeyslotError(
-                "That passphrase (or device) already opens one of this Luggage's keyslots - "
-                "nothing to do. Enroll a different one, or revoke the existing slot first.")
+        # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
+        # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
+        # slots (e.g. TPM slots at different PCR levels, looked up by slot_id in local per-user
+        # state - any Tpm2Factor instance can unseal every TPM slot whose local auth secret
+        # still exists on this machine, regardless of which PCR level IT is about to enroll). So
+        # "already enrolled" means: an existing slot this factor unwraps AND whose decrypted
+        # label matches this factor's OWN label_extra() exactly - checked against EVERY slot the
+        # factor can unwrap, not just the first (find_keyslot_for_factor would only find the
+        # first, which may be a different slot with a different label than the one that
+        # actually matches). For PassphraseFactor (label_extra() == {}) this reduces to exactly
+        # today's behavior: any single unwrap success is already a duplicate.
+        wanted_label_extra = factor.label_extra()
+        for existing_slot_id in self._find_all_keyslots_for_factor(factor):
+            try:
+                existing_slot = next(
+                    s for s in self._read_keyslots() if s.get("slot_id") == existing_slot_id)
+                existing_label = self._decrypt_keyslot_label(existing_slot)
+            except (StopIteration, BadPasswordOrCorruptedException, KeyError, TypeError,
+                    ValueError, binascii.Error, json.JSONDecodeError):
+                continue
+            if all(existing_label.get(k) == v for k, v in wanted_label_extra.items()):
+                raise KeyslotError(
+                    "That passphrase (or device) already opens one of this Luggage's keyslots "
+                    "with this exact configuration - nothing to do. Enroll a different one, or "
+                    "revoke the existing slot first.")
 
         slots = self._read_keyslots()
         cursor = self.db_conn.cursor()
@@ -2657,6 +2754,14 @@ class Luggage:
             raise KeyslotError(
                 "Refusing to revoke the last remaining keyslot: that would leave this Luggage "
                 "with no way to unlock it at all, permanently. Enroll another keyslot first.")
+        # Decrypted BEFORE the row commits (the label must still be decryptable to know which
+        # local-state entry belongs to this slot) - see the TPM local auth secret cleanup below.
+        revoked_slot = next(s for s in slots if s.get("slot_id") == slot_id)
+        try:
+            revoked_label = self._decrypt_keyslot_label(revoked_slot)
+        except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
+                binascii.Error, json.JSONDecodeError):
+            revoked_label = {}
         cursor = self.db_conn.cursor()
         try:
             self._write_keyslots(remaining, cursor)
@@ -2667,6 +2772,11 @@ class Luggage:
             raise
         self.db_conn.commit()
         self._maybe_auto_compact()
+        if revoked_label.get("type") == "tpm2":
+            # Best-effort, after the row commit (never before), never raises - a leftover
+            # orphan local-state entry is inert, never a correctness issue (ROADMAP.md).
+            from cryptoluggage.tpm_keyslot import forget_local_auth_secret
+            forget_local_auth_secret(self.params.luggage_id, slot_id)
 
     def _rewrap_keyslot_for_new_passphrase(self, new_passphrase: "Passphrase",
                                            params: "LuggageParams") -> None:
@@ -2877,7 +2987,7 @@ class Luggage:
     def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
                 accept_rollback: bool = False, update_rollback_detector: bool = True,
                 try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-                fido2_device_source=None):
+                fido2_device_source=None, try_tpm: bool = True):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string). None is only
@@ -2901,6 +3011,10 @@ class Luggage:
         :param fido2_device_source: callable returning an iterable of candidate CtapDevices
           for the FIDO2 attempt - see Fido2Factor's own device_source parameter. Ignored if
           fido2_device is given, or if fido2_interaction is None.
+        :param try_tpm: format_version >= 2 only. Also try an enrolled TPM keyslot
+          (cryptoluggage.tpm_keyslot.Tpm2Factor), imported lazily so nothing imports it on a
+          path with no TPM slot involved at all. CRYPTOLUGGAGE_NO_TPM=1 disables this for every
+          caller regardless of this parameter, including tests.
         :param legacy: DEPRECATED. Only needed once, for a Luggage created with
           cryptoluggage < 3.1.0 whose parameters are still pickled instead of JSON-encoded.
           The pickle is loaded through a RestrictedUnpickler (same allowlist used for secrets/
@@ -2944,7 +3058,7 @@ class Luggage:
             self.db_conn, self.master_fernet, self.master_aead = self._open(
                 passphrase=passphrase, legacy=legacy, try_fido2=try_fido2,
                 fido2_interaction=fido2_interaction, fido2_device=fido2_device,
-                fido2_device_source=fido2_device_source)
+                fido2_device_source=fido2_device_source, try_tpm=try_tpm)
         except BaseException as ex:
             # Any failure in _open - malformed params (as before), and now also a keyslot
             # trial-unwrap that no enrolled slot accepted, or an envelope/params inconsistency -
@@ -2952,8 +3066,8 @@ class Luggage:
             # specific exception type here used to leak the lock for every other failure, so
             # simply retrying an open after a wrong passphrase could then fail with a spurious
             # LuggageInUseError instead of a clean "wrong passphrase". Widened from Exception to
-            # BaseException so a second Ctrl-C during a FIDO2 touch-wait (KeyboardInterrupt)
-            # releases the lock too, instead of leaking it.
+            # BaseException so a second Ctrl-C during a FIDO2/TPM touch- or hardware-wait
+            # (KeyboardInterrupt) releases the lock too, instead of leaking it.
             self.close()
             raise ex
 
@@ -3783,7 +3897,7 @@ class Luggage:
 
     def _open(self, passphrase: "Passphrase" = None, legacy: bool = False,
              try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-             fido2_device_source=None):
+             fido2_device_source=None, try_tpm: bool = True):
         """Open the database, read the parameters and store the master fernet.
         :param passphrase: master passphrasse for the luggage (utf8 string). May be None only
           for a format_version >= 2 Luggage being opened through a non-passphrase factor.
@@ -3794,6 +3908,9 @@ class Luggage:
           constructed - no `fido2` import, no device I/O.
         :param fido2_device: see Luggage.__init__.
         :param fido2_device_source: see Luggage.__init__.
+        :param try_tpm: see Luggage.__init__ (Tpm2Factor, imported lazily here so nothing
+          imports cryptoluggage.tpm_keyslot on a path with no TPM slot at all; also
+          disabled by CRYPTOLUGGAGE_NO_TPM=1, for every caller, including tests).
         :return: (conn, master_fernet, master_aead) - conn is the database connection;
           exactly one of master_fernet (format_version 1) / master_aead (format_version >= 2)
           is not None, matching self.params.format_version.
@@ -3831,6 +3948,14 @@ class Luggage:
         self._unlocked_slot_type = None
         if self.params.format_version >= 2:
             factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
+            # Order: passphrase first when supplied (an API caller who typed one never pays for a
+            # TPM subprocess/RPC or a blocking hardware touch unless it turns out to be wrong),
+            # then TPM (silent, near-instant, cannot lock anything out), then FIDO2 (blocks a
+            # human for a touch and may touch a PIN retry counter) - never make a human touch a
+            # key when a chip would have opened the Luggage already.
+            if try_tpm and os.environ.get("CRYPTOLUGGAGE_NO_TPM") != "1":
+                from cryptoluggage.tpm_keyslot import Tpm2Factor
+                factors.append(Tpm2Factor())
             # fido2_interaction is None means no Fido2Factor is even constructed - no `fido2`
             # import, no device I/O - rather than relying on a refusing default interaction:
             # even reaching that default would still enumerate hidraw devices and call
@@ -3844,8 +3969,8 @@ class Luggage:
                     device_source=fido2_device_source))
             if not factors:
                 raise ValueError(
-                    "Luggage(...) needs a passphrase, or a non-passphrase factor "
-                    "(fido2_interaction=...) to try, to open a format_version >= 2 Luggage.")
+                    "No unlock factor given: pass a passphrase, or leave try_tpm=True, or give "
+                    "fido2_interaction=... , to open a format_version >= 2 Luggage.")
             raw_keyslots = self._read_keyslots_raw_from(conn)
             self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
             slots = self._parse_keyslots(raw_keyslots)
@@ -3873,6 +3998,8 @@ class Luggage:
             if winning_slot is not None:
                 self._run_post_unlock_check(winning_factor, winning_slot, master_key)
         else:
+            if passphrase is None:
+                raise ValueError("This is a format_version 1 Luggage: it requires a passphrase.")
             # A format_version 1 params row alongside a keyslot row means the params row was
             # rewritten (or swapped, or downgraded) - format_version 1 never writes keyslots.
             # Left unchecked, this would silently re-derive the master key from the passphrase

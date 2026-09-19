@@ -22,6 +22,7 @@ import shlex
 import shutil
 import socket
 import string
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -199,6 +200,17 @@ def _system_info_rows(check_updates: bool = False) -> list:
         rows.append(("Hardware key support", f"not installed ({ex})", _BOX_WARN_STYLE))
     else:
         rows.append(("Hardware key support", "available", _BOX_OK_STYLE))
+    # TPM support: which access route is currently available, WITHOUT actually touching the
+    # TPM (no hello()/subprocess/RPC here - just "is there a route at all"), so `cl info` stays
+    # fast and side-effect-free by default, matching every other System info row.
+    from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend
+    backend = select_backend()
+    if backend is None:
+        rows.append(("TPM support", "unavailable (see `cl tpm-status`)"))
+    elif isinstance(backend, DaemonBackend):
+        rows.append(("TPM support", "available (cryptoluggage-tpmd)", _BOX_OK_STYLE))
+    else:
+        rows.append(("TPM support", "available (direct device access)", _BOX_OK_STYLE))
     return rows
 
 
@@ -1211,10 +1223,12 @@ class Main:
             if slot.get("type") == "fido2":
                 fido2_note = (f"  uv={slot.get('uv')}  uv_capability={slot.get('uv_capability')}"
                              f"  product={slot.get('product')!r}")
+            binding_note = (f"  bind={slot.get('pcr_binding')} scope={slot.get('auth_scope')}"
+                            if slot.get("type") == "tpm2" else "")
             identify_note = (" <- this key"
                              if identified_slot_id is not None
                              and slot["slot_id"] == identified_slot_id else "")
-            print(f"  {slot['slot_id']}  {slot['type']}{device_note}{fido2_note}  "
+            print(f"  {slot['slot_id']}  {slot['type']}{device_note}{binding_note}{fido2_note}  "
                   f"created {slot.get('created')}{unlocked_note}{identify_note}")
 
     @autofire.method("key-add", "key_add", category="keyslots", surfaces="shell")
@@ -1362,8 +1376,18 @@ class Main:
                     f"{slot.get('type')} (device {slot.get('device_id')})"
                     if slot.get("device_id") else str(slot.get("type"))
                     for slot in remaining)
+                os_bound_warning = ""
+                if all(slot.get("type") == "tpm2" and slot.get("pcr_binding") == "os"
+                       for slot in remaining):
+                    # Tier 4 (ROADMAP.md): layered onto tier 3, not a blocking tier of its own.
+                    os_bound_warning = (
+                        " Warning: the only remaining slot is a TPM slot bound to the boot "
+                        "chain (bind=os), the binding most likely to lapse soon - any routine "
+                        "bootloader/Secure Boot update can silently stop it working, so it "
+                        "should not be relied on as a real fallback.")
                 prompt_text = (
-                    f"After this, this Luggage will have no passphrase - only: {names}. "
+                    f"After this, this Luggage will have no passphrase - only: {names}."
+                    f"{os_bound_warning} "
                     f"Type exactly the following to proceed:\n{confirm_text}\n> ")
             if not parse_bool_flag(force):
                 typed = prompt_toolkit.prompt(prompt_text)
@@ -1448,6 +1472,117 @@ class Main:
         print(f"Enrolled keyslot {slot_id} ({touches} touch(es)). It can now open this "
               f"Luggage on its own.")
         return True
+
+
+    @autofire.method("trust-machine", "trust_machine", "trust", category="keyslots",
+                     surfaces="shell")
+    def trust_machine(self, bind: str = "none", session: bool = False) -> bool:
+        """Enroll this machine's TPM as an additional way to unlock this Luggage - no password
+        typed at open time, as long as the TPM (or cryptoluggage-tpmd) is reachable. See "TPM
+        keyslot" in the README.
+
+        :param bind: "none" (works across any update, until the TPM is cleared), "machine"
+          (PCR 0-3: lapses on firmware/Secure-Boot-setting changes), or "os" (PCR 4,7: lapses
+          on bootloader/Secure Boot certificate changes).
+        :param session: if true, the local auth secret is stored in the runtime directory
+          (tmpfs) instead of the home directory, so this slot stops working at the next reboot
+          by design, and is never written under your home directory.
+        :return: True if enrolled; False if aborted.
+        """
+        from cryptoluggage.tpm_keyslot import Tpm2Factor, select_backend, BIND_LEVELS
+
+        if not self.luggage.envelope_active:
+            print("This Luggage has no envelope (format_version 1) - keyslots (and therefore "
+                  "the TPM) are not available on it. Run upgrade-format first.")
+            return False
+        bind = (bind or "none").strip().lower()
+        if bind not in BIND_LEVELS:
+            print(f"bind must be one of {sorted(BIND_LEVELS)}, got {bind!r}.")
+            return False
+        session = parse_bool_flag(session)
+
+        backend = select_backend()
+        if backend is None:
+            print("No TPM access route is available on this machine: neither "
+                  "cryptoluggage-tpmd's socket nor direct /dev/tpmrm0 access. Run "
+                  "`cl tpm-status` for details, or `cl tpm-install` to set up the broker "
+                  "service. Set CRYPTOLUGGAGE_TPM_BACKEND to override explicitly if you have "
+                  "a nonstandard setup.")
+            return False
+        try:
+            hello = backend.hello()
+        except Exception as ex:
+            print(f"Could not reach the TPM: {ex}")
+            return False
+        if not hello.get("tpm_reachable", True):
+            print("A TPM access route exists, but the TPM itself did not respond: "
+                  f"{hello.get('detail', '(no detail)')}")
+            return False
+
+        factor = Tpm2Factor(bind=bind, session=session, backend=backend)
+        existing = factor.find_matching_slot(self.luggage)
+        if existing is not None:
+            print(f"This exact TPM configuration (bind={bind!r}, session={session}) is "
+                  f"already enrolled as keyslot {existing}. Nothing to do.")
+            return False
+
+        preamble = (
+            "This seals your Luggage's master key inside this one physical TPM chip. A "
+            "random per-user secret is also required, stored locally outside this Luggage "
+            "file (never backed up with it) - losing it, or moving this Luggage to another "
+            "machine, disables THIS keyslot only; your passphrase (and any other keyslot) is "
+            "unaffected. While this keyslot exists, anyone who can run commands as your user "
+            "on this machine can open the Luggage without typing anything - a locked screen "
+            "is what stands between them and it.")
+        level_texts = {
+            "none": (
+                "No PCR binding: keeps working across all updates, and stops only if the TPM "
+                "itself is cleared.",
+                "I TRUST THIS MACHINE"),
+            "machine": (
+                "WILL stop unsealing after a BIOS/UEFI firmware update, after a change to "
+                "firmware settings (boot order, Secure Boot on/off, CPU/memory options), or "
+                "after adding/removing hardware whose option ROM the firmware runs. It does "
+                "NOT lapse on kernel, bootloader or OS updates.",
+                "I TRUST THIS MACHINE UNTIL FIRMWARE CHANGES"),
+            "os": (
+                "WILL stop unsealing after a shim/GRUB/systemd-boot update, a Secure Boot "
+                "certificate/revocation-list (dbx) update, a Machine Owner Key change, or "
+                "toggling Secure Boot. Whether a plain kernel update also lapses it depends on "
+                "your boot chain: with GRUB (Debian/Ubuntu default) a kernel update alone does "
+                "NOT; with a unified kernel image or EFI-stub kernel started directly by the "
+                "firmware, every kernel update DOES.",
+                "I TRUST THIS MACHINE UNTIL THE BOOT CHAIN CHANGES"),
+        }
+        level_text, confirm_text = level_texts[bind]
+        message = preamble + "\n\n" + level_text
+        if session:
+            message += (
+                "\n\nsession=true: the local secret goes to the runtime directory (tmpfs), so "
+                "this slot stops working at the next reboot by design, and is not stored in "
+                "your home directory.")
+        print(message)
+        typed = prompt_toolkit.prompt(
+            f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+        if typed != confirm_text:
+            print("Typed text did not match. No keyslot was enrolled.")
+            return False
+
+        try:
+            slot_id = self.luggage.enroll_keyslot(factor)
+        except KeyslotError as ex:
+            print(f"{ex}")
+            return False
+        print(f"Enrolled TPM keyslot {slot_id} (bind={bind}, session={session}). It can now "
+              f"open this Luggage on its own.")
+        return True
+
+    @autofire.method("tpm-status", "tpm_status", category="keyslots", surfaces="shell")
+    def tpm_status(self):
+        """Report the TPM access route this machine currently has (daemon/direct/none), and
+        basic broker/chip diagnostics. Read-only, no root, useful right after a failed
+        automatic TPM unlock."""
+        print(_tpm_status_report())
 
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, message: str, prev_signature_path: str = None):
@@ -1619,7 +1754,7 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         # a re-check rather than on the check the user saw.
         return cryptoluggage.Luggage(
             path=expanded_path, passphrase=None, legacy=legacy, try_fido2=True,
-            fido2_interaction=interaction, accept_rollback=accept_rollback,
+            try_tpm=False, fido2_interaction=interaction, accept_rollback=accept_rollback,
             fido2_device=factor.device())
     except cryptoluggage.BadPasswordOrCorruptedException as ex:
         _reject_pin_if_needed(interaction, ex)
@@ -1632,13 +1767,154 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         return None
 
 
+def _tpm_status_report() -> str:
+    """Read-only, no root. Shared by `cl tpm-status` (CLI) and Main.tpm_status (shell)."""
+    from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend, DirectBackend
+    from cryptoluggage.tpmd import protocol, units
+
+    lines = []
+    backend = select_backend()
+    if backend is None:
+        if os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
+            lines.append("TPM support: disabled (CRYPTOLUGGAGE_NO_TPM=1).")
+        elif os.path.exists(protocol.SOCKET_PATH):
+            lines.append(
+                f"TPM support: UNAVAILABLE - a socket exists at {protocol.SOCKET_PATH} but is "
+                "not accepting connections. If you just ran `cl tpm-install`, log out and "
+                f"back in (or run: newgrp {units.CLIENT_GROUP}) and try again. Otherwise: "
+                "systemctl status cryptoluggage-tpmd.socket")
+        elif os.path.exists("/etc/systemd/system/cryptoluggage-tpmd.socket"):
+            lines.append(
+                "TPM support: UNAVAILABLE - the systemd unit files exist but the socket is "
+                "not present; the service may be failing to start. Try: systemctl status "
+                "cryptoluggage-tpmd.socket / systemctl restart cryptoluggage-tpmd.socket")
+        else:
+            lines.append(
+                "TPM support: UNAVAILABLE - not installed, and no direct /dev/tpmrm0 access. "
+                "Run `cl tpm-install` to set up the broker service.")
+        return "\n".join(lines)
+
+    kind = "daemon (cryptoluggage-tpmd)" if isinstance(backend, DaemonBackend) else "direct device access"
+    try:
+        hello = backend.hello()
+    except Exception as ex:
+        return f"TPM support: backend={kind} reachable, but hello() failed: {ex}"
+    lines.append(f"TPM support: backend={kind}")
+    lines.append(f"  TPM reachable: {hello.get('tpm_reachable')}")
+    lines.append(f"  Parameter encryption: {hello.get('param_encryption')}")
+    if "tpm2_tools_version" in hello:
+        lines.append(f"  tpm2-tools version: {hello.get('tpm2_tools_version')}")
+    if "daemon_version" in hello:
+        lines.append(f"  Daemon version: {hello.get('daemon_version')}")
+    return "\n".join(lines)
+
+
+def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
+    """CLI-only (ROADMAP.md): installing a system service from inside an unlocked Luggage
+    session is the wrong place for a consequential, privilege-escalating action."""
+    if uninstall:
+        _cli_tpm_uninstall(print_only=print_only)
+        return
+    from cryptoluggage.tpmd import units
+    try:
+        user = units.invoking_username()
+        group = units.device_group_name()
+    except units.UnitsError as ex:
+        print(f"Cannot generate the install script: {ex}")
+        sys.exit(-1)
+    script = units.build_install_script(user, group)
+    if print_only:
+        print(script)
+        return
+    unsupported = _installer_unsupported_reason(group)
+    if unsupported is not None:
+        # ROADMAP.md: on an unrecognized system the installer refuses to auto-run and prints
+        # the script for manual review/adaptation instead - never a half-applied root script
+        # that stops at a missing `systemd-sysusers` after the payload is already installed.
+        print(f"Refusing to run the installer automatically on this system: {unsupported}\n"
+              "Debian/systemd is the only auto-install target for now. The generated script "
+              "follows for manual review/adaptation (same as --print-only):\n")
+        print(script)
+        sys.exit(-1)
+    print(
+        "This will install cryptoluggage-tpmd, a small system service, so this account can "
+        "use a TPM keyslot without holding raw access to the TPM itself. It will:\n"
+        f"  - create the files shown in the script below under {units.INSTALL_DIR}, "
+        "/etc/systemd/system/, and /etc/sysusers.d/;\n"
+        f"  - create system user {units.DAEMON_USER!r}, and ONLY it joins the tss group - "
+        "the daemon's only privilege beyond being a normal service;\n"
+        f"  - add YOUR user ({user!r}) to the {units.CLIENT_GROUP!r} group, NOT tss, so you "
+        "can reach the service's socket;\n"
+        "  - enable and start the service via systemd.\n"
+        "This is fully reversible: `cl tpm-uninstall` removes the service but touches no "
+        "users, groups, or enrolled TPM keyslots - they simply stop working until "
+        "reinstalled; your passphrase (and any hardware-key keyslot) is unaffected.\n")
+    print("--- install script (this is exactly what will run, via sudo) ---")
+    print(script)
+    print("--- end of script ---\n")
+    typed = prompt_toolkit.prompt(
+        f"Type exactly the following to proceed:\n{units.INSTALL_CONFIRM_TEXT}\n> ")
+    if typed != units.INSTALL_CONFIRM_TEXT:
+        print("Typed text did not match. Nothing was installed.")
+        sys.exit(-1)
+    bootstrap_argv = units.build_root_bootstrap(script)
+    result = subprocess.run(bootstrap_argv, input=script.encode("utf-8"))
+    sys.exit(result.returncode)
+
+
+def _installer_unsupported_reason(device_group: str) -> "str | None":
+    """None when this looks like the supported Debian/systemd target; otherwise a one-line
+    reason (no systemd-sysusers/systemctl, systemd not the running init, /dev/tpmrm0 owned by
+    an unexpected group), per ROADMAP.md's "detects the mismatch and refuses to auto-run"."""
+    for tool in ("systemd-sysusers", "systemctl"):
+        if shutil.which(tool) is None:
+            return f"`{tool}` not found (no systemd?)."
+    if not os.path.isdir("/run/systemd/system"):
+        return "systemd is not the running init (/run/systemd/system absent)."
+    if device_group != "tss":
+        return f"/dev/tpmrm0 is owned by group {device_group!r}, not the expected 'tss'."
+    return None
+
+
+def _cli_tpm_uninstall(print_only: bool) -> None:
+    from cryptoluggage.tpmd import units
+    script = units.build_uninstall_script()
+    if print_only:
+        print(script)
+        return
+    print("This removes the cryptoluggage-tpmd service and its systemd/sysusers files. It "
+          "does NOT remove any user, group, or enrolled TPM keyslot - they simply stop "
+          "working until reinstalled; your passphrase (and any hardware-key keyslot) is "
+          "unaffected.\n")
+    print("--- uninstall script ---")
+    print(script)
+    print("--- end of script ---\n")
+    confirm_text = "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE"
+    typed = prompt_toolkit.prompt(f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+    if typed != confirm_text:
+        print("Typed text did not match. Nothing was uninstalled.")
+        sys.exit(-1)
+    bootstrap_argv = units.build_root_bootstrap(script)
+    result = subprocess.run(bootstrap_argv, input=script.encode("utf-8"))
+    sys.exit(result.returncode)
+
+
 def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido2=False,
-                          fido2_device_index=None):
-    """Shared by the open/repass/upgrade top-level commands: tries an enrolled FIDO2 keyslot
-    first (see _try_fido2_open), falls back to prompting for the passphrase, opens the
-    Luggage, and handles the rollback typed-confirmation flow identically everywhere it can
-    come up - factored out so repass/upgrade don't have to duplicate (or drift from) open's
-    own handling of it.
+                          fido2_device_index=None, no_tpm=False):
+    """Shared by the open/repass/upgrade top-level commands: tries an enrolled TPM keyslot,
+    then an enrolled FIDO2 keyslot, automatically (unless disabled), falls back to prompting
+    for the passphrase, opens the Luggage, and handles the rollback typed-confirmation flow
+    identically everywhere it can come up - factored out so repass/upgrade don't have to
+    duplicate (or drift from) open's own handling of it.
+
+    The TPM attempt sits INSIDE the same outer try/except this function already uses for the
+    passphrase attempt (ROADMAP.md's exception-boundary fix): only
+    cryptoluggage.BadPasswordOrCorruptedException from the TPM attempt is caught locally (it
+    falls through to the ordinary passphrase prompt); LuggageInUseError/LuggageIntegrityError/
+    PossibleRollbackDetected/FileNotFoundError/InvalidLuggageParamsError raised by the TPM
+    attempt reach the SAME handlers below that already handle them for the passphrase attempt,
+    rather than crashing this function outright for an ordinary format_version 1/missing/
+    already-open Luggage.
 
     :return: the opened Luggage. Never returns on failure - every failure mode prints a
       message and calls sys.exit(-1) (or raises SystemExit via a declined confirmation)
@@ -1655,14 +1931,39 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
               "too), isolated in a network-disabled container so a worst-case exploit of "
               "the unpickler cannot reach anything beyond that one file.")
         sys.exit(-1)
+
     expanded_path = os.path.expanduser(luggage_path)
+    no_tpm = no_tpm or os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1"
+    # Luggage.tpm_keyslots_present is a read-only, no-lock, no-passphrase peek: a v1/missing/
+    # corrupt file never reaches a TPM attempt, so behavior for those is exactly as before.
+    try_tpm_first = not no_tpm and cryptoluggage.Luggage.tpm_keyslots_present(expanded_path)
+
     passphrase = None
+    automatic_kind = None  # which automatic attempt (if any) was in flight, for the rollback retry
     try:
-        luggage = _try_fido2_open(expanded_path, legacy=legacy, no_fido2=no_fido2,
-                                  force_fido2=force_fido2,
-                                  fido2_device_index=fido2_device_index)
+        luggage = None
+        if try_tpm_first:
+            print("Trying the TPM...")
+            automatic_kind = "tpm"
+            try:
+                luggage = cryptoluggage.Luggage(
+                    path=expanded_path, passphrase=None, legacy=legacy, try_tpm=True,
+                    try_fido2=False)
+            except cryptoluggage.BadPasswordOrCorruptedException as ex:
+                # One line naming the reason (the factor's own last_error, carried on the
+                # exception as factor_detail - never a raw traceback or raw tpm2-tools stderr).
+                reason = getattr(ex, "factor_detail", None)
+                print("The TPM did not unlock this Luggage"
+                      + (f" ({reason})" if reason else "")
+                      + " - falling back to a passphrase.")
+        if luggage is None:
+            automatic_kind = "fido2"
+            luggage = _try_fido2_open(expanded_path, legacy=legacy, no_fido2=no_fido2,
+                                      force_fido2=force_fido2,
+                                      fido2_device_index=fido2_device_index)
         if luggage is not None:
             return luggage
+        automatic_kind = None
         try:
             passphrase = getpass_bytes("Passphrase: ")
         except KeyboardInterrupt:
@@ -1672,7 +1973,8 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             path=expanded_path,
             passphrase=passphrase,
             legacy=legacy,
-            try_fido2=False)
+            try_fido2=False,
+            try_tpm=False)
     except cryptoluggage.BadPasswordOrCorruptedException:
         print(f"Cannot open {luggage_path}. Is the password OK?")
         sys.exit(-1)
@@ -1694,7 +1996,14 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                     passphrase=passphrase,
                     legacy=legacy,
                     try_fido2=False,
+                    try_tpm=False,
                     accept_rollback=True)
+            elif automatic_kind == "tpm":
+                # The rollback was detected on the TPM attempt itself - retry the same way,
+                # now that the confirmation above has been given.
+                luggage = cryptoluggage.Luggage(
+                    path=expanded_path, passphrase=None, legacy=legacy, try_tpm=True,
+                    try_fido2=False, accept_rollback=True)
             else:
                 # The rollback was detected on the FIDO2 attempt itself - retry the same way,
                 # now that the confirmation above has been given.
@@ -2020,6 +2329,10 @@ def __main__():
         "--fido2-device", type=int, default=None, dest="fido2_device_index", metavar="INDEX",
         help="With more than one FIDO2 security key connected, use the INDEX-th one "
              "(0-based, in enumeration order) instead of refusing.")
+    open_parser.add_argument(
+        "--no-tpm", action="store_true", default=False, dest="no_tpm",
+        help="Never attempt an enrolled TPM keyslot automatically - go straight to the "
+             "passphrase prompt. Same effect as setting CRYPTOLUGGAGE_NO_TPM=1.")
     create_parser = invocation_subparsers.add_parser(
         "create", description="Create a new Luggage and start the interactive shell.")
     create_parser.add_argument("luggage_path")
@@ -2048,9 +2361,38 @@ def __main__():
              "degrading to 'unknown' (not an error) if offline or PyPI is unreachable. The "
              "only case where cl info touches the network at all.")
 
-    if wants_help and argv[0] in ("open", "create", "info"):
-        _print_argparse_command_help(
-            {"open": open_parser, "create": create_parser, "info": info_parser}[argv[0]])
+    tpm_install_parser = invocation_subparsers.add_parser(
+        "tpm-install",
+        description="Install cryptoluggage-tpmd, the TPM access-broker system service "
+                    "(see 'TPM keyslot' in the README). Generates and, unless --print-only, "
+                    "runs a root-privileged install script after an explicit typed "
+                    "confirmation. Never touches this machine without that confirmation.")
+    tpm_install_parser.add_argument(
+        "--print-only", action="store_true", default=False, dest="print_only",
+        help="Print the install script and do nothing else - for manual review/adaptation, "
+             "or on a non-Debian/non-systemd system (which this refuses to auto-run on).")
+    tpm_install_parser.add_argument(
+        "--uninstall", action="store_true", default=False,
+        help="Equivalent to running `cl tpm-uninstall` instead.")
+    tpm_status_parser = invocation_subparsers.add_parser(
+        "tpm-status",
+        description="Report the TPM access route this machine currently has. Read-only, no "
+                    "root.")
+    tpm_uninstall_parser = invocation_subparsers.add_parser(
+        "tpm-uninstall",
+        description="Remove cryptoluggage-tpmd. Touches no users, groups, or enrolled "
+                    "keyslots - they simply stop working until reinstalled.")
+    tpm_uninstall_parser.add_argument(
+        "--print-only", action="store_true", default=False, dest="print_only",
+        help="Print the uninstall script and do nothing else.")
+
+    if wants_help and argv[0] in (
+            "open", "create", "info", "tpm-install", "tpm-status", "tpm-uninstall"):
+        _print_argparse_command_help({
+            "open": open_parser, "create": create_parser, "info": info_parser,
+            "tpm-install": tpm_install_parser, "tpm-status": tpm_status_parser,
+            "tpm-uninstall": tpm_uninstall_parser,
+        }[argv[0]])
         sys.exit(0)
 
     # argv is always non-empty and starts with a valid subcommand token by this point (empty/
@@ -2060,7 +2402,8 @@ def __main__():
     if options.command == "open":
         luggage = _open_luggage_or_exit(
             options.luggage_path, legacy=options.legacy, no_fido2=options.no_fido2,
-            force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index)
+            force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index,
+            no_tpm=options.no_tpm)
     elif options.command == "create":
         passphrase = getpass_bytes("Passphrase: ")
         confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
@@ -2116,6 +2459,15 @@ def __main__():
                 zero_bytearray(passphrase)
         print_luggage_info(info, as_json=options.json, check_updates=not options.quiet)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
+    elif options.command == "tpm-status":
+        print(_tpm_status_report())
+        sys.exit(0)
+    elif options.command == "tpm-install":
+        _cli_tpm_install(print_only=options.print_only, uninstall=options.uninstall)
+        sys.exit(0)
+    elif options.command == "tpm-uninstall":
+        _cli_tpm_uninstall(print_only=options.print_only)
+        sys.exit(0)
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

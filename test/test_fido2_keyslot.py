@@ -741,7 +741,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
             factor_cls.assert_not_called()
         self.assertEqual(device.touch_count, touches)
         with self.assertRaises(ValueError):
-            Luggage(path=path, passphrase=None)  # nothing at all to try
+            Luggage(path=path, passphrase=None, try_tpm=False)  # nothing at all to try
 
     def test_format_version_1_needs_a_passphrase_and_releases_the_lock(self):
         path = _tmp_lug_path()

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-C", "-G", "-g", "-a", "-c"])
+    for flag in ("-C", "-G", "-g", "-a", "-c"):
+        if not opts[flag]:
+            _common.die(f"Missing {flag}")
+    primary_key = _common.primary_key_for(opts["-C"], opts["-G"], opts["-g"], opts["-a"])
+    _common.write_json(opts["-c"], {
+        "hierarchy": opts["-C"], "template": opts["-G"], "name_alg": opts["-g"],
+        "attributes": opts["-a"], "primary_key": primary_key.hex(),
+    })
+
+
+if __name__ == "__main__":
+    main()

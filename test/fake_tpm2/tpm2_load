@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-C", "-u", "-r", "-c"])
+    for flag in ("-C", "-u", "-r", "-c"):
+        if not opts[flag]:
+            _common.die(f"Missing {flag}")
+    primary = _common.read_json(opts["-C"])
+    pub = _common.read_json(opts["-u"])
+    priv = _common.read_json(opts["-r"])
+
+    primary_key = bytes.fromhex(primary["primary_key"])
+    expected_integrity = _common.hmac_sha256(
+        primary_key, bytes.fromhex(priv["ciphertext"]), pub["attributes"].encode(),
+        pub["name_alg"].encode(), (pub["policy_digest"] or "").encode())
+    if expected_integrity.hex() != pub["integrity"]:
+        _common.die("TPM_RC_INTEGRITY: object integrity check failed on load.")
+
+    _common.write_json(opts["-c"], {
+        "primary_key": primary["primary_key"],
+        "attributes": pub["attributes"], "name_alg": pub["name_alg"],
+        "policy_digest": pub["policy_digest"],
+        "ciphertext": priv["ciphertext"], "auth_hash": priv["auth_hash"],
+    })
+
+
+if __name__ == "__main__":
+    main()

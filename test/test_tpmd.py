@@ -1,0 +1,1557 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Regression tests for the TPM keyslot (ROADMAP.md Workstream D) and its access-broker
+daemon, cryptoluggage-tpmd (Workstream E).
+
+No real hardware, no real systemd, no real privilege escalation anywhere in this file - see
+test/fake_tpm2/ (a fake tpm2-tools implementing real HMAC/policy-digest authorization
+semantics) and the CRYPTOLUGGAGE_TPM_BACKEND=direct / CRYPTOLUGGAGE_TPMD_TOOLDIR overrides that
+point tpm_ops.py at it instead of /usr/bin. Every tpm-install/tpm-uninstall test mocks
+subprocess.run completely - nothing in this file ever runs sudo, creates a system user, or
+touches /etc/systemd, on this machine or any other.
+"""
+
+import ast
+import atexit
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+_MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-tpmd-test-anchors-")
+os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _MODULE_ANCHOR_DIR
+atexit.register(shutil.rmtree, _MODULE_ANCHOR_DIR, True)
+
+_FAKE_TPM2_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_tpm2")
+_FAKE_PCR_STATE_PATH = os.path.join(_FAKE_TPM2_DIR, "_fake_tpm_pcr_state.json")
+
+import cryptoluggage
+from cryptoluggage import Luggage, PassphraseFactor
+from cryptoluggage.luggage import KeyslotError, BadPasswordOrCorruptedException, LuggageAEAD
+from cryptoluggage.tpmd import protocol, tpm_ops, server, units
+from cryptoluggage.tpm_keyslot import (
+    Tpm2Factor, DirectBackend, DaemonBackend, select_backend, BIND_LEVELS,
+    write_local_auth_secret, read_local_auth_secret, forget_local_auth_secret,
+)
+from cryptoluggage.__main__ import Main, getpass_bytes
+
+
+def _random_password(n=24):
+    import random
+    import string
+    return "".join(random.choices(string.ascii_letters + string.digits, k=n))
+
+
+def _tmp_path(suffix=".lug"):
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    os.remove(path)
+    return path
+
+
+@contextlib.contextmanager
+def _spy_on_tool_argvs(seen_argvs: list):
+    """Records every argv tpm_ops.py hands to subprocess.Popen, while still really running it
+    (against the fake tpm2-tools)."""
+    real_popen = subprocess.Popen
+
+    def spying_popen(argv, *a, **kw):
+        seen_argvs.append(list(argv))
+        return real_popen(argv, *a, **kw)
+
+    with unittest.mock.patch("subprocess.Popen", side_effect=spying_popen):
+        yield
+
+
+# --- Base class: points tpm_ops.py at test/fake_tpm2/ instead of /usr/bin ---------------------
+
+class FakeTpmTestCase(unittest.TestCase):
+    def setUp(self):
+        self._env_patch = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
+            "CRYPTOLUGGAGE_TPM_BACKEND": "direct",
+        })
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+        self.addCleanup(self._reset_pcr_state)
+        self._reset_pcr_state()
+
+    @staticmethod
+    def _reset_pcr_state():
+        try:
+            os.remove(_FAKE_PCR_STATE_PATH)
+        except FileNotFoundError:
+            pass
+
+    @staticmethod
+    def _set_pcr_bank(pcrs: str, value_hex: str):
+        try:
+            with open(_FAKE_PCR_STATE_PATH, "r") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {}
+        state[pcrs] = value_hex
+        with open(_FAKE_PCR_STATE_PATH, "w") as f:
+            json.dump(state, f)
+
+
+# --- Protocol -----------------------------------------------------------------------------
+
+class TestProtocol(unittest.TestCase):
+    def test_frame_round_trip(self):
+        payload = {"v": 1, "op": "hello"}
+        framed = protocol.pack_frame(payload)
+        length = protocol.read_length_prefix(framed[:4])
+        self.assertEqual(length, len(framed) - 4)
+        self.assertEqual(protocol.unpack_frame(framed[4:]), payload)
+
+    def test_frame_length_cap_enforced_before_parsing(self):
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.read_length_prefix((protocol.MAX_FRAME_BYTES + 1).to_bytes(4, "big"))
+
+    def test_validate_request_hello(self):
+        protocol.validate_request({"v": 1, "op": "hello"})
+
+    def test_validate_request_seal_both_profiles(self):
+        pt = base64.b64encode(b"x" * 32).decode()
+        protocol.validate_request({"v": 1, "op": "seal", "profile": "unbound",
+                                  "auth_secret": "aa" * 32, "plaintext": pt})
+        protocol.validate_request({"v": 1, "op": "seal", "profile": "pcr",
+                                  "pcrs": protocol.PCR_MACHINE,
+                                  "auth_secret": "aa" * 32, "plaintext": pt})
+
+    def test_validate_request_rejects_bad_pcrs(self):
+        pt = base64.b64encode(b"x" * 32).decode()
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_request({"v": 1, "op": "seal", "profile": "pcr",
+                                       "pcrs": "sha256:99", "auth_secret": "aa" * 32,
+                                       "plaintext": pt})
+
+    def test_validate_request_rejects_unknown_op(self):
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_request({"v": 1, "op": "tpm2_clear"})
+
+    def _valid_unbound_container(self):
+        return {
+            "v": 1, "t": "tpm2-sealed",
+            "primary": {"hierarchy": "o", "template": protocol.PRIMARY_TEMPLATE,
+                       "name_alg": "sha256", "attributes": protocol.PRIMARY_ATTRIBUTES},
+            "object": {"name_alg": "sha256", "attributes": protocol.OBJECT_ATTRIBUTES_UNBOUND},
+            "policy": [], "pub": base64.b64encode(b"pub").decode(),
+            "priv": base64.b64encode(b"priv").decode(),
+        }
+
+    def test_validate_container_accepts_well_formed_unbound(self):
+        protocol.validate_container(self._valid_unbound_container())
+
+    def test_validate_container_accepts_well_formed_pcr(self):
+        container = self._valid_unbound_container()
+        container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
+        container["policy"] = ["pcr", "authvalue"]
+        container["pcrs"] = protocol.PCR_MACHINE
+        protocol.validate_container(container)
+
+    def test_validate_container_rejects_pcr_bound_without_authvalue(self):
+        """The single most important regression test in this file (ROADMAP.md): a PCR-bound
+        object (userwithauth cleared) whose declared policy omits "authvalue" would, on a real
+        TPM, let anyone who merely satisfies the PCR policy unseal it - no auth secret gate at
+        all. This must be rejected structurally, before any subprocess is ever spawned."""
+        container = self._valid_unbound_container()
+        container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
+        container["policy"] = ["pcr"]  # authvalue OMITTED - the exact bug being guarded against
+        container["pcrs"] = protocol.PCR_MACHINE
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_container(container)
+
+    def test_validate_container_rejects_tampered_primary_template(self):
+        container = self._valid_unbound_container()
+        container["primary"]["template"] = "ecc256:null:aes256cfb"  # not the pinned template
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_container(container)
+
+    def test_validate_container_rejects_oversized_pub(self):
+        container = self._valid_unbound_container()
+        container["pub"] = base64.b64encode(b"x" * (protocol.MAX_CONTAINER_B64_BYTES + 1)).decode()
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_container(container)
+
+
+# --- tpm_ops / fake TPM ---------------------------------------------------------------------
+
+class TestTpmOps(FakeTpmTestCase):
+    def test_seal_unseal_unbound_round_trip(self):
+        pt = os.urandom(32)
+        container = tpm_ops.seal_unbound("aa" * 32, pt)
+        self.assertEqual(container["v"], protocol.CONTAINER_VERSION)
+        self.assertEqual(container["t"], protocol.CONTAINER_TYPE)
+        self.assertEqual(container["object"]["attributes"], protocol.OBJECT_ATTRIBUTES_UNBOUND)
+        self.assertEqual(tpm_ops.unseal(container, "aa" * 32), pt)
+
+    def test_seal_unseal_pcr_round_trip(self):
+        pt = os.urandom(32)
+        container = tpm_ops.seal_pcr(protocol.PCR_MACHINE, "aa" * 32, pt)
+        self.assertEqual(container["policy"], ["pcr", "authvalue"])
+        self.assertEqual(tpm_ops.unseal(container, "aa" * 32), pt)
+
+    def test_wrong_auth_secret_fails_closed_unbound(self):
+        container = tpm_ops.seal_unbound("aa" * 32, os.urandom(32))
+        with self.assertRaises(tpm_ops.TpmOpsError):
+            tpm_ops.unseal(container, "bb" * 32)
+
+    def test_wrong_auth_secret_fails_closed_pcr(self):
+        container = tpm_ops.seal_pcr(protocol.PCR_MACHINE, "aa" * 32, os.urandom(32))
+        with self.assertRaises(tpm_ops.TpmOpsError):
+            tpm_ops.unseal(container, "bb" * 32)
+
+    def test_pcr_drift_fails_closed(self):
+        container = tpm_ops.seal_pcr(protocol.PCR_MACHINE, "aa" * 32, os.urandom(32))
+        self._set_pcr_bank(protocol.PCR_MACHINE, "11" * 32)
+        with self.assertRaises(tpm_ops.TpmOpsError):
+            tpm_ops.unseal(container, "aa" * 32)
+
+    def test_container_shape_matches_roadmap_spec(self):
+        container = tpm_ops.seal_pcr(protocol.PCR_MACHINE, "aa" * 32, os.urandom(32))
+        self.assertEqual(set(container.keys()),
+                         {"v", "t", "primary", "object", "policy", "pcrs", "pub", "priv"})
+        self.assertEqual(container["primary"], {
+            "hierarchy": "o", "template": "ecc256:null:aes128cfb", "name_alg": "sha256",
+            "attributes": "restricted|decrypt|fixedtpm|fixedparent|sensitivedataorigin|"
+                          "userwithauth",
+        })
+
+    def test_secrets_never_reach_argv(self):
+        auth_secret = "cc" * 32
+        pt = os.urandom(32)
+        seen_argvs = []
+        with _spy_on_tool_argvs(seen_argvs):
+            container = tpm_ops.seal_unbound(auth_secret, pt)
+            tpm_ops.unseal(container, auth_secret)
+        flat = " ".join(a for argv in seen_argvs for a in argv)
+        self.assertNotIn(auth_secret, flat)
+        self.assertNotIn(pt.hex(), flat)
+        self.assertNotIn(base64.b64encode(pt).decode(), flat)
+
+    def test_run_only_accepts_allow_listed_tool_names(self):
+        with self.assertRaises(tpm_ops.TpmOpsError):
+            tpm_ops._run("tpm2_clear", [], tpm_ops._Deadline(1))
+
+
+class TestToolAllowListStructural(unittest.TestCase):
+    """The AST-level and grep-level structural-safety checks ROADMAP.md's Workstream E
+    demands - independent of runtime behavior."""
+
+    _FORBIDDEN_COMMANDS = [
+        "tpm2_clear", "tpm2_clearcontrol", "tpm2_changeauth", "tpm2_hierarchycontrol",
+        "tpm2_nvdefine", "tpm2_nvwrite", "tpm2_nvread", "tpm2_nvundefine", "tpm2_nvincrement",
+        "tpm2_nvextend", "tpm2_nvsetbits", "tpm2_nvcertify", "tpm2_evictcontrol",
+        "tpm2_import", "tpm2_duplicate", "tpm2_certify", "tpm2_sign", "tpm2_quote",
+        "tpm2_activatecredential", "tpm2_startup", "tpm2_shutdown", "tpm2_selftest",
+        "tpm2_pcrextend", "tpm2_pcrreset", "tpm2_pcrallocate", "tpm2_setprimarypolicy",
+    ]
+
+    @staticmethod
+    def _tpmd_dir():
+        import cryptoluggage.tpmd as tpmd_pkg
+        return os.path.dirname(os.path.abspath(tpmd_pkg.__file__))
+
+    def test_every_run_call_uses_a_string_literal_tool_name(self):
+        path = os.path.join(self._tpmd_dir(), "tpm_ops.py")
+        with open(path, "r") as f:
+            tree = ast.parse(f.read(), filename=path)
+        run_calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "_run"
+        ]
+        self.assertGreater(len(run_calls), 0, "No _run() call sites found - test is stale.")
+        for call in run_calls:
+            self.assertGreater(len(call.args), 0, "_run() called with no positional args.")
+            first = call.args[0]
+            self.assertIsInstance(
+                first, ast.Constant,
+                f"_run() call at line {call.lineno} does not pass a literal tool name.")
+            self.assertIn(first.value, tpm_ops._TOOLS,
+                          f"_run() call at line {call.lineno} uses a non-allow-listed name.")
+
+    def test_forbidden_commands_appear_nowhere_in_the_installed_payload(self):
+        """Comments/docstrings included - the forbidden list lives in THIS test, not in the
+        daemon's own source, so it can never be satisfied by an edit that turns a stray mention
+        into code (ROADMAP.md)."""
+        payload_sources = []
+        for name in ("server.py", "protocol.py", "tpm_ops.py", "units.py", "__init__.py"):
+            with open(os.path.join(self._tpmd_dir(), name), "r") as f:
+                payload_sources.append(f.read())
+        full_text = "\n".join(payload_sources)
+        for forbidden in self._FORBIDDEN_COMMANDS:
+            self.assertNotIn(forbidden, full_text,
+                             f"Forbidden command {forbidden!r} appears in the daemon payload.")
+
+    def test_forbidden_commands_absent_from_generated_install_script(self):
+        script = units.build_install_script("testuser", "tss")
+        for forbidden in self._FORBIDDEN_COMMANDS:
+            self.assertNotIn(forbidden, script)
+
+
+# --- units.py: installer script generation ---------------------------------------------------
+
+class TestUnits(unittest.TestCase):
+    def test_build_install_script_has_no_live_path_reference(self):
+        script = units.build_install_script("testuser", "tss")
+        # No reference to this repository's own checkout path, a venv, or a home directory -
+        # only the fixed install locations.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.assertNotIn(here, script)
+        self.assertNotIn("site-packages", script)
+        self.assertNotIn(os.path.expanduser("~"), script)
+        for fixed in (units.INSTALL_DIR, "/etc/systemd/system", "/etc/sysusers.d"):
+            self.assertIn(fixed, script)
+
+    def test_build_install_script_embeds_payload_with_matching_hashes(self):
+        script = units.build_install_script("testuser", "tss")
+        for name in ("tpmd.py", "protocol.py", "tpm_ops.py"):
+            source_name = units._PAYLOAD_SOURCE_FILES[name]
+            with open(os.path.join(units._HERE, source_name), "rb") as f:
+                data = f.read()
+            if not data.endswith(b"\n"):
+                data += b"\n"
+            digest = hashlib.sha256(data).hexdigest()
+            self.assertIn(digest, script,
+                         f"Expected in-script hash for {name} not found - payload/hash mismatch.")
+
+    def test_exactly_two_interpolation_sites_both_quoted(self):
+        # invoking_username()/device_group_name() validate BEFORE this call in the real CLI
+        # path; build_install_script() itself re-validates and must refuse a malformed value
+        # rather than interpolate it unquoted.
+        with self.assertRaises(units.UnitsError):
+            units.build_install_script("weird$(rm -rf /)", "tss")
+        script = units.build_install_script("testuser", "tss")
+        self.assertEqual(script.count("INVOKING_USER="), 1)
+        self.assertEqual(script.count("DEVICE_GROUP="), 1)
+        self.assertIn(f"INVOKING_USER={shlex.quote('testuser')}", script)
+        self.assertIn(f"DEVICE_GROUP={shlex.quote('tss')}", script)
+
+    def test_bash_syntax_valid_if_available(self):
+        if shutil.which("bash") is None:
+            self.skipTest("bash not available")
+        script = units.build_install_script("testuser", "tss")
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+            f.write(script)
+            path = f.name
+        try:
+            result = subprocess.run(["bash", "-n", path], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+        finally:
+            os.remove(path)
+
+    def test_uninstall_script_touches_no_users_or_groups(self):
+        script = units.build_uninstall_script()
+        for forbidden in ("userdel", "groupdel", "deluser", "delgroup"):
+            self.assertNotIn(forbidden, script)
+
+    def test_invoking_username_refuses_euid_0(self):
+        with unittest.mock.patch("os.geteuid", return_value=0):
+            with self.assertRaises(units.UnitsError):
+                units.invoking_username()
+
+    def test_root_bootstrap_never_executes_anything_itself(self):
+        """units.py is pure text generation - build_root_bootstrap returns an argv list, and
+        must never itself call subprocess/os.system."""
+        with unittest.mock.patch("subprocess.run") as mock_run, \
+                unittest.mock.patch("subprocess.Popen") as mock_popen, \
+                unittest.mock.patch("os.system") as mock_system:
+            argv = units.build_root_bootstrap("#!/bin/sh\necho hi\n")
+            mock_run.assert_not_called()
+            mock_popen.assert_not_called()
+            mock_system.assert_not_called()
+        self.assertEqual(argv[0], "/usr/bin/sudo")
+
+
+class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
+    """ROADMAP.md hard safety rule: tpm-install/tpm-uninstall tests must mock subprocess.run
+    completely - never actually execute an install, create a system user, or touch
+    /etc/systemd, on this machine or any other."""
+
+    def test_print_only_never_calls_subprocess(self):
+        from cryptoluggage.__main__ import _cli_tpm_install
+        with unittest.mock.patch("subprocess.run") as mock_run:
+            with unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
+                                     return_value="testuser"), \
+                    unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name",
+                                        return_value="tss"):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    _cli_tpm_install(print_only=True, uninstall=False)
+            mock_run.assert_not_called()
+        self.assertIn("#!/bin/sh", buf.getvalue())
+
+    def test_declined_confirmation_never_calls_subprocess(self):
+        from cryptoluggage.__main__ import _cli_tpm_install
+        with unittest.mock.patch("subprocess.run") as mock_run, \
+                unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
+                                    return_value="testuser"), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name",
+                                    return_value="tss"), \
+                unittest.mock.patch("prompt_toolkit.prompt", return_value="nope"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                _cli_tpm_install(print_only=False, uninstall=False)
+            mock_run.assert_not_called()
+
+    def test_uninstall_print_only_never_calls_subprocess(self):
+        from cryptoluggage.__main__ import _cli_tpm_uninstall
+        with unittest.mock.patch("subprocess.run") as mock_run:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                _cli_tpm_uninstall(print_only=True)
+            mock_run.assert_not_called()
+        self.assertIn("#!/bin/sh", buf.getvalue())
+
+
+# --- server.py -----------------------------------------------------------------------------
+
+class TestServer(unittest.TestCase):
+    def setUp(self):
+        self._env_patch = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
+        })
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+        try:
+            os.remove(_FAKE_PCR_STATE_PATH)
+        except FileNotFoundError:
+            pass
+        self.sock_dir = tempfile.mkdtemp()
+        self.sock_path = os.path.join(self.sock_dir, "tpmd.sock")
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(self.sock_path)
+        self.listener.listen(server.SOCKET_BACKLOG)
+        self.thread = threading.Thread(
+            target=server.serve_forever,
+            args=(self.listener,), kwargs={"idle_timeout": 2, "ready_notify": False},
+            daemon=True)
+        self.thread.start()
+        self.addCleanup(self._join_thread)
+        self.addCleanup(lambda: shutil.rmtree(self.sock_dir, ignore_errors=True))
+
+    def _join_thread(self):
+        self.thread.join(timeout=10)
+
+    def _call(self, msg, timeout=5):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(self.sock_path)
+        sock.sendall(protocol.pack_frame(msg))
+        prefix = sock.recv(4)
+        length = int.from_bytes(prefix, "big")
+        body = b""
+        while len(body) < length:
+            body += sock.recv(length - len(body))
+        sock.close()
+        return json.loads(body.decode())
+
+    def test_hello(self):
+        resp = self._call({"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["protocol_versions"], [1])
+        self.assertIn("param_encryption", resp)
+        self.assertFalse(resp["param_encryption"])  # ships false until real-hw check passes
+
+    def test_seal_then_unseal_round_trip(self):
+        pt = base64.b64encode(os.urandom(32)).decode()
+        seal_resp = self._call({"v": 1, "op": "seal", "profile": "unbound",
+                               "auth_secret": "aa" * 32, "plaintext": pt})
+        self.assertTrue(seal_resp["ok"])
+        unseal_resp = self._call({"v": 1, "op": "unseal", "container": seal_resp["container"],
+                                 "auth_secret": "aa" * 32})
+        self.assertTrue(unseal_resp["ok"])
+        self.assertEqual(unseal_resp["plaintext"], pt)
+
+    def test_wrong_auth_secret_returns_tpm_refused_not_a_crash(self):
+        pt = base64.b64encode(os.urandom(32)).decode()
+        seal_resp = self._call({"v": 1, "op": "seal", "profile": "unbound",
+                               "auth_secret": "aa" * 32, "plaintext": pt})
+        resp = self._call({"v": 1, "op": "unseal", "container": seal_resp["container"],
+                          "auth_secret": "bb" * 32})
+        self.assertFalse(resp["ok"])
+        self.assertIn(resp["error"], protocol.ERROR_CODES)
+
+    def test_unsupported_version(self):
+        resp = self._call({"v": 999, "op": "hello"})
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"], "unsupported_version")
+
+    def test_bad_request_unknown_op(self):
+        resp = self._call({"v": 1, "op": "not_a_real_op"})
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"], "bad_request")
+
+    def test_malformed_requests_do_not_leak_the_in_flight_rate_limit_slot(self):
+        """Regression test for a bug caught in review: an early return from _reader_thread
+        (bad_request/unsupported_version) used to skip rate_limiter.leave(uid), permanently
+        consuming one of this uid's IN_FLIGHT_CAP_PER_UID=2 slots per malformed request - a
+        self-inflicted lockout after just two bad frames, all from the same test-process uid."""
+        for _ in range(server.IN_FLIGHT_CAP_PER_UID + 2):
+            resp = self._call({"v": 1, "op": "not_a_real_op"})
+            self.assertEqual(resp["error"], "bad_request")
+        # If the in-flight slot leaked, this legitimate request would get "rate_limited"
+        # instead of a real answer.
+        resp = self._call({"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"])
+
+    def test_pcr_bound_without_authvalue_container_rejected_by_daemon_itself(self):
+        tampered = {
+            "v": 1, "t": "tpm2-sealed",
+            "primary": {"hierarchy": "o", "template": protocol.PRIMARY_TEMPLATE,
+                       "name_alg": "sha256", "attributes": protocol.PRIMARY_ATTRIBUTES},
+            "object": {"name_alg": "sha256", "attributes": protocol.OBJECT_ATTRIBUTES_PCR},
+            "policy": ["pcr"],  # authvalue omitted
+            "pcrs": protocol.PCR_MACHINE,
+            "pub": base64.b64encode(b"x").decode(), "priv": base64.b64encode(b"y").decode(),
+        }
+        resp = self._call({"v": 1, "op": "unseal", "container": tampered, "auth_secret": "aa" * 32})
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"], "bad_request")
+
+    def test_idle_exit_never_calls_shutdown_only_close(self):
+        real_shutdown = socket.socket.shutdown
+        shutdown_called = []
+
+        def spying_shutdown(self_sock, *a, **kw):
+            shutdown_called.append(True)
+            return real_shutdown(self_sock, *a, **kw)
+
+        with unittest.mock.patch.object(socket.socket, "shutdown", spying_shutdown):
+            self.thread.join(timeout=10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(shutdown_called, [])
+
+
+# --- Tpm2Factor / DirectBackend / DaemonBackend -----------------------------------------------
+
+class TestTpm2Factor(FakeTpmTestCase):
+    def test_wrap_unwrap_round_trip_unbound(self):
+        factor = Tpm2Factor(bind="none")
+        master_key = os.urandom(LuggageAEAD.key_length_bytes)
+        wrapped = factor.wrap(master_key, "luggage-id-1", "slot-1", {})
+        recovered = factor.unwrap(wrapped, "luggage-id-1", "slot-1", {})
+        self.assertEqual(recovered, master_key)
+
+    def test_wrap_unwrap_round_trip_pcr(self):
+        factor = Tpm2Factor(bind="machine")
+        master_key = os.urandom(LuggageAEAD.key_length_bytes)
+        wrapped = factor.wrap(master_key, "luggage-id-2", "slot-2", {})
+        recovered = factor.unwrap(wrapped, "luggage-id-2", "slot-2", {})
+        self.assertEqual(recovered, master_key)
+
+    def test_unwrap_returns_none_without_raising_when_no_local_secret(self):
+        factor = Tpm2Factor(bind="none")
+        master_key = os.urandom(LuggageAEAD.key_length_bytes)
+        wrapped = factor.wrap(master_key, "luggage-id-3", "slot-3", {})
+        forget_local_auth_secret("luggage-id-3", "slot-3")
+        result = Tpm2Factor(bind="none").unwrap(wrapped, "luggage-id-3", "slot-3", {})
+        self.assertIsNone(result)
+
+    def test_unwrap_never_raises_when_backend_unavailable(self):
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TPM": "1"}):
+            factor = Tpm2Factor(bind="none")
+            result = factor.unwrap(b'{"v":1,"t":"tpm2-sealed"}', "lid", "sid", {})
+            self.assertIsNone(result)
+            self.assertIsNotNone(factor.last_error)
+
+    def test_malformed_container_is_an_ordinary_miss(self):
+        factor = Tpm2Factor(bind="none")
+        self.assertIsNone(factor.unwrap(b"not json", "lid", "sid", {}))
+        self.assertIsNone(factor.unwrap(b"{}", "lid", "sid", {}))
+
+
+class TestBackendSelection(unittest.TestCase):
+    def test_no_tpm_env_disables(self):
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TPM": "1"}):
+            self.assertIsNone(select_backend())
+
+    def test_explicit_override_none(self):
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "none"}):
+            self.assertIsNone(select_backend())
+
+    def test_explicit_override_direct(self):
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "direct"}):
+            self.assertIsInstance(select_backend(), DirectBackend)
+
+    def test_unavailable_when_nothing_reachable(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CRYPTOLUGGAGE_TPM_BACKEND", None)
+            os.environ.pop("CRYPTOLUGGAGE_NO_TPM", None)
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot._socket_connectable",
+                                     return_value=False), \
+                    unittest.mock.patch("os.access", return_value=False):
+                self.assertIsNone(select_backend())
+
+
+# --- Full Luggage integration -----------------------------------------------------------------
+
+class TestLuggageIntegration(FakeTpmTestCase):
+    @contextlib.contextmanager
+    def _v2_lug(self):
+        password = _random_password()
+        path = _tmp_path()
+        try:
+            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+            yield password, path, lug
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_multiple_bind_levels_coexist(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                slot_none = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                slot_machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                slot_os = lug.enroll_keyslot(Tpm2Factor(bind="os"))
+                self.assertEqual(len({slot_none, slot_machine, slot_os}), 3)
+                with self.assertRaises(KeyslotError):
+                    lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+
+    def test_open_via_tpm_only(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
+                self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+
+    def test_revoke_forgets_local_auth_secret(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                self.assertIsNotNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
+                lug.revoke_keyslot(slot_id)
+                self.assertIsNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
+
+    def test_no_regression_when_tpm_unavailable(self):
+        """cl open with no daemon and no direct device access behaves exactly as today: a
+        Tpm2Factor is still tried (try_tpm defaults True), but select_backend() finds nothing
+        reachable, so it is an ordinary miss - not a crash, not a different exception type."""
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "none"}):
+            with self._v2_lug() as (password, path, lug):
+                lug.close()
+                with Luggage(path=path, passphrase=bytearray(password.encode())) as reopened:
+                    self.assertEqual(reopened._unlocked_slot_type, "passphrase")
+                with self.assertRaises(BadPasswordOrCorruptedException):
+                    Luggage(path=path, passphrase=None, try_tpm=True)
+
+    def test_tpm_keyslots_present_gate(self):
+        with self._v2_lug() as (password, path, lug):
+            self.assertFalse(Luggage.tpm_keyslots_present(path))
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            self.assertTrue(Luggage.tpm_keyslots_present(path))
+
+    def test_tpm_keyslots_present_false_for_v1_and_missing(self):
+        self.assertFalse(Luggage.tpm_keyslots_present("/nonexistent/path.lug"))
+        path = _tmp_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=bytearray(b"x" * 10),
+                                    format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+                pass
+            self.assertFalse(Luggage.tpm_keyslots_present(path))
+        finally:
+            os.remove(path)
+
+    def test_keys_listing_shows_pcr_binding_and_auth_scope(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                tpm_slots = [s for s in lug.list_keyslots() if s["type"] == "tpm2"]
+                self.assertEqual(len(tpm_slots), 1)
+                self.assertEqual(tpm_slots[0]["pcr_binding"], "machine")
+                self.assertEqual(tpm_slots[0]["auth_scope"], "persistent")
+
+
+# --- Non-passphrase-session guard -------------------------------------------------------------
+
+class TestNonPassphraseSessionGuard(FakeTpmTestCase):
+    @contextlib.contextmanager
+    def _v2_lug_with_tpm(self):
+        password = _random_password()
+        path = _tmp_path()
+        try:
+            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            lug.close()
+            reopened = Luggage(path=path, passphrase=None, try_tpm=True)
+            self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+            yield password, path, reopened
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_password_requires_current_passphrase(self):
+        with self._v2_lug_with_tpm() as (password, path, lug):
+            main = Main(luggage=lug)
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                     return_value=bytearray(b"totally wrong")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    result = main.change_password()
+                self.assertFalse(result)
+                self.assertIn("Incorrect passphrase", buf.getvalue())
+
+    def test_change_password_succeeds_with_correct_current_passphrase(self):
+        with self._v2_lug_with_tpm() as (password, path, lug):
+            main = Main(luggage=lug)
+            calls = [bytearray(password.encode()), bytearray(b"newpass123456"),
+                    bytearray(b"newpass123456")]
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                     side_effect=calls):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    result = main.change_password()
+                self.assertTrue(result)
+
+    def test_revoke_passphrase_slot_requires_current_passphrase(self):
+        with self._v2_lug_with_tpm() as (password, path, lug):
+            main = Main(luggage=lug)
+            passphrase_slot = next(
+                s["slot_id"] for s in lug.list_keyslots() if s["type"] == "passphrase")
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                     return_value=bytearray(b"totally wrong")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    result = main.revoke_keyslot(passphrase_slot)
+                self.assertFalse(result)
+            self.assertEqual(
+                len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
+
+    def test_revoke_another_tpm_slot_from_a_tpm_session_requires_the_passphrase(self):
+        with self._v2_lug_with_tpm() as (password, path, lug):
+            main = Main(luggage=lug)
+            # Enroll a second TPM slot at a different level so revoking one doesn't hit the
+            # "last remaining keyslot" refusal.
+            lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            tpm_slot = next(
+                s["slot_id"] for s in lug.list_keyslots()
+                if s["type"] == "tpm2" and s["pcr_binding"] == "machine")
+            # Broadened non-passphrase-session guard (ROADMAP.md, Workstream C): revoking a
+            # slot other than the one that opened this session, from a session not unlocked
+            # by a passphrase, re-proves the passphrase whenever one exists - otherwise someone
+            # at an unlocked TPM-authenticated desktop could quietly revoke the owner's other
+            # keyslots.
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                     return_value=bytearray(password.encode())) as mock_getpass:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    result = main.revoke_keyslot(tpm_slot)
+                self.assertTrue(result)
+                mock_getpass.assert_called_once()
+
+
+
+# --- Review additions: daemon concurrency regressions --------------------------------------------
+
+class _NotifyReceiver:
+    """A stand-in for systemd's $NOTIFY_SOCKET: a bound AF_UNIX SOCK_DGRAM socket."""
+
+    def __init__(self, directory):
+        self.path = os.path.join(directory, "notify")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(self.path)
+        self.sock.settimeout(15)
+
+    def expect(self, message: bytes):
+        data, _ = self.sock.recvfrom(1024)
+        return data == message, data
+
+    def close(self):
+        self.sock.close()
+
+
+class TestServerConcurrency(unittest.TestCase):
+    """Regressions for the daemon bugs found in review, each reproduced live before fixing."""
+
+    def setUp(self):
+        self._env_patch = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
+        })
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+        self.sock_dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(self.sock_dir, ignore_errors=True))
+
+    def _start(self, idle_timeout, ready_notify=False):
+        sock_path = os.path.join(self.sock_dir, f"tpmd-{secrets_hex()}.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sock_path)
+        listener.listen(server.SOCKET_BACKLOG)
+        thread = threading.Thread(
+            target=server.serve_forever, args=(listener,),
+            kwargs={"idle_timeout": idle_timeout, "ready_notify": ready_notify}, daemon=True)
+        thread.start()
+        return sock_path, thread
+
+    @staticmethod
+    def _call(sock_path, msg, timeout=10):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(sock_path)
+            sock.sendall(protocol.pack_frame(msg))
+            prefix = sock.recv(4)
+            if not prefix:
+                return "EOF"
+            length = int.from_bytes(prefix, "big")
+            body = b""
+            while len(body) < length:
+                body += sock.recv(length - len(body))
+            return json.loads(body.decode())
+        finally:
+            sock.close()
+
+    def test_unhashable_request_fields_are_bad_request_and_do_not_leak_the_slot(self):
+        """A list/dict where a string is expected used to raise TypeError out of
+        validate_request (`[...] in frozenset`), killing the reader thread with the in-flight
+        slot leaked AND the connection never answered - two such frames locked the uid out of
+        the daemon (rate_limited) for its whole lifetime, with each crafted client hanging until
+        its own timeout."""
+        sock_path, thread = self._start(idle_timeout=30)
+        pt = base64.b64encode(b"x" * 32).decode()
+        crafted = [
+            {"v": 1, "op": "seal", "profile": ["pcr"], "auth_secret": "aa" * 32, "plaintext": pt},
+            {"v": 1, "op": "seal", "profile": "pcr", "pcrs": ["sha256:0"],
+             "auth_secret": "aa" * 32, "plaintext": pt},
+            {"v": 1, "op": "seal", "profile": {"a": 1}, "auth_secret": "aa" * 32, "plaintext": pt},
+            {"v": 1, "op": ["hello"]},
+            {"v": 1, "op": "unseal", "auth_secret": "aa" * 32, "container": {
+                "v": 1, "t": "tpm2-sealed",
+                "primary": {"hierarchy": "o", "template": protocol.PRIMARY_TEMPLATE,
+                            "name_alg": "sha256", "attributes": protocol.PRIMARY_ATTRIBUTES},
+                "object": {"name_alg": "sha256", "attributes": protocol.OBJECT_ATTRIBUTES_PCR},
+                "policy": ["pcr", "authvalue"], "pcrs": ["sha256:0,1,2,3"],
+                "pub": "AA==", "priv": "AA=="}},
+        ]
+        for msg in crafted:
+            resp = self._call(sock_path, msg, timeout=5)
+            self.assertIsInstance(resp, dict, f"no answer for {msg!r}")
+            self.assertEqual(resp["error"], "bad_request", msg)
+        resp = self._call(sock_path, {"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"], resp)
+
+    def test_idle_exit_still_happens_after_a_connection_was_served(self):
+        """`listener.settimeout(None)` after setblocking(False) re-enabled blocking mode, so the
+        accept loop blocked forever after the first connection: no idle exit, no stuck guard,
+        ever again. The pre-existing idle-exit test only passed because it never connected."""
+        sock_path, thread = self._start(idle_timeout=1.5)
+        self.assertTrue(self._call(sock_path, {"v": 1, "op": "hello"})["ok"])
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "daemon did not idle-exit after serving a request")
+
+    def test_idle_exit_waits_for_an_executing_job(self):
+        """Idle exit used to check only the queue, not the job the worker had already
+        dequeued: a chain still executing when the idle deadline passed was abandoned (its
+        response died with the process)."""
+        real_probe = tpm_ops.probe
+
+        def slow_probe():
+            time.sleep(2.5)
+            return real_probe()
+
+        with unittest.mock.patch.object(tpm_ops, "probe", slow_probe):
+            sock_path, thread = self._start(idle_timeout=0.5)
+            started = time.monotonic()
+            resp = self._call(sock_path, {"v": 1, "op": "hello"}, timeout=15)
+            self.assertIsInstance(resp, dict, "response lost: daemon exited mid-job")
+            self.assertTrue(resp["ok"])
+            self.assertGreaterEqual(time.monotonic() - started, 2.0)
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+
+    def test_handler_exception_is_answered_as_internal_and_worker_survives(self):
+        sock_path, thread = self._start(idle_timeout=30)
+        with unittest.mock.patch.object(server, "_handle_hello",
+                                        side_effect=RuntimeError("boom")):
+            resp = self._call(sock_path, {"v": 1, "op": "hello"})
+            self.assertEqual(resp["error"], "internal")
+            self.assertNotIn("boom", json.dumps(resp))
+        resp = self._call(sock_path, {"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"])
+
+    def test_ready_and_stopping_notify_datagrams(self):
+        notify = _NotifyReceiver(self.sock_dir)
+        self.addCleanup(notify.close)
+        with unittest.mock.patch.dict(os.environ, {"NOTIFY_SOCKET": notify.path}):
+            sock_path, thread = self._start(idle_timeout=1.0, ready_notify=True)
+            ok, data = notify.expect(b"READY=1")
+            self.assertTrue(ok, data)
+            self.assertTrue(self._call(sock_path, {"v": 1, "op": "hello"})["ok"])
+            ok, data = notify.expect(b"STOPPING=1")
+            self.assertTrue(ok, data)
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+
+    def test_abandoned_client_is_dropped_before_dispatch_but_a_waiting_one_is_served(self):
+        sock_path, thread = self._start(idle_timeout=30)
+        gone = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        gone.connect(sock_path)
+        gone.sendall(protocol.pack_frame({"v": 1, "op": "hello"}))
+        gone.close()  # hangs up before the worker gets to it
+        resp = self._call(sock_path, {"v": 1, "op": "hello"})
+        self.assertTrue(resp["ok"])
+
+    def test_error_responses_only_use_closed_error_codes(self):
+        sock_path, thread = self._start(idle_timeout=30)
+        for msg in ({"v": 1, "op": "x"}, {"v": 7, "op": "hello"}, {"v": "1", "op": "hello"}):
+            resp = self._call(sock_path, msg)
+            self.assertFalse(resp["ok"])
+            self.assertIn(resp["error"], protocol.ERROR_CODES)
+
+
+def secrets_hex():
+    import secrets
+    return secrets.token_hex(4)
+
+
+class TestInstalledLayoutLaunch(unittest.TestCase):
+    """ROADMAP.md's `python3 -I` bug: launch the INSTALLED-layout payload (tpmd.py + siblings
+    in a flat directory, no cryptoluggage package importable) under `python3 -I -B -P` with a
+    faked LISTEN_FDS/LISTEN_PID/NOTIFY_SOCKET, and require the READY=1 datagram, a real hello
+    answer over the inherited fd-3 listener, then STOPPING=1 and a clean exit at idle. Touches
+    no privileged resource: a temp dir, a socketpair-equivalent listener, the fake tpm2-tools."""
+
+    def test_payload_starts_under_isolated_python_and_answers_hello(self):
+        layout = tempfile.mkdtemp(prefix="cl-tpmd-layout-")
+        self.addCleanup(shutil.rmtree, layout, True)
+        for installed_name, source_name in units._PAYLOAD_SOURCE_FILES.items():
+            shutil.copy(os.path.join(units._HERE, source_name),
+                        os.path.join(layout, installed_name))
+        sock_path = os.path.join(layout, "s")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sock_path)
+        listener.listen(8)
+        self.addCleanup(listener.close)
+        notify = _NotifyReceiver(layout)
+        self.addCleanup(notify.close)
+        env = {
+            "LISTEN_FDS": "1", "NOTIFY_SOCKET": notify.path,
+            "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
+            "CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT": "1",
+        }
+        fd = listener.fileno()
+        # LISTEN_PID must equal the daemon's own pid and the listener must be fd 3: a tiny
+        # launcher sets both (dup onto 3, inheritable; LISTEN_PID from its own pid) and then
+        # execv()s the isolated interpreter - same pid, the exact picture systemd presents.
+        # Not a preexec_fn dup2 (close_fds=True closes every fd outside pass_fds AFTER
+        # preexec_fn, undoing it) and not an sh `3<&N` (dash only accepts a single-digit N).
+        launcher = (
+            "import os, sys\n"
+            "os.dup2(int(sys.argv[1]), 3)\n"
+            "os.set_inheritable(3, True)\n"
+            "os.environ['LISTEN_PID'] = str(os.getpid())\n"
+            "os.execv(sys.argv[2], [sys.argv[2], '-I', '-B', '-P', sys.argv[3]])\n")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", launcher, str(fd), sys.executable,
+             os.path.join(layout, "tpmd.py")],
+            env=env, pass_fds=(fd,), close_fds=True, stderr=subprocess.PIPE)
+        try:
+            ok, data = notify.expect(b"READY=1")
+            self.assertTrue(ok, data)
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(15)
+            client.connect(sock_path)
+            client.sendall(protocol.pack_frame({"v": 1, "op": "hello"}))
+            prefix = client.recv(4)
+            length = int.from_bytes(prefix, "big")
+            body = b""
+            while len(body) < length:
+                body += client.recv(length - len(body))
+            client.close()
+            resp = json.loads(body.decode())
+            self.assertTrue(resp["ok"], resp)
+            self.assertTrue(resp["tpm_reachable"])
+            ok, data = notify.expect(b"STOPPING=1")
+            self.assertTrue(ok, data)
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            stderr = proc.stderr.read().decode("utf-8", "replace")
+            proc.stderr.close()
+        self.assertNotIn("Traceback", stderr, stderr)
+        self.assertNotIn("ModuleNotFoundError", stderr, stderr)
+
+
+# --- Review additions: argv shapes, request fuzz ---------------------------------------------
+
+_ARGV_TMP_PATH = r"/cl-tpm-[^/\s]+/"
+_ARGV_PATH_RES = {name: re.compile(rf"^\S*{_ARGV_TMP_PATH}{re.escape(name)}$") for name in (
+    "primary.ctx", "sealed.pub", "sealed.priv", "obj.ctx", "session.ctx", "policy.digest",
+    "auth")}
+
+
+class TestArgvShapes(FakeTpmTestCase):
+    """Every argv that ever reaches subprocess is drawn from the fixed shapes below, whatever
+    the (fuzzed) secrets/plaintexts/profiles were - ROADMAP.md's argv-fuzz test."""
+
+    _P = _ARGV_PATH_RES
+    _FILE_AUTH = re.compile(rf"^file:\S*{_ARGV_TMP_PATH}auth$")
+    _SESSION_AUTH = re.compile(
+        rf"^session:\S*{_ARGV_TMP_PATH}session\.ctx\+file:\S*{_ARGV_TMP_PATH}auth$")
+
+    def _shapes(self):
+        P = self._P
+        lit = lambda s: re.compile("^" + re.escape(s) + "$")  # noqa: E731
+        pcrs = re.compile("^(" + "|".join(re.escape(x) for x in protocol.ALLOWED_PCRS) + ")$")
+        return {
+            "tpm2_createprimary": [[lit("-C"), lit("o"), lit("-G"), lit(protocol.PRIMARY_TEMPLATE),
+                                    lit("-g"), lit("sha256"), lit("-a"),
+                                    lit(protocol.PRIMARY_ATTRIBUTES), lit("-c"), P["primary.ctx"]]],
+            "tpm2_create": [
+                [lit("-C"), P["primary.ctx"], lit("-g"), lit("sha256"), lit("-u"), P["sealed.pub"],
+                 lit("-r"), P["sealed.priv"], lit("-i"), lit("-"), lit("-p"), self._FILE_AUTH,
+                 lit("-a"), lit(protocol.OBJECT_ATTRIBUTES_UNBOUND)],
+                [lit("-C"), P["primary.ctx"], lit("-g"), lit("sha256"), lit("-u"), P["sealed.pub"],
+                 lit("-r"), P["sealed.priv"], lit("-i"), lit("-"), lit("-p"), self._FILE_AUTH,
+                 lit("-L"), P["policy.digest"], lit("-a"), lit(protocol.OBJECT_ATTRIBUTES_PCR)],
+            ],
+            "tpm2_load": [[lit("-C"), P["primary.ctx"], lit("-u"), P["sealed.pub"], lit("-r"),
+                           P["sealed.priv"], lit("-c"), P["obj.ctx"]]],
+            "tpm2_unseal": [[lit("-c"), P["obj.ctx"], lit("-p"), self._FILE_AUTH],
+                            [lit("-c"), P["obj.ctx"], lit("-p"), self._SESSION_AUTH]],
+            "tpm2_startauthsession": [[lit("-S"), P["session.ctx"]],
+                                      [lit("--policy-session"), lit("-S"), P["session.ctx"]]],
+            "tpm2_policypcr": [[lit("-S"), P["session.ctx"], lit("-l"), pcrs]],
+            "tpm2_policyauthvalue": [[lit("-S"), P["session.ctx"]],
+                                     [lit("-S"), P["session.ctx"], lit("-L"), P["policy.digest"]]],
+            "tpm2_flushcontext": [[P["session.ctx"]]],
+        }
+
+    def _assert_shape(self, argv, shapes):
+        tool = os.path.basename(argv[0])
+        self.assertEqual(os.path.dirname(argv[0]), _FAKE_TPM2_DIR)
+        self.assertIn(tool, tpm_ops._TOOLS)
+        for shape in shapes[tool]:
+            if len(shape) == len(argv) - 1 and all(
+                    rx.match(arg) for rx, arg in zip(shape, argv[1:])):
+                return
+        self.fail(f"argv not in the fixed shapes: {argv!r}")
+
+    def test_every_argv_matches_a_fixed_shape_under_fuzzed_inputs(self):
+        import random
+        shapes = self._shapes()
+        seen = []
+        rng = random.Random(1234)
+        with _spy_on_tool_argvs(seen):
+            for _ in range(6):
+                auth = bytes([rng.randrange(256) for _ in range(31)] + [rng.randrange(1, 256)]).hex()
+                pt = bytes(rng.randrange(256) for _ in range(rng.choice([1, 32, 128])))
+                container = tpm_ops.seal_unbound(auth, pt)
+                self.assertEqual(tpm_ops.unseal(container, auth), pt)
+                for pcrs in sorted(protocol.ALLOWED_PCRS):
+                    container = tpm_ops.seal_pcr(pcrs, auth, pt)
+                    self.assertEqual(tpm_ops.unseal(container, auth), pt)
+                    with self.assertRaises(tpm_ops.TpmOpsError):
+                        tpm_ops.unseal(container, "bb" * 32)
+        self.assertGreater(len(seen), 50)
+        for argv in seen:
+            self._assert_shape(argv, shapes)
+        tools_seen = {os.path.basename(a[0]) for a in seen}
+        self.assertEqual(tools_seen, set(tpm_ops._TOOLS))
+
+    def test_validate_request_only_ever_raises_protocol_error(self):
+        import random
+        rng = random.Random(99)
+        junk = [None, True, False, 0, 1, -1, 2 ** 40, 1.5, "", "x", "sha256:0,1,2,3", "pcr",
+                "unbound", [], ["pcr"], {}, {"a": 1}, b"".decode(), "A" * 5000, "aa" * 32]
+        pt = base64.b64encode(b"x" * 32).decode()
+        base_msgs = [
+            {"v": 1, "op": "hello"},
+            {"v": 1, "op": "seal", "profile": "unbound", "auth_secret": "aa" * 32, "plaintext": pt},
+            {"v": 1, "op": "seal", "profile": "pcr", "pcrs": protocol.PCR_OS,
+             "auth_secret": "aa" * 32, "plaintext": pt},
+        ]
+        fields = ["v", "op", "profile", "pcrs", "auth_secret", "plaintext", "container"]
+        for _ in range(3000):
+            msg = dict(rng.choice(base_msgs))
+            for _k in range(rng.randrange(1, 4)):
+                msg[rng.choice(fields)] = rng.choice(junk)
+            try:
+                protocol.validate_request(msg)
+            except protocol.ProtocolError:
+                pass
+        for _ in range(3000):
+            container = {
+                "v": 1, "t": "tpm2-sealed",
+                "primary": {"hierarchy": "o", "template": protocol.PRIMARY_TEMPLATE,
+                            "name_alg": "sha256", "attributes": protocol.PRIMARY_ATTRIBUTES},
+                "object": {"name_alg": "sha256", "attributes": protocol.OBJECT_ATTRIBUTES_PCR},
+                "policy": ["pcr", "authvalue"], "pcrs": protocol.PCR_MACHINE,
+                "pub": "AA==", "priv": "AA==",
+            }
+            target = rng.choice([container, container["primary"], container["object"]])
+            target[rng.choice(list(target.keys()))] = rng.choice(junk)
+            try:
+                protocol.validate_container(container)
+            except protocol.ProtocolError:
+                pass
+
+
+# --- Review additions: tpm_ops auth value / deadlines ----------------------------------------
+
+class TestTpmOpsAuthValueAndDeadlines(FakeTpmTestCase):
+    def test_auth_file_holds_the_32_raw_bytes_not_64_hex_characters(self):
+        """A sha256-nameAlg object's authValue is capped at 32 bytes by every real TPM
+        (TPM2_Create -> TPM_RC_SIZE): writing the 64-character hex string verbatim (as the
+        first implementation did) would have failed every real seal while passing the fake."""
+        auth = "0f" * 31 + "a5"
+        written = []
+        real_write = tpm_ops._write_auth_file
+
+        def spying_write(dir_path, auth_secret_hex):
+            path = real_write(dir_path, auth_secret_hex)
+            with open(path, "rb") as f:
+                written.append(f.read())
+            return path
+
+        with unittest.mock.patch.object(tpm_ops, "_write_auth_file", spying_write):
+            container = tpm_ops.seal_unbound(auth, b"k" * 32)
+            tpm_ops.unseal(container, auth)
+        self.assertEqual(len(written), 2)
+        for content in written:
+            self.assertEqual(content, bytes.fromhex(auth))
+            self.assertEqual(len(content), tpm_ops.AUTH_VALUE_BYTES)
+
+    def test_fake_tpm_refuses_an_oversized_auth_value(self):
+        """The fake models the cap, so the regression above would fail the no-hardware suite."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        subprocess.run([os.path.join(_FAKE_TPM2_DIR, "tpm2_createprimary"), "-C", "o", "-G",
+                        protocol.PRIMARY_TEMPLATE, "-g", "sha256", "-a",
+                        protocol.PRIMARY_ATTRIBUTES, "-c", os.path.join(tmp, "p.ctx")],
+                       check=True)
+        with open(os.path.join(tmp, "auth"), "wb") as f:
+            f.write(b"aa" * 32)  # 64 ASCII bytes: what the old code wrote
+        result = subprocess.run(
+            [os.path.join(_FAKE_TPM2_DIR, "tpm2_create"), "-C", os.path.join(tmp, "p.ctx"),
+             "-g", "sha256", "-u", os.path.join(tmp, "u"), "-r", os.path.join(tmp, "r"),
+             "-i", "-", "-p", "file:" + os.path.join(tmp, "auth"), "-a",
+             protocol.OBJECT_ATTRIBUTES_UNBOUND], input=b"k" * 32, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"TPM_RC_SIZE", result.stderr)
+
+    def test_generated_auth_secret_is_64_hex_with_nonzero_last_byte(self):
+        for _ in range(200):
+            hex_value = Tpm2Factor._new_auth_secret_hex()
+            self.assertRegex(hex_value, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(bytes.fromhex(hex_value)[-1], 0)
+
+    def test_tool_timeout_raises_timeout_and_kills_the_whole_process_group(self):
+        tooldir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tooldir, True)
+        child_pid_file = os.path.join(tooldir, "child.pid")
+        tool = os.path.join(tooldir, "tpm2_createprimary")
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\nsleep 30 &\necho $! > " + shlex.quote(child_pid_file)
+                    + "\nwait\n")
+        os.chmod(tool, 0o755)
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_TOOLDIR": tooldir}):
+            started = time.monotonic()
+            with self.assertRaises(tpm_ops.TpmOpsTimeout):
+                tpm_ops._run("tpm2_createprimary", [], tpm_ops._Deadline(0.5))
+            self.assertLess(time.monotonic() - started, 5)
+        with open(child_pid_file) as f:
+            child_pid = int(f.read().strip())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the tool's own background child survived the deadline kill")
+
+    def test_chain_shares_one_per_request_deadline(self):
+        """Seven sequential 30s subprocess timeouts are not a 20s request: the budget is per
+        request, so the daemon's stuck guard ('per-request deadline + margin') is honest."""
+        calls = []
+        real_popen = subprocess.Popen
+
+        def spying_popen(argv, *a, **kw):
+            calls.append(time.monotonic())
+            return real_popen(argv, *a, **kw)
+
+        with unittest.mock.patch("subprocess.Popen", side_effect=spying_popen), \
+                unittest.mock.patch.object(tpm_ops, "UNSEAL_DEADLINE_S", 0.0):
+            container = tpm_ops.seal_unbound("aa" * 32, b"k" * 32)
+            with self.assertRaises(tpm_ops.TpmOpsTimeout):
+                tpm_ops.unseal(container, "aa" * 32)
+
+
+# --- Review additions: units.py / installer ---------------------------------------------------
+
+class TestUnitsHardening(unittest.TestCase):
+    _REQUIRED_SERVICE_LINES = [
+        "Type=notify", "NotifyAccess=main",
+        f"ExecStart=/usr/bin/python3 -I -B {units.INSTALL_DIR}/tpmd.py",
+        f"User={units.DAEMON_USER}", "SupplementaryGroups=tss",
+        "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
+        "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=disconnected",
+        "DeviceAllow=/dev/tpmrm0 rw", "RestrictAddressFamilies=AF_UNIX",
+        "RestrictNamespaces=yes", "LimitCORE=0", "SystemCallFilter=@system-service",
+        "SystemCallFilter=~@privileged @resources @mount @reboot @swap @raw-io",
+        "Requires=cryptoluggage-tpmd.socket", "After=cryptoluggage-tpmd.socket",
+    ]
+    _REQUIRED_SOCKET_LINES = [
+        f"ListenStream={units.SOCKET_PATH}", "SocketMode=0660", "SocketUser=root",
+        f"SocketGroup={units.CLIENT_GROUP}", "RemoveOnStop=yes", "Accept=no",
+        "WantedBy=sockets.target",
+    ]
+
+    def test_every_hardening_directive_is_pinned_in_the_generated_units(self):
+        rendered = units.render_units("testuser", "tss")
+        service_lines = rendered["cryptoluggage-tpmd.service"].splitlines()
+        for line in self._REQUIRED_SERVICE_LINES:
+            self.assertIn(line, service_lines, f"missing directive: {line}")
+        self.assertEqual([l for l in service_lines if l.startswith("DeviceAllow=")],
+                         ["DeviceAllow=/dev/tpmrm0 rw"])
+        self.assertNotIn("ProtectClock=yes", service_lines)  # would imply a char-rtc allow
+        socket_lines = rendered["cryptoluggage-tpmd.socket"].splitlines()
+        for line in self._REQUIRED_SOCKET_LINES:
+            self.assertIn(line, socket_lines, f"missing directive: {line}")
+        self.assertNotIn("ListenStream=@", "\n".join(socket_lines))  # never abstract namespace
+
+    def test_generated_unit_never_sets_the_test_injection_overrides(self):
+        service = units.render_units("testuser", "tss")["cryptoluggage-tpmd.service"]
+        for var in ("CRYPTOLUGGAGE_TPMD_TOOLDIR", "CRYPTOLUGGAGE_TPMD_TCTI",
+                    "CRYPTOLUGGAGE_TPM_BACKEND", "PATH="):
+            self.assertNotIn(var, service)
+        self.assertEqual(
+            [l for l in service.splitlines() if l.startswith("Environment=")],
+            ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30"])
+
+    def test_sysusers_config_shape(self):
+        conf = units.render_units("testuser", "tss")["cryptoluggage-tpmd.conf"].splitlines()
+        self.assertEqual(conf[0].split()[:2], ["u", units.DAEMON_USER])
+        self.assertIn(f"g {units.CLIENT_GROUP} -", conf)
+        self.assertIn(f"m testuser {units.CLIENT_GROUP}", conf)
+        self.assertFalse(any("tss" in l for l in conf), "no human/user line may mention tss")
+
+    def test_generated_scripts_are_valid_posix_sh(self):
+        if shutil.which("sh") is None:
+            self.skipTest("sh not available")
+        install = units.build_install_script("testuser", "tss")
+        uninstall = units.build_uninstall_script()
+        bootstrap = units.build_root_bootstrap(install)[3] + "\n"
+        for name, text in (("install", install), ("uninstall", uninstall),
+                           ("bootstrap", bootstrap)):
+            with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+                f.write(text)
+                path = f.name
+            try:
+                result = subprocess.run(["sh", "-n", path], capture_output=True)
+                self.assertEqual(result.returncode, 0, f"{name}: {result.stderr.decode()}")
+            finally:
+                os.remove(path)
+
+    def test_install_script_pins_umask_and_directory_mode(self):
+        script = units.build_install_script("testuser", "tss").splitlines()
+        self.assertIn("umask 022", script)
+        self.assertIn(f"install -d -m 0755 {units.INSTALL_DIR}", script)
+        self.assertFalse(any(l.startswith("mkdir") for l in script))
+        # every payload/unit file is installed with an explicit mode, only into fixed locations
+        install_lines = [l for l in script if l.startswith("install -m ")]
+        self.assertEqual(len(install_lines), 6)
+        for line in install_lines:
+            dest = line.split()[-1]
+            self.assertTrue(dest.startswith((units.INSTALL_DIR + "/", "/etc/systemd/system/",
+                                             "/etc/sysusers.d/")), dest)
+
+    def test_each_heredoc_is_hash_checked_before_its_install_line(self):
+        script = units.build_install_script("testuser", "tss").splitlines()
+        for i, line in enumerate(script):
+            if line.startswith("install -m "):
+                var = line.split()[3].strip('"')
+                # IMMEDIATELY preceded by its own hash check - no line in between.
+                self.assertTrue(script[i - 1].startswith("echo '"), script[i - 1])
+                self.assertIn(f'"{var}" | sha256sum -c -', script[i - 1])
+                self.assertIn("exit 1", script[i - 1])
+
+    def test_heredoc_delimiters_never_occur_in_their_payload(self):
+        script = units.build_install_script("testuser", "tss")
+        delimiters = re.findall(r"<<'(CL_TPMD_[0-9A-F]{32})'", script)
+        self.assertEqual(len(delimiters), 6)
+        self.assertEqual(len(set(delimiters)), 6)
+        for delimiter in delimiters:
+            self.assertEqual(script.count(delimiter), 2, "delimiter must appear exactly twice")
+        # A delimiter that collides with the payload is regenerated, never used.
+        colliding = "CL_TPMD_" + "A" * 32
+        payload = units._read_payload_files()["tpmd.py"].decode("utf-8")
+        with unittest.mock.patch.object(units, "_read_payload_files", return_value={
+                "tpmd.py": (payload + colliding + "\n").encode("utf-8"),
+                "protocol.py": b"x = 1\n", "tpm_ops.py": b"y = 2\n"}), \
+                unittest.mock.patch.object(units.secrets, "token_hex",
+                                           side_effect=["a" * 32, "b" * 32] + ["c" * 32] * 20):
+            script = units.build_install_script("testuser", "tss")
+        self.assertNotIn(f"<<'{colliding}'", script)
+        self.assertIn(colliding, script)  # still embedded as payload content, harmlessly
+
+    def test_root_bootstrap_shape(self):
+        script = units.build_install_script("testuser", "tss")
+        argv = units.build_root_bootstrap(script)
+        self.assertEqual(argv[:3], ["/usr/bin/sudo", "/bin/sh", "-c"])
+        remote = argv[3]
+        digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        self.assertIn(digest, remote)
+        dest = "/root/.cryptoluggage-tpm-install.sh"
+        self.assertLess(remote.index("cat > " + dest), remote.index("sha256sum -c"))
+        self.assertLess(remote.index("sha256sum -c"), remote.index("sh " + dest))
+        self.assertIn("|| status=$?", remote)
+        self.assertIn(f"rm -f {dest}", remote)
+        self.assertNotIn(script, remote)  # the script travels over stdin, not argv
+
+
+class TestCliTpmInstallRefusals(unittest.TestCase):
+    def _patches(self):
+        return [
+            unittest.mock.patch("subprocess.run"),
+            unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
+                                return_value="testuser"),
+            unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name",
+                                return_value="tss"),
+            unittest.mock.patch("prompt_toolkit.prompt"),
+        ]
+
+    def test_refuses_to_auto_run_without_systemd_and_prints_the_script(self):
+        from cryptoluggage.__main__ import _cli_tpm_install
+        with contextlib.ExitStack() as stack:
+            mock_run, _, _, mock_prompt = [stack.enter_context(p) for p in self._patches()]
+            stack.enter_context(unittest.mock.patch("shutil.which", return_value=None))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                _cli_tpm_install(print_only=False, uninstall=False)
+            mock_run.assert_not_called()
+            mock_prompt.assert_not_called()
+        self.assertIn("Refusing to run the installer automatically", buf.getvalue())
+        self.assertIn("#!/bin/sh", buf.getvalue())
+
+    def test_refuses_to_auto_run_when_device_group_is_not_tss(self):
+        from cryptoluggage.__main__ import _cli_tpm_install
+        with contextlib.ExitStack() as stack:
+            mock_run, _, _, mock_prompt = [stack.enter_context(p) for p in self._patches()]
+            stack.enter_context(unittest.mock.patch(
+                "cryptoluggage.tpmd.units.device_group_name", return_value="tpmgrp"))
+            stack.enter_context(unittest.mock.patch("shutil.which", return_value="/usr/bin/x"))
+            stack.enter_context(unittest.mock.patch("os.path.isdir", return_value=True))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                _cli_tpm_install(print_only=False, uninstall=False)
+            mock_run.assert_not_called()
+            mock_prompt.assert_not_called()
+        self.assertIn("tpmgrp", buf.getvalue())
+
+
+# --- Review additions: enrollment / CLI integration -----------------------------------------
+
+class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
+    @contextlib.contextmanager
+    def _v2_lug(self):
+        password = _random_password()
+        path = _tmp_path()
+        try:
+            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+            yield password, path, lug
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_precheck_allows_retrusting_when_the_matching_slot_is_dead(self):
+        """find_matching_slot used to compare labels only: a 'machine' slot enrolled on ANOTHER
+        machine (no local auth secret here) made trust-machine refuse with 'already enrolled',
+        contradicting the library rule (refuse only a slot this factor CAN unseal)."""
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                slot_id = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                self.assertEqual(Tpm2Factor(bind="machine").find_matching_slot(lug), slot_id)
+                self.assertIsNone(Tpm2Factor(bind="os").find_matching_slot(lug))
+                forget_local_auth_secret(lug.params.luggage_id, slot_id)
+                self.assertIsNone(Tpm2Factor(bind="machine").find_matching_slot(lug))
+                # ...and the library agrees: a second 'machine' slot may now be enrolled.
+                second = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                self.assertNotEqual(second, slot_id)
+
+    def test_passphrase_duplicate_check_unchanged(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                with self.assertRaises(KeyslotError):
+                    lug.enroll_keyslot(PassphraseFactor(bytearray(password.encode())))
+                other = lug.enroll_keyslot(PassphraseFactor(bytearray(b"another-passphrase-1")))
+                self.assertIsNotNone(other)
+
+    def test_failed_tpm_attempt_carries_the_factor_reason(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "none"}):
+                with self.assertRaises(BadPasswordOrCorruptedException) as cm:
+                    Luggage(path=path, passphrase=None, try_tpm=True)
+            self.assertIn("No TPM access route", cm.exception.factor_detail)
+            self.assertTrue(str(cm.exception).startswith(
+                "No enrolled keyslot accepted any of the given factors."))
+
+
+# --- Review additions: DaemonBackend transport contract ---------------------------------------
+
+class _ScriptedListener:
+    """A stand-in daemon socket whose per-connection behaviour is scripted: each entry is
+    "close" (accept then immediately close - EOF before any frame), "hang" (accept, never
+    answer, close after the test) or a dict (answer with that frame)."""
+
+    def __init__(self, script):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "s")
+        self.script = list(script)
+        self.connections = 0
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(self.path)
+        self.listener.listen(8)
+        self.listener.settimeout(10)
+        self._held = []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        for action in self.script:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            if action == "close":
+                conn.close()
+            elif action == "hang":
+                self._held.append(conn)
+            else:
+                conn.settimeout(5)
+                try:
+                    prefix = conn.recv(4)
+                    length = int.from_bytes(prefix, "big")
+                    body = b""
+                    while len(body) < length:
+                        body += conn.recv(length - len(body))
+                    conn.sendall(protocol.pack_frame(action))
+                finally:
+                    conn.close()
+
+    def close(self):
+        for conn in self._held:
+            conn.close()
+        self.listener.close()
+        self.thread.join(timeout=5)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class TestDaemonBackendContract(unittest.TestCase):
+    def _backend(self, script):
+        fake = _ScriptedListener(script)
+        self.addCleanup(fake.close)
+        return DaemonBackend(fake.path), fake
+
+    def test_retries_exactly_once_on_eof_before_a_frame(self):
+        backend, fake = self._backend(["close", {"v": 1, "ok": True, "protocol_versions": [1]}])
+        self.assertTrue(backend.hello()["ok"])
+        self.assertEqual(fake.connections, 2)
+
+    def test_two_eofs_become_backend_unavailable_not_a_third_attempt(self):
+        backend, fake = self._backend(["close", "close", {"v": 1, "ok": True}])
+        with self.assertRaises(cryptoluggage.tpm_keyslot.Tpm2BackendUnavailable):
+            backend.hello()
+        time.sleep(0.2)
+        self.assertEqual(fake.connections, 2)
+
+    def test_never_retries_on_a_client_side_timeout(self):
+        """A stalled daemon may be doing real chip work: retrying immediately just doubles the
+        wait (ROADMAP.md's rule for the daemon's `timeout` code, applied to the socket
+        timeout too). Exactly one connection, then a clean Tpm2BackendUnavailable."""
+        backend, fake = self._backend(["hang", {"v": 1, "ok": True}])
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot._HELLO_TIMEOUT_S", 0.5):
+            started = time.monotonic()
+            with self.assertRaises(cryptoluggage.tpm_keyslot.Tpm2BackendUnavailable):
+                backend.hello()
+            self.assertLess(time.monotonic() - started, 3)
+        time.sleep(0.2)
+        self.assertEqual(fake.connections, 1)
+
+    def test_never_retries_on_a_received_error_code(self):
+        backend, fake = self._backend([
+            {"v": 1, "ok": False, "error": "timeout", "detail": "x"}, {"v": 1, "ok": True}])
+        with self.assertRaises(KeyslotError) as cm:
+            backend.unseal({"v": 1}, "aa" * 32)
+        self.assertIn("timeout", str(cm.exception))
+        time.sleep(0.2)
+        self.assertEqual(fake.connections, 1)
+
+    def test_busy_and_rate_limited_never_leak_into_a_crash_and_name_the_reason(self):
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
+                                                   "CRYPTOLUGGAGE_TPM_BACKEND": "direct"}):
+            master_key = os.urandom(LuggageAEAD.key_length_bytes)
+            wrapped = Tpm2Factor(bind="none").wrap(master_key, "lid-busy", "sid-busy", {})
+        for code in ("busy", "rate_limited", "internal"):
+            backend, fake = self._backend([{"v": 1, "ok": False, "error": code, "detail": ""}])
+            factor = Tpm2Factor(bind="none", backend=backend)
+            self.assertIsNone(factor.unwrap(wrapped, "lid-busy", "sid-busy", {}))
+            self.assertIn(code, factor.last_error)
+        backend, fake = self._backend([{"v": 1, "ok": False, "error": "tpm_refused", "detail": ""}])
+        factor = Tpm2Factor(bind="none", backend=backend)
+        self.assertIsNone(factor.unwrap(wrapped, "lid-busy", "sid-busy", {}))
+        self.assertIn("refused", factor.last_error)
+        # transport failure mid-unwrap: still None + reason, never an exception
+        backend, fake = self._backend(["close", "close"])
+        factor = Tpm2Factor(bind="none", backend=backend)
+        self.assertIsNone(factor.unwrap(wrapped, "lid-busy", "sid-busy", {}))
+        self.assertIn("cryptoluggage-tpmd", factor.last_error)
+        self.assertNotIn("aa" * 32, factor.last_error)
+
+    def test_end_to_end_through_a_live_daemon(self):
+        sock_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sock_dir, True)
+        sock_path = os.path.join(sock_dir, "tpmd.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sock_path)
+        listener.listen(server.SOCKET_BACKLOG)
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR}):
+            thread = threading.Thread(
+                target=server.serve_forever, args=(listener,),
+                kwargs={"idle_timeout": 1.0, "ready_notify": False}, daemon=True)
+            thread.start()
+            backend = DaemonBackend(sock_path)
+            for bind in ("none", "machine", "os"):
+                factor = Tpm2Factor(bind=bind, backend=backend)
+                master_key = os.urandom(LuggageAEAD.key_length_bytes)
+                wrapped = factor.wrap(master_key, "lid-e2e", f"sid-{bind}", {})
+                # cross-backend compatibility: a daemon-sealed container unseals directly too
+                self.assertEqual(
+                    Tpm2Factor(bind=bind, backend=DirectBackend()).unwrap(
+                        wrapped, "lid-e2e", f"sid-{bind}", {}), master_key)
+                self.assertEqual(factor.unwrap(wrapped, "lid-e2e", f"sid-{bind}", {}), master_key)
+                forget_local_auth_secret("lid-e2e", f"sid-{bind}")
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+
+if __name__ == "__main__":
+    unittest.main()

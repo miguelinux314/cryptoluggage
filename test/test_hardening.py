@@ -7720,7 +7720,7 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                 main = Main(luggage=luggage)
                 listing = self._capture(main.list_keyslots)
                 self.assertIn("Summary: 1 (1 passphrase).", listing)
-                self.assertIn("this session", listing)
+                self.assertNotIn("this session", listing)
 
                 with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
                                          side_effect=[bytearray(second.encode("utf-8")),
@@ -8025,10 +8025,11 @@ class TestCommandGroups(unittest.TestCase):
     def test_key_info_lists_slots_and_summarises_by_type(self):
         with self._lug() as (main, l, password, path):
             printed = self._run(main, "key list")
-            for header in ("ID", "TYPE", "DETAILS", "CREATED (UTC)", "STATUS"):
+            for header in ("ID", "TYPE", "DETAILS", "CREATED (UTC)"):
                 self.assertIn(header, printed)
+            self.assertNotIn("STATUS", printed)
             self.assertNotIn("keyslot(s)", printed)          # no title row any more
-            self.assertLess(printed.index("STATUS"), printed.index("Summary:"))
+            self.assertLess(printed.index("CREATED (UTC)"), printed.index("Summary:"))
             self.assertTrue(printed.rstrip().splitlines()[-1].startswith("Summary:"))  # below the table
             self.assertIn("Summary: 1 (1 passphrase).", printed)
             l.enroll_keyslot(PassphraseFactor(bytearray(b"a second passphrase 1")))
@@ -8046,6 +8047,17 @@ class TestCommandGroups(unittest.TestCase):
                 probe.reset_mock()
                 self._run(main, "key list")
                 probe.assert_not_called()
+
+    def test_key_list_identify_reports_which_slot_the_connected_key_opens(self):
+        with self._lug() as (main, l, password, path):
+            slot_id = l.list_keyslots()[0]["slot_id"]
+            with unittest.mock.patch.object(l, "find_keyslot_for_factor", return_value=slot_id):
+                printed = self._run(main, "key list --identify")
+            self.assertIn(f"The connected FIDO2 key opens keyslot {slot_id}.", printed)
+            with unittest.mock.patch.object(l, "find_keyslot_for_factor", return_value=None):
+                printed = self._run(main, "key list --identify")
+            self.assertIn("No enrolled keyslot is opened by the connected FIDO2 key.", printed)
+            self.assertNotIn("connected FIDO2 key opens", self._run(main, "key list"))
 
     def test_luggage_info_is_the_existing_luggage_info_box(self):
         with self._lug() as (main, l, password, path):

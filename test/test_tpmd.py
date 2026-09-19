@@ -1088,7 +1088,6 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             main = Main(luggage=lug)
             out, _ = self._run(main, "key list")
             self.assertIn("bind none, persistent", out)
-            self.assertIn("this session", out)
             self.assertIn("Summary: 2 (1 passphrase, 1 tpm2 (TPM)).", out)
             out, mocks = self._run(main, "key remove-tpm", prompt="unused",
                                    getpass=[bytearray(b"never asked")])

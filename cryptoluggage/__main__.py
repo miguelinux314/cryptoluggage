@@ -1545,9 +1545,9 @@ class Main:
         which (or whose) keys are enrolled in it, or even what kind of key they are.
 
         :param identify: if true, also touch a connected FIDO2 key (one touch, a PIN prompt
-          only if the key's own policy demands it) and mark whichever slot it opens with
-          "<- this key" - the master-key-authenticated version of "is this physical device
-          the one behind slot N", not a plaintext comparison.
+          only if the key's own policy demands it) and say which keyslot it opens - the
+          master-key-authenticated version of "is this physical device the one behind slot N",
+          not a plaintext comparison.
         """
         try:
             slots = self.luggage.list_keyslots()
@@ -1555,10 +1555,12 @@ class Main:
             print(f"{ex}")
             return
         identified_slot_id = None
+        identify_attempted = False
         if parse_bool_flag(identify):
             try:
                 identified_slot_id = self.luggage.find_keyslot_for_factor(
                     Fido2Factor(interaction=CliFido2Interaction()))
+                identify_attempted = True
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not identify a connected FIDO2 key: {ex}")
         rows = []
@@ -1568,7 +1570,7 @@ class Main:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
                 rows.append(((slot["slot_id"], "unknown",
-                              f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-", ""),
+                              f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
                              _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
                 continue
@@ -1583,21 +1585,21 @@ class Main:
                 details.append(f"uv {slot.get('uv')}, {slot.get('uv_capability')}")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
-            status = []
-            if slot["slot_id"] == self.luggage._unlocked_slot_id:
-                status.append("this session")
-            if identified_slot_id is not None and slot["slot_id"] == identified_slot_id:
-                status.append("<- this key")
             created = str(slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
-            rows.append(((slot["slot_id"], kind, "; ".join(details) or "-", created,
-                          ", ".join(status)), _BOX_VALUE_STYLE))
+            rows.append(((slot["slot_id"], kind, "; ".join(details) or "-", created),
+                         _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
         if not rows:
             print("No keyslots.")
             return
-        _print_table(None, ["ID", "TYPE", "DETAILS", "CREATED (UTC)", "STATUS"], rows)
+        _print_table(None, ["ID", "TYPE", "DETAILS", "CREATED (UTC)"], rows)
         print(summary)
+        if parse_bool_flag(identify) and identify_attempted:
+            if identified_slot_id is not None:
+                print(f"The connected FIDO2 key opens keyslot {identified_slot_id}.")
+            else:
+                print("No enrolled keyslot is opened by the connected FIDO2 key.")
 
     @autofire.method("key-add-passphrase", category="keyslots", surfaces="shell", hidden=True)
     def add_keyslot(self) -> bool:

@@ -33,7 +33,8 @@ See "Command reference" in the README for the tree.
 - **Main help** lists the groups plus the top-level secret and file commands in one box (no footer text); `-v` expands
   every group; a command's help card now shows its whole first docstring paragraph as the summary (it used to be cut
   after the first line, spilling the rest outside the box).
-- **`key list` is a table** with column headers (ID, TYPE, DETAILS, CREATED (UTC), STATUS) and a summary footer.
+- **`key list` is a table** with column headers (ID, TYPE, DETAILS, CREATED (UTC)); the summary line is printed below it.
+  `key list --identify` reports which slot the connected FIDO2 key opens in a line under the table.
 - **`cl info`** shows `Keyslots (public)` for a format-2 file without a password - only what the file's plaintext
   structure reveals (passphrase-shaped, TPM container, other = hardware key; inferred, unauthenticated) - and the exact
   `Keyslots` counts by type wherever a password was given (the box printed after unlocking, the prompt's `info`,

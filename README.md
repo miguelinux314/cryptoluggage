@@ -594,9 +594,12 @@ outside the interactive shell.
 
 ```
 ◐ Luggage ◑ key list
-1 keyslot(s):
-  1f0a...c3  passphrase  created 2026-09-13T18:43:18+00:00 (this session)
-Summary: 1 passphrase.
+╭───────────────────────────────────┬────────────┬─────────┬──────────────────╮
+│ ID                                │ TYPE       │ DETAILS │ CREATED (UTC)    │
+├───────────────────────────────────┼────────────┼─────────┼──────────────────┤
+│ 1f0a...c3                         │ passphrase │ -       │ 2026-09-13 18:43 │
+╰───────────────────────────────────┴────────────┴─────────┴──────────────────╯
+Summary: 1 (1 passphrase).
 
 ◐ Luggage ◑ key add-passphrase
 Passphrase for the new keyslot: 

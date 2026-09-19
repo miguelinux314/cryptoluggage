@@ -116,7 +116,7 @@ def _write_pypi_cache_atomic(cache: dict) -> None:
         pass
 
 
-def _fetch_latest_pypi_version(package_name: str) -> str:
+def _fetch_latest_pypi_version(package_name: str, allow_network: bool = True) -> str:
     """Best-effort lookup of package_name's latest released version on PyPI, cached for the
     rest of the calendar day (see _pypi_cache_dir) - repeated calls the same day (cl info
     checks by default, every time, unless -q/--quiet is passed) reuse the cached value
@@ -124,12 +124,18 @@ def _fetch_latest_pypi_version(package_name: str) -> str:
     timeout, non-200, unexpected JSON shape) - never raises, since this is only ever used for
     a purely informational display, not anything cl info's correctness depends on. A failed
     lookup is never cached, so the very next call (even later the same day) retries the
-    network rather than staying "unknown" until tomorrow."""
+    network rather than staying "unknown" until tomorrow.
+
+    :param allow_network: False answers from today's cache only (None on a miss), never
+      touching the network - used to avoid paying a second timeout right after a first
+      lookup already failed (offline)."""
     today = datetime.date.today().isoformat()
     cache = _read_pypi_cache()
     cached = cache.get(package_name)
     if isinstance(cached, dict) and cached.get("date") == today and cached.get("version"):
         return cached["version"]
+    if not allow_network:
+        return None
     try:
         with urllib.request.urlopen(
                 f"https://pypi.org/pypi/{package_name}/json",
@@ -159,14 +165,18 @@ def _system_info_rows(check_updates: bool = False) -> list:
     """
     rows = [("Hostname", socket.gethostname()),
             ("Python version", platform.python_version())]
+    network_failed = False
     for label, installed, package_name in (
             ("cryptoluggage version", cryptoluggage.__version__, "cryptoluggage"),
             ("cryptography version", cryptography.__version__, "cryptography")):
         if not check_updates:
             rows.append((label, installed))
             continue
-        latest = _fetch_latest_pypi_version(package_name)
+        # After one failed lookup (offline/PyPI down) the next package is answered from the
+        # cache only, so being offline costs one timeout, not one per package.
+        latest = _fetch_latest_pypi_version(package_name, allow_network=not network_failed)
         if latest is None:
+            network_failed = True
             rows.append((label, f"{installed} (latest: unknown - offline?)"))
             continue
         if installed == latest:
@@ -521,10 +531,14 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
 
 def _print_system_banner() -> None:
     """The System info box, printed first by every `cl` command (ahead of any prompt) so the
-    environment - versions, TPM/hardware-key support - is always in view. Local only: it never
-    queries PyPI (that stays an explicit `cl info`/interactive `info` thing), so it adds no
-    network access and no noticeable delay to any command."""
-    _print_box([("System info", _system_info_rows(check_updates=False))])
+    environment - versions, TPM/hardware-key support - is always in view, with the same
+    OK/WARN/dev version coloring `cl info` shows. That coloring needs the latest released
+    versions from PyPI: the same lookup `cl info` does by default, cached for the rest of the
+    calendar day (so normally a local read), 2 s at most when it has to go to the network,
+    and a single timeout even fully offline. CRYPTOLUGGAGE_NO_UPDATE_CHECK=1 skips it
+    entirely (plain, uncolored version rows, no network access)."""
+    check_updates = not os.environ.get("CRYPTOLUGGAGE_NO_UPDATE_CHECK")
+    _print_box([("System info", _system_info_rows(check_updates=check_updates))])
     print(flush=True)
 
 

@@ -38,6 +38,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
+import urllib.request
 import uuid
 import warnings
 import weakref
@@ -66,6 +68,8 @@ atexit.register(shutil.rmtree, _MODULE_ANCHOR_DIR, True)
 # different test's mocked urlopen()-failure case return a cached value instead of None).
 _MODULE_CACHE_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-cache-")
 os.environ["CRYPTOLUGGAGE_CACHE_DIR"] = _MODULE_CACHE_DIR
+# The startup banner every `cl` command prints would otherwise query PyPI from tests.
+os.environ["CRYPTOLUGGAGE_NO_UPDATE_CHECK"] = "1"
 atexit.register(shutil.rmtree, _MODULE_CACHE_DIR, True)
 
 import cryptoluggage
@@ -5297,6 +5301,33 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         cl_row = next(row for row in rows if row[0] == "cryptoluggage version")
         self.assertEqual(len(cl_row), 2)  # no style override - unknown, not OK or WARN
         self.assertIn("unknown", cl_row[1])
+
+    def test_startup_banner_colors_versions_like_cl_info_unless_opted_out(self):
+        """The banner every cl command prints did lose the OK/WARN/dev version coloring when
+        it stopped doing the PyPI check; it does the same daily-cached check again, and
+        CRYPTOLUGGAGE_NO_UPDATE_CHECK=1 turns it off (plain rows, no lookup at all)."""
+        from cryptoluggage.__main__ import _print_system_banner
+        with unittest.mock.patch("cryptoluggage.__main__._system_info_rows",
+                                 return_value=[("Hostname", "h")]) as rows:
+            with unittest.mock.patch.dict(os.environ):
+                os.environ.pop("CRYPTOLUGGAGE_NO_UPDATE_CHECK", None)
+                _print_system_banner()
+                rows.assert_called_with(check_updates=True)
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_UPDATE_CHECK": "1"}):
+                _print_system_banner()
+                rows.assert_called_with(check_updates=False)
+
+    def test_offline_costs_one_lookup_not_one_per_package(self):
+        from cryptoluggage.__main__ import _system_info_rows
+        with tempfile.TemporaryDirectory() as cache_dir, \
+                unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_CACHE_DIR": cache_dir}), \
+                unittest.mock.patch("urllib.request.urlopen",
+                                    side_effect=urllib.error.URLError("offline")) as urlopen:
+            rows = _system_info_rows(check_updates=True)
+        self.assertEqual(urlopen.call_count, 1)
+        version_rows = [row for row in rows if row[0].endswith(" version") and "latest" in row[1]]
+        self.assertEqual(len(version_rows), 2)
+        self.assertTrue(all("unknown" in row[1] for row in version_rows))
 
     def test_fetch_latest_pypi_version_returns_none_on_network_error(self):
         # Own, empty cache dir: some other test in this module may have already cached a real

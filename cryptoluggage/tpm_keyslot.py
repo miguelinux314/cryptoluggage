@@ -413,7 +413,7 @@ class Tpm2Factor(KeyslotFactor):
         if auth_secret_hex is None:
             self.last_error = (
                 "No local TPM auth secret for this Luggage on this machine/session - this "
-                "slot was likely enrolled elsewhere, or trust-machine --session has expired "
+                "slot was likely enrolled elsewhere, or `key add-tpm session` has expired "
                 "since reboot.")
             return None
 

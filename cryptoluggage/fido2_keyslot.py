@@ -76,7 +76,7 @@ class Fido2NotAvailableError(Exception):
 class Fido2NoCredentialError(KeyslotError):
     """This device answered, but holds no cryptoluggage-shaped resident credential (CTAP
     NO_CREDENTIALS on a discovery/KEK assertion). An ordinary, expected outcome both for an
-    unrelated device during `cl open`'s trial and for `trust-hw-key`'s own discovery step
+    unrelated device during `cl open`'s trial and for `key add-hw-key`'s own discovery step
     (see enroll_or_reuse_credential) - callers that care about the distinction catch this
     specifically; everyone else can treat it like any other KeyslotError."""
 
@@ -139,7 +139,7 @@ def _derive_device_id(output2: bytes) -> str:
 def _classify_uv_capability(info) -> str:
     """One of "none" / "unconfigured" / "active" - the enrollment-time warning
     classification (ROADMAP.md, 2026-09-18 session), read straight off the no-touch
-    GET_INFO response trust-hw-key already has to make."""
+    GET_INFO response key add-hw-key already has to make."""
     has_pin_capability = "clientPin" in info.options
     has_uv_capability = "uv" in info.options
     if not has_pin_capability and not has_uv_capability:
@@ -158,7 +158,7 @@ _UV_CAPABILITY_MESSAGES = {
     "unconfigured": "this key supports a PIN or biometric it doesn't have set up yet. If a "
                     "PIN ever gets configured on it - by cryptoluggage or by any other "
                     "application - this keyslot may silently stop unlocking (every Luggage "
-                    "enrolled to this key, at once). If that happens, re-run trust-hw-key to "
+                    "enrolled to this key, at once). If that happens, re-run `key add-hw-key` to "
                     "re-enroll it.",
     "active": "this key already requires its own PIN or biometric - cryptoluggage's "
               "touch-only policy doesn't change that; every unlock through this key will "
@@ -168,7 +168,7 @@ _UV_CAPABILITY_MESSAGES = {
 
 def uv_capability_message(uv_capability: str) -> str:
     """The enrollment-time warning/reassurance text for one of the three GET_INFO-derived
-    uv_capability classifications - shared by trust-hw-key's confirmation prompt and any
+    uv_capability classifications - shared by key add-hw-key's confirmation prompt and any
     later post-check failure that wants to reference what the user was already told."""
     return _UV_CAPABILITY_MESSAGES.get(uv_capability, "this key's PIN/biometric capability "
                                        "could not be classified.")
@@ -306,7 +306,7 @@ class Fido2Factor(AEADKeyslotFactor):
           longer one - see DEFAULT_ENROLL_TIMEOUT_MS). None means unlock_timeout_ms() -
           DEFAULT_UNLOCK_TIMEOUT_MS, or the CRYPTOLUGGAGE_FIDO2_TIMEOUT override.
         :param allow_low_pin_retries: bypass the CLI's PIN-retry-budget gate (an explicit
-          `cl open --fido2`/`trust-hw-key`, never the automatic `cl open` attempt).
+          `cl open --fido2`/`key add-hw-key`, never the automatic `cl open` attempt).
         :param device_source: callable returning an iterable of candidate CtapDevices -
           test injection point. Defaults to real hidraw enumeration (lazy fido2 import).
         """
@@ -510,15 +510,15 @@ class Fido2Factor(AEADKeyslotFactor):
         # output) but that output opened nothing. Either it is simply not enrolled in this
         # Luggage, or - on a CTAP 2.1 key, which keeps one CredRandom per UV state - its
         # PIN/UV state changed since enrollment, so the assertion derived from the "other"
-        # CredRandom: the drift trust-hw-key's enrollment-time warning describes. The label
+        # CredRandom: the drift key add-hw-key's enrollment-time warning describes. The label
         # (which records the enrollment-time state) is unreadable here, so this cannot tell
         # the two apart; say so, naming both, rather than a bare "did not open".
         uv_words = "performed" if candidates[0][1].uv else "not performed"
         self.last_error = (
             f"this key answered (user verification {uv_words}) but its output opened no "
             f"keyslot - it is not enrolled in this Luggage, or its PIN/UV state changed "
-            f"since it was enrolled (then: open another way, key-revoke the old slot and "
-            f"re-run trust-hw-key)")
+            f"since it was enrolled (then: open another way, `key remove-hw-key` the old slot and "
+            f"re-run `key add-hw-key`)")
         return None
 
     def device_id(self):
@@ -551,7 +551,7 @@ class Fido2Factor(AEADKeyslotFactor):
         "other" CredRandom (CTAP 2.1 keeps one per UV state), which happens if the key's
         alwaysUv policy (or firmware) drifted after enrollment. Silently trusting a
         mismatched candidate would mean deriving from state the enrollment-time check never
-        saw - fail cleanly instead, naming trust-hw-key as the fix."""
+        saw - fail cleanly instead, naming `key add-hw-key` as the fix."""
         observed_uv = self._last_unwrap_uv.get(slot_id)
         if observed_uv is None:
             return
@@ -565,8 +565,8 @@ class Fido2Factor(AEADKeyslotFactor):
                 f"This FIDO2 keyslot's user-verification state has changed since it was "
                 f"enrolled (recorded {recorded!r}, observed {observed!r} just now) - "
                 f"{uv_capability_message(label.get('uv_capability', 'unconfigured'))} "
-                f"Open this Luggage another way (your passphrase), re-run trust-hw-key to "
-                f"re-enroll this key under its current state, then key-revoke the old slot.")
+                f"Open this Luggage another way (your passphrase), re-run `key add-hw-key` to "
+                f"re-enroll this key under its current state, then `key remove-hw-key` the old slot.")
 
     def forget(self):
         """Drop every cached result, forcing the next wrap()/unwrap()/device_id() call to
@@ -580,7 +580,7 @@ class Fido2Factor(AEADKeyslotFactor):
         self._enrollment_uv = None
         self._last_unwrap_uv.clear()
 
-    # --- enrollment (trust-hw-key) ---------------------------------------------------------
+    # --- enrollment (key add-hw-key) ---------------------------------------------------------
 
     def enroll_or_reuse_credential(self, luggage_id) -> dict:
         """The enrollment discovery rule (ROADMAP.md - mandatory): never call makeCredential

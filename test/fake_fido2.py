@@ -80,7 +80,7 @@ class FakeCtap2Device(CtapDevice):
     :param product_name: exposed as .product_name (CtapHidDevice has this; plain CtapDevice
       does not - Fido2Factor reads it via getattr(dev, "product_name", None)).
     :param supports_rk: whether resident (discoverable) credentials are supported.
-      cryptoluggage refuses a device without this - see trust-hw-key.
+      cryptoluggage refuses a device without this - see key add-hw-key.
     :param has_pin_capability: whether this device can EVER have a PIN/UV configured at all
       (False models a key with no such capability - the "none" uv_capability case).
     :param pin: the currently configured PIN (None = not configured yet - the

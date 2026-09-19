@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The command-group layer: `secret`, `file`, `luggage`, `key`, `sign` and `utility`.
+"""The command-group layer: `secret`, `file`, `luggage`, `key`, `sign` and `util`.
 
 This sits ON TOP of the vendored autofire registry (which is left untouched): a static table
 maps (group, subcommand[, subsubcommand]) to the canonical name a command is registered
@@ -108,7 +108,7 @@ GROUPS = (
             top_level=("backup",), bare_flags=_FORCE_BARE),
     )),
     Group("key", "keyslots, passphrase, hardware key, TPM", (
-        Sub(("info",), "key-info", "List the keyslots, with a summary by type.",
+        Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
         Sub(("passwd",), "key-passwd", "Change the passphrase."),
         Sub(("add-passphrase",), "key-add-passphrase", "Add another passphrase."),
@@ -137,19 +137,23 @@ GROUPS = (
         Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
         Sub(("info",), "sign-info", "Signing state of this luggage."),
     )),
-    Group("utility", "passgen, system info, help", (
+    Group("util", "passgen, system info, help", (
         Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),
             machine_level=True),
         Sub(("help",), "help", "Show this overview (-v expands it).", top_level=("help",), machine_level=True,
             usage_shell="[<group>|<command>] [-v]", usage_cli="[<group>|<command>] [-v]"),
         Sub(("quit",), "quit", "Close the luggage and leave the prompt.", top_level=("quit",),
             cli=False),
-        Sub(("info",), "utility-info", "The System info box.", cli_command="info",
+        Sub(("info",), "util-info", "The System info box.", cli_command="info",
             usage_cli="[--json] [--quiet]", usage_shell="[--quiet]", machine_level=True),
     )),
 )
 
 GROUP_BY_NAME = {g.name: g for g in GROUPS}
+# `keys` is silently accepted as the `key` group (people type it from habit). It is only an entry
+# in this lookup table: help, usage lines and the group listing iterate GROUPS, so it is never
+# shown anywhere.
+GROUP_BY_NAME["keys"] = GROUP_BY_NAME["key"]
 
 
 def display_words(command: str) -> Optional[list]:

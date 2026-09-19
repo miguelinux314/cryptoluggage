@@ -865,9 +865,9 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
 
     def test_add_tpm_levels_enroll_the_right_factor_with_the_existing_confirmations(self):
         cases = (
-            ("machine", "I TRUST THIS MACHINE UNTIL FIRMWARE CHANGES", "machine", "persistent"),
-            ("--os", "I TRUST THIS MACHINE UNTIL THE BOOT CHAIN CHANGES", "os", "persistent"),
-            ("session", "I TRUST THIS MACHINE", "none", "session"),
+            ("machine", "I TRUST THIS MACHINE ONLY", "machine", "persistent"),
+            ("--os", "I TRUST THIS OS ONLY", "os", "persistent"),
+            ("session", "I TRUST THIS MACHINE UNTIL REBOOT", "none", "session"),
         )
         for word, confirm, binding, scope in cases:
             with self._lug() as (password, path, lug):
@@ -901,7 +901,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def test_add_tpm_same_level_twice_says_already_enrolled(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            self._run(main, "key add-tpm machine", prompt="I TRUST THIS MACHINE UNTIL FIRMWARE CHANGES")
+            self._run(main, "key add-tpm machine", prompt="I TRUST THIS MACHINE ONLY")
             out, mocks = self._run(main, "key add-tpm machine", prompt="x")
             self.assertIn("already enrolled", out)
             self.assertEqual(len(self._tpm_slots(lug)), 1)
@@ -1082,14 +1082,14 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
 
     def test_old_persistent_unbound_slot_still_lists_and_removes(self):
         """A pre-existing bind=none, persistent slot (no longer creatable from the CLI) still
-        opens the Luggage (see _tpm_session), shows in `key info` and is removable by
+        opens the Luggage (see _tpm_session), shows in `key list` and is removable by
         `key remove-tpm` - including as this session's own slot, with no re-auth needed."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            out, _ = self._run(main, "key info")
-            self.assertIn("bind=none scope=persistent", out)
-            self.assertIn("(this session)", out)
-            self.assertIn("Summary: 1 passphrase, 1 tpm2 (TPM).", out)
+            out, _ = self._run(main, "key list")
+            self.assertIn("bind none, persistent", out)
+            self.assertIn("this session", out)
+            self.assertIn("Summary: 2 (1 passphrase, 1 tpm2 (TPM)).", out)
             out, mocks = self._run(main, "key remove-tpm", prompt="unused",
                                    getpass=[bytearray(b"never asked")])
             self.assertIn("Revoked keyslot", out)

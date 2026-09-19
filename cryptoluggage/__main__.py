@@ -334,6 +334,73 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
+def _print_table(title: "str | None", headers: list, rows: list, footer: str = None) -> None:
+    """Print a tabulated box in the same rounded-corner, orange-accent style as _print_box:
+    an optional centered title (None: no title row), a header row (the column names) over a rule, one line per row and an
+    optional footer line under a second rule. Unlike _print_box's label/value rows, every
+    column is left-aligned and sized to its widest cell (headers included).
+
+    :param rows: a list of tuples with one string per header, or (cells, style) pairs where
+      style colors the whole row (e.g. _BOX_WARN_STYLE for a row that needs attention).
+    """
+    normalized = []
+    for row in rows:
+        cells, row_style = row if (len(row) == 2 and isinstance(row[0], (tuple, list))) \
+            else (row, _BOX_VALUE_STYLE)
+        normalized.append(([str(c) for c in cells], row_style))
+    column_count = len(headers)
+    widths = [max([len(headers[i])] + [len(cells[i]) for cells, _ in normalized])
+              for i in range(column_count)]
+    inner = sum(widths) + 3 * (column_count - 1)
+    if footer is not None:
+        inner = max(inner, len(footer))
+    inner = max(inner, len(title or ""))
+
+    def _pad_row(text_cells):
+        fragments = []
+        for i, (style, text) in enumerate(text_cells):
+            if i:
+                fragments.append((_BOX_ACCENT_STYLE, " │ "))
+            fragments.append((style, text.ljust(widths[i])))
+        used = sum(widths) + 3 * (column_count - 1)
+        fragments.append((_BOX_VALUE_STYLE, " " * (inner - used)))
+        return fragments
+
+    def _rule(left, cross, right):
+        segments = ["─" * (w + (1 if i == 0 else 0) + (1 if i == column_count - 1 else 0)
+                          + (1 if 0 < i < column_count - 1 else 0) * 0)
+                    for i, w in enumerate(widths)]
+        line = cross.join("─" * (w + 2) for w in widths)
+        # the outer edges carry one space of padding each: trim the first/last segment to
+        # match a "│ " ... " │" frame.
+        line = "─" + line[1:-1] + "─" if False else line
+        extra = inner - (sum(widths) + 3 * (column_count - 1))
+        return left + line + "─" * extra + right + "\n"
+
+    fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (inner + 2) + "╮\n")]
+    if title is not None:
+        left_pad = max(0, (inner - len(title)) // 2)
+        fragments += [(_BOX_ACCENT_STYLE, "│ "),
+                      (_BOX_ACCENT_STYLE, " " * left_pad + title
+                       + " " * (inner - len(title) - left_pad)),
+                      (_BOX_ACCENT_STYLE, " │\n")]
+        fragments.append((_BOX_ACCENT_STYLE, "├" + "─" * (inner + 2) + "┤\n"))
+    fragments.append((_BOX_ACCENT_STYLE, "│ "))
+    fragments += _pad_row([(_BOX_LABEL_STYLE, h) for h in headers])
+    fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+    fragments.append((_BOX_ACCENT_STYLE, _rule("├", "┼", "┤")))
+    for cells, row_style in normalized:
+        fragments.append((_BOX_ACCENT_STYLE, "│ "))
+        fragments += _pad_row([(row_style, c) for c in cells])
+        fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+    if footer is not None:
+        fragments.append((_BOX_ACCENT_STYLE, "├" + "─" * (inner + 2) + "┤\n"))
+        fragments += [(_BOX_ACCENT_STYLE, "│ "), (_BOX_VALUE_STYLE, footer.ljust(inner)),
+                      (_BOX_ACCENT_STYLE, " │\n")]
+    fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
 def _print_message_box(text: str, style: str = None) -> None:
     """Print a short interface message (the interactive shell's own dispatch-layer feedback -
     unrecognized command, bad parameters, secret not found - not a command's own output) in
@@ -377,6 +444,34 @@ def _format_version_label(format_version: int) -> str:
     if since_version is None:
         return str(format_version)
     return f"{format_version} (cryptoluggage >= v{since_version})"
+
+
+_KEYSLOT_KIND_NAMES = {"passphrase": "passphrase", "fido2": "fido2 (hardware key)",
+                       "tpm2": "tpm2 (TPM)", "unreadable": "unreadable"}
+
+
+def _keyslot_counts(luggage) -> "dict | None":
+    """{type: count} of an OPEN Luggage's keyslots (a slot whose label cannot be read counts
+    as "unreadable"), or None for a format_version 1 Luggage / if the slots cannot be listed.
+    Types live only inside each slot's encrypted label, so this needs an authenticated
+    session - which is why the unauthenticated `cl info <path>` never shows it."""
+    try:
+        slots = luggage.list_keyslots()
+    except (KeyslotError, ValueError):
+        return None
+    counts = {}
+    for slot in slots:
+        kind = "unreadable" if "private_info_error" in slot else slot.get("type")
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+def _format_keyslot_counts(counts: dict) -> str:
+    """"3 (1 passphrase, 1 fido2 (hardware key), 1 tpm2 (TPM))": the total, then each type."""
+    if not counts:
+        return "0"
+    return (f"{sum(counts.values())} ("
+            + ", ".join(f"{n} {_KEYSLOT_KIND_NAMES.get(k, k)}" for k, n in counts.items()) + ")")
 
 
 def print_luggage_info(info: dict = None, as_json: bool = False,
@@ -463,11 +558,20 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             # (a random master key wrapped under keyslots) IS part of what format_version 2
             # means, so the "Format version" row above already says it, and its OK/WARN styling
             # is already the nudge towards `cl luggage upgrade` that a v1 Luggage needs. How many
-            # keyslots a Luggage has stays behind the passphrase, in `key info` - never in this
+            # keyslots a Luggage has stays behind the passphrase, in `key list` - never in this
             # unauthenticated box.
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
                              info.get("luggage_id") or "(none - predates item 16)"))
+                # Like the secret count, only known to a caller that already has an open
+                # session (types are inside the encrypted labels): never in a bare `cl info`.
+                if info.get("keyslot_counts") is not None:
+                    rows.append(("Keyslots", _format_keyslot_counts(info["keyslot_counts"])))
+                elif info.get("keyslot_counts_public") is not None:
+                    # No session: only what the file's plaintext structure shows (see
+                    # Luggage.public_keyslot_counts) - inferred, unauthenticated.
+                    rows.append(("Keyslots (public)",
+                                 _format_keyslot_counts(info["keyslot_counts_public"])))
             else:
                 rows.append(("Luggage ID", "N/A (format v1)"))
             # Rollback check is shown for every format_version, not just >= 2, so its absence
@@ -516,8 +620,10 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     # relative order.
     _lead_labels = ("Name", "Files", "Secrets", "Luggage ID", "SHA-256", "Format version",
                     "Rollback check")
+    _last_labels = ("Keyslots", "Keyslots (public)")
     rows = ([row for label in _lead_labels for row in rows if row[0] == label]
-           + [row for row in rows if row[0] not in _lead_labels])
+           + [row for row in rows if row[0] not in _lead_labels + _last_labels]
+           + [row for row in rows if row[0] in _last_labels])
 
     system_section = ("System info", _system_info_rows(check_updates=check_updates))
     luggage_section = ("Luggage info", rows)
@@ -552,6 +658,7 @@ def _print_open_luggage_box(luggage, check_updates: bool = False,
     if info.get("format_version", 0) >= 2:
         info["rollback_check"] = luggage.rollback_check_at_open
     info["secret_count"] = len(luggage.secrets)
+    info["keyslot_counts"] = _keyslot_counts(luggage)
     print_luggage_info(info, check_updates=check_updates, include_system=include_system)
     print(flush=True)
 
@@ -629,6 +736,101 @@ def warn_if_weak_passphrase(passphrase):
               f"guessable one safe. Consider `passgen` for a strong random one.")
 
 
+_UNLOCKED_TEXT = "*click* (unlocked!)"
+_ACTIVE_WORKING = None
+
+
+class _Working:
+    """A one-line status for a step that can take a while (a key touch, a TPM round trip, the
+    passphrase's key derivation): `Trying the TPM... ◓ 1.4s` animating on a real terminal, then
+    replaced in place by the outcome (`*click* (unlocked!)` / `Error (...)`). Without a terminal
+    (piped, redirected, tests) nothing animates: the label is printed once and the outcome
+    appended, so captured output stays plain text.
+
+    Whatever must print or prompt while it runs (the FIDO2 touch prompt, a PIN prompt) calls
+    _pause_working() first: the animation stops and the line is ended, so that output starts
+    on a fresh line, and the outcome then follows on a line of its own."""
+    FRAMES = "◐◓◑◒"
+
+    def __init__(self, label: str):
+        self.label = label
+        self._stream = None
+        self._animate = False
+        self._thread = None
+        self._stop = threading.Event()
+        self._started = 0.0
+        self._finished = False
+        self._paused = False
+
+    def __enter__(self) -> "_Working":
+        self.start()
+        return self
+
+    def start(self) -> None:
+        global _ACTIVE_WORKING
+        self._stream = sys.stdout
+        self._started = time.monotonic()
+        self._animate = (bool(getattr(self._stream, "isatty", lambda: False)())
+                         and os.environ.get("TERM") != "dumb")
+        if self._animate:
+            self._thread = threading.Thread(target=self._spin, daemon=True)
+            self._thread.start()
+        else:
+            self._stream.write(self.label + " ")
+            self._stream.flush()
+        _ACTIVE_WORKING = self
+
+    def _spin(self) -> None:
+        frame = 0
+        while not self._stop.wait(0.12):
+            elapsed = time.monotonic() - self._started
+            self._stream.write(f"\r{self.label} {self.FRAMES[frame % len(self.FRAMES)]} "
+                               f"{elapsed:.1f}s\x1b[K")
+            self._stream.flush()
+            frame += 1
+
+    def _halt(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def pause(self) -> None:
+        if self._finished or self._paused:
+            return
+        self._halt()
+        self._stream.write((f"\r{self.label}\x1b[K" if self._animate else "") + "\n")
+        self._stream.flush()
+        self._paused = True
+
+    def finish(self, text: str) -> None:
+        global _ACTIVE_WORKING
+        if self._finished:
+            return
+        self._finished = True
+        self._halt()
+        if _ACTIVE_WORKING is self:
+            _ACTIVE_WORKING = None
+        if self._paused or not self._animate:
+            self._stream.write(text + "\n")
+        else:
+            self._stream.write(f"\r{self.label} {text}\x1b[K\n")
+        self._stream.flush()
+
+    def unlocked(self) -> None:
+        self.finish(_UNLOCKED_TEXT)
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if not self._finished:
+            self.finish("Error" if exc_type is not None else "Done")
+        return False
+
+
+def _pause_working() -> None:
+    if _ACTIVE_WORKING is not None:
+        _ACTIVE_WORKING.pause()
+
+
 class CliFido2Interaction(Fido2Interaction):
     """PIN entry for a FIDO2 key, via the CLI - reached only on a key whose own alwaysUv
     policy (or a PIN it already has configured) escalates past cryptoluggage's touch-only
@@ -651,11 +853,13 @@ class CliFido2Interaction(Fido2Interaction):
         self._pin = None
 
     def prompt_up(self) -> None:
+        _pause_working()
         print("Touch your security key now...")
 
     def request_pin(self, permissions, rp_id):
         if self._pin is not None:
             return self._pin
+        _pause_working()
         buf = getpass_bytes(prompt="Security key PIN: ")
         try:
             self._pin = buf.decode("utf-8")
@@ -1141,7 +1345,7 @@ class Main:
 
         Currently: format_version 1 -> 2, keeping the same passphrase. Takes a backup first.
         This also gives the Luggage a random master key wrapped under an initial passphrase
-        keyslot (that is simply what format_version 2 is), so `key info`/`key add-passphrase` work on it
+        keyslot (that is simply what format_version 2 is), so `key list`/`key add-passphrase` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
         this cryptoluggage version's current strongest (Argon2id by default) regardless of what
         this Luggage used before - same reasoning as `key passwd`. kdf="pbkdf2" is deprecated and
@@ -1206,37 +1410,98 @@ class Main:
         if info.get("format_version", 0) >= 2:
             info["rollback_check"] = self.luggage.rollback_check_at_open
         info["secret_count"] = len(self.luggage.secrets)
+        info["keyslot_counts"] = _keyslot_counts(self.luggage)
         print_luggage_info(info, check_updates=not quiet, include_system=include_system)
 
     @autofire.method("check", category="luggage", surfaces="shell")
     def check_luggage(self):
-        """Decrypt and validate every entry in this Luggage, without modifying anything."""
+        """Decrypt and validate every entry in this Luggage, and report the rollback check.
+
+        Nothing is modified. The rollback check compares this Luggage's generation with the
+        record this machine keeps of the newest one it has opened (format_version 2 and up), as
+        it stood when this session opened - the same value `info` shows, since the record
+        updates itself during the open. It is not a signature-chain check: the Luggage keeps
+        no chain of its own for you to verify.
+        """
         try:
             result = self.luggage.check()
         except (cryptoluggage.BadPasswordOrCorruptedException,
                 cryptoluggage.LuggageIntegrityError) as ex:
             print(f"Check FAILED: {ex}")
-            return
+            return False
         manifest_note = (
             "manifest verified." if result["manifest_verified"] else
             "format_version 1 has no manifest, so a deleted row cannot be detected this way.")
         print(f"Check OK: format_version {result['format_version']}, "
               f"{result['checked_rows']} entries decrypted successfully; {manifest_note}")
+        rollback = getattr(self.luggage, "rollback_check_at_open", None)
+        if result["format_version"] < 2 or rollback is None:
+            print("Rollback check: N/A (format_version 1 has no generation counter).")
+        elif rollback["recorded_generation"] is None:
+            print("Rollback check: not present - this machine has no record of this Luggage to "
+                  "compare against yet (new machine, cleared local state, or a passphrase "
+                  "change since).")
+        elif rollback["rollback_detected"]:
+            print(f"Rollback check: INVALID - this Luggage is at generation "
+                  f"{rollback['current_generation']}, behind the {rollback['recorded_generation']} "
+                  f"this machine has seen before: it may have been replaced by an older copy.")
+            return False
+        else:
+            print(f"Rollback check: valid (generation {rollback['current_generation']}).")
+        return True
 
     @autofire.method("backup", category="luggage", surfaces="shell")
     def backup_luggage(self, dest_path, force=False):
-        """Write a consistent copy of this Luggage to dest_path.
+        """Write a copy of this Luggage's secrets and files to dest_path, as a NEW Luggage.
+
+        The copy is independent: it has its own id and master key and is opened with a new
+        password that is asked for here (twice) - not with this Luggage's. Because its id
+        differs, this Luggage's TPM and hardware-key keyslots do not exist on the copy and
+        cannot open it: enroll them again on the copy with `key add-tpm` / `key add-hw-key`.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           dest_path. Pass true/--force to allow overwriting.
         """
         dest_path = os.path.expanduser(dest_path)
-        try:
-            self.luggage.backup(dest_path, overwrite=parse_bool_flag(force))
-        except OverwriteRefuseError:
+        if os.path.exists(dest_path) and not parse_bool_flag(force):
             print(f"{dest_path!r} already exists. Pass 'true' as the second argument (force) "
                   f"(--force on the command line) to overwrite. Nothing was backed up.")
             return False
-        print(f"Backed up to {dest_path}.")
+        hardware = {}
+        try:
+            for slot in self.luggage.list_keyslots():
+                if slot.get("type") in ("tpm2", "fido2"):
+                    hardware[slot["type"]] = hardware.get(slot["type"], 0) + 1
+        except KeyslotError:
+            pass
+        message = (
+            "The backup is a new, independent Luggage with a different id: it is opened with "
+            "the new password you enter now, not with this Luggage's keys. Any TPM key will "
+            "not work on it (its id differs), and neither will hardware-key keyslots; enroll "
+            "them again on the copy with `key add-tpm` / `key add-hw-key`.")
+        if hardware:
+            found = " and ".join(f"{n} {name}" for name, n in (
+                ("TPM keyslot(s)", hardware.get("tpm2")),
+                ("hardware-key keyslot(s)", hardware.get("fido2"))) if n)
+            message += f" This Luggage has {found} that will not be carried over."
+        _print_message_box(message, style=_BOX_INFO_STYLE)
+        password = getpass_bytes("New password for the backup: ")
+        confirmation = getpass_bytes("Confirm the new password: ")
+        try:
+            if password != confirmation:
+                print("Passwords do not match. Nothing was backed up.")
+                return False
+            warn_if_weak_passphrase(password)
+            try:
+                self.luggage.clone_to(dest_path, password, overwrite=parse_bool_flag(force))
+            except (OverwriteRefuseError, ValueError) as ex:
+                print(f"{ex} Nothing was backed up.")
+                return False
+        finally:
+            zero_bytearray(password)
+            zero_bytearray(confirmation)
+        print(f"Backed up to {dest_path} as a new Luggage (different id, opened with the new "
+              f"password).")
+        return True
 
     @autofire.method("compact", category="luggage", surfaces="shell")
     def compact_luggage(self, force=True):
@@ -1265,7 +1530,7 @@ class Main:
               f"{_format_size_human(result['size_after'])} "
               f"({_format_size_human(saved)} reclaimed).")
 
-    @autofire.method("key-info", category="keyslots", surfaces="shell", hidden=True)
+    @autofire.method("key-list", category="keyslots", surfaces="shell", hidden=True)
     def list_keyslots(self, identify=False):
         """List the keyslots that can unlock this Luggage.
 
@@ -1296,36 +1561,43 @@ class Main:
                     Fido2Factor(interaction=CliFido2Interaction()))
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not identify a connected FIDO2 key: {ex}")
-        print(f"{len(slots)} keyslot(s):")
-        for slot in slots:
-            if "label_error" in slot:
-                # A slot's type lives only inside its label, so an unreadable label means the
-                # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                print(f"  {slot['slot_id']}  (type unknown)  "
-                      f"UNREADABLE LABEL ({slot['label_error']})")
-                continue
-            unlocked_note = (" (this session)"
-                             if slot["slot_id"] == self.luggage._unlocked_slot_id else "")
-            device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
-            fido2_note = ""
-            if slot.get("type") == "fido2":
-                fido2_note = (f"  uv={slot.get('uv')}  uv_capability={slot.get('uv_capability')}"
-                             f"  product={slot.get('product')!r}")
-            binding_note = (f"  bind={slot.get('pcr_binding')} scope={slot.get('auth_scope')}"
-                            if slot.get("type") == "tpm2" else "")
-            identify_note = (" <- this key"
-                             if identified_slot_id is not None
-                             and slot["slot_id"] == identified_slot_id else "")
-            print(f"  {slot['slot_id']}  {slot['type']}{device_note}{binding_note}{fido2_note}  "
-                  f"created {slot.get('created')}{unlocked_note}{identify_note}")
+        rows = []
         counts = {}
         for slot in slots:
-            kind = slot.get("type") if "label_error" not in slot else "unreadable"
+            if "private_info_error" in slot:
+                # A slot's type lives only inside its label, so an unreadable label means the
+                # type is genuinely unknown here - there is no plaintext copy to fall back on.
+                rows.append(((slot["slot_id"], "unknown",
+                              f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-", ""),
+                             _BOX_ERROR_STYLE))
+                counts["unreadable"] = counts.get("unreadable", 0) + 1
+                continue
+            kind = slot.get("type")
             counts[kind] = counts.get(kind, 0) + 1
-        kind_names = {"passphrase": "passphrase", "fido2": "fido2 (hardware key)",
-                      "tpm2": "tpm2 (TPM)", "unreadable": "unreadable"}
-        print("Summary: " + (", ".join(f"{n} {kind_names.get(k, k)}" for k, n in counts.items())
-                              or "no keyslots") + ".")
+            details = []
+            if slot.get("device_id"):
+                details.append(f"device {slot['device_id']}")
+            if kind == "fido2":
+                if slot.get("product"):
+                    details.append(str(slot["product"]))
+                details.append(f"uv {slot.get('uv')}, {slot.get('uv_capability')}")
+            elif kind == "tpm2":
+                details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
+            status = []
+            if slot["slot_id"] == self.luggage._unlocked_slot_id:
+                status.append("this session")
+            if identified_slot_id is not None and slot["slot_id"] == identified_slot_id:
+                status.append("<- this key")
+            created = str(slot.get("created") or "-")
+            created = created[:16].replace("T", " ") if len(created) >= 16 else created
+            rows.append(((slot["slot_id"], kind, "; ".join(details) or "-", created,
+                          ", ".join(status)), _BOX_VALUE_STYLE))
+        summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
+        if not rows:
+            print("No keyslots.")
+            return
+        _print_table(None, ["ID", "TYPE", "DETAILS", "CREATED (UTC)", "STATUS"], rows)
+        print(summary)
 
     @autofire.method("key-add-passphrase", category="keyslots", surfaces="shell", hidden=True)
     def add_keyslot(self) -> bool:
@@ -1421,7 +1693,7 @@ class Main:
     def revoke_keyslot(self, slot_id: str, force: bool = False) -> bool:
         """Remove one keyslot, so whatever it held no longer opens this Luggage.
 
-        Run `key info` first to see the slot ids. Not a command of its own: the
+        Run `key list` first to see the slot ids. Not a command of its own: the
         user-visible front-ends are `key remove-passphrase|remove-hw-key|remove-tpm`, which
         pick the slot by type and then run this, guards and all.
 
@@ -1522,7 +1794,7 @@ class Main:
         if slot_id:
             matching = [slot for slot in slots if slot.get("slot_id") == slot_id]
             if not matching:
-                print(f"There is no keyslot {slot_id!r}. Run `key info` to see the slot ids. "
+                print(f"There is no keyslot {slot_id!r}. Run `key list` to see the slot ids. "
                       f"Nothing was removed.")
                 return False
             actual_type = matching[0].get("type")
@@ -1530,7 +1802,7 @@ class Main:
                 found = (f"a {actual_type} keyslot" if actual_type
                          else "a keyslot whose type cannot be read")
                 print(f"Keyslot {slot_id!r} is {found}, not a {noun} one - refusing. "
-                      f"Run `key info` to see which slot is which. Nothing was removed.")
+                      f"Run `key list` to see which slot is which. Nothing was removed.")
                 return False
             return self.revoke_keyslot(slot_id, force=parse_bool_flag(force))
         of_type = [slot for slot in slots if slot.get("type") == slot_type]
@@ -1553,7 +1825,7 @@ class Main:
 
         Without slot_id, the only passphrase keyslot is removed (with several, they are
         listed and the slot_id is asked for). With one, it must be a passphrase slot. Run
-        `key info` to see the slot ids. All the safeguards of a keyslot removal apply: the
+        `key list` to see the slot ids. All the safeguards of a keyslot removal apply: the
         last remaining keyslot can never be removed, removing down to only a session-scoped
         slot is refused, and removing down to no passphrase at all needs a typed
         confirmation (or force).
@@ -1573,7 +1845,7 @@ class Main:
 
         Without slot_id, the only hardware-key keyslot is removed (with several, they are
         listed and the slot_id is asked for). With one, it must be a hardware-key slot. Run
-        `key info` to see the slot ids. All the safeguards of a keyslot removal apply (see
+        `key list` to see the slot ids. All the safeguards of a keyslot removal apply (see
         `key remove-passphrase`).
 
         :param slot_id: the slot to remove (must be a hardware-key slot).
@@ -1589,7 +1861,7 @@ class Main:
         """Remove a TPM keyslot.
 
         Without slot_id, the only TPM keyslot is removed (with several, they are listed and
-        the slot_id is asked for). With one, it must be a TPM slot. Run `key info` to see the
+        the slot_id is asked for). With one, it must be a TPM slot. Run `key list` to see the
         slot ids. All the safeguards of a keyslot removal apply (see
         `key remove-passphrase`).
 
@@ -1776,15 +2048,20 @@ class Main:
             "is what stands between them and it.")
         level_texts = {
             "none": (
-                "No PCR binding: keeps working across all updates, and stops only if the TPM "
-                "itself is cleared.",
-                "I TRUST THIS MACHINE"),
+                "No PCR binding: keeps working across all updates, permanently, and stops "
+                "only if the TPM itself is cleared.",
+                "I TRUST THIS MACHINE PERMANENTLY"),
+            "session": (
+                "No PCR binding, but the local secret is kept in the runtime directory "
+                "(tmpfs), not in your home directory: this slot stops working at the next "
+                "reboot, by design.",
+                "I TRUST THIS MACHINE UNTIL REBOOT"),
             "machine": (
                 "WILL stop unsealing after a BIOS/UEFI firmware update, after a change to "
                 "firmware settings (boot order, Secure Boot on/off, CPU/memory options), or "
                 "after adding/removing hardware whose option ROM the firmware runs. It does "
                 "NOT lapse on kernel, bootloader or OS updates.",
-                "I TRUST THIS MACHINE UNTIL FIRMWARE CHANGES"),
+                "I TRUST THIS MACHINE ONLY"),
             "os": (
                 "WILL stop unsealing after a shim/GRUB/systemd-boot update, a Secure Boot "
                 "certificate/revocation-list (dbx) update, a Machine Owner Key change, or "
@@ -1792,11 +2069,12 @@ class Main:
                 "your boot chain: with GRUB (Debian/Ubuntu default) a kernel update alone does "
                 "NOT; with a unified kernel image or EFI-stub kernel started directly by the "
                 "firmware, every kernel update DOES.",
-                "I TRUST THIS MACHINE UNTIL THE BOOT CHAIN CHANGES"),
+                "I TRUST THIS OS ONLY"),
         }
-        level_text, confirm_text = level_texts[bind]
+        level_key = "session" if (session and bind == "none") else bind
+        level_text, confirm_text = level_texts[level_key]
         message = preamble + "\n\n" + level_text
-        if session:
+        if session and level_key != "session":
             message += (
                 "\n\nsession=true: the local secret goes to the runtime directory (tmpfs), so "
                 "this slot stops working at the next reboot by design, and is not stored in "
@@ -1970,7 +2248,7 @@ class Main:
                               "pass the previous one to `sign <file> <prev_signature>`"))
         _print_box([("Signing info", rows)])
 
-    @autofire.method("passgen", category="utility", surfaces="shell")
+    @autofire.method("passgen", category="util", surfaces="shell")
     def generate_password(self, length: int = 32, alphabet_type: str = "full"):
         """Generate and print a random password of given length and type.
         :param length: number of characters in the generated password.
@@ -1990,7 +2268,7 @@ class Main:
         password = ''.join(secrets.choice(alphabet) for _ in range(length))
         print(f"pass: {password}")
 
-    @autofire.method("quit", "exit", category="utility", surfaces="shell")
+    @autofire.method("quit", "exit", category="util", surfaces="shell")
     def exit_luggage(self):
         """Close the current Luggage and exit."""
         # Explicit, rather than relying on Luggage.__del__ firing once every reference (this
@@ -2003,8 +2281,8 @@ class Main:
         print("Bye")
         sys.exit(0)
 
-    @autofire.method("utility-info", category="utility", surfaces="shell", hidden=True)
-    def utility_info(self, quiet: bool = False):
+    @autofire.method("util-info", category="util", surfaces="shell", hidden=True)
+    def util_info(self, quiet: bool = False):
         """Show the System info box: this cryptoluggage's and its libraries' versions, and
         which hardware-key/TPM support this machine has. Needs no luggage.
 
@@ -2012,7 +2290,7 @@ class Main:
         """
         _print_box([("System info", _system_info_rows(check_updates=not parse_bool_flag(quiet)))])
 
-    @autofire.method("help", category="utility", surfaces="shell")
+    @autofire.method("help", category="util", surfaces="shell")
     def help(self, command: str = None, subcommand: str = None, subsubcommand: str = None,
              verbose: bool = False):
         """Show the command groups and their purpose.
@@ -2142,26 +2420,32 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
                 print("This security key needs to be unplugged and reinserted before "
                       "another PIN attempt - skipping the automatic FIDO2 attempt.")
                 return None
-    print("Trying the FIDO2 security key (touch it now if it blinks)...")
+    working = _Working("Trying the FIDO2 security key...")
+    working.start()
     try:
         # The very device object gates 2/3 just checked is handed over (fido2_device=),
         # never a second enumeration: a key plugged in or swapped between the gates and
         # this open could otherwise resolve to a different device than the one whose
         # PIN-retry budget was just read - and the multi-device refusal would then rest on
         # a re-check rather than on the check the user saw.
-        return cryptoluggage.Luggage(
+        luggage = cryptoluggage.Luggage(
             path=expanded_path, passphrase=None, legacy=legacy, try_fido2=True,
             try_tpm=False, fido2_interaction=interaction, accept_rollback=accept_rollback,
             fido2_device=factor.device())
+        working.unlocked()
+        return luggage
     except cryptoluggage.BadPasswordOrCorruptedException as ex:
         _reject_pin_if_needed(interaction, ex)
-        print(f"FIDO2 attempt did not open this Luggage ({ex}) - falling back to a "
-              f"passphrase.")
+        working.finish(f"Error ({ex}) - falling back to a passphrase.")
         return None
     except KeyboardInterrupt:
-        print()
-        print("FIDO2 attempt cancelled - falling back to a passphrase.")
+        working.finish("Cancelled - falling back to a passphrase.")
         return None
+    except BaseException:
+        # Anything else (rollback, luggage in use, ...) is reported by the caller's own
+        # handlers; finish this status line first so their message starts on a fresh line.
+        working.finish("Error")
+        raise
 
 
 def _tpm_status_report() -> str:
@@ -2340,19 +2624,26 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
     try:
         luggage = None
         if try_tpm_first:
-            print("Trying the TPM...")
+            working = _Working("Trying the TPM...")
+            working.start()
             automatic_kind = "tpm"
             try:
                 luggage = cryptoluggage.Luggage(
                     path=expanded_path, passphrase=None, legacy=legacy, try_tpm=True,
                     try_fido2=False)
+                working.unlocked()
             except cryptoluggage.BadPasswordOrCorruptedException as ex:
                 # One line naming the reason (the factor's own last_error, carried on the
                 # exception as factor_detail - never a raw traceback or raw tpm2-tools stderr).
                 reason = getattr(ex, "factor_detail", None)
-                print("The TPM did not unlock this Luggage"
-                      + (f" ({reason})" if reason else "")
-                      + " - falling back to a passphrase.")
+                working.finish("Error"
+                               + (f" ({reason})" if reason else "")
+                               + " - falling back to a passphrase.")
+            except BaseException:
+                # Anything else (rollback, luggage in use, ...) is reported by the handlers
+                # below; finish this status line first so their message starts on a fresh line.
+                working.finish("Error")
+                raise
         if luggage is None:
             automatic_kind = "fido2"
             luggage = _try_fido2_open(expanded_path, legacy=legacy, no_fido2=no_fido2,
@@ -2366,12 +2657,14 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
         except KeyboardInterrupt:
             print()
             sys.exit(-1)
-        luggage = cryptoluggage.Luggage(
-            path=expanded_path,
-            passphrase=passphrase,
-            legacy=legacy,
-            try_fido2=False,
-            try_tpm=False)
+        with _Working("Unlocking with the passphrase...") as working:
+            luggage = cryptoluggage.Luggage(
+                path=expanded_path,
+                passphrase=passphrase,
+                legacy=legacy,
+                try_fido2=False,
+                try_tpm=False)
+            working.unlocked()
     except cryptoluggage.BadPasswordOrCorruptedException:
         print(f"Cannot open {luggage_path}. Is the password OK?")
         sys.exit(-1)
@@ -2439,7 +2732,7 @@ _CATEGORIES = [
     ("luggage", "Luggage management", 3),
     ("keyslots", "Keyslots", 4),
     ("signing", "Signing", 5),
-    ("utility", "Utility", 6),
+    ("util", "Util", 6),
 ]
 
 
@@ -2558,10 +2851,28 @@ def _print_autofire_command_help(cmd: "autofire.Command", prefix: str = "",
     if usage is None:
         head = [f"<{p.name}>" for p in cmd.resource_params if p.required]
         usage = f"{prefix}{cmd.name} " + " ".join(head + [_params_usage(cmd, surface)])
-    detail, param_rows = _split_docstring_params(cmd.detail)
+    summary, full_detail = _summary_and_detail(cmd)
+    detail, param_rows = _split_docstring_params(full_detail)
     arg_rows = param_rows + ([("Same as", same_as)] if same_as else [])
-    _print_command_help_box(title or prefix + "/".join(cmd.names), cmd.summary, detail,
+    _print_command_help_box(title or prefix + "/".join(cmd.names), summary, detail,
                             usage.strip(), arg_rows)
+
+
+def _summary_and_detail(cmd: "autofire.Command") -> tuple:
+    """(summary, detail) for a command's help card. autofire itself takes only the FIRST LINE
+    of a docstring as the summary, so a docstring whose first sentence wraps onto a second line
+    had its summary cut mid-sentence and the rest pushed into the detail; here the summary is
+    the whole first paragraph (up to a blank line or the first `:param`/`:return` line) joined
+    into one line. Commands without a docstring keep autofire's own split."""
+    doc = getattr(getattr(cmd, "func", None), "__doc__", None)
+    if not doc:
+        return cmd.summary, cmd.detail
+    lines = inspect.cleandoc(doc).splitlines()
+    end = 0
+    while end < len(lines) and lines[end].strip() and not lines[end].lstrip().startswith(":"):
+        end += 1
+    summary = " ".join(line.strip() for line in lines[:end])
+    return (summary or cmd.summary), "\n".join(lines[end:]).strip()
 
 
 def _find_command(fire: autofire.AutoFire, name: str, surface: str):
@@ -2622,14 +2933,6 @@ def _top_level_shortcuts(fire: autofire.AutoFire, surface: str) -> list:
     return rows
 
 
-def _shortcut_names() -> str:
-    names = []
-    for group in cli_groups.GROUPS:
-        if group.name in ("secret", "file"):
-            names += [t for sub in group.subs for t in sub.top_level]
-    return " ".join(names)
-
-
 def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
                          surface: str) -> None:
     _print_box([_group_section(group, fire, surface)])
@@ -2657,25 +2960,25 @@ def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
               "`verify` or `info` as `./verify`.")
 
 
+def _shortcut_section(group_name: str, title: str) -> tuple:
+    """The top-level commands of the secret/file group (`sls`, `scat`, `ls`, ...), listed
+    right in the main help so they are discoverable without opening the group."""
+    group = cli_groups.GROUP_BY_NAME[group_name]
+    return (title, [("/".join(sub.top_level), sub.summary)
+                    for sub in group.subs if sub.top_level and sub.path])
+
+
 def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> None:
+    shortcuts = [_shortcut_section("secret", "Secret commands"),
+                 _shortcut_section("file", "File commands")]
     if verbose:
         sections = [_group_section(g, fire, surface) for g in cli_groups.GROUPS]
         sections.append(("Top-level shortcuts", _top_level_shortcuts(fire, surface)))
         _print_box(sections)
     else:
-        _print_box([("Command groups", [(g.name, g.purpose) for g in cli_groups.GROUPS])])
+        _print_box([("Command groups", [(g.name, g.purpose) for g in cli_groups.GROUPS]),
+                    *shortcuts])
     print(flush=True)
-    if surface == "cli":
-        print("Usage: cl <group> <subcommand> <luggage_path> [arguments]. The secret and file "
-              f"commands are also available as top-level shortcuts ({_shortcut_names()}), "
-              "e.g. `cl scat <luggage_path> <name>`.")
-        print("`cl help <group>` (or `cl <group>`) lists a group; `cl help -v` expands every "
-              "group; `cl help <group> <subcommand>` or `cl <command> -h` shows one command.")
-    else:
-        print("Usage: <group> <subcommand> [arguments]. The secret and file commands are also "
-              f"available as top-level shortcuts ({_shortcut_names()}).")
-        print("`help <group>` (or just `<group>`) lists a group; `help -v` expands every group; "
-              "`help <group> <subcommand>` or `<command> -h` shows one command.")
 
 
 def _top_level_group_equivalent(name: str) -> "str | None":
@@ -2751,7 +3054,7 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
             return
         parsers = invocation_parsers or _build_invocation_parser()[1]
         _print_argparse_command_help(
-            parsers[first], same_as="luggage " + first if first != "info" else "luggage info, utility info")
+            parsers[first], same_as="luggage " + first if first != "info" else "luggage info, util info")
         return
     raise autofire.UnknownCommandError(first)
 
@@ -2761,7 +3064,7 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
 # here for real, as a thin wrapper over the same Main method the prompt runs (see
 # _register_cli_wrappers). open/create/info/key tpm ... stay hand-written argparse
 # subparsers (see _build_invocation_parser) since none of them fit that shape. Commands
-# marked hidden=True are reachable only through their group (`cl key info <path>`), never as
+# marked hidden=True are reachable only through their group (`cl key list <path>`), never as
 # a top-level word.
 cli_fire = cli_groups.KebabFlagFire()
 _register_categories(cli_fire)
@@ -2836,7 +3139,7 @@ def _make_cli_wrapper(method_name: str):
     return wrapper
 
 
-# Main methods that get a one-shot twin. (print_info/`info`, `help`, `quit`, `utility-info` and
+# Main methods that get a one-shot twin. (print_info/`info`, `help`, `quit`, `util-info` and
 # the machine-level key tpm ... commands are not luggage-resource commands.)
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
@@ -2878,7 +3181,7 @@ def _cli_compact(luggage, lazy=False):
     Main(luggage=luggage).compact_luggage(force=not parse_bool_flag(lazy))
 
 
-@cli_fire.command("passgen", category="utility", surfaces="cli", result=_exit_code_lenient)
+@cli_fire.command("passgen", category="util", surfaces="cli", result=_exit_code_lenient)
 def _cli_passgen(length=32, alphabet_type="full"):
     """Generate and print a random password of given length and type.
 
@@ -3032,13 +3335,13 @@ def __main__():
         _run_help_or_exit(topic, verbose=any(a in cli_groups.VERBOSE_FLAGS for a in args))
     if any(a in cli_groups.HELP_FLAGS for a in args):
         _run_help_or_exit(words, verbose=False)
-    if resolution.kind == "command" and resolution.sub.command == "utility-info" and any(
+    if resolution.kind == "command" and resolution.sub.command == "util-info" and any(
             not a.startswith("-") for a in args):
-        _print_message_box("`utility info` takes no luggage path; use `luggage info <path>`.")
+        _print_message_box("`util info` takes no luggage path; use `luggage info <path>`.")
         sys.exit(2)
 
     # System info first, on every command - except the info family (`info`, `luggage info`,
-    # `utility info`), which prints its own System info box (and must stay clean for --json).
+    # `util info`), which prints its own System info box (and must stay clean for --json).
     # For a command whose stdout is a document (`cl sign ... > record.json`) the banner goes
     # to stderr, like the boxes its resource prints (see _open_luggage_resource_boxes_to_stderr).
     banner_printed = name != "info"
@@ -3094,6 +3397,11 @@ def __main__():
         except FileNotFoundError as ex:
             print(str(ex))
             sys.exit(-1)
+        if info.get("format_version", 0) >= 2:
+            public_counts = cryptoluggage.Luggage.public_keyslot_counts(
+                os.path.expanduser(options.luggage_path))
+            if public_counts is not None:
+                info["keyslot_counts_public"] = public_counts
         if options.check and "format_version" in info and info["format_version"] >= 2:
             passphrase = getpass_bytes("Passphrase: ")
             try:
@@ -3104,6 +3412,7 @@ def __main__():
                 try:
                     info["rollback_check"] = luggage.check_rollback_detector()
                     info["secret_count"] = len(luggage.secrets)
+                    info["keyslot_counts"] = _keyslot_counts(luggage)
                 finally:
                     luggage.close()
             except cryptoluggage.BadPasswordOrCorruptedException:

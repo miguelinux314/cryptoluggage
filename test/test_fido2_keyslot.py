@@ -548,9 +548,9 @@ class TestFido2KeyslotReview(unittest.TestCase):
             import base64
             for slot in slots:
                 if slot["slot_id"] == slot_id:
-                    token = bytearray(base64.b64decode(slot["label"]))
+                    token = bytearray(base64.b64decode(slot["private_info"]))
                     token[len(token) // 2] ^= 0xFF  # corrupt the ciphertext body
-                    slot["label"] = base64.b64encode(bytes(token)).decode("utf-8")
+                    slot["private_info"] = base64.b64encode(bytes(token)).decode("utf-8")
             cursor = luggage.db_conn.cursor()
             luggage._write_keyslots(slots, cursor)
             luggage._bump_manifest(cursor)
@@ -559,7 +559,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         try:
             self.assertEqual(opened._unlocked_slot_id, slot_id)
             listed = [s for s in opened.list_keyslots() if s["slot_id"] == slot_id][0]
-            self.assertIn("label_error", listed)
+            self.assertIn("private_info_error", listed)
         finally:
             opened.close()
 

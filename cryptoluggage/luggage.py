@@ -341,6 +341,40 @@ def _keyslot_wrap_aad(luggage_id, slot_id: str) -> bytes:
             + hashlib.sha256(slot_id.encode("utf-8")).digest())
 
 
+# A keyslot's "private_info" (formerly called "label" - old files are still read) is padded to
+# at least this many plaintext bytes, and above that to a multiple of the bucket, so its
+# ciphertext length is the same for every factor type: the slot's type must not show through how
+# long its (encrypted) description is. Unpadded old ones stay readable.
+_PRIVATE_INFO_MIN_SIZE = 512
+_PRIVATE_INFO_BUCKET = 256
+
+
+def _encode_private_info(fields: dict) -> bytes:
+    """The JSON plaintext of a slot's private_info, padded (with a "pad" filler field) to
+    _PRIVATE_INFO_MIN_SIZE bytes, or the next multiple of _PRIVATE_INFO_BUCKET if the fields
+    alone are bigger than that."""
+    overhead = len(json.dumps({**fields, "pad": ""}).encode("utf-8"))
+    target = max(_PRIVATE_INFO_MIN_SIZE,
+                 -(-overhead // _PRIVATE_INFO_BUCKET) * _PRIVATE_INFO_BUCKET)
+    return json.dumps({**fields, "pad": "0" * (target - overhead)}).encode("utf-8")
+
+
+def _decode_private_info(plaintext: bytes) -> dict:
+    """Parse a private_info plaintext (padded or not) back to its fields, dropping the pad."""
+    fields = json.loads(plaintext)
+    if not isinstance(fields, dict):
+        raise BadPasswordOrCorruptedException("A keyslot's private_info is not a JSON object.")
+    fields.pop("pad", None)
+    return fields
+
+
+def _slot_private_info_token(slot: dict) -> bytes:
+    """The (base64-decoded) encrypted private_info of a slot dict: the current field name, or
+    "label" - what files written before the rename call it."""
+    encoded = slot["private_info"] if "private_info" in slot else slot["label"]
+    return base64.b64decode(encoded, validate=True)
+
+
 def _keyslot_label_aad(luggage_id, slot_id: str, format_version: int) -> bytes:
     """AAD for a keyslot's label (encrypted under the master key, readable only once the
     Luggage is already unlocked by any slot). Unlike the wrap AAD, this one DOES include
@@ -1771,14 +1805,14 @@ class Luggage:
     # format_version >= 2 only: the authenticated manifest row (see LuggageAEAD, _read_manifest).
     manifest_id = -4
     # format_version >= 2 only (see KeyslotFactor): the keyslot row - a JSON array, one object
-    # per enrolled keyslot, of the shape {"slot_id", "params", "wrapped_key", "label"}. Its
+    # per enrolled keyslot, of the shape {"slot_id", "params", "wrapped_key", "private_info"}. Its
     # STRUCTURE is plaintext by necessity (the master key is not known yet when an unlock
     # attempt starts), but every field that carries meaning is independently encrypted inside
-    # it: "wrapped_key" under that slot's own KEK, "label" under the master key. Its integrity
+    # it: "wrapped_key" under that slot's own KEK, "private_info" under the master key. Its integrity
     # is covered by the manifest via keyslots_digest - see _verify_manifest_matches_disk.
     #
     # Note there is deliberately no plaintext "type" tag saying which kind of factor a slot
-    # belongs to: the factor type is recorded only inside the encrypted "label", and unlocking
+    # belongs to: the factor type is recorded only inside the encrypted "private_info", and unlocking
     # simply tries whatever factor the caller actually has against every slot in turn (see
     # _master_key_from_keyslots). "params" is per-factor and its shape can still hint at the
     # likely factor category to an observer - an accepted, structurally unavoidable residue,
@@ -2253,6 +2287,53 @@ class Luggage:
         except Exception:
             return False
 
+    @classmethod
+    def public_keyslot_counts(cls, path: str) -> "dict | None":
+        """What the file's PUBLIC structure says about its keyslots, without any passphrase:
+        {type: count}, inferred exactly like tpm_keyslots_present does (a slot carries no
+        plaintext type tag, and nothing here is authenticated - the real types live in each
+        slot's encrypted label, see list_keyslots). A slot with non-empty KDF params is
+        "passphrase"-shaped; one whose wrapped_key parses as a TPM container is "tpm2"; any
+        other slot (empty params, opaque wrapped key) is "fido2" - the only such factor today.
+        Anyone who can read the file can already see all of this; this only reports it.
+
+        :return: None if the file cannot be read as a format_version >= 2 Luggage (missing,
+          not a Luggage, no keyslot row, malformed JSON); never raises.
+        """
+        try:
+            from cryptoluggage.tpmd import protocol as _tpm_protocol
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+                slots = json.loads(row[0])
+                if not isinstance(slots, list):
+                    return None
+                counts = {}
+                for slot in slots:
+                    if not isinstance(slot, dict):
+                        return None
+                    if slot.get("params"):
+                        kind = "passphrase"
+                    else:
+                        try:
+                            wrapped = base64.b64decode(slot.get("wrapped_key", ""), validate=True)
+                            container = json.loads(wrapped.decode("utf-8"))
+                        except Exception:
+                            container = None
+                        kind = ("tpm2" if isinstance(container, dict)
+                                and container.get("t") == _tpm_protocol.CONTAINER_TYPE
+                                else "fido2")
+                    counts[kind] = counts.get(kind, 0) + 1
+                return counts
+            finally:
+                conn.close()
+        except Exception:
+            return None
+
     @staticmethod
     def _keyslots_digest_of(raw: bytes) -> str:
         """sha256 (hex) of the keyslot row's exact on-disk bytes - what the manifest records so
@@ -2477,19 +2558,16 @@ class Luggage:
         against, so with none there is nothing to compare, and refusing here would turn a
         master key that WAS just recovered into a permanent lockout of a device-only Luggage
         over one damaged, non-secret, non-load-bearing row - list_keyslots reports such a
-        label as label_error for the same reason. Any exception verify_post_unlock itself
+        private_info as private_info_error for the same reason. Any exception verify_post_unlock itself
         raises propagates untouched.
 
         :raises BadPasswordOrCorruptedException: from verify_post_unlock, on a mismatch.
         """
         try:
-            label_token = base64.b64decode(slot["label"], validate=True)
             label_plaintext = self._label_aead(master_key).decrypt_binary(
-                label_token, aad=_keyslot_label_aad(
+                _slot_private_info_token(slot), aad=_keyslot_label_aad(
                     self.params.luggage_id, slot.get("slot_id"), self.params.format_version))
-            label = json.loads(label_plaintext)
-            if not isinstance(label, dict):
-                return
+            label = _decode_private_info(label_plaintext)
         except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
                 binascii.Error, json.JSONDecodeError):
             return
@@ -2538,27 +2616,24 @@ class Luggage:
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         label_fields.update(factor.label_extra())
-        label = json.dumps(label_fields).encode("utf-8")
+        label = _encode_private_info(label_fields)
         return {
             "slot_id": slot_id,
             "params": slot_params,
             "wrapped_key": wrapped_key,
-            "label": base64.b64encode(cls._label_aead(master_key).encrypt_binary(
+            "private_info": base64.b64encode(cls._label_aead(master_key).encrypt_binary(
                 label, aad=_keyslot_label_aad(luggage_id, slot_id, format_version),
                 nonce=label_nonce)).decode("utf-8"),
         }
 
     def _decrypt_keyslot_label(self, slot: dict) -> dict:
-        """Decrypt one slot's label with this Luggage's master key.
+        """Decrypt one slot's private_info with this Luggage's master key (the padding is
+        dropped). Also reads slots written before the field was renamed from "label".
         :raises BadPasswordOrCorruptedException: if it does not authenticate."""
-        token = base64.b64decode(slot["label"], validate=True)
         plaintext = self._label_aead(self._raw_master_key_bytes()).decrypt_binary(
-            token, aad=_keyslot_label_aad(
+            _slot_private_info_token(slot), aad=_keyslot_label_aad(
                 self.params.luggage_id, slot["slot_id"], self.params.format_version))
-        label = json.loads(plaintext)
-        if not isinstance(label, dict):
-            raise BadPasswordOrCorruptedException("A keyslot label is not a JSON object.")
-        return label
+        return _decode_private_info(plaintext)
 
     def list_keyslots(self) -> list:
         """Describe every enrolled keyslot of this (already unlocked) Luggage.
@@ -2572,7 +2647,7 @@ class Luggage:
           see Fido2Factor.label_extra) - passed through verbatim, whatever they are, so a
           later factor type never needs a change here just to have its own fields shown. A
           slot whose label does not decrypt (corrupted, or tampered with) is still listed,
-          with "type": None and "label_error" instead, rather than failing the whole listing:
+          with "type": None and "private_info_error" instead, rather than failing the whole listing:
           the point of this command is often to find out what is wrong with a Luggage.
         :raises KeyslotError: if this Luggage has no envelope (format_version 1 - nothing to
           list).
@@ -2589,7 +2664,7 @@ class Luggage:
                 label = self._decrypt_keyslot_label(slot)
             except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
                     binascii.Error, json.JSONDecodeError) as ex:
-                entry["label_error"] = str(ex) or type(ex).__name__
+                entry["private_info_error"] = str(ex) or type(ex).__name__
             else:
                 # Verbatim pass-through of every label field - except that the plaintext
                 # structure's own slot_id (the one every keyslot operation addresses the
@@ -3593,6 +3668,54 @@ class Luggage:
         finally:
             dest_conn.close()
 
+    def clone_to(self, dest_path: str, new_passphrase: "Passphrase", overwrite: bool = False) -> None:
+        """Write an INDEPENDENT copy of this Luggage's contents (every secret and every stored
+        file and folder) to dest_path, as a brand-new Luggage: its own luggage_id, its own
+        random master key, and a single passphrase keyslot for new_passphrase.
+
+        Unlike backup() - an exact snapshot of the database - nothing about this Luggage's key
+        setup carries over: TPM and hardware-key keyslots are bound to this Luggage's id, so they
+        do not exist on the copy (enroll them again there), and this machine's rollback and
+        signing records belong to this Luggage only. The copy is built in a temporary sibling
+        file and moved into place only once complete, so a failure never leaves a half-written
+        file (or destroys an existing one) at dest_path.
+
+        :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
+        :raises ValueError: if dest_path is this Luggage's own file.
+        """
+        dest_path = os.path.abspath(dest_path)
+        if os.path.exists(dest_path):
+            if os.path.samefile(dest_path, self.path):
+                raise ValueError("The destination is this Luggage's own file.")
+            if not overwrite:
+                raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
+        fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(dest_path) or ".",
+                                         prefix=".clone-", suffix=".tmp")
+        os.close(fd)
+        os.remove(temp_path)
+        try:
+            with Luggage.create_new(path=temp_path, passphrase=new_passphrase) as copy:
+                for name in self.secrets:
+                    copy.secrets[name] = self.secrets[name]
+                nodes = list(self.encrypted_fs.root.get_descendents(get_files=True,
+                                                                    get_dirs=True))
+                for node in sorted(nodes, key=lambda n: n.path):
+                    if hasattr(node, "children"):
+                        # Folders are recreated even when empty (deleting a folder's last file
+                        # leaves it behind); files below create their parents anyway.
+                        copy.encrypted_fs.dir_from_path(node.path, create=True)
+                    else:
+                        copy.encrypted_fs.insert_disk_file(
+                            node.path, io.BytesIO(self.encrypted_fs[node.path]))
+                copy.encrypted_fs._replace_root_dumps(
+                    cursor=copy.db_conn.cursor(), commit=True)
+            os.replace(temp_path, dest_path)
+        except BaseException:
+            for leftover in (temp_path, temp_path + "-journal"):
+                if os.path.exists(leftover):
+                    os.remove(leftover)
+            raise
+
     @classmethod
     def inspect(cls, path: str) -> dict:
         """Return publicly-visible information about the Luggage at path, without needing
@@ -3669,7 +3792,7 @@ class Luggage:
             # master key is wrapped in keyslots is no longer an independent fact worth its own
             # field: it is exactly what format_version >= 2 means, so "format_version": 2
             # already says it. How MANY keyslots there are is a property of who can open the
-            # Luggage, which belongs behind a passphrase (Luggage.list_keyslots / `cl key info`, and
+            # Luggage, which belongs behind a passphrase (Luggage.list_keyslots / `cl key list`, and
             # Luggage.check()'s "keyslot_count"), not in this deliberately unauthenticated view.
             if params.kdf == "argon2id":
                 info["argon2_memory_cost_kib"] = params.argon2_memory_cost_kib

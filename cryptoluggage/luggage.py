@@ -395,6 +395,12 @@ class KeyslotFactor:
         plaintext.
       - label_extra(): extra fields merged into the slot's ENCRYPTED label at enrollment (e.g.
         a FIDO2 slot's rp_id/uv policy). Defaults to none.
+      - verify_post_unlock(slot_id, label): called once, right after this factor's unwrap()
+        produced the winning slot's master key AND that slot's label has been decrypted - the
+        one hook that can see both. Most factors need nothing here (the default is a no-op);
+        FIDO2 uses it for its mandatory UV-consistency post-check, which needs the label (only
+        decryptable once the master key is already known) to compare against what unwrap()
+        itself observed. Raise BadPasswordOrCorruptedException to fail the open anyway.
 
     last_error: set by a factor that caught its own ordinary failure during an unwrap() it
     raised out of instead of returning None from; read by the CLI to explain why an automatic,
@@ -417,6 +423,9 @@ class KeyslotFactor:
 
     def label_extra(self) -> dict:
         return {}
+
+    def verify_post_unlock(self, slot_id: str, label: dict) -> None:
+        pass
 
 
 class AEADKeyslotFactor(KeyslotFactor):
@@ -540,6 +549,10 @@ class PassphraseFactor(AEADKeyslotFactor):
 # recorded in a slot's encrypted label. Never used to decide which slot to TRY (slots carry no
 # plaintext type at all - every factor is tried against every slot, see
 # Luggage._master_key_from_keyslots); this only names what this version knows how to build.
+# "fido2" (cryptoluggage.fido2_keyslot.FIDO2_SLOT_TYPE) is a recognized slot type too, but
+# deliberately not listed here: adding Fido2Factor to this dict would need a module-level
+# import of fido2_keyslot (and therefore, indirectly, of the `fido2` package) that every
+# other path through this file would then pay for - see fido2_keyslot.py's own docstring.
 KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor}
 
 
@@ -2223,6 +2236,57 @@ class Luggage:
                 "This Luggage's keyslot row is not a JSON array of objects.")
         return slots
 
+    @staticmethod
+    def _slot_looks_like_fido2(slot: dict) -> bool:
+        """Structural guess at whether slot is FIDO2-shaped - never trusted for anything but
+        deciding whether it is worth even TRYING a FIDO2 factor against it (see
+        fido2_keyslots_present). A FIDO2 slot's params are always {} (see Fido2Factor.
+        new_slot_params) - so is a malformed/corrupted slot's, so this alone cannot tell them
+        apart, and does not need to: trying a factor against a slot it does not belong to is
+        always safe, just wasted work (see KeyslotFactor's own docstring)."""
+        params = slot.get("params")
+        if params not in (None, {}):
+            return False
+        try:
+            wrapped = base64.b64decode(slot["wrapped_key"], validate=True)
+        except (KeyError, TypeError, ValueError, binascii.Error):
+            return False
+        # Exclude anything that parses as a TPM container (a JSON object with a "t" key) -
+        # a TPM slot's params are also {}, so this is what actually tells the two apart.
+        try:
+            decoded = json.loads(wrapped)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return True
+        return not (isinstance(decoded, dict) and "t" in decoded)
+
+    @classmethod
+    def fido2_keyslots_present(cls, path: str) -> bool:
+        """Whether the Luggage at path has at least one keyslot that is structurally
+        FIDO2-shaped - a cheap, read-only, no-passphrase gate `cl open` checks BEFORE
+        constructing any Luggage at all, so a v1/missing/corrupt file (or one with only
+        passphrase slots) never reaches a FIDO2 attempt. Opens the file read-only, with no
+        advisory lock, exactly like Luggage.inspect() - any error at all (missing file, not
+        a sqlite database, no keyslot row, format_version 1, ...) simply returns False,
+        never raises: this is a hint deciding whether to try, not a trusted fact - the
+        cryptographic trial itself is what actually decides.
+        """
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return False
+        try:
+            try:
+                raw = cls._read_keyslots_raw_from(conn)
+            except (LuggageIntegrityError, sqlite3.Error):
+                return False
+            try:
+                slots = cls._parse_keyslots(raw)
+            except LuggageIntegrityError:
+                return False
+            return any(cls._slot_looks_like_fido2(slot) for slot in slots)
+        finally:
+            conn.close()
+
     @classmethod
     def _read_keyslots_raw_from(cls, conn: sqlite3.Connection) -> bytes:
         """The keyslot row's exact bytes, from an arbitrary connection (so _open can read it
@@ -2325,8 +2389,17 @@ class Luggage:
                     master_key = None
                 if master_key is not None:
                     return master_key, slot.get("slot_id"), factor.slot_type
-        raise BadPasswordOrCorruptedException(
-            "No enrolled keyslot accepted any of the given factors.")
+        # Any non-passphrase factor's last_error (set when it caught its own ordinary
+        # failure - e.g. a FIDO2 device present but returning an unexpected error) is
+        # folded into the message here, since a caller that only sees this exception (not
+        # the factor instance, which - for a passphrase-less automatic attempt - it may
+        # never have held a reference to at all) still deserves to know why.
+        details = "; ".join(f"{factor.slot_type}: {factor.last_error}" for factor in factors
+                            if getattr(factor, "last_error", None))
+        message = "No enrolled keyslot accepted any of the given factors."
+        if details:
+            message += f" ({details})"
+        raise BadPasswordOrCorruptedException(message)
 
     @staticmethod
     def _label_aead(master_key: bytes) -> LuggageAEAD:
@@ -2396,13 +2469,17 @@ class Luggage:
     def list_keyslots(self) -> list:
         """Describe every enrolled keyslot of this (already unlocked) Luggage.
 
-        :return: a list of {"slot_id", "type", "device_id", "created"} dicts, in on-disk order.
-          "type"/"device_id"/"created" come from the slot's label, decrypted with the master
+        :return: a list of {"slot_id", "type", ...} dicts, in on-disk order. Every field
+          beyond "slot_id" comes straight from the slot's label, decrypted with the master
           key - they exist nowhere else, least of all in the plaintext structure, so they are
-          authenticated rather than merely read. A slot whose label does not decrypt
-          (corrupted, or tampered with) is still listed, with "type": None and "label_error"
-          instead, rather than failing the whole listing: the point of this command is often to
-          find out what is wrong with a Luggage.
+          authenticated rather than merely read. At minimum "type"/"device_id"/"created"
+          (every factor's _new_keyslot always sets these); a factor's own label_extra() may
+          add more (e.g. a FIDO2 slot's "uv"/"uv_capability"/"product"/"aaguid"/"rp_id" -
+          see Fido2Factor.label_extra) - passed through verbatim, whatever they are, so a
+          later factor type never needs a change here just to have its own fields shown. A
+          slot whose label does not decrypt (corrupted, or tampered with) is still listed,
+          with "type": None and "label_error" instead, rather than failing the whole listing:
+          the point of this command is often to find out what is wrong with a Luggage.
         :raises KeyslotError: if this Luggage has no envelope (format_version 1 - nothing to
           list).
         """
@@ -2420,9 +2497,7 @@ class Luggage:
                     binascii.Error, json.JSONDecodeError) as ex:
                 entry["label_error"] = str(ex) or type(ex).__name__
             else:
-                entry.update({"type": label.get("type"),
-                             "device_id": label.get("device_id"),
-                             "created": label.get("created")})
+                entry.update(label)
             listed.append(entry)
         return listed
 
@@ -2739,11 +2814,33 @@ class Luggage:
         _write_local_state_atomic(_rollback_detector_path_for(self.params.luggage_id),
                                   {"info": new_info, "record": new_record})
 
-    def __init__(self, path: str, passphrase: "Passphrase", legacy: bool = False,
-                accept_rollback: bool = False, update_rollback_detector: bool = True):
+    def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
+                accept_rollback: bool = False, update_rollback_detector: bool = True,
+                try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
+                fido2_device_source=None):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
-        :param passphrase: master passphrasse for the luggage (utf8 string)
+        :param passphrase: master passphrasse for the luggage (utf8 string). None is only
+          valid for a format_version >= 2 (envelope) Luggage being opened through a
+          non-passphrase factor (see try_fido2/fido2_interaction) - a format_version 1
+          Luggage always needs one, and _open raises a clear ValueError if it is missing.
+        :param try_fido2: format_version >= 2 only. Whether to also try an enrolled FIDO2
+          keyslot. Has no effect at all unless fido2_interaction is not None - see below.
+        :param fido2_interaction: a Fido2Interaction (or duck-type-compatible object) to
+          drive PIN/UV prompts if a touch-only FIDO2 key's own alwaysUv policy demands one.
+          **None (the default) means no Fido2Factor is even constructed** - no `fido2`
+          import, no device I/O at all - rather than relying on a refusing default
+          interaction, since even reaching that default still enumerates hidraw devices and
+          calls GET_INFO, and a key with built-in UV could still block on a biometric prompt
+          regardless of what the interaction object would have returned. Only the CLI/TUI
+          ever injects a real one; disabled everywhere via CRYPTOLUGGAGE_NO_FIDO2=1.
+        :param fido2_device: an already-resolved fido2 CtapDevice to use for the FIDO2
+          attempt, skipping enumeration (the --fido2-device CLI flag; also how a test
+          reaches a fake authenticator through this constructor). Ignored if
+          fido2_interaction is None.
+        :param fido2_device_source: callable returning an iterable of candidate CtapDevices
+          for the FIDO2 attempt - see Fido2Factor's own device_source parameter. Ignored if
+          fido2_device is given, or if fido2_interaction is None.
         :param legacy: DEPRECATED. Only needed once, for a Luggage created with
           cryptoluggage < 3.1.0 whose parameters are still pickled instead of JSON-encoded.
           The pickle is loaded through a RestrictedUnpickler (same allowlist used for secrets/
@@ -2785,14 +2882,18 @@ class Luggage:
 
         try:
             self.db_conn, self.master_fernet, self.master_aead = self._open(
-                passphrase=passphrase, legacy=legacy)
-        except Exception as ex:
+                passphrase=passphrase, legacy=legacy, try_fido2=try_fido2,
+                fido2_interaction=fido2_interaction, fido2_device=fido2_device,
+                fido2_device_source=fido2_device_source)
+        except BaseException as ex:
             # Any failure in _open - malformed params (as before), and now also a keyslot
             # trial-unwrap that no enrolled slot accepted, or an envelope/params inconsistency -
             # must still release the advisory file lock this instance took. Catching only one
             # specific exception type here used to leak the lock for every other failure, so
             # simply retrying an open after a wrong passphrase could then fail with a spurious
-            # LuggageInUseError instead of a clean "wrong passphrase".
+            # LuggageInUseError instead of a clean "wrong passphrase". Widened from Exception to
+            # BaseException so a second Ctrl-C during a FIDO2 touch-wait (KeyboardInterrupt)
+            # releases the lock too, instead of leaking it.
             self.close()
             raise ex
 
@@ -3620,11 +3721,19 @@ class Luggage:
             self._encrypted_fs = EncryptedFS(luggage=self)
             return self._encrypted_fs
 
-    def _open(self, passphrase: "Passphrase", legacy: bool = False):
+    def _open(self, passphrase: "Passphrase" = None, legacy: bool = False,
+             try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
+             fido2_device_source=None):
         """Open the database, read the parameters and store the master fernet.
-        :param passphrase: master passphrasse for the luggage (utf8 string)
+        :param passphrase: master passphrasse for the luggage (utf8 string). May be None only
+          for a format_version >= 2 Luggage being opened through a non-passphrase factor.
         :param legacy: if True, the Luggage parameters are open using pickle instead of json (unsafe for tampered
           Luggages, but needed for Luggages created with cryptoluggage < 3.1.0).
+        :param try_fido2: see Luggage.__init__.
+        :param fido2_interaction: see Luggage.__init__. None means no Fido2Factor is even
+          constructed - no `fido2` import, no device I/O.
+        :param fido2_device: see Luggage.__init__.
+        :param fido2_device_source: see Luggage.__init__.
         :return: (conn, master_fernet, master_aead) - conn is the database connection;
           exactly one of master_fernet (format_version 1) / master_aead (format_version >= 2)
           is not None, matching self.params.format_version.
@@ -3661,14 +3770,56 @@ class Luggage:
         self._unlocked_slot_id = None
         self._unlocked_slot_type = None
         if self.params.format_version >= 2:
+            factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
+            # fido2_interaction is None means no Fido2Factor is even constructed - no `fido2`
+            # import, no device I/O - rather than relying on a refusing default interaction:
+            # even reaching that default would still enumerate hidraw devices and call
+            # GET_INFO, and a key with built-in UV could still block on a biometric prompt
+            # regardless of what the interaction object would have returned.
+            if (try_fido2 and fido2_interaction is not None
+                    and not os.environ.get("CRYPTOLUGGAGE_NO_FIDO2")):
+                from .fido2_keyslot import Fido2Factor
+                factors.append(Fido2Factor(
+                    interaction=fido2_interaction, device=fido2_device,
+                    device_source=fido2_device_source))
+            if not factors:
+                raise ValueError(
+                    "Luggage(...) needs a passphrase, or a non-passphrase factor "
+                    "(fido2_interaction=...) to try, to open a format_version >= 2 Luggage.")
             raw_keyslots = self._read_keyslots_raw_from(conn)
             self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
+            slots = self._parse_keyslots(raw_keyslots)
             master_key, self._unlocked_slot_id, self._unlocked_slot_type = \
                 self._master_key_from_keyslots(
-                    slots=self._parse_keyslots(raw_keyslots),
-                    factors=[PassphraseFactor(passphrase)], luggage_id=self.params.luggage_id)
+                    slots=slots, factors=factors, luggage_id=self.params.luggage_id)
             master_fernet = None
             master_aead = LuggageAEAD(key=master_key)
+            # Mandatory post-check hook (see KeyslotFactor.verify_post_unlock's docstring -
+            # FIDO2's UV-consistency check is the only factor that currently uses it): the
+            # winning slot's label is decrypted here, with the master key just unwrapped
+            # above, and handed to the matching factor instance from OUR OWN factors list
+            # (never the string _master_key_from_keyslots returns) for one last look.
+            winning_factor = next(
+                (factor for factor in factors if factor.slot_type == self._unlocked_slot_type),
+                None)
+            # Skip the extra label decrypt entirely for a factor that does not override this
+            # hook (PassphraseFactor, today) - no behavior change, and no cost, on the
+            # ubiquitous passphrase-only path.
+            needs_post_check = (
+                winning_factor is not None
+                and type(winning_factor).verify_post_unlock
+                is not KeyslotFactor.verify_post_unlock)
+            winning_slot = next(
+                (slot for slot in slots if slot.get("slot_id") == self._unlocked_slot_id), None
+            ) if needs_post_check else None
+            if winning_slot is not None:
+                label_token = base64.b64decode(winning_slot["label"], validate=True)
+                label_plaintext = LuggageAEAD(master_key).decrypt_binary(
+                    label_token, aad=_keyslot_label_aad(
+                        self.params.luggage_id, self._unlocked_slot_id,
+                        self.params.format_version))
+                winning_factor.verify_post_unlock(
+                    self._unlocked_slot_id, json.loads(label_plaintext))
         else:
             # A format_version 1 params row alongside a keyslot row means the params row was
             # rewritten (or swapped, or downgraded) - format_version 1 never writes keyslots.
@@ -3683,6 +3834,10 @@ class Luggage:
                     "1, which never has one. Its parameters row may have been replaced, "
                     "downgraded or tampered with - refusing to open. The contents are intact: "
                     "restore a backup of the file, or of its parameters row.")
+            if passphrase is None:
+                raise ValueError(
+                    "This is a format_version 1 Luggage: it has no keyslots, so a passphrase "
+                    "is required to open it.")
             master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
                 password=passphrase, luggage_params=self.params))
             master_aead = None

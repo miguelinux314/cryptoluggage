@@ -254,6 +254,26 @@ _BOX_DEV_STYLE = "#cc66cc bold"
 # information is available on request, e.g. Rollback check's unverified "present".
 _BOX_INFO_STYLE = "#3399ff bold"
 
+# The compact "CRYPTOLUGGAGE" wordmark, copied verbatim from logos.txt's own lines 94-99 (kept
+# as a literal here rather than read from that file at runtime, since logos.txt lives at the
+# repo root, outside the installed package). Shown in the project's orange accent ahead of the
+# CLI's top-level welcome screen and `cl help` - see _print_logo.
+_LOGO_LINES = (
+    r"  ┌┬──┐ ┌┬──┐ ┌┐ ┌┐ ┌┬──┐ ┌─┬┬─┐ ┌┬──┐",
+    r"  ├┤    ├┼─┬┘ └┴─┼┤ ├┼──┘   ├┤   ├┤  │",
+    r"  └┴──┘ └┘ └  └──┴┘ └┘      └┘   └┴──┘",
+    r"┌┐    ┌┐  ┐ ┌┬──  ┌┬──  ┌┬──┐ ┌┬──  ┌┬──┐",
+    r"├┤    ├┤  │ ├┤ ┬┐ ├┤ ┬┐ ├┼──┤ ├┤ ┬┐ ├┼─",
+    r"└┴──┘ └┴──┘ └┴─┴┘ └┴─┴┘ └┘  ┘ └┴─┴┘ └┴──┘",
+)
+
+
+def _print_logo() -> None:
+    """Print _LOGO_LINES in the orange accent - the CLI's own wordmark, unconditionally
+    (prompt_toolkit itself falls back to plain text when the terminal can't show color)."""
+    fragments = [(_BOX_ACCENT_STYLE, line + "\n") for line in _LOGO_LINES]
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
 
 def _row_value_length(value) -> int:
     """Plain character length of a row's value, whether it's a plain string or a list of
@@ -3148,6 +3168,29 @@ _CLI_HANDWRITTEN_TOPLEVEL = {
     "help": "Show the command groups (-v expands them; a group or command name shows one).",
 }
 
+# The four commands actually needed to get going, in the order a new user meets them - create
+# a Luggage, open one again, check on one (or the machine) without opening it, ask for more.
+_MAIN_COMMANDS_ORDER = ("create", "open", "info", "help")
+
+
+def _print_cli_welcome(error: str = None) -> None:
+    """The top-level "there's nothing to run here" screen: the logo, the one-line syntax
+    reminder, and a small box naming the four commands that are actually needed to get going -
+    shown for a bare `cl`, an unrecognized command, or a bad group/subcommand.
+
+    :param error: the specific reason, if any (None for a bare `cl`) - printed first, above
+      the logo, so it is not lost under it.
+    """
+    if error is not None:
+        _print_message_box(error)
+        print(flush=True)
+    _print_logo()
+    print(flush=True)
+    print("Syntax: cl <command>", flush=True)
+    print(flush=True)
+    _print_box([("Main commands",
+                [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER])])
+
 
 def _sub_usage(sub: "cli_groups.Sub", cmd, surface: str) -> str:
     override = sub.usage_cli if surface == "cli" else sub.usage_shell
@@ -3227,16 +3270,21 @@ def _shortcut_section(group_name: str, title: str) -> tuple:
 
 
 def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> None:
-    shortcuts = [_shortcut_section("secret", "Secret commands"),
-                 _shortcut_section("file", "File commands")]
     if verbose:
         sections = [_group_section(g, fire, surface) for g in cli_groups.GROUPS]
         sections.append(("Top-level shortcuts", _top_level_shortcuts(fire, surface)))
         _print_box(sections)
-    else:
-        _print_box([("Command groups", [(g.name, g.purpose) for g in cli_groups.GROUPS]),
-                    *shortcuts])
-    print(flush=True)
+        print(flush=True)
+        return
+    # Non-verbose: the three sections each get their own box (rather than one shared box with
+    # three titled sections inside it, as before) - easier to take in at a glance, and each
+    # reads as its own self-contained answer ("what are the groups", "what secret shortcuts
+    # exist", "what file shortcuts exist") rather than one denser block.
+    for section in [("Command groups", [(g.name, g.purpose) for g in cli_groups.GROUPS]),
+                    _shortcut_section("secret", "Secret commands"),
+                    _shortcut_section("file", "File commands")]:
+        _print_box([section])
+        print(flush=True)
 
 
 def _top_level_group_equivalent(name: str) -> "str | None":
@@ -3258,6 +3306,14 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
     words = list(words)
     fire = fire if fire is not None else cli_fire
     prefix = "cl " if surface == "cli" else ""
+    if surface == "cli":
+        # Every CLI help screen - the bare overview, a group's section, `-h` after a specific
+        # command, a single command's card - opens with the same logo + syntax line, so `cl
+        # help` (in any of its shapes) always reads as the same screen family.
+        _print_logo()
+        print(flush=True)
+        print("Syntax: cl <command>", flush=True)
+        print(flush=True)
     if not words:
         _print_overview(fire, surface, verbose)
         return
@@ -3564,9 +3620,7 @@ def __main__():
     # `cl` with nothing, `cl -h/--help [-v]`, `cl help ...`, `cl <group>` and `-h` after any
     # command show boxes only: no System info banner, no luggage opened.
     if not argv:
-        _print_help("cli", [])
-        print()
-        print("Error: Insufficient commands\n")
+        _print_cli_welcome()
         sys.exit(-1)
     if argv[0] in cli_groups.HELP_FLAGS:
         _run_help_or_exit([], verbose=any(a in cli_groups.VERBOSE_FLAGS for a in argv[1:]))
@@ -3575,15 +3629,14 @@ def __main__():
     if resolution.kind == "section":
         _run_help_or_exit([resolution.group.name], verbose=False)
     if resolution.kind == "error":
-        _print_message_box(resolution.message)
+        _print_cli_welcome(resolution.message)
         sys.exit(2)
     name, args = resolution.command, resolution.args
     if resolution.kind == "toplevel":
         cli_visible = {n for cmd in cli_fire.commands(surface="cli")
                        if not cli_groups.is_hidden(cmd) for n in cmd.names}
         if name not in cli_visible | _HANDWRITTEN_TOPLEVEL_NAMES:
-            _print_message_box(
-                f"Unrecognized command {name!r}. Run `cl help` to see the command groups.")
+            _print_cli_welcome(f"Unrecognized command {name!r}.")
             sys.exit(2)
     words = ([resolution.group.name] + list(resolution.sub.path)
              if resolution.kind == "command" else [name])
@@ -3607,6 +3660,11 @@ def __main__():
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
+    if name == "open":
+        # The logo on top, then everything else exactly as before it (System info banner,
+        # opening the Luggage, its info box, then the interactive prompt).
+        _print_logo()
+        print(flush=True)
     if banner_printed:
         with contextlib.redirect_stdout(sys.stderr) if banner_to_stderr else contextlib.nullcontext():
             _print_system_banner()

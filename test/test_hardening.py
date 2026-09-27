@@ -6514,18 +6514,32 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertNotIn("cl ", printed)
         self._with_main(check)
 
-    def test_cli_bare_and_dash_h_show_groups_without_the_banner(self):
-        for args in ((), ("-h",), ("--help",), ("help",)):
+    def test_cli_bare_shows_the_welcome_screen_not_the_full_group_overview(self):
+        """A bare `cl` no longer shows the group listing (that's what `cl help` is for) - just
+        the logo, the syntax line, and a small box with the four commands needed to get going."""
+        result = self._cl()
+        self.assertNotEqual(result.returncode, 0, msg=result.stdout)
+        self.assertIn("Syntax: cl <command>", result.stdout)
+        self.assertIn("Main commands", result.stdout)
+        for name in ("create", "open", "info", "help"):
+            self.assertIn(name, result.stdout)
+        for name in self.GROUP_NAMES:
+            self.assertNotIn(name, result.stdout)
+        self.assertNotIn("named text secrets", result.stdout)
+        self.assertNotIn("System info", result.stdout)
+        self.assertNotIn("Insufficient commands", result.stdout)
+
+    def test_cli_dash_h_and_help_show_groups_without_the_banner(self):
+        for args in (("-h",), ("--help",), ("help",)):
             result = self._cl(*args)
-            self.assertEqual(result.returncode != 0, args == (), msg=str(args) + result.stdout)
+            self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout)
+            self.assertIn("Syntax: cl <command>", result.stdout)
             for name in self.GROUP_NAMES:
                 self.assertIn(name, result.stdout)
             self.assertIn("named text secrets", result.stdout)
             self.assertNotIn("System info", result.stdout)
             self.assertNotIn("add-passphrase", result.stdout)
             self.assertIn("scat", result.stdout)
-            if args == ():
-                self.assertIn("Insufficient commands", result.stdout)
 
     def test_cli_verbose_help_expands_every_group(self):
         for args in (("-h", "-v"), ("--help", "--verbose"), ("help", "-v"), ("help", "--verbose")):

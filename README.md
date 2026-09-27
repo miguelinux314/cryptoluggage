@@ -35,12 +35,17 @@ it installed correctly.
 Luggages are created an opened from the CLI using the `create` and `open` commands of the `cl` tool.
 The `cl` tool is an alias for `python -m cryptoluggage`, so both commands are equivalent.
 
-Bare `cl`, `cl -h`/`cl --help`, `cl help`, and `cl <command> -h`/`--help` all show the same rounded-corner,
-orange-accent box style used throughout the CLI (`cl info`) instead of argparse's plain default text - they list
-the command *groups* first (see "Command reference" below); `cl <command> -h` shows that one command's summary
+Every `cl` help screen (a bare `cl`, `cl -h`/`cl --help`, `cl help`, `cl <command> -h`/`--help`, and an
+unrecognized command) opens with the logo and `Syntax: cl <command>`, then the same rounded-corner, orange-accent
+box style used throughout the CLI (`cl info`) instead of argparse's plain default text. **A bare `cl`** (nothing
+else typed) shows only a small "Main commands" box - `create`, `open`, `info`, `help` - the four commands needed
+to get going; **`cl help`/`-h`/`--help`** show the fuller picture: the command *groups*, plus the secret and file
+shortcuts, each its own box (see "Command reference" below). `cl <command> -h` shows that one command's summary
 and usage in a small card, plus, for `open`/`create`/`info` (which take real flags), each flag's own
-description. The interactive shell's `help` and `help <command>` show this exact same kind of view - just
-without the `cl ` prefix, since you type the bare command name inside an already-open session.
+description. `cl open` itself also opens with the logo, then exactly what it always showed (the System info
+box, the passphrase prompt, and so on). The interactive shell's `help` and `help <command>` show this same kind
+of view (without the logo/syntax line or the `cl ` prefix, since you type the bare command name inside an
+already-open session).
 
 ### Create and open a new Luggage at `<luggage_path>` from the CLI
 
@@ -256,10 +261,12 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
   passphrase on the command line), `key list` (the keyslot list plus a summary by type; `key list identify` /
   `--identify` also touches a connected FIDO2 key), `sign info` (the local signing state) and `util info`
   (the System info box). None of them ever prints a secret value.
-- **Help.** `cl`, `cl -h` and `help` list the groups; add `-v` (`cl -h -v`, `cl help -v`, `help -v`) to expand
-  every group with all its subcommands and the top-level shortcuts. `help <group>` (or just `<group>`, or
-  `<group> -h`) shows one group; `help <group> <subcommand>` (`help key add-tpm`) and `help <command>`
-  (`help scat`) show one command's card.
+- **Help.** A bare `cl` shows only the logo, the syntax line, and a small "Main commands" box (`create`, `open`,
+  `info`, `help`); `cl -h`/`cl help`/`help` show the fuller picture - the logo, then the command groups and the
+  secret/file shortcuts, each its own box. Add `-v` (`cl -h -v`, `cl help -v`, `help -v`) to expand every group
+  with all its subcommands and the top-level shortcuts. `help <group>` (or just `<group>`, or `<group> -h`)
+  shows one group; `help <group> <subcommand>` (`help key add-tpm`) and `help <command>` (`help scat`) show one
+  command's card.
 - **Kebab-case only.** Every command, alias and flag is kebab-case (`upgrade-format`, `--print-only`,
   `--slot-id`); the old underscore duplicates (`upgrade_format`, `key_add`, `trust_machine`, ...) are gone.
 - **Removed names** (no aliases): `keys`, `key-add`, `key-revoke`, `trust-hw-key`, `trust-machine` (and

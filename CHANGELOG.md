@@ -5,6 +5,13 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### New: redesigned top-level help screens
+- A bare `cl` no longer dumps the full command-group listing: it shows the logo, `Syntax: cl <command>`, and a
+  small "Main commands" box (`create`, `open`, `info`, `help`) - the four commands needed to get going. `cl help`
+  (and `-h`/`--help`, and an unrecognized command) show the fuller picture: the logo and syntax line, then the
+  command groups and the secret/file shortcuts as three separate boxes (previously one box with three sections).
+  `cl open` also opens with the logo, then the exact same sequence as before.
+
 ### New: recovery code (`key add-recovery`)
 - A printable, random 160-bit recovery code as an ordinary passphrase keyslot, written to an A4 PDF (code, check group,
   QR, risk statement, instructions) and never shown on the terminal or stored. The PDF can optionally be encrypted with a

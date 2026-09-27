@@ -10,6 +10,15 @@ version bump: a few of these are breaking behavior changes, called out below.
   daemon; `test/test_tpm_hardware.py` (`CRYPTOLUGGAGE_HW_TESTS=1`): the TPM keyslot against the real chip. Regular runs
   skip both and print a reminder. The FIDO2 keyslot is not yet tested on real hardware (hw key pending).
 
+### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
+- The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a
+  writable scratch directory; on an older systemd (e.g. Ubuntu 24.04's 255) that line is silently ignored, so
+  `ProtectSystem=strict` left `/tmp` read-only and every `hello`/seal/unseal failed with a generic
+  `internal`/`Internal error.` (`cl key tpm info` showed `TPM reachable: None`). The unit now always sets
+  `RuntimeDirectory=cryptoluggage-tpmd` (honoured by every systemd version) instead of depending on `/tmp`; a
+  filesystem/sandbox failure now fails closed with a real reason instead of an unhandled exception, and `cl key tpm
+  info`/`key add-tpm` show the daemon's actual error instead of `None`.
+
 ### Command groups (breaking: command names changed)
 
 The command surface is restructured into six groups - `secret`, `file`, `luggage`, `key`, `sign` and

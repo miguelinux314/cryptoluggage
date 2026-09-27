@@ -39,6 +39,13 @@ INSTALL_DIR = "/usr/local/lib/cryptoluggage-tpmd"
 SOCKET_PATH = "/run/cryptoluggage-tpmd.sock"
 DAEMON_USER = "cryptoluggage-tpmd"
 CLIENT_GROUP = "cryptoluggage-tpm"
+# systemd's RuntimeDirectory= creates this under /run, owned by DAEMON_USER, mode 0700, and
+# removes it on stop - a writable scratch dir that exists regardless of PrivateTmp support (see
+# below). RUNTIME_DIR_NAME is the bare name systemd wants (relative to /run); RUNTIME_DIR is the
+# resulting absolute path, exported to the daemon so tpm_ops._runtime_tmp_base() never falls
+# back to a sandboxed-away /tmp.
+RUNTIME_DIR_NAME = "cryptoluggage-tpmd"
+RUNTIME_DIR = f"/run/{RUNTIME_DIR_NAME}"
 
 _DEBIAN_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _GROUPNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -114,6 +121,9 @@ ExecStart=/usr/bin/python3 -I -B {install_dir}/tpmd.py
 User={daemon_user}
 SupplementaryGroups={device_group}
 Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30
+Environment=CRYPTOLUGGAGE_RUNTIME_DIR={runtime_dir}
+RuntimeDirectory={runtime_dir_name}
+RuntimeDirectoryMode=0700
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
@@ -155,7 +165,8 @@ m {invoking_user} {client_group}
 def render_units(invoking_user: str, device_group: str) -> dict:
     return {
         "cryptoluggage-tpmd.service": SERVICE_UNIT_TEMPLATE.format(
-            install_dir=INSTALL_DIR, daemon_user=DAEMON_USER, device_group=device_group),
+            install_dir=INSTALL_DIR, daemon_user=DAEMON_USER, device_group=device_group,
+            runtime_dir=RUNTIME_DIR, runtime_dir_name=RUNTIME_DIR_NAME),
         "cryptoluggage-tpmd.socket": SOCKET_UNIT_TEMPLATE.format(
             socket_path=SOCKET_PATH, client_group=CLIENT_GROUP),
         "cryptoluggage-tpmd.conf": SYSUSERS_TEMPLATE.format(

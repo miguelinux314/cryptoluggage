@@ -250,6 +250,23 @@ class TestTpmOps(FakeTpmTestCase):
         with self.assertRaises(tpm_ops.TpmOpsError):
             tpm_ops._run("tpm2_clear", [], tpm_ops._Deadline(1))
 
+    def test_probe_reports_unreachable_not_a_crash_when_the_scratch_dir_is_unusable(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: a sandboxed daemon with no
+        writable runtime dir (ProtectSystem=strict, /tmp read-only, RuntimeDirectory= missing or
+        not honoured) used to raise a bare OSError out of probe(), reaching the server's generic
+        'internal' catch-all with no detail. It must instead fail closed with a reason."""
+        missing = os.path.join(tempfile.gettempdir(), "cl-tpmd-test-does-not-exist")
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_RUNTIME_DIR": missing}):
+            result = tpm_ops.probe()
+        self.assertFalse(result["tpm_reachable"])
+        self.assertIn("scratch directory", result["detail"])
+
+    def test_seal_fails_closed_with_tpmopserror_when_the_scratch_dir_is_unusable(self):
+        missing = os.path.join(tempfile.gettempdir(), "cl-tpmd-test-does-not-exist")
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_RUNTIME_DIR": missing}):
+            with self.assertRaises(tpm_ops.TpmOpsError):
+                tpm_ops.seal_unbound("aa" * 32, os.urandom(32))
+
 
 class TestToolAllowListStructural(unittest.TestCase):
     """The AST-level and grep-level structural-safety checks ROADMAP.md's Workstream E
@@ -916,6 +933,24 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             self.assertNotIn("tpm-status", out)
             self.assertNotIn("tpm-install", out)
 
+    def test_add_tpm_reports_daemon_ok_false_instead_of_attempting_to_seal(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: the guided add-tpm flow used to
+        read hello()['tpm_reachable'] with a default of True, so a daemon-level failure (ok:
+        False - e.g. a sandboxed daemon that could not use its scratch dir) fell through
+        silently into an attempted, doomed seal instead of being reported up front."""
+        fake = _ScriptedListener([
+            {"v": 1, "ok": False, "error": "internal", "detail": "Internal error."},
+        ])
+        self.addCleanup(fake.close)
+        with self._lug() as (password, path, lug):
+            main = Main(luggage=lug)
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
+                                     return_value=DaemonBackend(fake.path)):
+                out, _ = self._run(main, "key add-tpm machine", prompt="I TRUST THIS MACHINE ONLY")
+            self.assertIn("cryptoluggage-tpmd refused: internal (Internal error.)", out)
+            self.assertEqual(self._tpm_slots(lug), [])
+            self.assertEqual(fake.connections, 1)
+
     # --- key remove-* addressing by type ---------------------------------------------------------
 
     def test_remove_tpm_addressing_by_type_and_slot_id(self):
@@ -1223,6 +1258,26 @@ class TestServerConcurrency(unittest.TestCase):
             self.assertNotIn("boom", json.dumps(resp))
         resp = self._call(sock_path, {"v": 1, "op": "hello"})
         self.assertTrue(resp["ok"])
+
+    def test_tpm_ops_error_is_answered_as_tpm_refused_and_logged_with_the_reason(self):
+        """A real tpm2-tools chain failure (device absent, wrong auth, locked out, ...) is
+        never explained to the client (the closed 'tpm_refused' code only) - but it used to be
+        silent server-side too, undiagnosable from the journal (found live: a daemon-sandboxing
+        bug that first surfaced as an opaque 'internal' error, fixed separately, then surfaced a
+        second, equally opaque 'tpm_refused' with nothing to go on)."""
+        sock_path, thread = self._start(idle_timeout=30)
+        buf = io.StringIO()
+        with unittest.mock.patch.object(
+                server, "_handle_seal",
+                side_effect=tpm_ops.TpmOpsError("tpm2_createprimary exited 1: no such device")), \
+                contextlib.redirect_stderr(buf):
+            resp = self._call(sock_path, {
+                "v": 1, "op": "seal", "profile": "unbound", "auth_secret": "aa" * 32,
+                "plaintext": base64.b64encode(b"x" * 32).decode()})
+        self.assertEqual(resp["error"], "tpm_refused")
+        self.assertNotIn("no such device", json.dumps(resp))
+        self.assertIn("'seal' refused", buf.getvalue())
+        self.assertIn("no such device", buf.getvalue())
 
     def test_ready_and_stopping_notify_datagrams(self):
         notify = _NotifyReceiver(self.sock_dir)
@@ -1544,6 +1599,7 @@ class TestUnitsHardening(unittest.TestCase):
         f"User={units.DAEMON_USER}", "SupplementaryGroups=tss",
         "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=disconnected",
+        f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", "RuntimeDirectoryMode=0700",
         "DeviceAllow=/dev/tpmrm0 rw", "RestrictAddressFamilies=AF_UNIX",
         "RestrictNamespaces=yes", "LimitCORE=0", "SystemCallFilter=@system-service",
         "SystemCallFilter=~@privileged @resources @mount @reboot @swap @raw-io",
@@ -1575,7 +1631,20 @@ class TestUnitsHardening(unittest.TestCase):
             self.assertNotIn(var, service)
         self.assertEqual(
             [l for l in service.splitlines() if l.startswith("Environment=")],
-            ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30"])
+            ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30",
+             f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
+
+    def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):
+        """Regression for the dev-laptop bug (NOTE-tpmd-hello-internal-error.md): with
+        ProtectSystem=strict and a systemd < 256 that ignores 'PrivateTmp=disconnected', /tmp is
+        read-only inside the daemon, so CRYPTOLUGGAGE_RUNTIME_DIR (backed by RuntimeDirectory=,
+        which every systemd version honours) must be set unconditionally - the daemon must never
+        depend on tempfile.gettempdir() actually being writable."""
+        service = units.render_units("testuser", "tss")["cryptoluggage-tpmd.service"]
+        self.assertIn(f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}",
+                      service.splitlines())
+        self.assertTrue(units.RUNTIME_DIR.startswith("/run/"))
+        self.assertIn(f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", service.splitlines())
 
     def test_sysusers_config_shape(self):
         conf = units.render_units("testuser", "tss")["cryptoluggage-tpmd.conf"].splitlines()
@@ -1885,6 +1954,19 @@ class TestDaemonBackendContract(unittest.TestCase):
         self.assertIsNone(factor.unwrap(wrapped, "lid-busy", "sid-busy", {}))
         self.assertIn("cryptoluggage-tpmd", factor.last_error)
         self.assertNotIn("aa" * 32, factor.last_error)
+
+    def test_status_report_surfaces_daemon_ok_false_instead_of_a_bare_none(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: `cl key tpm info` used to print
+        'TPM reachable: None' for a daemon-level hello() failure (ok: False has no
+        'tpm_reachable' key at all) - the daemon's own error/detail must be shown instead."""
+        from cryptoluggage.__main__ import _tpm_status_report
+        backend, fake = self._backend(
+            [{"v": 1, "ok": False, "error": "internal", "detail": "Internal error."}])
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
+                                 return_value=backend):
+            report = _tpm_status_report()
+        self.assertIn("Daemon error: internal (Internal error.)", report)
+        self.assertNotIn("None", report)
 
     def test_end_to_end_through_a_live_daemon(self):
         sock_dir = tempfile.mkdtemp()

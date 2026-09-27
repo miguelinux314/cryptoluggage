@@ -17,6 +17,7 @@ Structural safety (ROADMAP.md's "enforced four ways, not by policy alone"):
 """
 
 import base64
+import contextlib
 import os
 import signal
 import subprocess
@@ -203,6 +204,22 @@ def _runtime_tmp_base() -> str:
             or tempfile.gettempdir())
 
 
+@contextlib.contextmanager
+def _runtime_tmp_dir(prefix: str):
+    """A fresh 0700 scratch dir under _runtime_tmp_base(), for exactly the lifetime of one
+    seal/unseal/probe chain. Wraps a bare OSError (the base dir is missing, or - in a sandboxed
+    daemon with no RuntimeDirectory= and a read-only fallback /tmp - not writable) into a
+    TpmOpsError, so a filesystem/sandbox problem is reported the same fail-closed way as a chip
+    refusal instead of escaping as an unhandled exception (found in review: it used to reach the
+    server's generic 'internal' catch-all with no useful detail)."""
+    try:
+        with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix=prefix) as tmp_dir:
+            os.chmod(tmp_dir, 0o700)
+            yield tmp_dir
+    except OSError as ex:
+        raise TpmOpsError(f"could not use a local scratch directory: {ex}") from ex
+
+
 def _createprimary(tmp_dir: str, deadline: _Deadline) -> str:
     primary_ctx = os.path.join(tmp_dir, "primary.ctx")
     _run("tpm2_createprimary", [
@@ -219,8 +236,7 @@ def seal_unbound(auth_secret_hex: str, plaintext: bytes) -> dict:
     """Workstream D's unbound seal chain. :return: the wrapped_key container dict (not yet
     base64/JSON-encoded for storage - the caller does that)."""
     deadline = _Deadline(SEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
         auth_path = _write_auth_file(tmp_dir, auth_secret_hex)
         pub_path = os.path.join(tmp_dir, "sealed.pub")
@@ -244,8 +260,7 @@ def seal_pcr(pcrs: str, auth_secret_hex: str, plaintext: bytes) -> dict:
     if pcrs not in protocol.ALLOWED_PCRS:
         raise TpmOpsError("pcrs is not one of the two allowed selections.")
     deadline = _Deadline(SEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
         auth_path = _write_auth_file(tmp_dir, auth_secret_hex)
         session_ctx = os.path.join(tmp_dir, "session.ctx")
@@ -301,8 +316,7 @@ def unseal(container: dict, auth_secret_hex: str) -> bytes:
     protocol.validate_container(container)
     pcr_bound = protocol.is_pcr_bound(container)
     deadline = _Deadline(UNSEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
         pub_path = os.path.join(tmp_dir, "sealed.pub")
         priv_path = os.path.join(tmp_dir, "sealed.priv")
@@ -343,8 +357,7 @@ def probe() -> dict:
     primary is transient - nothing is persisted, per Workstream E's "nothing persists on the
     chip, ever")."""
     try:
-        with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-probe-") as td:
-            os.chmod(td, 0o700)
+        with _runtime_tmp_dir("cl-tpm-probe-") as td:
             _createprimary(td, _Deadline(PROBE_DEADLINE_S))
         return {"tpm_reachable": True}
     except TpmOpsError as ex:

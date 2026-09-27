@@ -215,9 +215,20 @@ def _process_job(job: _Job) -> None:
             response = _error_response("unknown_op")
     except tpm_ops.TpmOpsTimeout:
         response = _error_response("timeout", "The TPM operation timed out.")
-    except tpm_ops.TpmOpsError:
+    except tpm_ops.TpmOpsError as ex:
+        # Logged to the journal only, never to the client (see tpm_ops.TpmOpsError's own
+        # docstring): its message is already a short, vetted string (tool name, exit code, a
+        # truncated stderr tail) - never raw enough to carry a secret - but the wire response
+        # to the caller stays the closed, generic 'tpm_refused' code regardless.
+        print(f"cryptoluggage-tpmd: {op!r} refused: {ex}", file=sys.stderr)
         response = _error_response("tpm_refused", "The TPM refused or was unreachable.")
-    except Exception:
+    except Exception as ex:
+        # Exception TYPE only, to the journal (systemd captures stderr) - never the message or
+        # any payload: a message could in principle echo something request-derived, and this
+        # class of failure (an escaped OSError etc.) is otherwise undiagnosable from outside the
+        # process, as it was before this was added (found in review).
+        print(f"cryptoluggage-tpmd: unhandled {type(ex).__name__} handling {op!r}",
+              file=sys.stderr)
         response = _error_response("internal", "Internal error.")
     _send_response(job.conn, response)
     _close_quietly(job.conn)
@@ -256,11 +267,13 @@ class Server:
                 return
             try:
                 self._run_one(job)
-            except Exception:
+            except Exception as ex:
                 # Nothing below is expected to raise (every handler is wrapped), but the worker
                 # is the only thread that ever drains the queue: if it died, every later
                 # request would sit unanswered forever and idle exit could never fire. Answer
                 # "internal" and carry on instead.
+                print(f"cryptoluggage-tpmd: unhandled {type(ex).__name__} in worker loop",
+                      file=sys.stderr)
                 _send_response(job.conn, _error_response("internal", "Internal error."))
                 _close_quietly(job.conn)
             finally:

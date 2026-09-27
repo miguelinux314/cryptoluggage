@@ -28,6 +28,11 @@ classifiers = [
     "Operating System :: OS Independent"
 ]
 
+[project.optional-dependencies]
+# Printable recovery sheets (`cl key add-recovery`), with optional AES-256 PDF encryption.
+pdf = ["fpdf2>=2.8"]
+test = ["fpdf2>=2.8", "pypdf"]
+
 [project.urls]
 Homepage = "https://github.com/miguelinux314/cryptoluggage"
 

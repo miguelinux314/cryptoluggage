@@ -6070,7 +6070,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
                     "secret-info", "file-info", "key-list", "key-passwd", "key-add-guided", "key-rename",
-                    "key-add-passphrase", "key-add-hw-key", "key-add-tpm",
+                    "key-add-passphrase", "key-add-hw-key", "key-add-tpm", "key-add-recovery",
                     "key-remove-passphrase", "key-remove-hw-key", "key-remove-tpm",
                     "key-tpm-install", "key-tpm-uninstall", "key-tpm-info",
                     "sign-verify", "sign-info", "util-info",
@@ -6317,7 +6317,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             "tree", "ls", "ecp", "icp", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-passwd", "key-add-guided", "key-rename", "key-add-passphrase",
-            "key-add-hw-key", "key-add-tpm", "key-remove-passphrase", "key-remove-hw-key",
+            "key-add-hw-key", "key-add-tpm", "key-add-recovery", "key-remove-passphrase", "key-remove-hw-key",
             "key-remove-tpm",
             "sign", "sign-verify", "sign-info", "passgen",
         })

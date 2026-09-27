@@ -241,7 +241,7 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
 | `secret` | named text secrets | `ls [filter]`, `cat <name\|index>`, `set <name>`, `rm <name\|index>`, `qr <name> [prefix]`, `export <csv> [force]`, `import <csv>`, `info` |
 | `file` | the encrypted filesystem | `ls [filter]`, `tree [filter]`, `import <disk> <virtual>`, `extract <virtual> <disk> [force]`, `mv <src> <dst>`, `rm <virtual>`, `info` |
 | `luggage` | the vault file itself | `create <path>` and `open <path>` (command line only: they start the prompt), `info [path]`, `upgrade [kdf]`, `compact [force]`, `check`, `backup <dest> [force]` |
-| `key` | keyslots, passphrase, hardware key, TPM | `list`, `add`, `passwd`, `add-passphrase`, `add-hw-key`, `add-tpm <machine\|os\|session>`, `remove-passphrase [slot_id]`, `remove-hw-key [slot_id]`, `remove-tpm [slot_id]`, `tpm install [--print-only]`, `tpm uninstall [--print-only]`, `tpm info` |
+| `key` | keyslots, passphrase, hardware key, TPM | `list`, `add`, `passwd`, `add-passphrase`, `add-hw-key`, `add-tpm <machine\|os\|session>`, `add-recovery [--output PATH]`, `remove-passphrase [slot_id]`, `remove-hw-key [slot_id]`, `remove-tpm [slot_id]`, `tpm install [--print-only]`, `tpm uninstall [--print-only]`, `tpm info` |
 | `sign` | authenticate data with the luggage's master secret | `<file> [prev_signature]`, `verify <file> <signature> [prev_signature]`, `info` |
 | `util` | passgen, system info, help | `passgen [length] [type]`, `help`, `quit` (prompt only), `info` |
 
@@ -627,6 +627,33 @@ format version 2: it takes a backup, generates the random master key, re-encrypt
 writes the initial passphrase keyslot, all in a single transaction - an interruption partway through leaves
 the original untouched. Your passphrase doesn't change. This is never automatic: an existing Luggage keeps
 working exactly as it is, forever, unless you ask for this explicitly.
+
+### Recovery code (printable PDF)
+
+`key add-recovery [--output PATH] [--label X]` adds a spare way in for the day the hardware key is lost or the TPM is
+reset: a random **recovery code** of 160 bits, written to a one-page A4 PDF. It is a perfectly ordinary passphrase
+keyslot - the file format gains nothing new - whose passphrase the machine chose. The code is **never shown on the
+terminal and never stored** anywhere but the PDF, so print it, then delete the file, and keep the paper somewhere
+physically safe, away from this computer: whoever holds the sheet can open the luggage with no other password. The
+sheet says so in a box at the top, and the command makes you type `I UNDERSTAND THIS PAGE OPENS THIS LUGGAGE` first.
+
+The sheet has the code in eight groups of four characters (0-9 and A-Z without I, L, O, U, so nothing is ambiguous when
+copied by hand), a four-character check group that catches typos (it adds no strength), a QR of the same code, the
+luggage file name, the key label and id, the date, and how to use and remove it. To use it, type the code at the
+passphrase prompt of `cl open`: case, spaces and dashes are ignored, O reads as 0 and I or L as 1, the check group may
+be left out, and a check group that does not match is reported as a typo. Remove it like any passphrase key
+(`key remove-passphrase <id>`, the id is on the sheet). It uses a fast KDF (160 random bits gain nothing from a slow
+one), so it does not slow the passphrase prompt down.
+
+The command asks whether to protect the PDF with a password, and if so asks for it twice (never on the command line).
+That uses the PDF standard security handler with **AES-256** (PDF 2.0, revision 6, the current ISO 32000-2 mechanism);
+the owner password is random and discarded, so nobody can lift the print-only permissions. It is a second lock on the
+paper's digital copy, not a replacement for keeping the printout safe: a weak password still falls to an offline guess,
+and viewers differ in how they treat PDF passwords. If the PDF cannot be written the keyslot is removed again, so a key
+whose code was never delivered does not linger. An existing file is never overwritten.
+
+PDF output needs the optional `fpdf2` package: `pip install 'cryptoluggage[pdf]'`. Without it the command refuses before
+enrolling anything.
 
 ### Hardware key (FIDO2)
 

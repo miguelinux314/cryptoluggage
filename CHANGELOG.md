@@ -5,6 +5,13 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### New: recovery code (`key add-recovery`)
+- A printable, random 160-bit recovery code as an ordinary passphrase keyslot, written to an A4 PDF (code, check group,
+  QR, risk statement, instructions) and never shown on the terminal or stored. The PDF can optionally be encrypted with a
+  password you type (AES-256, PDF 2.0 standard security handler). `cl open` accepts the code as printed (case, spaces and
+  dashes ignored, check group optional, typo detection). Also offered by the guided `key add`. Needs the optional
+  `fpdf2` (`pip install 'cryptoluggage[pdf]'`).
+
 ### Tests
 - Opt-in `test/test_tpmd_sudo.py` (root only, `CRYPTOLUGGAGE_SUDO_TESTS=1`): real install/uninstall/status of the TPM
   daemon; `test/test_tpm_hardware.py` (`CRYPTOLUGGAGE_HW_TESTS=1`): the TPM keyslot against the real chip. Regular runs

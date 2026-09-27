@@ -591,27 +591,28 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`key list` lists them (id, **label**, type, details, creation time), `key rename <id or label> [--label X]` changes a key's label, `key add` adds one **step by step** (its label, then its type -
-`password`, `tpm` or `fido` - then that type's options; for now only the TPM has one, its scope), `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
+`key list` lists them (id, type, **device**, details, creation time), `key add` adds one **step by step** (its type -
+`password`, `tpm`, `fido` or `recovery` - then that type's options; for now only the TPM has one, its scope), `key add-passphrase` enrolls another passphrase, `key add-hw-key` enrolls a FIDO2 hardware
 security key (see "Hardware key (FIDO2)" below), `key add-tpm` a TPM (see "TPM keyslot"), and
 `key remove-passphrase`/`key remove-hw-key`/`key remove-tpm [slot_id]` remove one - by type: with a `slot_id` it
 must be a slot of that type (anything else is refused), without one the only slot of that type is removed, or, if
 there are several, they are listed and the `slot_id` is asked for. Each is also available as a one-shot
-`cl key list <luggage_path>`, `cl key add <luggage_path>`, `cl key add-passphrase <luggage_path> [--label X]`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
+`cl key list <luggage_path>`, `cl key add <luggage_path>`, `cl key add-passphrase <luggage_path>`, `cl key remove-tpm <luggage_path> [--slot-id X]`, ...
 outside the interactive shell.
 
-Every key has a **label** - a name you will recognise it by ("laptop TPM", "blue yubikey"), required when it is added: the
-guided `key add` asks for it first, and `key add-passphrase`/`add-hw-key`/`add-tpm` take `--label` or ask when it is not
-given (1 to 64 printable characters). It is stored only inside the slot's encrypted private_info, next to its type, so
-`key list` needs the password to show it; `cl create` asks for the first passphrase's label (Enter for `password`), and
-changing the passphrase keeps its label. Keys enrolled before labels existed have the empty label (shown as `-`); `key rename` gives them one.
+Keys carry no human label any more (removed - it added nothing a machine-derived fact didn't already cover better):
+`key list`'s DEVICE column instead shows what actually backs each key, always present - `we:tb:ra:in` for a
+passphrase, `tpm:<hostname>` for the TPM, `fido:<product>:<fingerprint>` for a hardware key, `dr:yp:ap:er` for a
+recovery code (the MAC-address-style grouping spells "wetbrain"/"drypaper" - a passphrase lives in your head, a
+recovery code on paper). All stored only inside the slot's encrypted private_info, so `key list` needs the password
+to show it.
 
 ```
 ◐ Luggage ◑ key list
-╭──────────────────────────────────────────────────────────────────────╮
-│ ID                                 LABEL      TYPE         DETAILS   │
-│ 1f0a...c3                          main       passphrase   -         │
-╰──────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ID                                 TYPE         DEVICE       DETAILS         │
+│ 1f0a...c3                          passphrase   we:tb:ra:in  -               │
+╰──────────────────────────────────────────────────────────────────────────────╯
 Summary: 1 (1 passphrase).
 
 ◐ Luggage ◑ key add-passphrase
@@ -637,7 +638,7 @@ working exactly as it is, forever, unless you ask for this explicitly.
 
 ### Recovery code (printable PDF)
 
-`key add-recovery [--output PATH] [--label X]` adds a spare way in for the day the hardware key is lost or the TPM is
+`key add-recovery [--output PATH]` adds a spare way in for the day the hardware key is lost or the TPM is
 reset: a random **recovery code** of 160 bits, written to a one-page A4 PDF. It is a perfectly ordinary passphrase
 keyslot - the file format gains nothing new - whose passphrase the machine chose. The code is **never shown on the
 terminal and never stored** anywhere but the PDF, so print it, then delete the file, and keep the paper somewhere
@@ -646,7 +647,7 @@ sheet says so in a box at the top, and the command makes you type `I UNDERSTAND 
 
 The sheet has the code in eight groups of four characters (0-9 and A-Z without I, L, O, U, so nothing is ambiguous when
 copied by hand), a four-character check group that catches typos (it adds no strength), a QR of the same code, the
-luggage file name, the key label and id, the date, and how to use and remove it. To use it, type the code at the
+luggage file name, the key id, the date, and how to use and remove it. To use it, type the code at the
 passphrase prompt of `cl open`: case, spaces and dashes are ignored, O reads as 0 and I or L as 1, the check group may
 be left out, and a check group that does not match is reported as a typo. Remove it like any passphrase key
 (`key remove-passphrase <id>`, the id is on the sheet). It uses a fast KDF (160 random bits gain nothing from a slow

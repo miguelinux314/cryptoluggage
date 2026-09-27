@@ -14,8 +14,10 @@ module (cryptoluggage.tpmd.tpm_ops) - never a second, potentially-drifting copy.
 
 import base64
 import datetime
+import hashlib
 import json
 import os
+import platform
 import secrets
 import socket
 import time
@@ -270,6 +272,26 @@ def _load_auth_state(path) -> dict:
         return {"version": 1, "slots": {}}
 
 
+_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+def _current_boot_id_hash():
+    """sha256 of this machine's current boot id (/proc/sys/kernel/random/boot_id - a fresh
+    random UUID every boot, on every Linux kernel, systemd or not), or None if it cannot be
+    read (non-Linux, a sandboxed container without /proc, ...) - the "if possible and
+    available" hedge; this only ever matters on the Debian/systemd target the TPM broker
+    itself supports. Hashed rather than stored raw purely for consistency with every other
+    fingerprint this module stores - the boot id is not secret either way."""
+    try:
+        with open(_BOOT_ID_PATH, "r") as f:
+            boot_id = f.read().strip()
+    except OSError:
+        return None
+    if not boot_id:
+        return None
+    return hashlib.sha256(boot_id.encode("utf-8")).hexdigest()
+
+
 def write_local_auth_secret(luggage_id: str, slot_id: str, auth_secret_hex: str,
                             pcr_binding: str, session: bool) -> None:
     """Persist BEFORE sealing, fsync'd (see wrap() below) - a crash then leaves only a harmless
@@ -288,13 +310,72 @@ def write_local_auth_secret(luggage_id: str, slot_id: str, auth_secret_hex: str,
         data = _load_auth_state(path)
         data["version"] = 1
         data["luggage_id"] = luggage_id
-        data.setdefault("slots", {})[slot_id] = {
+        entry = {
             "auth_secret": auth_secret_hex,
             "pcr_binding": pcr_binding,
             "scope": "session" if session else "persistent",
-            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
+        if session:
+            # Only meaningful for a session-scoped secret - see prune_stale_session_secrets,
+            # which is what actually enforces "session" meaning "until reboot", regardless of
+            # what $XDG_RUNTIME_DIR itself does across a login-session boundary.
+            boot_hash = _current_boot_id_hash()
+            if boot_hash is not None:
+                entry["creation_boot_hash"] = boot_hash
+        data.setdefault("slots", {})[slot_id] = entry
         _write_local_state_atomic(path, data)
+
+
+def prune_stale_session_secrets(luggage_id: str = None) -> None:
+    """Remove every session-scoped local auth secret whose recorded creation_boot_hash does not
+    match the CURRENT boot - the actual enforcement behind "session" meaning "until reboot":
+    $XDG_RUNTIME_DIR is systemd's own approximation of that (tied to the login session, not
+    strictly the boot), so this makes the guarantee true regardless of what the runtime
+    directory happens to do across a quick logout/login. Quietly does nothing if the current
+    boot id cannot be read (never guess-deletes), or if there is no session-scope runtime
+    directory at all yet. Best-effort like forget_local_auth_secret - never raises.
+
+    :param luggage_id: prune only this Luggage's session-scoped file; every such file under the
+      runtime base directory when None.
+    """
+    current = _current_boot_id_hash()
+    if current is None:
+        return
+    base = _runtime_dir_base(create=False)
+    if base is None:
+        return
+    if luggage_id is not None:
+        paths = [_auth_secret_path(luggage_id, session=True, create=False)]
+    else:
+        try:
+            paths = [os.path.join(base, name) for name in os.listdir(base)
+                     if name.startswith("tpm-slot-") and name.endswith(".json")]
+        except OSError:
+            return
+    for path in paths:
+        if path is None or not os.path.isfile(path):
+            continue
+        try:
+            with portalocker.Lock(path + ".lock", timeout=5):
+                data = _load_auth_state(path)
+                slots = data.get("slots", {})
+                stale = [slot_id for slot_id, entry in slots.items()
+                        if isinstance(entry, dict)
+                        and entry.get("creation_boot_hash") not in (None, current)]
+                if not stale:
+                    continue
+                for slot_id in stale:
+                    del slots[slot_id]
+                if slots:
+                    _write_local_state_atomic(path, data)
+                else:
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+        except (OSError, portalocker.exceptions.LockException):
+            pass
 
 
 def read_local_auth_secret(luggage_id: str, slot_id: str):
@@ -364,10 +445,18 @@ class Tpm2Factor(KeyslotFactor):
         return {}
 
     def device_id(self):
-        return None  # the TPM is "the machine itself" - no separate device fingerprint.
+        # The TPM is "the machine itself" - its hostname, prefixed like every other factor's
+        # device_id, so `key list`'s DEVICE column reads consistently across types.
+        return f"tpm:{platform.node()}"
 
     def label_extra(self) -> dict:
-        return {"pcr_binding": self.bind, "auth_scope": "session" if self.session else "persistent"}
+        extra = {"pcr_binding": self.bind,
+                 "auth_scope": "session" if self.session else "persistent"}
+        if self.session:
+            boot_hash = _current_boot_id_hash()
+            if boot_hash is not None:
+                extra["creation_boot_hash"] = boot_hash
+        return extra
 
     @staticmethod
     def _new_auth_secret_hex() -> str:

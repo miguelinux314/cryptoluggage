@@ -359,26 +359,6 @@ def _encode_private_info(fields: dict) -> bytes:
     return json.dumps({**fields, "pad": "0" * (target - overhead)}).encode("utf-8")
 
 
-KEY_LABEL_MAX_LENGTH = 64
-
-
-def validate_key_label(label: str) -> str:
-    """A keyslot's human-readable label ("laptop TPM", "blue yubikey"): stripped, 1 to
-    KEY_LABEL_MAX_LENGTH printable characters. It is stored only inside the slot's encrypted
-    private_info, never in the clear.
-    :raises ValueError: if empty, too long, or containing control characters."""
-    if not isinstance(label, str):
-        raise ValueError("A key label must be text.")
-    label = label.strip()
-    if not label:
-        raise ValueError("A key label cannot be empty.")
-    if len(label) > KEY_LABEL_MAX_LENGTH:
-        raise ValueError(f"A key label is at most {KEY_LABEL_MAX_LENGTH} characters long.")
-    if not label.isprintable():
-        raise ValueError("A key label cannot contain control characters.")
-    return label
-
-
 def _decode_private_info(plaintext: bytes) -> dict:
     """Parse a private_info plaintext (padded or not) back to its fields, dropping the pad."""
     fields = json.loads(plaintext)
@@ -598,6 +578,36 @@ class PassphraseFactor(AEADKeyslotFactor):
         params_dict.pop("luggage_id", None)
         return params_dict
 
+    def device_id(self):
+        # A passphrase has no physical device - the "device" is whoever remembers it. A fixed,
+        # MAC-address-styled marker rather than None, so `key list`'s DEVICE column always has
+        # something to show and every factor type is visually consistent there (spells
+        # "wetbrain" once the colons are dropped).
+        return "we:tb:ra:in"
+
+
+class RecoveryFactor(PassphraseFactor):
+    """A recovery-code keyslot: mechanically just a PassphraseFactor whose passphrase happens to
+    be a machine-generated, high-entropy code instead of one a human chose (see
+    cryptoluggage.recovery) - wrap()/unwrap()/kek() are all inherited unchanged, since the two
+    are wrapped identically. Only slot_type/device_id differ, so `key list` can tell them apart
+    after unlock; unwrap() never consults slot_type (see KeyslotFactor's own docstring), so
+    opening with the code later works through the ordinary PassphraseFactor path regardless of
+    which class enrolled the slot.
+
+    Note: PUBLIC (pre-unlock) inspection - Luggage.public_keyslot_counts, cl info without a
+    password - cannot tell a recovery slot apart from an ordinary passphrase one, since both
+    have the identical plaintext params/wrapped_key shape; that is by design, the same "type
+    does not show through" property every keyslot has before it is opened.
+    """
+    slot_type = "recovery"
+
+    def device_id(self):
+        # A recovery code lives on a printed sheet, not in anyone's head or on a device -
+        # spells "drypaper" once the colons are dropped, the printed-paper counterpart to
+        # PassphraseFactor's "wetbrain".
+        return "dr:yp:ap:er"
+
 
 # Keyslot types this cryptoluggage version can build a factor for, by the "type" string
 # recorded in a slot's encrypted label. Never used to decide which slot to TRY (slots carry no
@@ -607,7 +617,8 @@ class PassphraseFactor(AEADKeyslotFactor):
 # deliberately not listed here: adding Fido2Factor to this dict would need a module-level
 # import of fido2_keyslot (and therefore, indirectly, of the `fido2` package) that every
 # other path through this file would then pay for - see fido2_keyslot.py's own docstring.
-KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor}
+KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor,
+                        RecoveryFactor.slot_type: RecoveryFactor}
 
 
 def _fresh_kdf_params_like(params: "LuggageParams") -> "LuggageParams":
@@ -2603,11 +2614,9 @@ class Luggage:
 
     @classmethod
     def _new_keyslot(cls, master_key: bytes, factor: KeyslotFactor, luggage_id,
-                     format_version: int, label_nonce: bytes = None, label: str = None) -> dict:
+                     format_version: int, label_nonce: bytes = None) -> dict:
         """Build a complete, ready-to-store keyslot object wrapping master_key under factor.
 
-        :param label: the human-readable name of this key (see validate_key_label), stored in
-          the slot's encrypted private_info; None stores none (files and slots that predate it).
         :param label_nonce: the nonce for the private_info's encryption under the master key. Callers
           holding a nonce counter for this key MUST pass a value drawn from it - and, while
           content rows are being (re-)encrypted under a brand-new master key, from that same
@@ -2629,18 +2638,14 @@ class Luggage:
             # The ONLY place a slot's factor type is recorded - deliberately inside the
             # master-key-encrypted label, never in the plaintext structure (see keyslots_id).
             "type": factor.slot_type,
-            # Automatically computed at enrollment, never typed by a human: for a device
-            # factor, the empty-challenge response - a stable fingerprint of "which physical
-            # device is this", constant across every Luggage that device ever touches, while
-            # the slot's KEK (the luggage_id-challenged response) differs per Luggage. None for
-            # a passphrase. Stored ONLY here, inside the master-key-encrypted label.
+            # Automatically computed at enrollment, never typed by a human: a stable
+            # description of "what backs this key" (a fixed marker for a passphrase/recovery
+            # code, a hostname for the TPM, a device fingerprint for FIDO2) - see each factor's
+            # own device_id(). Stored ONLY here, inside the master-key-encrypted label.
             "device_id": factor.device_id(),
-            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         label_fields.update(factor.label_extra())
-        if label is not None:
-            # Set after the factor's own fields, so nothing a factor adds can shadow it.
-            label_fields["label"] = validate_key_label(label)
         return {
             "slot_id": slot_id,
             "params": slot_params,
@@ -2675,7 +2680,7 @@ class Luggage:
         :return: a list of {"slot_id", "type", ...} dicts, in on-disk order. Every field
           beyond "slot_id" comes straight from the slot's label, decrypted with the master
           key - they exist nowhere else, least of all in the plaintext structure, so they are
-          authenticated rather than merely read. At minimum "type"/"device_id"/"created"
+          authenticated rather than merely read. At minimum "type"/"device_id"/"creation_date"
           (every factor's _new_keyslot always sets these); a factor's own label_extra() may
           add more (e.g. a FIDO2 slot's "uv"/"uv_capability"/"product"/"aaguid"/"rp_id" -
           see Fido2Factor.label_extra) - passed through verbatim, whatever they are, so a
@@ -2693,8 +2698,7 @@ class Luggage:
                 "(upgrade_format) to give it keyslots.")
         listed = []
         for slot in self._read_keyslots():
-            # A slot without a label (enrolled before labels existed) has the empty one.
-            entry = {"slot_id": slot.get("slot_id"), "type": None, "label": ""}
+            entry = {"slot_id": slot.get("slot_id"), "type": None}
             try:
                 label = self._decrypt_keyslot_label(slot)
             except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
@@ -2773,7 +2777,7 @@ class Luggage:
                 matches.append(slot.get("slot_id"))
         return matches
 
-    def enroll_keyslot(self, factor: KeyslotFactor, label: str = None) -> str:
+    def enroll_keyslot(self, factor: KeyslotFactor) -> str:
         """Add a new keyslot that unlocks this Luggage with factor (a passphrase today; a
         FIDO2/TPM factor once those workstreams land).
 
@@ -2792,9 +2796,6 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
-        if label is not None:
-            # Before anything that may need a key touch or a TPM round trip.
-            label = validate_key_label(label)
         # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
         # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
         # slots (e.g. TPM slots at different PCR levels, looked up by slot_id in local per-user
@@ -2830,7 +2831,7 @@ class Luggage:
             slot = self._new_keyslot(
                 master_key=self._raw_master_key_bytes(), factor=factor,
                 luggage_id=self.params.luggage_id, format_version=self.params.format_version,
-                label_nonce=label_nonce, label=label)
+                label_nonce=label_nonce)
             self._write_keyslots(slots + [slot], cursor)
             self._bump_manifest(cursor)
         except Exception:
@@ -2842,51 +2843,6 @@ class Luggage:
         self.db_conn.commit()
         self._maybe_auto_compact()
         return slot["slot_id"]
-
-    def rename_keyslot(self, slot_id: str, new_label: str) -> None:
-        """Change the label of the keyslot slot_id (see validate_key_label). Only the slot's
-        encrypted private_info changes: it is decrypted, its label replaced and it is encrypted
-        again - with a fresh nonce from the shared counter, like every other write under the
-        master key, and padded (so a slot from before the padding is padded now). The slot's id,
-        parameters and wrapped key stay exactly as they were, so it keeps opening the Luggage.
-
-        :raises KeyslotError: if there is no envelope (format_version 1), no such slot, or the
-          slot's private_info cannot be read.
-        :raises ValueError: if new_label is not a valid label.
-        """
-        if not self.envelope_active:
-            raise KeyslotError("This is a format_version 1 Luggage: it has no keyslots.")
-        new_label = validate_key_label(new_label)
-        slots = self._read_keyslots()
-        index = next((i for i, slot in enumerate(slots) if slot.get("slot_id") == slot_id), None)
-        if index is None:
-            raise KeyslotError(f"There is no keyslot {slot_id!r} in this Luggage.")
-        try:
-            fields = self._decrypt_keyslot_label(slots[index])
-        except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
-                binascii.Error, json.JSONDecodeError) as ex:
-            raise KeyslotError(
-                f"The private information of keyslot {slot_id!r} cannot be read, so it cannot "
-                f"be renamed.") from ex
-        fields["label"] = new_label
-        cursor = self.db_conn.cursor()
-        try:
-            nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
-            renamed = {key: value for key, value in slots[index].items()
-                       if key not in ("label", "private_info")}      # "label": the pre-rename name
-            renamed["private_info"] = self._encrypt_private_info(
-                self._raw_master_key_bytes(), self.params.luggage_id, slot_id,
-                self.params.format_version, fields, nonce)
-            new_slots = list(slots)
-            new_slots[index] = renamed
-            self._write_keyslots(new_slots, cursor)
-            self._bump_manifest(cursor)
-        except Exception:
-            self.db_conn.rollback()
-            self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
-            raise
-        self.db_conn.commit()
-        self._maybe_auto_compact()
 
     def revoke_keyslot(self, slot_id: str) -> None:
         """Remove the keyslot with this slot_id, so its factor no longer opens this Luggage.
@@ -2989,18 +2945,9 @@ class Luggage:
         old_params, old_keyslots_digest = self.params, self._keyslots_digest
         try:
             label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
-            # The slot being replaced keeps its human label (a new slot is built from scratch).
-            kept_label = None
-            if target_index is not None:
-                try:
-                    kept_label = self._decrypt_keyslot_label(slots[target_index]).get("label")
-                except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
-                        binascii.Error, json.JSONDecodeError):
-                    kept_label = None
             new_slot = self._new_keyslot(
                 master_key=master_key, factor=factor, luggage_id=params.luggage_id,
-                format_version=params.format_version, label_nonce=label_nonce,
-                label=kept_label)
+                format_version=params.format_version, label_nonce=label_nonce)
             new_slots = list(slots)
             if target_index is None:
                 new_slots.append(new_slot)
@@ -3260,11 +3207,8 @@ class Luggage:
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                   argon2_parallelism: int = None, allow_pbkdf2: bool = False,
-                   key_label: str = None) -> "Luggage":
+                   argon2_parallelism: int = None, allow_pbkdf2: bool = False) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
-        :param key_label: format_version >= 2: the human-readable name of the initial passphrase
-          keyslot (see validate_key_label); None gives it none.
         :param format_version: on-disk format to create. Defaults to
           LuggageParams.current_format_version - the strongest format this cryptoluggage
           version supports (currently 2: AES-256-GCM + authenticated manifest + envelope
@@ -3301,7 +3245,6 @@ class Luggage:
           existing pbkdf2 Luggage - only to create a brand-new one.
         :raises InvalidLuggageParamsError: if kdf="pbkdf2" is requested without
           allow_pbkdf2=True.
-        :raises ValueError: if key_label is not a valid label (see validate_key_label).
         :return: the newly created Luggage instance
         """
         if kdf == "pbkdf2":
@@ -3322,9 +3265,6 @@ class Luggage:
                 "PC/laptop. allow_pbkdf2=True continues to work for now, for a genuinely "
                 "memory-constrained device where tuning down Argon2id isn't practical.",
                 DeprecationWarning, stacklevel=2)
-
-        if key_label is not None:
-            key_label = validate_key_label(key_label)
 
         # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
         # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
@@ -3415,8 +3355,7 @@ class Luggage:
                 factor=PassphraseFactor(
                     passphrase, params=_fresh_kdf_params_like(luggage_params)),
                 luggage_id=luggage_params.luggage_id,
-                format_version=luggage_params.format_version, label_nonce=label_nonce,
-                label=key_label)
+                format_version=luggage_params.format_version, label_nonce=label_nonce)
             raw_keyslots = json.dumps([slot]).encode("utf-8")
             keyslots_digest = cls._keyslots_digest_of(raw_keyslots)
             c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)",
@@ -3544,11 +3483,8 @@ class Luggage:
     def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2,
                        kdf: str = None, argon2_memory_cost_kib: int = None,
                        argon2_time_cost: int = None, argon2_parallelism: int = None,
-                       allow_pbkdf2: bool = False, key_label: str = None):
+                       allow_pbkdf2: bool = False):
         """Upgrade this Luggage's on-disk format in place, keeping the same passphrase.
-
-        :param key_label: the human-readable name given to the passphrase keyslot the upgrade
-          creates (see validate_key_label); None gives it none.
 
         This is the only supported way an existing Luggage's on-disk format changes - it
         never happens as a side effect of open(), change_passphrase(), or any read. Only
@@ -3704,7 +3640,7 @@ class Luggage:
                 factor=PassphraseFactor(
                     passphrase, params=_fresh_kdf_params_like(new_params)),
                 luggage_id=new_params.luggage_id, format_version=new_format_version,
-                label_nonce=nonce_counter.to_bytes(12, "big"), label=key_label)
+                label_nonce=nonce_counter.to_bytes(12, "big"))
             raw_keyslots = json.dumps([slot]).encode("utf-8")
             keyslots_digest = self._keyslots_digest_of(raw_keyslots)
             cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
@@ -4180,7 +4116,12 @@ class Luggage:
             # human for a touch and may touch a PIN retry counter) - never make a human touch a
             # key when a chip would have opened the Luggage already.
             if try_tpm and os.environ.get("CRYPTOLUGGAGE_NO_TPM") != "1":
-                from cryptoluggage.tpm_keyslot import Tpm2Factor
+                from cryptoluggage.tpm_keyslot import Tpm2Factor, prune_stale_session_secrets
+                # Best-effort local-state hygiene, not a correctness dependency of the unlock
+                # trial itself: a session-scoped TPM secret left over from an earlier boot (in
+                # case $XDG_RUNTIME_DIR itself ever survives one) is dropped here, before it
+                # could even be tried - see prune_stale_session_secrets's own docstring.
+                prune_stale_session_secrets(self.params.luggage_id)
                 factors.append(Tpm2Factor())
             # fido2_interaction is None means no Fido2Factor is even constructed - no `fido2`
             # import, no device I/O - rather than relying on a refusing default interaction:

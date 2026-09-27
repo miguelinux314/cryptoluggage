@@ -35,7 +35,7 @@ def pdf_available() -> bool:
     return True
 
 
-def build(code: str, luggage_name: str, key_label: str, slot_id: str,
+def build(code: str, luggage_name: str, slot_id: str,
           created: datetime.datetime = None, pdf_password: str = None) -> bytes:
     """:param code: the canonical code (see cryptoluggage.recovery).
     :param pdf_password: if given (non-empty), encrypt the PDF with it (AES-256).
@@ -115,7 +115,7 @@ def build(code: str, luggage_name: str, key_label: str, slot_id: str,
     # Details and instructions, left of the QR.
     pdf.set_text_color(0, 0, 0)
     y = 130
-    for title, value in (("Luggage file", luggage_name), ("Key label", key_label),
+    for title, value in (("Luggage file", luggage_name),
                          ("Key id", slot_id),
                          ("Created (UTC)", created.strftime("%Y-%m-%d %H:%M"))):
         pdf.set_xy(left, y)

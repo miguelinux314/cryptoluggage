@@ -267,11 +267,68 @@ _LOGO_LINES = (
     r"└┴──┘ └┴──┘ └┴─┴┘ └┴─┴┘ └┘  ┘ └┴─┴┘ └┴──┘",
 )
 
+# The padlock art above the wordmark (logos.txt lines 102-121: locked; 124-143: open - same
+# copied-verbatim-as-a-literal reasoning as _LOGO_LINES). _print_logo() puts the locked one on
+# top by default, one blank row above the wordmark; the open one is available for a context
+# where the Luggage is already known to be unlocked.
+_LOGO_PADLOCK_LOCKED = (
+    '               ;▄▄▄▄▄▄▄',
+    '           ,▄#▀└-     └*▀▄⌂',
+    '          ▄█└:,═^`  `"─,.,▀█,',
+    '         █▀╓≥^          `╦r╙█∩',
+    '        ▐█ ▓⌂             ╫w║█',
+    '        █▌▐▌              ▐▌▐█`',
+    '        █L▐▌              ▐▌ █⌐',
+    '        █L║▌              ▐▌ █⌐',
+    '        █Γ║▌              ▐▌ █⌐',
+    '     ]░╣ßM╣▓M╬╬╬╬å╫╣╣╬╬╬R╬▓╣╣╣▓Ω╬',
+    '     Ü░▓MU╜%│^└└]░Γ╘Ö░░░u≥╙▀┬▀▓h╫',
+    '     ]░▓░÷]╟¿»╔╦╚H░╦╪H╦┌┴╓,░*q▓U╫',
+    '     ]j▓my]⌂A╝░⌂r\'\'\'.j²"]╩!näí▓Uj',
+    '     ]j▓M░╠░┬╫░░░∞``.┘»!9¼%Hr]▓U]',
+    '     ]░▓U\\╓∞─╫░*░░,."t^ïS┴░░╘]▓░]',
+    '     ]░▓╚╪╙░y╫░ - `"░≡r*╨⌂²Duì▓░r',
+    "     ] ║M░░:)r``╔,»,┐H~ `,`H']⌡-|",
+    '       ╟M*"^»═«░]*ⁿh╘U^*º«,⌐|"╬░:',
+    '     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔',
+    '     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩',
+)
+_LOGO_PADLOCK_OPEN = (
+    '               ;▄▄▄▄▄▄▄',
+    '           ,▄#▀└-     └*▀▄⌂',
+    '          ▄█└:,═^`  `"─,.,▀█,',
+    '         █▀╓≥^          `╦r╙█∩',
+    '        ▐█ ▓⌂             ╫w║█',
+    '                          ▐▌▐█`',
+    '                          ▐▌ █⌐',
+    '                          ▐▌ █⌐',
+    '                          ▐▌ █⌐',
+    '     ]░╣ßM╣▓M╬╬╬╬å╫╣╣╬╬╬R╬▓╣╣╣▓Ω╬',
+    '     Ü░▓MU╜%│^└└]░Γ╘Ö░░░u≥╙▀┬▀▓h╫',
+    '     ]░▓░÷]╟¿»╔╦╚H░╦╪H╦┌┴╓,░*q▓U╫',
+    '     ]j▓my]⌂A╝░⌂r\'\'\'.j²"]╩!näí▓Uj',
+    '     ]j▓M░╠░┬╫░░░∞``.┘»!9¼%Hr]▓U]',
+    '     ]░▓U\\╓∞─╫░*░░,."t^ïS┴░░╘]▓░]',
+    '     ]░▓╚╪╙░y╫░ - `"░≡r*╨⌂²Duì▓░r',
+    "     ] ║M░░:)r``╔,»,┐H~ `,`H']⌡-|",
+    '       ╟M*"^»═«░]*ⁿh╘U^*º«,⌐|"╬░:',
+    '     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔',
+    '     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩',
+)
 
-def _print_logo() -> None:
-    """Print _LOGO_LINES in the orange accent - the CLI's own wordmark, unconditionally
-    (prompt_toolkit itself falls back to plain text when the terminal can't show color)."""
-    fragments = [(_BOX_ACCENT_STYLE, line + "\n") for line in _LOGO_LINES]
+
+def _print_logo(open: bool = False) -> None:
+    """Print the padlock (locked by default; the open one when open=True, for a context where
+    the Luggage is already known to be unlocked), one blank row, then _LOGO_LINES - all in the
+    orange accent, unconditionally (prompt_toolkit itself falls back to plain text when the
+    terminal can't show color)."""
+    # NB: `open` here is this flag; the builtin open() is not used in this function.
+    # print_formatted_text always ends its own output with a newline (like print()), so the
+    # LAST line must not carry one of its own too - joined with "\n" between lines only, same
+    # as _print_box's own last fragment ("...╯", no trailing "\n").
+    padlock = _LOGO_PADLOCK_OPEN if open else _LOGO_PADLOCK_LOCKED
+    lines = [*padlock, "", *_LOGO_LINES]
+    fragments = [(_BOX_ACCENT_STYLE, "\n".join(lines))]
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
@@ -1337,7 +1394,7 @@ class Main:
             if needs_format_upgrade:
                 # Re-derives from new_passphrase (already the Luggage's current passphrase,
                 # set just above) rather than asking for it a second time - see docstring.
-                self.luggage.upgrade_format(new_passphrase, key_label="password")
+                self.luggage.upgrade_format(new_passphrase)
                 print(f"Passphrase changed and format upgraded to format_version "
                       f"{self.luggage.params.format_version} successfully.")
             else:
@@ -1383,7 +1440,7 @@ class Main:
             print(f"Backed up the current luggage to {backup_path} before upgrading.")
 
             try:
-                self.luggage.upgrade_format(passphrase, kdf=kdf, key_label="password")
+                self.luggage.upgrade_format(passphrase, kdf=kdf)
             except cryptoluggage.BadPasswordOrCorruptedException:
                 print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
                 return False
@@ -1581,7 +1638,7 @@ class Main:
             if "private_info_error" in slot:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                rows.append(((slot["slot_id"], "-", "unknown",
+                rows.append(((slot["slot_id"], "unknown", "-",
                               f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
                              _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
@@ -1589,51 +1646,27 @@ class Main:
             kind = slot.get("type")
             counts[kind] = counts.get(kind, 0) + 1
             details = []
-            if slot.get("device_id"):
-                details.append(f"device {slot['device_id']}")
             if kind == "fido2":
-                if slot.get("product"):
-                    details.append(str(slot["product"]))
                 details.append(f"uv {slot.get('uv')}, {slot.get('uv_capability')}")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
-            created = str(slot.get("created") or "-")
+            # creation_date: the current field name; created: what a slot enrolled before the
+            # rename still carries.
+            created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
-            rows.append(((slot["slot_id"], slot.get("label") or "-", kind,
+            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-",
                           "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
         if not rows:
             print("No keyslots.")
             return
-        _print_table(None, ["ID", "LABEL", "TYPE", "DETAILS", "CREATED (UTC)"], rows)
+        _print_table(None, ["ID", "TYPE", "DEVICE", "DETAILS", "CREATED (UTC)"], rows)
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:
             if identified_slot_id is not None:
                 print(f"The connected FIDO2 key opens keyslot {identified_slot_id}.")
             else:
                 print("No enrolled keyslot is opened by the connected FIDO2 key.")
-
-    def _resolve_label(self, label: str = None, question: str = None,
-                       aborted: str = "No keyslot was enrolled.") -> "str | None":
-        """The human-readable name of a key: the one given (validated), or - when none was
-        given - asked for, up to three tries. Every key needs one. None (after saying why, and
-        `aborted`) if it is invalid or never given: nothing may be changed then."""
-        if label is not None:
-            try:
-                return cryptoluggage.validate_key_label(label)
-            except ValueError as ex:
-                print(f"{ex} {aborted}")
-                return None
-        for _ in range(3):
-            answer = _ask_line(
-                question or
-                "Label for the new key (a name you will recognise it by, e.g. 'laptop TPM'): ")
-            try:
-                return cryptoluggage.validate_key_label(answer)
-            except ValueError as ex:
-                print(ex)
-        print(f"A key label is required. {aborted}")
-        return None
 
     def _ask_choice(self, title: str, options: list) -> "str | None":
         """A numbered menu at the prompt: options is a list of (name, description); the answer
@@ -1652,65 +1685,18 @@ class Main:
         print("No valid choice was made. No keyslot was enrolled.")
         return None
 
-    @autofire.method("key-rename", category="keyslots", surfaces="shell", hidden=True)
-    def rename_key(self, slot_id: str, label: str = None) -> bool:
-        """Change a key's label (the name `key list` shows for it).
-
-        Only the label changes: the key keeps its id and keeps opening this Luggage exactly as
-        before. Keys enrolled before labels existed have none, and get one this way.
-
-        :param slot_id: the key to rename: its id (see `key list`), or its current label when
-          that names exactly one key.
-        :param label: the new label (asked for when not given).
-        :return: True if the key was renamed; False otherwise.
-        """
-        try:
-            slots = self.luggage.list_keyslots()
-        except KeyslotError as ex:
-            print(f"{ex}")
-            return False
-        matching = [slot for slot in slots if slot.get("slot_id") == slot_id]
-        if not matching:
-            matching = [slot for slot in slots if slot.get("label") and slot["label"] == slot_id]
-        if not matching:
-            print(f"There is no key {slot_id!r} (not an id, not a label). Run `key list` to see "
-                  f"them. Nothing was renamed.")
-            return False
-        if len(matching) > 1:
-            print(f"{len(matching)} keys are labelled {slot_id!r}; give the id instead:")
-            for slot in matching:
-                print(f"  {slot['slot_id']}  {slot.get('type')}")
-            return False
-        target = matching[0]
-        new_label = self._resolve_label(
-            label, question=f"New label for the key (now: {target.get('label') or '-'}): ",
-            aborted="Nothing was renamed.")
-        if new_label is None:
-            return False
-        try:
-            self.luggage.rename_keyslot(target["slot_id"], new_label)
-        except KeyslotError as ex:
-            print(f"{ex}")
-            return False
-        print(f"Renamed key {target['slot_id']} to {new_label!r}.")
-        return True
-
     @autofire.method("key-add-guided", category="keyslots", surfaces="shell", hidden=True)
     def add_key(self) -> bool:
-        """Add a key, step by step: first its label, then its type, then that type's options.
+        """Add a key, step by step: first its type, then that type's options.
 
-        The label is a name you will recognise the key by (it is shown by `key list`, and
-        stored encrypted inside the keyslot). The type is a password (a passphrase you type),
-        a tpm (this machine's TPM) or a fido key (a FIDO2 hardware security key). Only the tpm
-        has options for now: its scope (machine, os or session). The type's own flow then
-        continues as its dedicated command does (`key add-passphrase`, `key add-tpm`,
-        `key add-hw-key`), including its confirmations.
+        The type is a password (a passphrase you type), a tpm (this machine's TPM), a fido key
+        (a FIDO2 hardware security key) or a recovery code (a printable PDF). Only the tpm has
+        options for now: its scope (machine, os or session). The type's own flow then continues
+        as its dedicated command does (`key add-passphrase`, `key add-tpm`, `key add-hw-key`,
+        `key add-recovery`), including its confirmations.
 
         :return: True if a key was enrolled; False if the wizard was abandoned or failed.
         """
-        label = self._resolve_label()
-        if label is None:
-            return False
         kind = self._ask_choice("What kind of key?", [
             ("password", "a passphrase you type"),
             ("tpm", "this machine's TPM"),
@@ -1719,33 +1705,29 @@ class Main:
         if kind is None:
             return False
         if kind == "password":
-            return self.add_keyslot(label=label)
+            return self.add_keyslot()
         if kind == "fido":
-            return self.trust_hw_key(label=label)
+            return self.trust_hw_key()
         if kind == "recovery":
-            return self.add_recovery(label=label)
+            return self.add_recovery()
         scope = self._ask_choice("Scope of the TPM key?", [
             ("machine", "lapses if the firmware changes (PCR 0-3)"),
             ("os", "lapses if the boot chain changes (PCR 4,7)"),
             ("session", "works until the next reboot")])
         if scope is None:
             return False
-        return self.add_tpm(**{scope: True}, label=label)
+        return self.add_tpm(**{scope: True})
 
     @autofire.method("key-add-passphrase", category="keyslots", surfaces="shell", hidden=True)
-    def add_keyslot(self, label: str = None) -> bool:
+    def add_keyslot(self) -> bool:
         """Enroll an additional passphrase that can also unlock this Luggage.
 
         The Luggage's contents are not re-encrypted and the existing keyslots keep working -
         this only wraps the same master key one more time, so it is instant regardless of how
         large the Luggage is. Use `key remove-passphrase` to remove one again.
 
-        :param label: the name of the new key (asked for when not given).
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
-        label = self._resolve_label(label)
-        if label is None:
-            return False
         new_passphrase = getpass_bytes(prompt="Passphrase for the new keyslot: ")
         confirm_passphrase = getpass_bytes(prompt="Repeat it: ")
         try:
@@ -1754,8 +1736,7 @@ class Main:
                 return False
             warn_if_weak_passphrase(new_passphrase)
             try:
-                slot_id = self.luggage.enroll_keyslot(PassphraseFactor(new_passphrase),
-                                                      label=label)
+                slot_id = self.luggage.enroll_keyslot(PassphraseFactor(new_passphrase))
             except KeyslotError as ex:
                 print(f"{ex}")
                 return False
@@ -1766,7 +1747,7 @@ class Main:
             zero_bytearray(confirm_passphrase)
 
     @autofire.method("key-add-recovery", category="keyslots", surfaces="shell", hidden=True)
-    def add_recovery(self, output: str = None, label: str = None) -> bool:
+    def add_recovery(self, output: str = None) -> bool:
         """Add a recovery code: a random passphrase of 160 bits, written to a printable PDF.
 
         The code is a normal passphrase keyslot the machine generates instead of you. It is
@@ -1778,7 +1759,6 @@ class Main:
 
         :param output: where to write the PDF (default: ./<luggage>-recovery.pdf; an existing
           file is never overwritten).
-        :param label: the name of the new key (default "recovery").
         :return: True if the keyslot was enrolled and the PDF written; False if aborted.
         """
         from cryptoluggage import recovery, recovery_pdf
@@ -1797,11 +1777,6 @@ class Main:
             return False
         if not os.path.isdir(os.path.dirname(output)):
             print(f"The directory of {output} does not exist. No keyslot was enrolled.")
-            return False
-        if label is None:
-            label = _ask_line("Label for the recovery key [recovery]: ").strip() or "recovery"
-        label = self._resolve_label(label)
-        if label is None:
             return False
 
         pdf_password = None
@@ -1841,13 +1816,13 @@ class Main:
             params = cryptoluggage.LuggageParams(kdf="pbkdf2", master_key_iterations=100_000)
             try:
                 slot_id = self.luggage.enroll_keyslot(
-                    PassphraseFactor(code_bytes, params=params), label=label)
+                    cryptoluggage.RecoveryFactor(code_bytes, params=params))
             except KeyslotError as ex:
                 print(f"{ex}")
                 return False
             try:
                 data = recovery_pdf.build(
-                    code, os.path.basename(self.luggage.path), label, slot_id,
+                    code, os.path.basename(self.luggage.path), slot_id,
                     pdf_password=pdf_password)
                 fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as f:
@@ -2056,8 +2031,8 @@ class Main:
                   f"(`key {command} <slot_id>`):")
             for slot in of_type:
                 device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
-                label_note = f"  {slot['label']!r}" if slot.get("label") else ""
-                print(f"  {slot['slot_id']}{label_note}{device_note}  created {slot.get('created')}")
+                created = slot.get("creation_date") or slot.get("created")
+                print(f"  {slot['slot_id']}{device_note}  created {created}")
             return False
         return self.revoke_keyslot(of_type[0]["slot_id"], force=parse_bool_flag(force))
 
@@ -2116,7 +2091,7 @@ class Main:
         return self._remove_keyslot_of_type("tpm2", "TPM", "remove-tpm", slot_id, force)
 
     @autofire.method("key-add-hw-key", category="keyslots", surfaces="shell", hidden=True)
-    def trust_hw_key(self, label: str = None) -> bool:
+    def trust_hw_key(self) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
         Opening with it is touch-only, no PIN, by default (see README's "Hardware key
@@ -2129,7 +2104,6 @@ class Main:
         `ykman fido credentials delete` is the manual, cross-Luggage-destructive way to
         actually remove it from the key.
 
-        :param label: the name of the new key (asked for when not given).
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
         if not self.luggage.envelope_active:
@@ -2159,9 +2133,6 @@ class Main:
             return False
         product = factor.product_name or "this security key"
         print(f"Found: {product} (AAGUID {info.aaguid})")
-        label = self._resolve_label(label)
-        if label is None:
-            return False
         print(uv_capability_message(factor.uv_capability()))
         confirm_text = "I TRUST THIS HARDWARE KEY"
         typed = prompt_toolkit.prompt(
@@ -2181,7 +2152,7 @@ class Main:
             return False
         try:
             result = factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
-            slot_id = self.luggage.enroll_keyslot(factor, label=label)
+            slot_id = self.luggage.enroll_keyslot(factor)
         except KeyslotError as ex:
             _reject_pin_if_needed(interaction, ex)
             print(f"{ex}")
@@ -2193,8 +2164,7 @@ class Main:
 
 
     @autofire.method("key-add-tpm", category="keyslots", surfaces="shell", hidden=True)
-    def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False,
-                label: str = None) -> bool:
+    def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False) -> bool:
         """Enroll this machine's TPM as an additional way to unlock this Luggage.
 
         No password is typed at open time, as long as the TPM (or cryptoluggage-tpmd) is
@@ -2218,7 +2188,6 @@ class Main:
         :param machine: PCR-bound to the firmware level (PCR 0-3).
         :param os: PCR-bound to the boot chain (PCR 4,7).
         :param session: unbound but ephemeral (tmpfs secret, gone at the next reboot).
-        :param label: the name of the new key (asked for when not given).
         :return: True if enrolled; False if aborted (including zero or several levels chosen,
           which enrolls nothing).
         """
@@ -2235,10 +2204,10 @@ class Main:
             return False
         level = chosen[0]
         if level == "session":
-            return self.trust_machine(bind="none", session=True, label=label)
-        return self.trust_machine(bind=level, session=False, label=label)
+            return self.trust_machine(bind="none", session=True)
+        return self.trust_machine(bind=level, session=False)
 
-    def trust_machine(self, bind: str = "none", session: bool = False, label: str = None) -> bool:
+    def trust_machine(self, bind: str = "none", session: bool = False) -> bool:
         """Enroll this machine's TPM (the level-agnostic implementation behind
         `key add-tpm`, which only ever asks for machine, os or session).
 
@@ -2248,7 +2217,6 @@ class Main:
         :param session: if true, the local auth secret is stored in the runtime directory
           (tmpfs) instead of the home directory, so this slot stops working at the next reboot
           by design, and is never written under your home directory.
-        :param label: the name of the new key (asked for when not given).
         :return: True if enrolled; False if aborted.
         """
         from cryptoluggage.tpm_keyslot import Tpm2Factor, select_backend, BIND_LEVELS
@@ -2290,10 +2258,6 @@ class Main:
         if existing is not None:
             print(f"This exact TPM configuration (bind={bind!r}, session={session}) is "
                   f"already enrolled as keyslot {existing}. Nothing to do.")
-            return False
-
-        label = self._resolve_label(label)
-        if label is None:
             return False
 
         preamble = (
@@ -2345,7 +2309,7 @@ class Main:
             return False
 
         try:
-            slot_id = self.luggage.enroll_keyslot(factor, label=label)
+            slot_id = self.luggage.enroll_keyslot(factor)
         except KeyslotError as ex:
             print(f"{ex}")
             return False
@@ -3461,7 +3425,7 @@ _CLI_WRAPPED_METHODS = (
     "print_tree", "print_file_list", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",
-    "list_keyslots", "change_password", "add_key", "rename_key", "add_keyslot", "trust_hw_key",
+    "list_keyslots", "change_password", "add_key", "add_keyslot", "trust_hw_key",
     "add_tpm", "add_recovery",
     "remove_passphrase_keyslot", "remove_hw_key_keyslot", "remove_tpm_keyslot",
     "sign_data", "verify_signature_data", "sign_info",
@@ -3660,9 +3624,11 @@ def __main__():
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
-    if name == "open":
-        # The logo on top, then everything else exactly as before it (System info banner,
-        # opening the Luggage, its info box, then the interactive prompt).
+    if name == "open" or (name == "info" and "--json" not in args):
+        # The logo on top, then everything else exactly as before it (open: System info
+        # banner, opening the Luggage, its info box, then the interactive prompt; info: its
+        # own System info / Luggage info box(es), also under `luggage info`/`util info`).
+        # --json must stay pure JSON on stdout, so it skips the logo too.
         _print_logo()
         print(flush=True)
     if banner_printed:
@@ -3684,14 +3650,6 @@ def __main__():
         try:
             if passphrase == confirmed_passphrase:
                 warn_if_weak_passphrase(passphrase)
-                key_label = _ask_line(
-                    "Label for this passphrase (a name you will recognise it by; Enter for "
-                    "'password'): ").strip() or "password"
-                try:
-                    cryptoluggage.validate_key_label(key_label)
-                except ValueError as ex:
-                    print(f"{ex} The Luggage was not created.")
-                    sys.exit(-1)
                 try:
                     # No explicit format_version/kdf here: Luggage.create_new()'s own
                     # defaults (LuggageParams.current_format_version/default_kdf) already are
@@ -3703,7 +3661,7 @@ def __main__():
                     # staying pinned to whatever the newest format was when it first shipped.
                     luggage = cryptoluggage.Luggage.create_new(
                         path=os.path.expanduser(options.luggage_path),
-                        passphrase=passphrase, key_label=key_label)
+                        passphrase=passphrase)
                 except FileExistsError as ex:
                     print(str(ex))
                     sys.exit(-1)

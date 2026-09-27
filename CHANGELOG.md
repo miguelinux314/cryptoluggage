@@ -5,12 +5,27 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### Removed: keyslot labels; new: DEVICE column, recovery gets its own type
+- The human-typed key label (added earlier this cycle) is gone: `key rename` no longer exists, the guided `key
+  add` no longer asks for one, and `key list` drops its LABEL column. In its place, every keyslot now always
+  carries a `device_id` (previously optional/TPM-only `None`): `we:tb:ra:in` for a passphrase, `tpm:<hostname>`
+  for the TPM, `fido:<product>:<fingerprint>` for a hardware key, `dr:yp:ap:er` for a recovery code - shown in
+  `key list`'s new DEVICE column. A recovery-code keyslot now records its own `type: "recovery"` (was
+  `"passphrase"`), so it reads apart from an ordinary passphrase once the Luggage is open (pre-unlock, the two
+  remain indistinguishable by design). The private_info field `created` is renamed `creation_date`.
+- A session-scoped TPM keyslot's local auth secret now also records `creation_boot_hash` (a hash of the boot it
+  was created on); opening a Luggage prunes any session-scoped local secret whose boot no longer matches, so
+  "session" (documented as "works until reboot") is now enforced by cryptoluggage itself, not only by
+  `$XDG_RUNTIME_DIR`'s own lifecycle.
+
 ### New: redesigned top-level help screens
 - A bare `cl` no longer dumps the full command-group listing: it shows the logo, `Syntax: cl <command>`, and a
   small "Main commands" box (`create`, `open`, `info`, `help`) - the four commands needed to get going. `cl help`
   (and `-h`/`--help`, and an unrecognized command) show the fuller picture: the logo and syntax line, then the
   command groups and the secret/file shortcuts as three separate boxes (previously one box with three sections).
-  `cl open` also opens with the logo, then the exact same sequence as before.
+  `cl open` also opens with the logo, then the exact same sequence as before; so does `cl info` (not `--json`).
+  The logo itself now leads with a padlock (locked everywhere it's shown today; an open variant exists,
+  unwired, for a future "Luggage is now open" moment).
 
 ### New: recovery code (`key add-recovery`)
 - A printable, random 160-bit recovery code as an ordinary passphrase keyslot, written to an A4 PDF (code, check group,

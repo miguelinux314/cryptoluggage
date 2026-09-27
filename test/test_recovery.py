@@ -93,7 +93,7 @@ class TestRecoveryPdf(unittest.TestCase):
 
     def test_plain_pdf_carries_the_code_the_risk_text_and_the_key_id(self):
         code = recovery.generate()
-        data = recovery_pdf.build(code, "my.lug", "spare", "ab" * 16)
+        data = recovery_pdf.build(code, "my.lug", "ab" * 16)
         self.assertTrue(data.startswith(b"%PDF-"))
         self.assertNotIn(b"/Encrypt", data)
         text = self._text(data)
@@ -107,7 +107,7 @@ class TestRecoveryPdf(unittest.TestCase):
 
     def test_encrypted_pdf_uses_aes256_and_needs_the_password(self):
         code = recovery.generate()
-        data = recovery_pdf.build(code, "my.lug", "spare", "cd" * 16,
+        data = recovery_pdf.build(code, "my.lug", "cd" * 16,
                                   pdf_password="s3cret-pdf-pass")
         self.assertIn(b"/Encrypt", data)
         self.assertNotIn(b"s3cret-pdf-pass", data)
@@ -123,7 +123,7 @@ class TestRecoveryPdf(unittest.TestCase):
         self.assertNotIn(code[:16].encode(), data, "the code must not appear in the clear")
 
     def test_encrypted_pdf_still_allows_printing(self):
-        data = recovery_pdf.build(recovery.generate(), "my.lug", "spare", "ef" * 16,
+        data = recovery_pdf.build(recovery.generate(), "my.lug", "ef" * 16,
                                   pdf_password="s3cret-pdf-pass")
         reader = pypdf.PdfReader(io.BytesIO(data))
         reader.decrypt("s3cret-pdf-pass")
@@ -133,7 +133,7 @@ class TestRecoveryPdf(unittest.TestCase):
         with unittest.mock.patch.dict(sys.modules, {"fpdf": None}):
             self.assertFalse(recovery_pdf.pdf_available())
             with self.assertRaises(recovery_pdf.PdfNotAvailable):
-                recovery_pdf.build(recovery.generate(), "my.lug", "spare", "00" * 16)
+                recovery_pdf.build(recovery.generate(), "my.lug", "00" * 16)
 
 
 @needs_pdf
@@ -145,8 +145,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "vault.lug")
         Luggage.create_new(path=self.path, passphrase=bytearray(self.PASSWORD.encode()),
-                           format_version=2, kdf="pbkdf2", allow_pbkdf2=True,
-                           key_label="password").close()
+                           format_version=2, kdf="pbkdf2", allow_pbkdf2=True).close()
         self.pdf = os.path.join(self.dir, "sheet.pdf")
 
     @contextlib.contextmanager
@@ -177,10 +176,10 @@ class TestAddRecoveryCommand(unittest.TestCase):
 
     def test_enrolls_a_slot_writes_the_pdf_and_the_printed_code_opens_the_luggage(self):
         with self._main() as (main, lug):
-            ok, printed = self._run(main, ["n", self.CONFIRM], output=self.pdf, label="paper")
+            ok, printed = self._run(main, ["n", self.CONFIRM], output=self.pdf)
             self.assertTrue(ok, printed)
             slots = lug.list_keyslots()
-            self.assertEqual(["paper", "password"], sorted(s["label"] for s in slots))
+            self.assertEqual(["passphrase", "recovery"], sorted(s["type"] for s in slots))
         code = self._code_from(self.pdf)
         self.assertNotIn(code, printed, "the code must never reach the terminal")
         self.assertEqual(0o600, os.stat(self.pdf).st_mode & 0o777)
@@ -193,7 +192,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
         with self._main() as (main, lug):
             ok, printed = self._run(main, ["y", self.CONFIRM],
                                     passphrases=("pdf-pass-Zq81!x", "pdf-pass-Zq81!x"),
-                                    output=self.pdf, label="paper")
+                                    output=self.pdf)
             self.assertTrue(ok, printed)
             self.assertIn("password-protected", printed)
         self.assertTrue(pypdf.PdfReader(self.pdf).is_encrypted)
@@ -204,14 +203,14 @@ class TestAddRecoveryCommand(unittest.TestCase):
     def test_mismatched_pdf_passwords_enroll_nothing(self):
         with self._main() as (main, lug):
             ok, _ = self._run(main, ["y", self.CONFIRM], passphrases=("one-one-1", "two-two-2"),
-                              output=self.pdf, label="paper")
+                              output=self.pdf)
             self.assertFalse(ok)
             self.assertEqual(1, len(lug.list_keyslots()))
         self.assertFalse(os.path.exists(self.pdf))
 
     def test_wrong_confirmation_enrolls_nothing(self):
         with self._main() as (main, lug):
-            ok, _ = self._run(main, ["n", "yes"], output=self.pdf, label="paper")
+            ok, _ = self._run(main, ["n", "yes"], output=self.pdf)
             self.assertFalse(ok)
             self.assertEqual(1, len(lug.list_keyslots()))
         self.assertFalse(os.path.exists(self.pdf))
@@ -220,7 +219,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
         with open(self.pdf, "wb") as f:
             f.write(b"precious")
         with self._main() as (main, lug):
-            ok, printed = self._run(main, [], output=self.pdf, label="paper")
+            ok, printed = self._run(main, [], output=self.pdf)
             self.assertFalse(ok)
             self.assertIn("never overwritten", printed)
             self.assertEqual(1, len(lug.list_keyslots()))
@@ -231,31 +230,24 @@ class TestAddRecoveryCommand(unittest.TestCase):
         with self._main() as (main, lug):
             with unittest.mock.patch.object(recovery_pdf, "build",
                                             side_effect=RuntimeError("boom")):
-                ok, printed = self._run(main, ["n", self.CONFIRM], output=self.pdf,
-                                        label="paper")
+                ok, printed = self._run(main, ["n", self.CONFIRM], output=self.pdf)
             self.assertFalse(ok)
             self.assertIn("keyslot was removed", printed)
-            self.assertEqual(["password"], [s["label"] for s in lug.list_keyslots()])
+            self.assertEqual(["passphrase"], [s["type"] for s in lug.list_keyslots()])
         self.assertFalse(os.path.exists(self.pdf))
 
     def test_without_fpdf2_nothing_is_enrolled(self):
         with self._main() as (main, lug):
             with unittest.mock.patch.object(recovery_pdf, "pdf_available", return_value=False):
-                ok, printed = self._run(main, [], output=self.pdf, label="paper")
+                ok, printed = self._run(main, [], output=self.pdf)
             self.assertFalse(ok)
             self.assertIn("pip install", printed)
             self.assertEqual(1, len(lug.list_keyslots()))
 
-    def test_label_defaults_to_recovery(self):
-        with self._main() as (main, lug):
-            ok, _ = self._run(main, ["", "n", self.CONFIRM], output=self.pdf)
-            self.assertTrue(ok)
-            self.assertIn("recovery", [s["label"] for s in lug.list_keyslots()])
-
     def test_the_recovery_key_is_removable_like_a_passphrase_key(self):
         with self._main() as (main, lug):
-            self._run(main, ["n", self.CONFIRM], output=self.pdf, label="paper")
-            slot = [s for s in lug.list_keyslots() if s["label"] == "paper"][0]
+            self._run(main, ["n", self.CONFIRM], output=self.pdf)
+            slot = [s for s in lug.list_keyslots() if s["type"] == "recovery"][0]
             lug.revoke_keyslot(slot["slot_id"])
         code = self._code_from(self.pdf)
         with self.assertRaises(Exception):
@@ -263,7 +255,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
 
     def test_open_accepts_the_code_as_printed(self):
         with self._main() as (main, lug):
-            self._run(main, ["n", self.CONFIRM], output=self.pdf, label="paper")
+            self._run(main, ["n", self.CONFIRM], output=self.pdf)
         code = self._code_from(self.pdf)
         typed = recovery.format_code(code).lower() + " " + recovery.check_group(code).lower()
         with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
@@ -277,7 +269,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
 
     def test_open_reports_a_typo_in_a_typed_code(self):
         with self._main() as (main, lug):
-            self._run(main, ["n", self.CONFIRM], output=self.pdf, label="paper")
+            self._run(main, ["n", self.CONFIRM], output=self.pdf)
         code = self._code_from(self.pdf)
         wrong = ("0" if code[0] != "0" else "1") + code[1:] + recovery.check_group(code)
         out = io.StringIO()

@@ -3647,6 +3647,102 @@ class Luggage:
         conn.close()
         return Luggage(path=path, passphrase=passphrase)
 
+    @classmethod
+    def _create_new_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase",
+                                 argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                                 argon2_parallelism: int = None) -> str:
+        """format_version 4 only: bootstrap a brand-new, empty Luggage's node/block state onto
+        an already-created token_store (the keyslots row at id=0, the central index at id=1,
+        and one content node each for an empty secrets dict and an empty tree).
+
+        A building block toward the eventual create_new()/Luggage.__init__ integration - NOT
+        yet reachable from either. Built and tested standalone first (against a raw sqlite3
+        connection, like CentralIndex/_pack_keyslots_row before it) so the hardest parts (AAD
+        construction, block packing, keyslot wrap/unwrap, the central index) are proven
+        correct in isolation before anything public depends on them.
+
+        :return: the generated luggage_id - today a plain uuid4().hex placeholder, exactly
+          like format_version 1/2 (Change A will make this an ML-DSA-87 public key instead,
+          a change scoped to luggage_id generation alone, not to anything else here).
+        """
+        format_version = 4
+        luggage_id = uuid.uuid4().hex
+        master_key = secrets.token_bytes(LuggageAEAD.key_length_bytes)
+        master_aead = LuggageAEAD(key=master_key)
+
+        slot_kdf_params = LuggageParams(argon2_memory_cost_kib=argon2_memory_cost_kib,
+                                        argon2_time_cost=argon2_time_cost,
+                                        argon2_parallelism=argon2_parallelism)
+        slot = cls._new_keyslot(master_key=master_key,
+                                factor=PassphraseFactor(passphrase, params=slot_kdf_params),
+                                luggage_id=luggage_id, format_version=format_version)
+        # The digest covers the raw JSON slots array, not the padded on-disk bytes (whose
+        # padding is fresh random data on every single write, by design - hashing it would
+        # make the digest useless for integrity checking).
+        keyslots_digest = cls._keyslots_digest_of(json.dumps([slot]).encode("utf-8"))
+        cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                       (cls.v4_keyslots_id, _pack_keyslots_row([slot])))
+
+        secrets_node_id = _draw_random_node_id(cursor)
+        tree_node_id = _draw_random_node_id(cursor)
+        empty_tree_jsonable = _tree_to_jsonable(model.Dir(name="__root__"))
+        for node_id, content_type, plaintext in (
+                (secrets_node_id, BLOCK_CONTENT_TYPE_SECRETS, json.dumps({}).encode("utf-8")),
+                (tree_node_id, BLOCK_CONTENT_TYPE_TREE,
+                 json.dumps(empty_tree_jsonable).encode("utf-8"))):
+            node_plaintext = _pack_node_blocks([BlockSpec(content_type, plaintext)])
+            aad = LuggageAEAD.make_aad(node_id, "node", format_version)
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                           (node_id, master_aead.encrypt_binary(node_plaintext, aad=aad)))
+
+        index = CentralIndex(
+            generation=0, nonce_counter=0, last_compacted_generation=0,
+            keyslots_digest=keyslots_digest, all_node_ids=[secrets_node_id, tree_node_id],
+            items={"secrets": {"node_id": secrets_node_id, "block_index": 0},
+                   "tree": {"node_id": tree_node_id, "block_index": 0}})
+        index.write(cursor, master_aead, format_version)
+        return luggage_id
+
+    @classmethod
+    def _open_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> dict:
+        """Inverse of _create_new_v4_bootstrap: unlock a format_version 4 Luggage's keyslots
+        and read back its full node/block state. Same standalone caveat as above.
+
+        :return: {"master_key": bytes, "secrets": dict, "tree": model.Dir}, exactly the
+          in-memory shapes format_version 1/2 already use.
+        """
+        format_version = 4
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.v4_keyslots_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
+        slots = _unpack_keyslots_row(bytes(row[0]))
+        master_key, _slot_id, _slot_type = cls._master_key_from_keyslots(
+            slots, [PassphraseFactor(passphrase)], luggage_id)
+        master_aead = LuggageAEAD(key=master_key)
+
+        index = CentralIndex.read(cursor, master_aead, format_version)
+        result = {"master_key": master_key}
+        for item_name, expected_content_type, decode in (
+                ("secrets", BLOCK_CONTENT_TYPE_SECRETS, json.loads),
+                ("tree", BLOCK_CONTENT_TYPE_TREE,
+                 lambda raw: _tree_from_jsonable(json.loads(raw)))):
+            item = index.items.get(item_name)
+            if item is None:
+                raise LuggageIntegrityError(f"Central index is missing its {item_name!r} item.")
+            node_id = item["node_id"]
+            cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,))
+            node_row = cursor.fetchone()
+            if node_row is None:
+                raise LuggageIntegrityError(f"Node {node_id} ({item_name}) is missing.")
+            aad = LuggageAEAD.make_aad(node_id, "node", format_version)
+            plaintext = master_aead.decrypt_binary(bytes(node_row[0]), aad=aad)
+            blocks = _unpack_node_blocks(plaintext)
+            if len(blocks) != 1 or blocks[0].content_type != expected_content_type:
+                raise LuggageIntegrityError(f"Corrupted {item_name} block.")
+            result[item_name] = decode(blocks[0].payload.decode("utf-8"))
+        return result
+
     def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase

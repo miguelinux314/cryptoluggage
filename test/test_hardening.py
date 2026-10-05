@@ -390,6 +390,97 @@ class TestV4KeyslotsRowPadding(unittest.TestCase):
             _unpack_keyslots_row(wrong)
 
 
+class TestV4Bootstrap(unittest.TestCase):
+    """format_version 4's create/open bootstrap (_create_new_v4_bootstrap/_open_v4_bootstrap):
+    end-to-end proof that the node/block wire format, keyslot wrap/unwrap, and central index
+    all work together, built and tested standalone against a raw sqlite3 connection - NOT yet
+    reachable from Luggage.create_new()/Luggage.__init__() (see ROADMAP.md)."""
+
+    @staticmethod
+    def _conn():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+        return conn
+
+    def test_create_then_open_round_trips_empty_secrets_and_tree(self):
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            password = _random_password()
+            luggage_id = Luggage._create_new_v4_bootstrap(cursor, password)
+            conn.commit()
+            self.assertRegex(luggage_id, r"^[0-9a-f]{32}$")
+            opened = Luggage._open_v4_bootstrap(cursor, password, luggage_id)
+            self.assertEqual(len(opened["master_key"]), LuggageAEAD.key_length_bytes)
+            self.assertEqual(opened["secrets"], {})
+            self.assertIsInstance(opened["tree"], model.Dir)
+            self.assertEqual(opened["tree"].name, "__root__")
+            self.assertEqual(list(opened["tree"].children), [])
+        finally:
+            conn.close()
+
+    def test_only_expected_node_ids_exist_on_disk(self):
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            Luggage._create_new_v4_bootstrap(cursor, _random_password())
+            conn.commit()
+            cursor.execute("SELECT id FROM token_store ORDER BY id")
+            ids = [r[0] for r in cursor.fetchall()]
+            # keyslots (0) + index (1) + one secrets node + one tree node = 4 rows; none of
+            # the three reserved anchors (-1/0/1) is reused for real content.
+            self.assertEqual(len(ids), 4)
+            self.assertIn(0, ids)
+            self.assertIn(1, ids)
+            self.assertEqual(len(set(ids) - {0, 1}), 2)
+            for extra_id in set(ids) - {0, 1}:
+                self.assertGreaterEqual(abs(extra_id), 2)
+        finally:
+            conn.close()
+
+    def test_wrong_passphrase_fails_cleanly(self):
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            luggage_id = Luggage._create_new_v4_bootstrap(cursor, _random_password())
+            conn.commit()
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage._open_v4_bootstrap(cursor, _random_password(), luggage_id)
+        finally:
+            conn.close()
+
+    def test_wrong_luggage_id_fails_cleanly(self):
+        """The AAD binds every keyslot operation to luggage_id - opening with the right
+        passphrase but the wrong luggage_id must fail the same way a wrong passphrase does,
+        not silently succeed (same anti-swap property every other v2+ AEAD use has)."""
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            password = _random_password()
+            Luggage._create_new_v4_bootstrap(cursor, password)
+            conn.commit()
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage._open_v4_bootstrap(cursor, password, uuid.uuid4().hex)
+        finally:
+            conn.close()
+
+    def test_two_luggages_get_independent_random_master_keys(self):
+        conn_a, conn_b = self._conn(), self._conn()
+        try:
+            password = _random_password()
+            id_a = Luggage._create_new_v4_bootstrap(conn_a.cursor(), password)
+            id_b = Luggage._create_new_v4_bootstrap(conn_b.cursor(), password)
+            conn_a.commit()
+            conn_b.commit()
+            self.assertNotEqual(id_a, id_b)
+            opened_a = Luggage._open_v4_bootstrap(conn_a.cursor(), password, id_a)
+            opened_b = Luggage._open_v4_bootstrap(conn_b.cursor(), password, id_b)
+            self.assertNotEqual(opened_a["master_key"], opened_b["master_key"])
+        finally:
+            conn_a.close()
+            conn_b.close()
+
+
 class TestAtomicRekey(unittest.TestCase):
     """Hardening item 1: change_passphrase is atomic."""
 

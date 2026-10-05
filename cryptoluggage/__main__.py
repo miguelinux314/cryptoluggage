@@ -2507,26 +2507,23 @@ class Main:
         print(_tpm_status_report())
 
     @autofire.method("sign", category="signing", surfaces="shell")
-    def sign_data(self, file: str, prev_signature: str = None):
+    def sign_data(self, file: str):
         """Sign a file's contents with this Luggage's master secret.
 
-        The message is the file's bytes. Stateless, chainable - see README. Prints the
-        resulting record as JSON; save it yourself if you want to keep it (e.g.
-        `sign data.bin` at the prompt). On the command line the record is the only thing
-        written to stdout (the System info/Luggage info boxes and the passphrase prompt go to
-        stderr), so `cl sign <luggage_path> <file> > record.json` saves exactly the record.
+        The message is the file's bytes. Stateless - see README. Prints the resulting record
+        as JSON; save it yourself if you want to keep it (e.g. `sign data.bin` at the prompt).
+        On the command line the record is the only thing written to stdout (the System info/
+        Luggage info boxes and the passphrase prompt go to stderr), so
+        `cl sign <luggage_path> <file> > record.json` saves exactly the record.
 
         `sign verify` and `sign info` are subcommands: a file literally named `verify` or
         `info` is reached as `./verify`.
         :param file: path of the file to sign.
-        :param prev_signature: path to a JSON record file (previously produced by this
-          command) to chain onto. Omit to start a new chain.
         """
         message = self._read_file_bytes(file)
-        prev_record = self._read_record(prev_signature) if prev_signature else None
-        if message is None or (prev_signature and prev_record is None):
+        if message is None:
             return False
-        record = self.luggage.sign(message, prev_signature=prev_record)
+        record = self.luggage.sign(message)
         print(json.dumps(record, indent=2))
         return True
 
@@ -2556,22 +2553,18 @@ class Main:
         return record
 
     @autofire.method("sign-verify", category="signing", surfaces="shell", hidden=True)
-    def verify_signature_data(self, file: str, signature: str, prev_signature: str = None):
+    def verify_signature_data(self, file: str, signature: str):
         """Verify a file against a signature record produced by `sign`.
         :param file: path of the file that was signed (its contents are the message).
         :param signature: path to the record's JSON file.
-        :param prev_signature: path to the previous record's JSON file, if the record was
-          chained onto one - required to confirm chain linkage, not just the record's own
-          standalone authenticity. Omit if the record was the first in its chain.
         :return: True for a valid signature; False for an invalid one or unreadable input
           (the one-shot command line exits non-zero).
         """
         message = self._read_file_bytes(file)
         record = self._read_record(signature)
-        prev_record = self._read_record(prev_signature) if prev_signature else None
-        if message is None or record is None or (prev_signature and prev_record is None):
+        if message is None or record is None:
             return False
-        if self.luggage.verify_signature(message, record, prev_signature=prev_record):
+        if self.luggage.verify_signature(message, record):
             print("Valid signature.")
             return True
         print("INVALID signature.")
@@ -2582,9 +2575,7 @@ class Main:
         """Show the signing state of this Luggage: what this machine has recorded about its
         signing operations (a counter used only to keep nonces from ever repeating).
 
-        Signature chains are not tracked by the Luggage (you keep the record files and pass
-        the previous one to `sign`), so there is no chain to show here. No key material is
-        ever printed."""
+        No key material is ever printed."""
         from cryptoluggage.luggage import _signing_state_path_for
         params = self.luggage.params
         rows = [("Luggage ID", str(params.luggage_id) if params.luggage_id else "none (format_version 1)"),
@@ -2612,8 +2603,6 @@ class Main:
                 rows.append(("Last signing operation", mtime.isoformat(timespec="seconds")))
             except OSError:
                 pass
-        rows.append(("Chain", "not tracked by the Luggage - keep the records yourself and "
-                              "pass the previous one to `sign <file> <prev_signature>`"))
         _print_box([("Signing info", rows)])
 
     @autofire.method("passgen", category="util", surfaces="shell")

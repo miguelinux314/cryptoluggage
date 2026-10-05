@@ -77,6 +77,14 @@ version bump: a few of these are breaking behavior changes, called out below.
   remains the one legitimate "pbkdf2 only for the upgrade migration" path. Opening, re-keying, or
   format-upgrading an *existing* pbkdf2 or format_version=1 Luggage is completely unaffected either way.
 
+### Removed: signature chaining (`prev_signature`) from `sign()`/`cl sign`
+- `Luggage.sign()`/`verify_signature()` drop the `prev_signature` parameter and the record's
+  `prev_record_hash` field entirely - the Luggage no longer has any opinion on ordering a sequence of
+  signatures. `cl sign <file>`/`cl sign verify <file> <signature>` lose `[prev_signature]` the same way. A
+  caller that wants a tamper-evident sequence embeds its own predecessor reference directly in the next
+  message it signs. `cl sign info`'s "Chain" row is gone (there was never anything to show there). This
+  primitive's symmetric, passphrase-required verification behavior is otherwise unchanged.
+
 ### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
 - The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a
   writable scratch directory; on an older systemd (e.g. Ubuntu 24.04's 255) that line is silently ignored, so
@@ -148,9 +156,8 @@ See "Command reference" in the README for the tree.
   passphrase...`). On a terminal an animated `◐ ◓ ◑ ◒` indicator with the elapsed seconds runs while the key, the TPM or
   the key derivation is working (it steps aside for the touch and PIN prompts); when output is not a terminal it prints
   plain text only.
-- **`sign` signs a file's contents:** `sign <file> [prev_signature]`, `sign verify <file> <signature>
-  [prev_signature]` (exit code 1 when invalid), `sign info`. The old message-as-string argument is gone; the JSON
-  record format is unchanged.
+- **`sign` signs a file's contents:** `sign <file>`, `sign verify <file> <signature>` (exit code 1 when
+  invalid), `sign info`. The old message-as-string argument is gone; the JSON record format is unchanged.
 - **New `info` in every group:** `secret info`, `file info`, `luggage info` (the existing `cl info`), `key list`
   (keyslot list plus a summary by type), `sign info` (local signing state, no key material), `util info` (the
   System info box).

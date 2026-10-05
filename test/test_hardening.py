@@ -4112,25 +4112,23 @@ class TestSigningPrimitive(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    # --- 2. Chaining round trip --------------------------------------------------------------
+    # --- 2. Two independent records never affect each other ----------------------------------
 
-    def test_chaining_round_trip(self):
+    def test_independent_records_do_not_cross_verify(self):
+        """sign()/verify_signature() have no chaining/ordering concept any more - two records
+        from the same Luggage are completely independent; a record only ever verifies
+        against the exact message it was produced for."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record_a = l.sign("message A")
-                record_b = l.sign("message B", prev_signature=record_a)
+                record_b = l.sign("message B")
 
-                self.assertTrue(l.verify_signature("message B", record_b, prev_signature=record_a))
-
-                # Claiming genesis (no prev_signature) when it was actually chained: fails.
-                self.assertFalse(l.verify_signature("message B", record_b, prev_signature=None))
-
-                # Wrong previous record: fails.
-                other_record = l.sign("some other message")
-                self.assertFalse(
-                    l.verify_signature("message B", record_b, prev_signature=other_record))
+                self.assertTrue(l.verify_signature("message A", record_a))
+                self.assertTrue(l.verify_signature("message B", record_b))
+                self.assertFalse(l.verify_signature("message A", record_b))
+                self.assertFalse(l.verify_signature("message B", record_a))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4183,10 +4181,6 @@ class TestSigningPrimitive(unittest.TestCase):
                 record_a = l.sign("v1 message A")
                 self.assertIsNone(record_a["luggage_id"])
                 self.assertTrue(l.verify_signature("v1 message A", record_a))
-
-                record_b = l.sign("v1 message B", prev_signature=record_a)
-                self.assertTrue(
-                    l.verify_signature("v1 message B", record_b, prev_signature=record_a))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4241,7 +4235,7 @@ class TestSigningPrimitive(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    # --- 9. message_hash/prev_record_hash are display-only, not verification inputs -------------
+    # --- 9. message_hash is display-only, not a verification input -------------------------------
 
     def test_tampered_message_hash_field_does_not_affect_verification_decision(self):
         password = _random_password()
@@ -4255,14 +4249,6 @@ class TestSigningPrimitive(unittest.TestCase):
                 # Verification still succeeds because the caller supplies the real message
                 # directly; message_hash is never itself an input to the decision.
                 self.assertTrue(l.verify_signature("authentic message", tampered))
-
-                # Likewise for prev_record_hash, chained off a genesis record.
-                record_a = l.sign("genesis")
-                record_b = l.sign("second", prev_signature=record_a)
-                tampered_b = dict(record_b)
-                tampered_b["prev_record_hash"] = "f" * 64
-                self.assertTrue(
-                    l.verify_signature("second", tampered_b, prev_signature=record_a))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -4276,7 +4262,7 @@ class TestSigningPrimitive(unittest.TestCase):
             f.write(contents)
         return file_path
 
-    def test_cli_sign_and_verify_signature_round_trip_and_chaining(self):
+    def test_cli_sign_and_verify_signature_round_trip(self):
         password = _random_password()
         path = _tmp_lug_path()
         temp_files = []
@@ -4289,7 +4275,7 @@ class TestSigningPrimitive(unittest.TestCase):
 
                 record_a = l.sign(b"cli message A")
                 record_path = self._write_temp_file(json.dumps(record_a).encode(), ".json")
-                record_b = l.sign(b"cli message B", prev_signature=record_a)
+                record_b = l.sign(b"cli message B")
                 record2_path = self._write_temp_file(json.dumps(record_b).encode(), ".json")
                 temp_files += [record_path, record2_path]
 
@@ -4299,22 +4285,21 @@ class TestSigningPrimitive(unittest.TestCase):
                     return rv, "\n".join(
                         str(call.args[0]) if call.args else "" for call in mock_print.call_args_list)
 
-                # Record A (no prev: it's a genesis record) verifies against the FILE's bytes.
+                # Each record verifies against its own file's bytes.
                 rv, printed = run(file_a, record_path)
                 self.assertTrue(rv)
                 self.assertIn("Valid signature.", printed)
 
-                # Record B, chained onto record A.
-                rv, printed = run(file_b, record2_path, record_path)
+                rv, printed = run(file_b, record2_path)
                 self.assertTrue(rv)
                 self.assertIn("Valid signature.", printed)
 
-                # Wrong file: INVALID (and a falsy return, for the one-shot exit code).
+                # Wrong file for a record: INVALID (and a falsy return, for the one-shot exit
+                # code) - the two records are completely independent, no chaining left to mix up.
                 rv, printed = run(file_b, record_path)
                 self.assertFalse(rv)
                 self.assertIn("INVALID signature.", printed)
-                # Right file, wrong chain link: also INVALID.
-                rv, printed = run(file_b, record2_path)
+                rv, printed = run(file_a, record2_path)
                 self.assertFalse(rv)
                 self.assertIn("INVALID signature.", printed)
         finally:
@@ -4336,8 +4321,7 @@ class TestSigningPrimitive(unittest.TestCase):
                 record = json.loads(printed)
                 self.assertEqual(
                     set(record.keys()),
-                    {"version", "luggage_id", "timestamp", "prev_record_hash",
-                     "message_hash", "tag"})
+                    {"version", "luggage_id", "timestamp", "message_hash", "tag"})
                 self.assertTrue(l.verify_signature(b"\x00\xffprinted message\n", record))
                 # The message is the file's bytes, not its path.
                 self.assertFalse(l.verify_signature(file_path, record))
@@ -4359,7 +4343,7 @@ class TestSigningPrimitive(unittest.TestCase):
                 not_json = self._write_temp_file(b"not json", ".json")
                 try:
                     with unittest.mock.patch("builtins.print") as mock_print:
-                        self.assertFalse(main.sign_data(real, not_json))
+                        self.assertFalse(main.verify_signature_data(real, not_json))
                     self.assertIn("not a JSON signature record", str(mock_print.call_args_list[0]))
                 finally:
                     os.remove(real)
@@ -4633,8 +4617,8 @@ class TestCounterBasedNonces(unittest.TestCase):
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record1 = l.sign("m1")
-                record2 = l.sign("m2", prev_signature=record1)
-                record3 = l.sign("m3", prev_signature=record2)
+                record2 = l.sign("m2")
+                record3 = l.sign("m3")
 
                 def _nonce(record):
                     return bytes.fromhex(record["tag"])[:12]
@@ -6282,7 +6266,6 @@ class TestAutoFireIntegration(unittest.TestCase):
         parser = cli_fire.build_argparser(prog="cl", color=False)
         sub = next(a for a in parser._actions if hasattr(a, "choices") and a.choices)
         flags = {f for sp in sub.choices.values() for a in sp._actions for f in a.option_strings}
-        self.assertIn("--prev-signature", flags)
         self.assertIn("--slot-id", flags)
         self.assertEqual([f for f in flags if "_" in f], [])
 
@@ -6455,7 +6438,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 printed = self._capture(main.dispatch_tokens, words)
                 self.assertIn("install [--print-only]", printed, msg=words)
             printed = self._capture(main.dispatch_tokens, ["help", "sign"])
-            self.assertIn("verify <file> <signature> [prev_signature]", printed)
+            self.assertIn("verify <file> <signature>", printed)
             self.assertIn("Syntax: help sign <subcommand>", printed)
         self._with_main(check)
 
@@ -6573,7 +6556,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                         "add <luggage_path> [--type TYPE] [--mode MODE] [--output PATH]",
                         "remove <luggage_path> [--slot-id] [--force]",
                         "install [--print-only]",
-                        "verify <luggage_path> <file> <signature> [--prev-signature]", "passgen",
+                        "verify <luggage_path> <file> <signature>", "passgen",
                         "open <luggage_path>", "create <luggage_path>"):
                 self.assertIn(sub, labels, msg=args)
             self.assertIn("Top-level shortcuts", result.stdout)
@@ -8263,7 +8246,6 @@ class TestCommandGroups(unittest.TestCase):
                 before = self._run(main, "sign info")
                 self.assertIn("Signing info", before)
                 self.assertIn(l.params.luggage_id, before)
-                self.assertIn("Chain", before)
                 counter_before = int(re.search(r"Signing operations on this machine\s*:\s*(\d+)",
                                                before).group(1))
                 self._run(main, f"sign {file_path}")
@@ -8286,7 +8268,7 @@ class TestCommandGroups(unittest.TestCase):
 
     # --- sign group ------------------------------------------------------------------------------
 
-    def test_sign_group_round_trip_and_chain_via_the_prompt(self):
+    def test_sign_group_round_trip_via_the_prompt(self):
         with self._lug() as (main, l, password, path):
             files = {}
             for name, body in (("a", b"first"), ("b", b"second"), ("c", b"third")):
@@ -8297,20 +8279,19 @@ class TestCommandGroups(unittest.TestCase):
                 rec_a = json.loads(self._run(main, f"sign {files['a']}"))
                 with open(files["a"] + ".sig", "w") as f:
                     json.dump(rec_a, f)
-                rec_b = json.loads(self._run(main, f"sign {files['b']} {files['a']}.sig"))
+                rec_b = json.loads(self._run(main, f"sign {files['b']}"))
                 with open(files["b"] + ".sig", "w") as f:
                     json.dump(rec_b, f)
-                self.assertEqual(rec_b["prev_record_hash"], l.sign(b"x", prev_signature=rec_a)["prev_record_hash"])
                 self.assertEqual(set(rec_a), {"version", "luggage_id", "timestamp",
-                                              "prev_record_hash", "message_hash", "tag"})
+                                              "message_hash", "tag"})
                 self.assertEqual(rec_a["message_hash"], hashlib.sha256(b"first").hexdigest())
                 ok = self._run(main, f"sign verify {files['a']} {files['a']}.sig")
                 self.assertIn("Valid signature.", ok)
-                ok = self._run(main, f"sign verify {files['b']} {files['b']}.sig {files['a']}.sig")
+                ok = self._run(main, f"sign verify {files['b']} {files['b']}.sig")
                 self.assertIn("Valid signature.", ok)
                 bad = self._run(main, f"sign verify {files['c']} {files['a']}.sig")
                 self.assertIn("INVALID signature.", bad)
-                bad = self._run(main, f"sign verify {files['b']} {files['b']}.sig")   # chain link missing
+                bad = self._run(main, f"sign verify {files['a']} {files['b']}.sig")   # wrong record for this file
                 self.assertIn("INVALID signature.", bad)
                 # file sized by bytes, and the legacy message-as-string form is gone: a
                 # non-file argument is an error, not a message.

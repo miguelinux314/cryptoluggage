@@ -253,7 +253,7 @@ the Luggage is already open, and optional arguments are plain words: `secret exp
 | `luggage` | vault file management | `create <path>` and `open <path>` (command line only: they start the prompt), `info [path]`, `upgrade [kdf]`, `compact [force]`, `check`, `backup <dest> [force]` |
 | `key` | keyslot management | `list`, `add [type] [mode]` (password/tpm/fido/recovery; tpm's mode is machine/os/session), `remove [slot_id]`, `pass` |
 | `tpm` | TPM broker service management | `install [--print-only]`, `uninstall [--print-only]`, `info` |
-| `sign` | data signing and verification | `<file> [prev_signature]`, `verify <file> <signature> [prev_signature]`, `info` |
+| `sign` | data signing and verification | `<file>`, `verify <file> <signature>`, `info` |
 | `util` | system utilities | `passgen [length] [type]`, `help`, `quit` (prompt only), `info` |
 
 - **Top-level shortcuts.** The secret and file commands also stay available as top-level words, exactly as
@@ -927,31 +927,29 @@ turned into an error by it.
 
 ### Sign arbitrary data with an open Luggage
 
-`sign <file> [prev_signature]` authenticates the **contents of `<file>`** (any bytes) using a key derived from the
-Luggage's master secret, and prints the result as a small JSON record (`cl sign <luggage_path> <file>
-[--prev-signature <record>]` on the command line). This is a stateless primitive: the
-Luggage never remembers anything about it - you decide whether and where to save the record. Pass a previously
-saved record's path as `prev_signature` to chain onto it (the new record embeds a hash of the entire
-previous one), making a sequence of signatures tamper-evident and order-preserving - drop, reorder, or alter
-any earlier record and every record chained after it fails to verify. Omit it to start a new chain.
+`sign <file>` authenticates the **contents of `<file>`** (any bytes) using a key derived from the
+Luggage's master secret, and prints the result as a small JSON record (`cl sign <luggage_path> <file>` on the
+command line). This is a stateless primitive: the Luggage never remembers anything about it, and has no
+opinion on ordering - you decide whether and where to save the record. (An earlier version let you chain
+signatures together via a `prev_signature` parameter; removed - nothing in cryptoluggage itself ever used
+that chaining, and building a tamper-evident sequence of records is cleaner left entirely to the caller: embed
+whatever predecessor reference you want directly in the next file/message you sign, rather than relying on a
+built-in feature for it.)
 
-`sign verify <file> <signature> [prev_signature]` checks a record file against `<file>`'s contents. Pass the
-same `prev_signature` that was used when the record was created to also confirm its position in the
-chain, not just its own standalone authenticity. On the command line its exit code is `0` for a valid signature
-and `1` for an invalid one.
+`sign verify <file> <signature>` checks a record file against `<file>`'s contents. On the command line its
+exit code is `0` for a valid signature and `1` for an invalid one.
 
 `sign info` shows the signing state of this luggage: the local per-device operation counter (used only to keep
 nonces from ever repeating; it also counts the automatic rollback-detector records) and when it last moved.
-No key material is ever printed, and there is no chain to show - chains are yours to keep.
+No key material is ever printed.
 
 `verify` and `info` are subcommand names and win over a file of the same name: sign such a file as `./verify`.
 
 At the prompt, `sign` only prints the record (this is the `cl` interactive prompt, not a real shell - there's no
-`>` redirection); copy/save the printed JSON to a file yourself if you want to keep it or chain onto it later. On
+`>` redirection); copy/save the printed JSON to a file yourself if you want to keep it. On
 the command line the record is the only thing `cl sign` writes to stdout - the System info and Luggage info
 boxes and the passphrase prompt go to stderr - so `cl sign <luggage_path> <file> > record.json` saves exactly
-the record. (The record's JSON format is unchanged from earlier versions; only the message is now always a
-file's bytes.)
+the record.
 
 This is a symmetric authentication primitive (a keyed MAC, not a cryptographic signature in the
 non-repudiation sense): verifying a record requires this Luggage's own passphrase, the same as producing one -
@@ -959,8 +957,9 @@ there's no way for someone without the passphrase to verify a record independent
 version 1 and format version 2 Luggages.
 
 The `sign`/`sign verify` commands above are fully stateless - this is a separate, automatic thing: for
-format version 2 Luggages, every `open` also extends a small local chain of its own (see "Automatic open
-chain" under "Security model" below), which does keep local state.
+format version 2 Luggages, every `open` also writes/refreshes a small local record of its own (see
+"Rollback detector" under "Security model" below), which does keep local state - a single always-fresh
+record, not a growing chain.
 
 Example:
 
@@ -970,7 +969,6 @@ Example:
   "version": "cryptoluggage-signature-v1",
   "luggage_id": "...",
   "timestamp": "2026-01-01T12:00:00+00:00",
-  "prev_record_hash": "...",
   "message_hash": "...",
   "tag": "..."
 }

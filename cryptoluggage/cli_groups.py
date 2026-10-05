@@ -135,8 +135,7 @@ GROUPS = (
             usage_shell="", usage_cli="", machine_level=True),
     )),
     Group("sign", "data signing and verification", (
-        Sub((), "sign", "Sign a file's contents, optionally chained to a previous record.",
-            top_level=("sign",)),
+        Sub((), "sign", "Sign a file's contents.", top_level=("sign",)),
         Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
         Sub(("info",), "sign-info", "Signing state of this luggage."),
     )),
@@ -326,8 +325,8 @@ def bind_arguments(cmd: "autofire.Command", args) -> dict:
 # --- CLI flags in kebab-case ----------------------------------------------------------------
 
 class KebabFlagFire(autofire.AutoFire):
-    """AutoFire whose generated CLI flags are kebab-case (`--prev-signature`, not
-    `--prev_signature`); the parameter names (and the parsed namespace) are unchanged.
+    """AutoFire whose generated CLI flags are kebab-case (`--slot-id`, not `--slot_id`); the
+    parameter names (and the parsed namespace) are unchanged.
 
     argparse's own error output is also kept in user-visible terms: a grouped command's
     subparser is named after its words (`usage: cl key remove-tpm ...`, never the internal

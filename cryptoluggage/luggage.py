@@ -3743,6 +3743,58 @@ class Luggage:
             result[item_name] = decode(blocks[0].payload.decode("utf-8"))
         return result
 
+    @classmethod
+    def _v4_write_item_with_decoys(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
+                                   index: "CentralIndex", item_name: str, content_type: int,
+                                   payload: bytes, decoy_count: int) -> None:
+        """format_version 4 only: write (or overwrite) the node backing logical item
+        item_name with payload, relocating it to a freshly drawn random node id - never
+        patched in place - plus decoy_count additional decoys, each an EXISTING other node
+        also relocated to a fresh random id with fresh (meaningless) content. A write
+        therefore always touches decoy_count + 1 total nodes, real and decoy alike
+        indistinguishable from outside (same AAD role "node", same padded size, same
+        relocate-on-every-write treatment - see ROADMAP.md's structural privacy redesign).
+
+        Mutates and re-writes index (caller still owns committing the transaction).
+        Standalone, not yet wired into any real Luggage write path (SecretsDict/EncryptedFS
+        still only know format_version 1/2's fixed ids).
+
+        :param decoy_count: how many OTHER existing nodes to also relocate as decoys this
+          write - capped to however many other nodes actually exist (e.g. a near-empty,
+          freshly created Luggage may have none yet; this is an expected, not an error,
+          condition - early writes simply get fewer decoys until real content accumulates).
+        """
+        format_version = 4
+        old_node_id = index.items.get(item_name, {}).get("node_id")
+        other_ids = [nid for nid in index.all_node_ids if nid != old_node_id]
+        decoy_ids = secrets.SystemRandom().sample(other_ids, min(decoy_count, len(other_ids)))
+
+        remaining_ids = set(index.all_node_ids) - {old_node_id} - set(decoy_ids)
+
+        new_real_id = _draw_random_node_id(cursor)
+        real_plaintext = _pack_node_blocks([BlockSpec(content_type, payload)])
+        real_aad = LuggageAEAD.make_aad(new_real_id, "node", format_version)
+        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                       (new_real_id, master_aead.encrypt_binary(real_plaintext, aad=real_aad)))
+        remaining_ids.add(new_real_id)
+        if old_node_id is not None:
+            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_node_id,))
+
+        for old_decoy_id in decoy_ids:
+            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_decoy_id,))
+            new_decoy_id = _draw_random_node_id(cursor)
+            decoy_plaintext = _pack_node_blocks(
+                [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, secrets.token_bytes(secrets.randbelow(200)))])
+            decoy_aad = LuggageAEAD.make_aad(new_decoy_id, "node", format_version)
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                           (new_decoy_id, master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
+            remaining_ids.add(new_decoy_id)
+
+        index.items[item_name] = {"node_id": new_real_id, "block_index": 0}
+        index.all_node_ids = list(remaining_ids)
+        index.generation += 1
+        index.write(cursor, master_aead, format_version)
+
     def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
         :param new_passphrase: the new master passphrase

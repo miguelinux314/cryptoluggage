@@ -481,6 +481,98 @@ class TestV4Bootstrap(unittest.TestCase):
             conn_b.close()
 
 
+class TestV4DecoyWrites(unittest.TestCase):
+    """format_version 4's decoy-write-and-relocate routine
+    (Luggage._v4_write_item_with_decoys): every write touches decoy_count + 1 total nodes,
+    real and decoy alike relocated to fresh random ids - built on top of the create/open
+    bootstrap proven in TestV4Bootstrap. Standalone, not yet wired into any real Luggage
+    write path."""
+
+    def _bootstrapped(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+        cursor = conn.cursor()
+        password = _random_password()
+        luggage_id = Luggage._create_new_v4_bootstrap(cursor, password)
+        conn.commit()
+        opened = Luggage._open_v4_bootstrap(cursor, password, luggage_id)
+        master_aead = LuggageAEAD(key=opened["master_key"])
+        index = CentralIndex.read(cursor, master_aead, format_version=4)
+        return conn, cursor, master_aead, index
+
+    def test_write_relocates_the_real_node_and_updates_the_index(self):
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            old_secrets_node_id = index.items["secrets"]["node_id"]
+            Luggage._v4_write_item_with_decoys(
+                cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                json.dumps({"k": "v"}).encode("utf-8"), decoy_count=1)
+            conn.commit()
+            new_secrets_node_id = index.items["secrets"]["node_id"]
+            self.assertNotEqual(old_secrets_node_id, new_secrets_node_id)
+            # The old row is gone (converted/relocated away, never left stale).
+            cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (old_secrets_node_id,))
+            self.assertIsNone(cursor.fetchone())
+            reread = CentralIndex.read(cursor, master_aead, format_version=4)
+            aad = LuggageAEAD.make_aad(new_secrets_node_id, "node", 4)
+            cursor.execute("SELECT token FROM token_store WHERE id = ?", (new_secrets_node_id,))
+            plaintext = master_aead.decrypt_binary(bytes(cursor.fetchone()[0]), aad=aad)
+            payload = _unpack_node_blocks(plaintext)[0].payload
+            self.assertEqual(json.loads(payload), {"k": "v"})
+            self.assertEqual(reread.items["secrets"]["node_id"], new_secrets_node_id)
+        finally:
+            conn.close()
+
+    def test_write_touches_decoy_count_plus_one_nodes_total(self):
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            before_ids = set(index.all_node_ids)
+            Luggage._v4_write_item_with_decoys(
+                cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                b"{}", decoy_count=1)
+            conn.commit()
+            after_ids = set(index.all_node_ids)
+            # 1 real (secrets) + 1 decoy (the only other candidate: "tree") = 2 nodes
+            # relocated; total count of ids on disk stays the same (2 before, 2 after).
+            self.assertEqual(len(before_ids), 2)
+            self.assertEqual(len(after_ids), 2)
+            self.assertEqual(before_ids.isdisjoint(after_ids), True)
+        finally:
+            conn.close()
+
+    def test_decoy_count_is_capped_when_too_few_other_nodes_exist(self):
+        """A freshly bootstrapped Luggage only has one OTHER node ("tree") besides the one
+        being written ("secrets") - asking for more decoys than exist must not raise, just
+        silently cap to what's available."""
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            Luggage._v4_write_item_with_decoys(
+                cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                b"{}", decoy_count=50)
+            conn.commit()
+            self.assertEqual(len(index.all_node_ids), 2)
+        finally:
+            conn.close()
+
+    def test_row_count_never_grows_across_repeated_writes(self):
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            for i in range(5):
+                Luggage._v4_write_item_with_decoys(
+                    cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                    json.dumps({"i": i}).encode("utf-8"), decoy_count=1)
+                conn.commit()
+                cursor.execute("SELECT COUNT(*) FROM token_store")
+                self.assertEqual(cursor.fetchone()[0], 4)  # keyslots(0) + index(1) + 2 nodes
+            final_aad = LuggageAEAD.make_aad(index.items["secrets"]["node_id"], "node", 4)
+            cursor.execute("SELECT token FROM token_store WHERE id = ?",
+                           (index.items["secrets"]["node_id"],))
+            plaintext = master_aead.decrypt_binary(bytes(cursor.fetchone()[0]), aad=final_aad)
+            self.assertEqual(json.loads(_unpack_node_blocks(plaintext)[0].payload), {"i": 4})
+        finally:
+            conn.close()
+
+
 class TestAtomicRekey(unittest.TestCase):
     """Hardening item 1: change_passphrase is atomic."""
 

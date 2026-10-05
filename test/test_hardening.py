@@ -95,6 +95,16 @@ from cryptoluggage.luggage import (
     _rollback_detector_path_for,
     _signing_state_path_for,
     _next_local_signing_nonce,
+    BlockSpec,
+    _pack_node_blocks,
+    _unpack_node_blocks,
+    _draw_random_node_id,
+    MAX_BLOCK_SIZE,
+    BLOCK_CONTENT_TYPE_SECRETS,
+    BLOCK_CONTENT_TYPE_FILE,
+    BLOCK_CONTENT_TYPE_DECOY,
+    BLOCK_CONTENT_TYPE_TREE,
+    BLOCK_CONTENT_TYPE_JUMBO_FILE,
 )
 from cryptoluggage.__main__ import (
     Main,
@@ -160,6 +170,98 @@ def _box_row_value(text: str, label: str) -> str:
 
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+class TestNodeBlockWireFormat(unittest.TestCase):
+    """format_version 4's node/block wire format (see ROADMAP.md's structural privacy
+    redesign): _pack_node_blocks/_unpack_node_blocks and _draw_random_node_id are pure,
+    additive primitives, not yet wired into any Luggage read/write path - these tests
+    exercise them in isolation, independent of format_version 1/2 behavior."""
+
+    def test_single_block_round_trips(self):
+        block = BlockSpec(content_type=BLOCK_CONTENT_TYPE_SECRETS, payload=b"hello secrets")
+        packed = _pack_node_blocks([block])
+        self.assertEqual(len(packed), MAX_BLOCK_SIZE)
+        unpacked = _unpack_node_blocks(packed)
+        self.assertEqual(len(unpacked), 1)
+        self.assertEqual(unpacked[0].content_type, BLOCK_CONTENT_TYPE_SECRETS)
+        self.assertEqual(unpacked[0].payload, b"hello secrets")
+        self.assertFalse(unpacked[0].chained)
+
+    def test_several_packed_blocks_round_trip_in_order(self):
+        blocks = [BlockSpec(BLOCK_CONTENT_TYPE_FILE, b"a" * 10),
+                  BlockSpec(BLOCK_CONTENT_TYPE_DECOY, b"b" * 20),
+                  BlockSpec(BLOCK_CONTENT_TYPE_TREE, b"c" * 5)]
+        packed = _pack_node_blocks(blocks)
+        self.assertEqual(len(packed), MAX_BLOCK_SIZE)
+        unpacked = _unpack_node_blocks(packed)
+        self.assertEqual([(b.content_type, b.payload) for b in unpacked],
+                          [(BLOCK_CONTENT_TYPE_FILE, b"a" * 10),
+                           (BLOCK_CONTENT_TYPE_DECOY, b"b" * 20),
+                           (BLOCK_CONTENT_TYPE_TREE, b"c" * 5)])
+        self.assertTrue(all(not b.chained for b in unpacked))
+
+    def test_chained_block_round_trips_with_pointers(self):
+        block = BlockSpec(BLOCK_CONTENT_TYPE_JUMBO_FILE, b"x" * 100, chained=True,
+                           next_block_id=12345, prev_block_id=-6789)
+        packed = _pack_node_blocks([block])
+        self.assertEqual(len(packed), MAX_BLOCK_SIZE)
+        unpacked = _unpack_node_blocks(packed)
+        self.assertEqual(len(unpacked), 1)
+        self.assertTrue(unpacked[0].chained)
+        self.assertEqual(unpacked[0].next_block_id, 12345)
+        self.assertEqual(unpacked[0].prev_block_id, -6789)
+        self.assertEqual(unpacked[0].payload, b"x" * 100)
+
+    def test_chained_block_cannot_share_its_node(self):
+        blocks = [BlockSpec(BLOCK_CONTENT_TYPE_JUMBO_FILE, b"x", chained=True),
+                  BlockSpec(BLOCK_CONTENT_TYPE_FILE, b"y")]
+        with self.assertRaises(ValueError):
+            _pack_node_blocks(blocks)
+
+    def test_oversized_payload_raises(self):
+        with self.assertRaises(ValueError):
+            _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_FILE, secrets.token_bytes(MAX_BLOCK_SIZE))])
+
+    def test_too_many_blocks_raises(self):
+        blocks = [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, b"") for _ in range(256)]
+        with self.assertRaises(ValueError):
+            _pack_node_blocks(blocks)
+
+    def test_packing_pads_randomly_not_deterministically(self):
+        block = BlockSpec(BLOCK_CONTENT_TYPE_SECRETS, b"same payload")
+        a = _pack_node_blocks([block])
+        b = _pack_node_blocks([block])
+        self.assertNotEqual(a, b)
+        self.assertEqual(_unpack_node_blocks(a)[0].payload, _unpack_node_blocks(b)[0].payload)
+
+    def test_draw_random_node_id_never_returns_reserved_or_colliding_ids(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+            conn.execute("INSERT INTO token_store (id, token) VALUES (2, x'00')")
+            cursor = conn.cursor()
+            # secrets.randbits(64) - 2**63 yields candidate: 0 (reserved, skipped), then
+            # 2 (taken, skipped), then 5 (free, returned).
+            with unittest.mock.patch("secrets.randbits",
+                                      side_effect=[2 ** 63, 2 ** 63 + 2, 2 ** 63 + 5]):
+                node_id = _draw_random_node_id(cursor)
+            self.assertEqual(node_id, 5)
+        finally:
+            conn.close()
+
+    def test_draw_random_node_id_stays_within_range_and_avoids_reserved_ids(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+            cursor = conn.cursor()
+            for _ in range(20):
+                node_id = _draw_random_node_id(cursor)
+                self.assertNotIn(node_id, (-1, 0, 1))
+                self.assertTrue(-(2 ** 63) <= node_id <= 2 ** 63 - 1)
+                cursor.execute("INSERT INTO token_store (id, token) VALUES (?, x'00')", (node_id,))
+        finally:
+            conn.close()
 
 
 class TestAtomicRekey(unittest.TestCase):

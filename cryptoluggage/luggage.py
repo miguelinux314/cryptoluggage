@@ -1198,6 +1198,161 @@ def _tree_from_jsonable(obj, parent=None):
         raise ValueError(f"Corrupted tree JSON: unknown node type {node_type!r}")
 
 
+# --- format_version 4 only: node/block wire format -----------------------------------------
+#
+# A "node" is one physical token_store row. A "block" is one logical header+payload unit; a
+# node holds either several packed (non-chained) blocks, or exactly one chained block (see
+# FLAG_CHAINED below) - never a mix. This is purely a plaintext-layout concern: everything
+# here operates on already-decrypted bytes, so it has no bearing on what format_version 2/1
+# luggages do (they never produce or consume this layout at all).
+#
+# content_type values (ROADMAP.md "structural privacy redesign"):
+BLOCK_CONTENT_TYPE_KEYSLOTS = 1
+BLOCK_CONTENT_TYPE_INDEX = 2
+BLOCK_CONTENT_TYPE_SECRETS = 3
+BLOCK_CONTENT_TYPE_TREE = 4
+BLOCK_CONTENT_TYPE_FILE = 5
+BLOCK_CONTENT_TYPE_DECOY = 6
+BLOCK_CONTENT_TYPE_JUMBO_FILE = 7
+
+# flags bit 0: this block is one link of a doubly-linked chain (next_block_id/prev_block_id
+# immediately follow the common header) and never shares its node with anything else.
+FLAG_CHAINED = 0x01
+
+BLOCK_HEADER_VERSION = 1
+
+# Every node's total decrypted plaintext size (all packed blocks' headers+payloads+padding,
+# or one chained block's header+pointers+payload+padding) is always exactly this many bytes -
+# empirically verified to stay on one sqlite page (page_size=4096) after AEAD's nonce+tag
+# overhead, see ROADMAP.md. A node that needs more than this chains instead of growing.
+#
+# A node's decrypted bytes always start with one discriminator byte: 1-255 means "this is a
+# packed node, and this many blocks are packed into it"; 0 means "this is a chained node" (a
+# packed node always has >= 1 block, so 0 is otherwise unused and unambiguous) - the common
+# header for its one block, FLAG_CHAINED set, follows immediately.
+MAX_BLOCK_SIZE = 4032
+
+# version(1B) + flags(1B) + content_type(1B) + payload_length(4B) + padding_length(4B) +
+# reserved(2B), no native struct padding (">").
+_BLOCK_COMMON_HEADER = struct.Struct(">BBBIIH")
+# next_block_id(8B signed) + prev_block_id(8B signed), present only when FLAG_CHAINED is set.
+_BLOCK_CHAIN_POINTERS = struct.Struct(">qq")
+
+
+class BlockSpec:
+    """One logical block, as given to/returned from _pack_node_blocks/_unpack_node_blocks -
+    not yet associated with any physical node id."""
+
+    __slots__ = ("content_type", "payload", "chained", "next_block_id", "prev_block_id")
+
+    def __init__(self, content_type: int, payload: bytes, chained: bool = False,
+                 next_block_id: int = 0, prev_block_id: int = 0):
+        self.content_type = int(content_type)
+        self.payload = bytes(payload)
+        self.chained = bool(chained)
+        self.next_block_id = int(next_block_id)
+        self.prev_block_id = int(prev_block_id)
+
+    def __repr__(self):
+        return (f"BlockSpec(content_type={self.content_type}, payload=<{len(self.payload)} "
+                f"bytes>, chained={self.chained}, next_block_id={self.next_block_id}, "
+                f"prev_block_id={self.prev_block_id})")
+
+
+def _pack_node_blocks(blocks: "list[BlockSpec]", target_total_size: int = MAX_BLOCK_SIZE) -> bytes:
+    """Serialize one node's worth of blocks into target_total_size bytes of plaintext,
+    padding with random bytes so every node's decrypted size is identical regardless of its
+    real content (a decoy, a tiny secret, or a nearly-full block all look the same from
+    outside, and even to whoever holds the master key but hasn't inspected content_type).
+
+    Either exactly one chained block (occupying the node alone), or one or more non-chained
+    blocks packed together (bounded by a single byte, so at most 255 per node - far above
+    any realistic packing density at this block size). Raises ValueError if the real content
+    does not fit in target_total_size; the caller is expected to use a chained block instead.
+    """
+    if not blocks:
+        raise ValueError("_pack_node_blocks requires at least one block.")
+    if any(b.chained for b in blocks):
+        if len(blocks) != 1:
+            raise ValueError("A chained block cannot share its node with anything else.")
+        block = blocks[0]
+        # Leading 0x00 sentinel (see _unpack_node_blocks): a packed node's leading byte is
+        # its block_count, always >= 1, so 0 unambiguously marks "this node is chained"
+        # instead - otherwise a chained node and a one-block packed node would both be
+        # free to start with the same byte value and be indistinguishable.
+        fixed_size = 1 + _BLOCK_COMMON_HEADER.size + _BLOCK_CHAIN_POINTERS.size + len(block.payload)
+        padding_length = target_total_size - fixed_size
+        if padding_length < 0:
+            raise ValueError(f"{len(block.payload)}-byte chained block payload does not fit "
+                              f"in a {target_total_size}-byte node.")
+        header = _BLOCK_COMMON_HEADER.pack(BLOCK_HEADER_VERSION, FLAG_CHAINED, block.content_type,
+                                            len(block.payload), padding_length, 0)
+        pointers = _BLOCK_CHAIN_POINTERS.pack(block.next_block_id, block.prev_block_id)
+        return b"\x00" + header + pointers + block.payload + secrets.token_bytes(padding_length)
+    if len(blocks) > 255:
+        raise ValueError("At most 255 blocks can be packed into one node.")
+    payload_bytes = b"".join(b.payload for b in blocks)
+    fixed_size = 1 + len(blocks) * _BLOCK_COMMON_HEADER.size + len(payload_bytes)
+    padding_length = target_total_size - fixed_size
+    if padding_length < 0:
+        raise ValueError(f"{len(blocks)} blocks totalling {len(payload_bytes)} payload bytes "
+                          f"do not fit in a {target_total_size}-byte node.")
+    headers = bytearray([len(blocks)])
+    for i, block in enumerate(blocks):
+        this_padding = padding_length if i == len(blocks) - 1 else 0
+        headers += _BLOCK_COMMON_HEADER.pack(BLOCK_HEADER_VERSION, 0, block.content_type,
+                                              len(block.payload), this_padding, 0)
+    return bytes(headers) + payload_bytes + secrets.token_bytes(padding_length)
+
+
+def _unpack_node_blocks(data: bytes) -> "list[BlockSpec]":
+    """Inverse of _pack_node_blocks: recover the real blocks (padding discarded)."""
+    if not data:
+        raise ValueError("Cannot unpack an empty node.")
+    block_count = data[0]
+    offset = 1
+    headers = []
+    chained = block_count == 0
+    if chained:
+        block_count = 1
+    for _ in range(block_count):
+        version, flags, content_type, payload_length, padding_length, _reserved = \
+            _BLOCK_COMMON_HEADER.unpack_from(data, offset)
+        if version != BLOCK_HEADER_VERSION:
+            raise ValueError(f"Unsupported block header_version {version}.")
+        offset += _BLOCK_COMMON_HEADER.size
+        if flags & FLAG_CHAINED:
+            next_block_id, prev_block_id = _BLOCK_CHAIN_POINTERS.unpack_from(data, offset)
+            offset += _BLOCK_CHAIN_POINTERS.size
+        else:
+            next_block_id = prev_block_id = 0
+        headers.append((content_type, payload_length, padding_length, bool(flags & FLAG_CHAINED),
+                        next_block_id, prev_block_id))
+    specs = []
+    for content_type, payload_length, padding_length, is_chained, next_block_id, prev_block_id in headers:
+        payload = data[offset:offset + payload_length]
+        offset += payload_length + padding_length
+        specs.append(BlockSpec(content_type, payload, chained=is_chained,
+                                next_block_id=next_block_id, prev_block_id=prev_block_id))
+    return specs
+
+
+def _draw_random_node_id(cursor: sqlite3.Cursor) -> int:
+    """Draw a fresh, unused token_store row id for format_version 4's random-everything-else
+    scheme: the full signed 64-bit INTEGER PRIMARY KEY range, excluding the three reserved
+    anchors -1 (params), 0 (keyslots) and 1 (index) - so |id| >= 2 is fair game, including
+    2 and -2 themselves (explicitly not reserved). Collision-checked against what is actually
+    on disk right now, not against any in-memory bookkeeping, since that is the only source
+    of truth for which ids are taken."""
+    while True:
+        candidate = secrets.randbits(64) - 2 ** 63
+        if candidate in (-1, 0, 1):
+            continue
+        cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (candidate,))
+        if cursor.fetchone() is None:
+            return candidate
+
+
 class SecretsDict(sortedcontainers.SortedDict):
     def __init__(self, luggage, *args, **kwargs):
         # Held as a weakref so this back-reference does not form a reference cycle with the

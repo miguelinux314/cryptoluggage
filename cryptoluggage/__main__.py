@@ -6,6 +6,7 @@
 import argparse
 import contextlib
 import csv
+import math
 import datetime
 import getpass
 import inspect
@@ -219,7 +220,7 @@ def _system_info_rows(check_updates: bool = False) -> list:
     from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend
     backend = select_backend()
     if backend is None:
-        rows.append(("TPM support", "unavailable (see `cl key tpm info`)"))
+        rows.append(("TPM support", "unavailable (see `cl tpm info`)"))
     elif isinstance(backend, DaemonBackend):
         rows.append(("TPM support", "available (cryptoluggage-tpmd)", _BOX_OK_STYLE))
     else:
@@ -238,7 +239,15 @@ def _system_info_rows(check_updates: bool = False) -> list:
 # e.g. piped or redirected), so this never breaks scripting/piping cl info's output.
 _BOX_ACCENT_STYLE = "#ff5500 bold"
 _BOX_LABEL_STYLE = "#aaaaaa bold"
+# Same gray as _BOX_LABEL_STYLE, not bold - for the part of a label that is context rather than
+# the command/subcommand word itself (the "cl <group> " prefix and any trailing arguments/
+# options), so the one word that answers "what do I type" is what stands out - see
+# _group_section.
+_BOX_LABEL_PLAIN_STYLE = "#aaaaaa"
 _BOX_VALUE_STYLE = ""
+# Bold, same color as _BOX_VALUE_STYLE - used for the "<command>"/"<subcommand>" placeholder at
+# the end of a "Syntax: ..." title, so it reads as the one piece of that line you fill in.
+_BOX_VALUE_BOLD_STYLE = "bold"
 _BOX_OK_STYLE = "#33cc66 bold"
 _BOX_WARN_STYLE = "#ffcc00 bold"
 # A genuinely detected rollback (Rollback check: "invalid") is a stronger signal than the
@@ -333,23 +342,70 @@ def _print_logo(open: bool = False) -> None:
 
 
 def _row_value_length(value) -> int:
-    """Plain character length of a row's value, whether it's a plain string or a list of
-    (style, text) fragments (prompt_toolkit's own convention) for mixed-style rendering
+    """Plain character length of a row's label or value, whether it's a plain string or a list
+    of (style, text) fragments (prompt_toolkit's own convention) for mixed-style rendering
     within one row - see _print_box."""
     if isinstance(value, list):
         return sum(len(text) for _, text in value)
     return len(value)
 
 
+def _row_plain_text(value) -> str:
+    """A row's label or value as plain text, styling dropped - used only to re-wrap a cell
+    that's too wide to fit (see _print_box's width cap): wrapping loses any partial-bold
+    styling for that one cell, which is an acceptable trade against actually overflowing the
+    screen."""
+    if isinstance(value, list):
+        return "".join(text for _, text in value)
+    return value
+
+
+# A row that is just a blank line inside a box's body - not a section break (see _print_box's
+# own blank row between sections), but a visual separator WITHIN one section's rows, e.g.
+# _print_command_help_box's Summary / Usage / per-argument groups. Distinguished from an
+# ordinary ("", value) continuation row (used when a wrapped value spans multiple lines) by
+# label being None, not "".
+_BOX_BLANK_ROW = (None, None)
+
+
 def _box_widths(sections: list) -> tuple:
     """(label_width, content_width) computed across every row of `sections`. Factored out of
     _print_box so several separately-printed boxes (one per section - see print_luggage_info)
-    can still share one column alignment, exactly as if they were one combined box."""
-    all_rows = [row for _, rows in sections for row in rows]
-    label_width = max((len(row[0]) for row in all_rows), default=0)
+    can still share one column alignment, exactly as if they were one combined box.
+
+    A section is (title, rows) or (title, rows, subheader) - see _print_box."""
+    all_rows = [row for section in sections for row in section[1] if row[0] is not None]
+    label_width = max((_row_value_length(row[0]) for row in all_rows), default=0)
     value_width = max((_row_value_length(row[1]) for row in all_rows), default=0)
-    content_width = max([len(title) for title, _ in sections] + [label_width + 3 + value_width])
+    content_width = max([len(section[0]) for section in sections] + [label_width + 3 + value_width])
     return label_width, content_width
+
+
+def _wrap_box_row(row: tuple, label_width: int, value_width: int) -> list:
+    """Re-wrap one row's label and/or value onto continuation lines when either no longer fits
+    the given widths (see _print_box's width cap) - each cell wraps independently (textwrap,
+    plain text; a list-of-fragments cell that needs wrapping falls back to plain text first,
+    losing its partial styling for that one cell - an acceptable trade against overflowing the
+    screen). A cell that already fits is left exactly as given (so a list-of-fragments label
+    that fits keeps its styling). Rows that are already a single line on both sides, and the
+    blank-separator sentinel (_BOX_BLANK_ROW), are returned unchanged."""
+    if row[0] is None:
+        return [row]
+    label, value = row[0], row[1]
+    tail = row[2:]
+    # break_on_hyphens=False: a command line/flag like "--prev-signature" is one token, never a
+    # place to wrap - textwrap's default would otherwise cut it to "--prev-" / "signature]".
+    label_lines = ([label] if _row_value_length(label) <= label_width
+                  else textwrap.wrap(_row_plain_text(label), width=label_width,
+                                     break_on_hyphens=False) or [""])
+    value_lines = ([value] if _row_value_length(value) <= value_width
+                  else textwrap.wrap(_row_plain_text(value), width=value_width,
+                                     break_on_hyphens=False) or [""])
+    if len(label_lines) == 1 and len(value_lines) == 1:
+        return [row]
+    line_count = max(len(label_lines), len(value_lines))
+    return [(label_lines[i] if i < len(label_lines) else "",
+            value_lines[i] if i < len(value_lines) else "", *tail) for i in range(line_count)]
 
 
 def _print_box(sections: list, widths: tuple = None) -> None:
@@ -371,28 +427,103 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     """
     label_width, content_width = widths if widths is not None else _box_widths(sections)
     value_width = content_width - label_width - 3
+    # Never show a box wider than the terminal (a fixed percentage of the screen - 100% for
+    # now, i.e. right up to the edge) - a row whose label and/or value no longer fit the
+    # shrunk columns is re-wrapped onto continuation lines (label and value wrap
+    # independently; whichever needs fewer lines pads the rest of its cell blank), the same
+    # technique _print_command_help_box already used for just its value column. The split
+    # between label_width/value_width is kept proportional to their natural sizes so neither
+    # column collapses to near-nothing just because the other one is long.
+    max_content_width = max(20, shutil.get_terminal_size().columns - 4)
+    if content_width > max_content_width:
+        available = max(2, max_content_width - 3)
+        value_floor = 15
+        if label_width + value_floor > available:
+            # The label column itself is the (or a) problem - e.g. _group_section's full,
+            # single-line command lines. Only then is it worth shrinking: split the
+            # available width between both columns, proportional to their natural sizes (so
+            # neither collapses to nothing just because the other is long), floored at 10
+            # columns each. Otherwise (the common case: a handful of long VALUES next to
+            # ordinary short labels, e.g. cl info's "cryptoluggage version"/SHA-256 rows)
+            # the label column is left at its natural width, untouched.
+            natural_total = label_width + value_width
+            if natural_total > 0:
+                label_width = round(available * label_width / natural_total)
+            label_width = max(10, min(label_width, available - 10))
+        value_width = max(1, available - label_width)
+        content_width = max_content_width
+
+        def _rewrap(section):
+            rows = [r for row in section[1] for r in _wrap_box_row(row, label_width, value_width)]
+            return (section[0], rows, *section[2:])
+        sections = [_rewrap(section) for section in sections]
     # Center titles on the ":" column (label_width + 1 within content), not on the whole
     # line - the ":" is what visually anchors every row, so that's where a title centered
     # "on the table" should sit too. Clamped so a long title (or one near an edge) never
     # pads negative or overflows content_width.
     colon_index = label_width + 1
 
-    def _title_line(title):
+    def _title_padding(title):
         left_pad = colon_index - len(title) // 2
         left_pad = max(0, min(left_pad, content_width - len(title)))
-        return " " * left_pad + title + " " * (content_width - len(title) - left_pad)
+        return left_pad, content_width - len(title) - left_pad
+
+    # A "Syntax: ..." title (see _print_cli_welcome/_print_overview/_group_section) gets
+    # special treatment here, applied uniformly wherever it's used rather than at each call
+    # site: only the word "Syntax:" itself stays in the accent color, the actual syntax reads
+    # in the plain value style (it's content, not decoration) - and an accent-colored
+    # sub-header (right-aligned to the same colon column the rows line up on, one blank row
+    # above it, none below) follows right after, inside the box, ahead of the rows it
+    # introduces. "Commands:" by default; a section may be a 3-tuple (title, rows, subheader)
+    # to say "Subcommands:" or similar instead. A trailing "<command>"/"<subcommand>"
+    # placeholder - the one word that answers "what do I type" - is set bold, same as the
+    # actual command/subcommand word in the rows below it (see _group_section).
+    _SYNTAX_PREFIX = "Syntax: "
+    _PLACEHOLDER_TAIL = re.compile(r"^(.*\s)?(<[^<>\s]+>)$")
+    _BLANK_ROW = (_BOX_ACCENT_STYLE, "│ " + " " * content_width + " │\n")
 
     fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
-    for section_index, (title, rows) in enumerate(sections):
+    for section_index, section in enumerate(sections):
+        title, rows = section[0], section[1]
+        subheader = section[2] if len(section) > 2 else "Commands:"
         if section_index > 0:
-            fragments.append((_BOX_ACCENT_STYLE, "│ " + " " * content_width + " │\n"))
+            fragments.append(_BLANK_ROW)
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
-        fragments.append((_BOX_ACCENT_STYLE, _title_line(title)))
+        left_pad, right_pad = _title_padding(title)
+        if title.startswith(_SYNTAX_PREFIX):
+            fragments.append((_BOX_ACCENT_STYLE, " " * left_pad + "Syntax:"))
+            rest = title[len(_SYNTAX_PREFIX):]
+            placeholder_match = _PLACEHOLDER_TAIL.match(rest)
+            head = placeholder_match.group(1) or "" if placeholder_match else rest
+            placeholder = placeholder_match.group(2) if placeholder_match else ""
+            fragments.append((_BOX_VALUE_STYLE, " " + head))
+            if placeholder:
+                fragments.append((_BOX_VALUE_BOLD_STYLE, placeholder))
+            fragments.append((_BOX_VALUE_STYLE, " " * right_pad))
+        else:
+            fragments.append((_BOX_ACCENT_STYLE, " " * left_pad + title + " " * right_pad))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+        if title.startswith(_SYNTAX_PREFIX):
+            fragments.append(_BLANK_ROW)
+            if subheader:
+                fragments.append((_BOX_ACCENT_STYLE, "│ "))
+                # Right-aligned to the same colon column every row's label lines up on, so
+                # it reads as part of the same table rather than a stray flush-left line.
+                fragments.append((_BOX_ACCENT_STYLE,
+                                 subheader.rjust(colon_index).ljust(content_width)))
+                fragments.append((_BOX_ACCENT_STYLE, " │\n"))
         for row in rows:
+            if row[0] is None:
+                fragments.append(_BLANK_ROW)
+                continue
             label, value = row[0], row[1]
             fragments.append((_BOX_ACCENT_STYLE, "│ "))
-            fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
+            if isinstance(label, list):
+                fragments.append((_BOX_LABEL_STYLE,
+                                 " " * max(0, label_width - _row_value_length(label))))
+                fragments.extend(label)
+            else:
+                fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
             fragments.append((_BOX_ACCENT_STYLE, " : "))
             if isinstance(value, list):
                 fragments.extend(value)
@@ -600,14 +731,14 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
             # OK (green) if this is the best format/KDF this cryptoluggage version supports,
-            # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key passwd`, not a claim that the current choice is unsafe.
+            # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key pass`, not a claim that the current choice is unsafe.
             best_format_version = max(LuggageParams.supported_format_versions)
             format_style = (_BOX_OK_STYLE if info["format_version"] == best_format_version
                             else _BOX_WARN_STYLE)
             rows.append(("Format version", _format_version_label(info["format_version"]),
                         format_style))
             # KDF itself is colorless: format_version already carries the OK/WARN nudge above,
-            # and `cl create`/`key passwd`/`luggage upgrade` all default to the best KDF alongside
+            # and `cl create`/`key pass`/`luggage upgrade` all default to the best KDF alongside
             # the best format_version - coloring both would just repeat the same nudge twice.
             rows.append(("KDF", info["kdf"]))
             if info["kdf"] == "argon2id":
@@ -796,6 +927,60 @@ def warn_if_weak_passphrase(passphrase):
               f"guessable one safe. Consider `passgen` for a strong random one.")
 
 
+_STRENGTH_BAR_WIDTH = 16
+# A full bar at 80 bits: roughly what MIN_RECOMMENDED_PASSPHRASE_LENGTH (12) characters drawn
+# uniformly from upper+lower+digit+symbol (~95 - log2 ~6.57) already reaches (~79 bits) - a
+# reasonable "you're in good shape" ceiling, not a hard security threshold.
+_STRENGTH_BAR_MAX_BITS = 80.0
+
+
+def passphrase_bits(passphrase) -> float:
+    """A rough, UNCALIBRATED entropy estimate in bits: len(passphrase) * log2(charset size),
+    the charset inferred from which character classes appear (lowercase, uppercase, digit,
+    space, other symbol). This is the textbook "assume every character was drawn uniformly at
+    random from the charset it's a member of" estimate - it is optimistic for anything a human
+    actually chose (dictionary words, names, patterns score far lower against real guessing
+    than this number suggests), so it is shown as a nudge, not a certified strength score.
+    There is no single agreed standard for this that doesn't need a dictionary/model (e.g.
+    zxcvbn) - this project stays dependency-free and uses this well-known estimate instead.
+
+    Accepts a str or a bytes-like object (see getpass_bytes).
+    :return: bits >= 0.0 (0.0 for an empty passphrase).
+    """
+    text = (bytes(passphrase).decode("utf-8", errors="replace")
+           if isinstance(passphrase, (bytes, bytearray)) else passphrase)
+    if not text:
+        return 0.0
+    charset = 0
+    if any(c.islower() for c in text):
+        charset += 26
+    if any(c.isupper() for c in text):
+        charset += 26
+    if any(c.isdigit() for c in text):
+        charset += 10
+    if any(c == " " for c in text):
+        charset += 1
+    if any(not c.isalnum() and not c.isspace() for c in text):
+        charset += 32
+    return len(text) * math.log2(max(charset, 1))
+
+
+def print_strength_bar(passphrase) -> float:
+    """Print a 16-column bar that fills with the passphrase's estimated strength (see
+    passphrase_bits), colored red/amber/green, next to the bit estimate itself - in place of a
+    long warning sentence. :return: the bit estimate, for a caller that wants to act on it."""
+    bits = passphrase_bits(passphrase)
+    filled = max(0, min(_STRENGTH_BAR_WIDTH,
+                        round(_STRENGTH_BAR_WIDTH * bits / _STRENGTH_BAR_MAX_BITS)))
+    style = (_BOX_ERROR_STYLE if bits < 40 else
+            _BOX_WARN_STYLE if bits < 60 else _BOX_OK_STYLE)
+    bar = "█" * filled + "░" * (_STRENGTH_BAR_WIDTH - filled)
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
+        (style, bar), ("", f"  ~{bits:.0f} bits (uncalibrated estimate)"),
+    ]), file=sys.stdout)
+    return bits
+
+
 def _ask_line(prompt_text: str) -> str:
     """One line of (non-secret) input, at the prompt or from piped stdin; end of input reads as
     an empty answer."""
@@ -805,14 +990,14 @@ def _ask_line(prompt_text: str) -> str:
         return ""
 
 
-_UNLOCKED_TEXT = "*click* (unlocked!)"
+_UNLOCKED_TEXT = "*click*"
 _ACTIVE_WORKING = None
 
 
 class _Working:
     """A one-line status for a step that can take a while (a key touch, a TPM round trip, the
     passphrase's key derivation): `Trying the TPM... ◓ 1.4s` animating on a real terminal, then
-    replaced in place by the outcome (`*click* (unlocked!)` / `Error (...)`). Without a terminal
+    replaced in place by the outcome (`*click*`, followed by the open-padlock logo / `Error (...)`). Without a terminal
     (piped, redirected, tests) nothing animates: the label is printed once and the outcome
     appended, so captured output stays plain text.
 
@@ -887,7 +1072,11 @@ class _Working:
         self._stream.flush()
 
     def unlocked(self) -> None:
+        """Finishes the status line with "*click*", then - a blank row below it, no other
+        text - the open-padlock logo: the one visual cue that this Luggage is now unlocked."""
         self.finish(_UNLOCKED_TEXT)
+        print(flush=True)
+        _print_logo(open=True)
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if not self._finished:
@@ -948,7 +1137,7 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
     PIN_AUTH_INVALID/PIN_BLOCKED/PIN_AUTH_BLOCKED, drop the memoized PIN (see
     CliFido2Interaction) so it is never blindly re-offered. Never raises.
 
-    Two ways to recognise one: the exception chain (`key add-hw-key`'s KeyslotError is raised
+    Two ways to recognise one: the exception chain (`key add fido`'s KeyslotError is raised
     `from` the ClientError, whose .cause is the CtapError), and the message - the
     BadPasswordOrCorruptedException a failed open raises has NO chain to the CtapError
     (Luggage._master_key_from_keyslots catches and discards each factor's KeyslotError, and
@@ -975,7 +1164,7 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
 
 
 def _fido2_udev_diagnostic() -> str:
-    """A hint for `key add-hw-key`/`cl open` when zero FIDO2 devices were found: true-positive
+    """A hint for `key add fido`/`cl open` when zero FIDO2 devices were found: true-positive
     check (ROADMAP.md) - a hidraw node whose report descriptor carries the FIDO usage-page
     byte triplet 06 D0 F1 exists but is not readable by this user. Best-effort; any error
     here just means no hint is printed (most Linux desktops have unrelated, root-only
@@ -1068,7 +1257,7 @@ def print_upgrade_recommendation_if_needed(luggage):
          f"Argon2id here: "),
         (_BOX_WARN_STYLE, f"{benchmark_seconds:.1f}s"),
         (_BOX_LABEL_STYLE, ". Upgrade: "),
-        (_BOX_ACCENT_STYLE, "key passwd"),
+        (_BOX_ACCENT_STYLE, "key pass"),
         (_BOX_LABEL_STYLE, " or "),
         (_BOX_ACCENT_STYLE, "luggage upgrade"),
     ]), file=sys.stdout)
@@ -1340,7 +1529,7 @@ class Main:
             ("Stored size (encrypted)", f"{_format_size_human(stored_bytes)} ({stored_bytes} bytes)"),
         ])])
 
-    @autofire.method("key-passwd", category="keyslots", surfaces="shell", hidden=True)
+    @autofire.method("key-pass", category="keyslots", surfaces="shell", hidden=True)
     def change_password(self) -> bool:
         """Change the luggage's passphrase.
 
@@ -1356,7 +1545,7 @@ class Main:
 
         :return: True if the passphrase (and, if applicable, the format) was actually
           changed; False if the command was aborted for any reason (declined confirmation,
-          mismatched passphrases) - used by the one-shot `cl key passwd` to report an
+          mismatched passphrases) - used by the one-shot `cl key pass` to report an
           accurate exit code; ignored by the interactive shell.
         """
         if not self._reauth_guard():
@@ -1414,10 +1603,10 @@ class Main:
 
         Currently: format_version 1 -> 2, keeping the same passphrase. Takes a backup first.
         This also gives the Luggage a random master key wrapped under an initial passphrase
-        keyslot (that is simply what format_version 2 is), so `key list`/`key add-passphrase` work on it
+        keyslot (that is simply what format_version 2 is), so `key list`/`key add password` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
         this cryptoluggage version's current strongest (Argon2id by default) regardless of what
-        this Luggage used before - same reasoning as `key passwd`. kdf="pbkdf2" is deprecated and
+        this Luggage used before - same reasoning as `key pass`. kdf="pbkdf2" is deprecated and
         refused (use the Python API's allow_pbkdf2=True if you specifically need it).
 
         :return: True if the format is at (or was just brought to) the latest supported
@@ -1448,7 +1637,7 @@ class Main:
                 print(f"Cannot upgrade: {ex}")
                 return False
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
-            # Same reasoning as key passwd: the upgrade already rewrote every row and took a
+            # Same reasoning as key pass: the upgrade already rewrote every row and took a
             # backup, so compacting on top of it costs comparatively little.
             self.luggage.compact(force=True)
             return True
@@ -1526,7 +1715,7 @@ class Main:
         The copy is independent: it has its own id and master key and is opened with a new
         password that is asked for here (twice) - not with this Luggage's. Because its id
         differs, this Luggage's TPM and hardware-key keyslots do not exist on the copy and
-        cannot open it: enroll them again on the copy with `key add-tpm` / `key add-hw-key`.
+        cannot open it: enroll them again on the copy with `key add tpm` / `key add fido`.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           dest_path. Pass true/--force to allow overwriting.
         """
@@ -1546,7 +1735,7 @@ class Main:
             "The backup is a new, independent Luggage with a different id: it is opened with "
             "the new password you enter now, not with this Luggage's keys. Any TPM key will "
             "not work on it (its id differs), and neither will hardware-key keyslots; enroll "
-            "them again on the copy with `key add-tpm` / `key add-hw-key`.")
+            "them again on the copy with `key add tpm` / `key add fido`.")
         if hardware:
             found = " and ".join(f"{n} {name}" for name, n in (
                 ("TPM keyslot(s)", hardware.get("tpm2")),
@@ -1685,46 +1874,64 @@ class Main:
         print("No valid choice was made. No keyslot was enrolled.")
         return None
 
-    @autofire.method("key-add-guided", category="keyslots", surfaces="shell", hidden=True)
-    def add_key(self) -> bool:
-        """Add a key, step by step: first its type, then that type's options.
+    @autofire.method("key-add", category="keyslots", surfaces="shell", hidden=True)
+    def add_key(self, type: str = None, mode: str = None, output: str = None) -> bool:
+        """Add a key: a password (a passphrase you type), this machine's tpm, a fido hardware
+        security key, or a printable recovery code.
 
-        The type is a password (a passphrase you type), a tpm (this machine's TPM), a fido key
-        (a FIDO2 hardware security key) or a recovery code (a printable PDF). Only the tpm has
-        options for now: its scope (machine, os or session). The type's own flow then continues
-        as its dedicated command does (`key add-passphrase`, `key add-tpm`, `key add-hw-key`,
-        `key add-recovery`), including its confirmations.
+        Step by step when type is not given: asks for the type, then (tpm only) its scope.
+        Given directly, skips straight to that type's own flow and its confirmations - e.g.
+        `key add tpm machine` enrolls a machine-bound TPM key with no prompts beyond its own
+        typed confirmation; `key add` alone is the full guided wizard.
 
-        :return: True if a key was enrolled; False if the wizard was abandoned or failed.
+        :param type: "password", "tpm", "fido" or "recovery" (asked for when not given).
+        :param mode: only for type "tpm": "machine", "os" or "session" (asked for when not
+          given; ignored for every other type).
+        :param output: only for type "recovery": where to write the PDF (ignored otherwise).
+        :return: True if a key was enrolled; False if aborted.
         """
-        kind = self._ask_choice("What kind of key?", [
-            ("password", "a passphrase you type"),
-            ("tpm", "this machine's TPM"),
-            ("fido", "a FIDO2 hardware security key"),
-            ("recovery", "a printable recovery code (PDF)")])
-        if kind is None:
-            return False
-        if kind == "password":
+        # NB: `type` here is this parameter; the builtin type() is not used in this method.
+        if type is None:
+            type = self._ask_choice("What kind of key?", [
+                ("password", "a passphrase you type"),
+                ("tpm", "this machine's TPM"),
+                ("fido", "a FIDO2 hardware security key"),
+                ("recovery", "a printable recovery code (PDF)")])
+            if type is None:
+                return False
+        else:
+            type = type.strip().lower()
+        if type == "password":
             return self.add_keyslot()
-        if kind == "fido":
+        if type == "fido":
             return self.trust_hw_key()
-        if kind == "recovery":
-            return self.add_recovery()
-        scope = self._ask_choice("Scope of the TPM key?", [
-            ("machine", "lapses if the firmware changes (PCR 0-3)"),
-            ("os", "lapses if the boot chain changes (PCR 4,7)"),
-            ("session", "works until the next reboot")])
-        if scope is None:
+        if type == "recovery":
+            return self.add_recovery(output=output)
+        if type != "tpm":
+            print(f"Unknown key type {type!r}. Choose one of: password, tpm, fido, recovery. "
+                  "No keyslot was enrolled.")
             return False
-        return self.add_tpm(**{scope: True})
+        if mode is None:
+            mode = self._ask_choice("Scope of the TPM key?", [
+                ("machine", "lapses if the firmware changes (PCR 0-3)"),
+                ("os", "lapses if the boot chain changes (PCR 4,7)"),
+                ("session", "works until the next reboot")])
+            if mode is None:
+                return False
+        else:
+            mode = mode.strip().lower()
+        if mode not in ("machine", "os", "session"):
+            print(f"Unknown TPM scope {mode!r}. Choose one of: machine, os, session. No "
+                  "keyslot was enrolled.")
+            return False
+        return self.add_tpm(**{mode: True})
 
-    @autofire.method("key-add-passphrase", category="keyslots", surfaces="shell", hidden=True)
     def add_keyslot(self) -> bool:
         """Enroll an additional passphrase that can also unlock this Luggage.
 
         The Luggage's contents are not re-encrypted and the existing keyslots keep working -
         this only wraps the same master key one more time, so it is instant regardless of how
-        large the Luggage is. Use `key remove-passphrase` to remove one again.
+        large the Luggage is. Use `key remove` to remove one again.
 
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
@@ -1746,7 +1953,6 @@ class Main:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
 
-    @autofire.method("key-add-recovery", category="keyslots", surfaces="shell", hidden=True)
     def add_recovery(self, output: str = None) -> bool:
         """Add a recovery code: a random passphrase of 160 bits, written to a printable PDF.
 
@@ -1754,7 +1960,7 @@ class Main:
         shown only on the PDF (never on the terminal, never stored by cryptoluggage), so print
         it and keep it somewhere physically safe and away from this computer: whoever holds the
         sheet can open this Luggage. You may protect the PDF itself with a password (AES-256
-        PDF encryption). Remove the key again with `key remove-passphrase <id>`; when typing the
+        PDF encryption). Remove the key again with `key remove <id>`; when typing the
         code at the passphrase prompt, case, spaces and dashes do not matter.
 
         :param output: where to write the PDF (default: ./<luggage>-recovery.pdf; an existing
@@ -1802,7 +2008,7 @@ class Main:
             + ") can open this Luggage with no other password: print it, then delete the "
             "file, and keep the paper somewhere physically safe, away from this computer. "
             "If it is ever lost or exposed, remove this key at once with `key "
-            "remove-passphrase`. Type exactly the following to proceed:\n"
+            "remove`. Type exactly the following to proceed:\n"
             f"{confirm_text}\n> ")
         if typed != confirm_text:
             print("Typed text did not match. No keyslot was enrolled.")
@@ -1910,9 +2116,8 @@ class Main:
     def revoke_keyslot(self, slot_id: str, force: bool = False) -> bool:
         """Remove one keyslot, so whatever it held no longer opens this Luggage.
 
-        Run `key list` first to see the slot ids. Not a command of its own: the
-        user-visible front-ends are `key remove-passphrase|remove-hw-key|remove-tpm`, which
-        pick the slot by type and then run this, guards and all.
+        Run `key list` first to see the slot ids. Not a command of its own: `key remove` is
+        the user-visible front-end.
 
         The last remaining keyslot cannot be revoked - that would leave this Luggage with no
         way in at all, permanently. Note this removes a way in; it does not re-key the
@@ -1992,105 +2197,45 @@ class Main:
         print(f"Revoked keyslot {slot_id}.")
         return True
 
-    def _remove_keyslot_of_type(self, slot_type: str, noun: str, command: str,
-                                slot_id: str, force) -> bool:
-        """Shared front-end of `key remove-passphrase|remove-hw-key|remove-tpm`: choose the
-        slot to remove by TYPE (and optionally id), then hand it to revoke_keyslot, which
-        keeps every guard (never zero keyslots, the session-only refusal, the typed tier-3
-        confirmation / force, the non-passphrase-session re-authentication, the tier-4
-        warning). This only decides WHICH slot; it never weakens or skips a guard.
+    @autofire.method("key-remove", category="keyslots", surfaces="shell", hidden=True)
+    def remove_key(self, slot_id: str = None, force: bool = False) -> bool:
+        """Remove a keyslot, so whatever it held no longer opens this Luggage.
 
-        With a slot_id it must be a slot of this type (anything else is refused, so a
-        mistyped id can never remove a different kind of key). Without one: the only slot of
-        this type is removed; none says so; several are listed and the id is asked for."""
+        Without slot_id, every keyslot is listed and the slot_id is asked for (a slot_id
+        already names its type unambiguously, so there is no need to pick a type first). All
+        the safeguards of a keyslot removal apply (see `revoke_keyslot`): the last remaining
+        keyslot can never be removed, removing down to only a session-scoped slot is refused,
+        and removing down to no passphrase at all needs a typed confirmation (or force).
+
+        :param slot_id: the slot to remove (see `key list`).
+        :param force: skip the typed confirmation needed when this would leave the Luggage
+          without a passphrase - for the one-shot command line, where no prompt is assumed.
+        :return: True if the keyslot was removed; False if the command was aborted.
+        """
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
             print(f"{ex}")
             return False
         if slot_id:
-            matching = [slot for slot in slots if slot.get("slot_id") == slot_id]
-            if not matching:
+            if not any(slot.get("slot_id") == slot_id for slot in slots):
                 print(f"There is no keyslot {slot_id!r}. Run `key list` to see the slot ids. "
                       f"Nothing was removed.")
                 return False
-            actual_type = matching[0].get("type")
-            if actual_type != slot_type:
-                found = (f"a {actual_type} keyslot" if actual_type
-                         else "a keyslot whose type cannot be read")
-                print(f"Keyslot {slot_id!r} is {found}, not a {noun} one - refusing. "
-                      f"Run `key list` to see which slot is which. Nothing was removed.")
-                return False
             return self.revoke_keyslot(slot_id, force=parse_bool_flag(force))
-        of_type = [slot for slot in slots if slot.get("type") == slot_type]
-        if not of_type:
-            print(f"There is no {noun} keyslot in this Luggage. Nothing was removed.")
+        if not slots:
+            print("There are no keyslots in this Luggage. Nothing was removed.")
             return False
-        if len(of_type) > 1:
-            print(f"There are {len(of_type)} {noun} keyslots; say which one to remove "
-                  f"(`key {command} <slot_id>`):")
-            for slot in of_type:
-                device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
-                created = slot.get("creation_date") or slot.get("created")
-                print(f"  {slot['slot_id']}{device_note}  created {created}")
-            return False
-        return self.revoke_keyslot(of_type[0]["slot_id"], force=parse_bool_flag(force))
+        if len(slots) == 1:
+            return self.revoke_keyslot(slots[0]["slot_id"], force=parse_bool_flag(force))
+        print(f"There are {len(slots)} keyslots; say which one to remove "
+              "(`key remove <slot_id>`):")
+        for slot in slots:
+            device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
+            created = slot.get("creation_date") or slot.get("created")
+            print(f"  {slot['slot_id']}  {slot.get('type')}{device_note}  created {created}")
+        return False
 
-    @autofire.method("key-remove-passphrase", category="keyslots", surfaces="shell",
-                     hidden=True)
-    def remove_passphrase_keyslot(self, slot_id: str = None, force: bool = False) -> bool:
-        """Remove a passphrase keyslot, so that passphrase no longer opens this Luggage.
-
-        Without slot_id, the only passphrase keyslot is removed (with several, they are
-        listed and the slot_id is asked for). With one, it must be a passphrase slot. Run
-        `key list` to see the slot ids. All the safeguards of a keyslot removal apply: the
-        last remaining keyslot can never be removed, removing down to only a session-scoped
-        slot is refused, and removing down to no passphrase at all needs a typed
-        confirmation (or force).
-
-        :param slot_id: the slot to remove (must be a passphrase slot).
-        :param force: skip the typed confirmation needed when this would leave the Luggage
-          without a passphrase - for the one-shot command line, where no prompt is assumed.
-        :return: True if the keyslot was removed; False if the command was aborted.
-        """
-        return self._remove_keyslot_of_type("passphrase", "passphrase", "remove-passphrase",
-                                            slot_id, force)
-
-    @autofire.method("key-remove-hw-key", category="keyslots", surfaces="shell", hidden=True)
-    def remove_hw_key_keyslot(self, slot_id: str = None, force: bool = False) -> bool:
-        """Remove a FIDO2 hardware-key keyslot. The credential on the key itself is left
-        alone (other Luggages may still use it).
-
-        Without slot_id, the only hardware-key keyslot is removed (with several, they are
-        listed and the slot_id is asked for). With one, it must be a hardware-key slot. Run
-        `key list` to see the slot ids. All the safeguards of a keyslot removal apply (see
-        `key remove-passphrase`).
-
-        :param slot_id: the slot to remove (must be a hardware-key slot).
-        :param force: skip the typed confirmation needed when this would leave the Luggage
-          without a passphrase.
-        :return: True if the keyslot was removed; False if the command was aborted.
-        """
-        return self._remove_keyslot_of_type("fido2", "hardware-key", "remove-hw-key",
-                                            slot_id, force)
-
-    @autofire.method("key-remove-tpm", category="keyslots", surfaces="shell", hidden=True)
-    def remove_tpm_keyslot(self, slot_id: str = None, force: bool = False) -> bool:
-        """Remove a TPM keyslot.
-
-        Without slot_id, the only TPM keyslot is removed (with several, they are listed and
-        the slot_id is asked for). With one, it must be a TPM slot. Run `key list` to see the
-        slot ids. All the safeguards of a keyslot removal apply (see
-        `key remove-passphrase`).
-
-        :param slot_id: the slot to remove (must be a TPM slot).
-        :param force: skip the typed confirmation needed when this would leave the Luggage
-          without a passphrase.
-        :return: True if the keyslot was removed; False if the command was aborted.
-        """
-        return self._remove_keyslot_of_type("tpm2", "TPM", "remove-tpm", slot_id, force)
-
-    @autofire.method("key-add-hw-key", category="keyslots", surfaces="shell", hidden=True)
     def trust_hw_key(self) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
@@ -2099,7 +2244,7 @@ class Main:
 
         The key's own secret (its cryptoluggage credential's hmac-secret output) derives the
         unlock key internally - nothing about it is stored in the clear, not even that a
-        hardware key is enrolled at all. `key remove-hw-key` removes this Luggage's keyslot without
+        hardware key is enrolled at all. `key remove` removes this Luggage's keyslot without
         touching the credential on the device itself (other Luggages may still need it) -
         `ykman fido credentials delete` is the manual, cross-Luggage-destructive way to
         actually remove it from the key.
@@ -2162,16 +2307,17 @@ class Main:
               f"Luggage on its own.")
         return True
 
-
-    @autofire.method("key-add-tpm", category="keyslots", surfaces="shell", hidden=True)
     def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False) -> bool:
         """Enroll this machine's TPM as an additional way to unlock this Luggage.
+
+        Not a command of its own - `key add tpm <mode>` (or the guided `key add`) is the
+        user-visible front-end, which picks exactly one of these three booleans from its
+        `mode` argument (`machine`/`os`/`session`) before calling this.
 
         No password is typed at open time, as long as the TPM (or cryptoluggage-tpmd) is
         reachable. See "TPM keyslot" in the README.
 
-        Choose EXACTLY ONE level (a bare word at the prompt - `key add-tpm machine` - or a
-        flag on the command line - `--machine`):
+        Choose EXACTLY ONE level:
 
         machine: bound to the firmware level (PCR 0-3) - lapses on firmware/Secure-Boot-
         setting changes.
@@ -2208,8 +2354,8 @@ class Main:
         return self.trust_machine(bind=level, session=False)
 
     def trust_machine(self, bind: str = "none", session: bool = False) -> bool:
-        """Enroll this machine's TPM (the level-agnostic implementation behind
-        `key add-tpm`, which only ever asks for machine, os or session).
+        """Enroll this machine's TPM (the level-agnostic implementation behind `key add tpm`,
+        which only ever asks for machine, os or session).
 
         :param bind: "none" (works across any update, until the TPM is cleared), "machine"
           (PCR 0-3: lapses on firmware/Secure-Boot-setting changes), or "os" (PCR 4,7: lapses
@@ -2235,7 +2381,7 @@ class Main:
         if backend is None:
             print("No TPM access route is available on this machine: neither "
                   "cryptoluggage-tpmd's socket nor direct /dev/tpmrm0 access. Run "
-                  "`cl key tpm info` for details, or `cl key tpm install` to set up the "
+                  "`cl tpm info` for details, or `cl tpm install` to set up the "
                   "broker service. Set CRYPTOLUGGAGE_TPM_BACKEND to override explicitly if you have "
                   "a nonstandard setup.")
             return False
@@ -2317,7 +2463,7 @@ class Main:
               f"open this Luggage on its own.")
         return True
 
-    @autofire.method("key-tpm-install", category="keyslots", surfaces="shell", hidden=True)
+    @autofire.method("tpm-install", category="keyslots", surfaces="shell", hidden=True)
     def tpm_install(self, print_only: bool = False) -> bool:
         """Install cryptoluggage-tpmd, the TPM access-broker system service (asks for sudo).
 
@@ -2331,12 +2477,12 @@ class Main:
         """
         return self._run_tpm_service_command(_cli_tpm_install, parse_bool_flag(print_only))
 
-    @autofire.method("key-tpm-uninstall", category="keyslots", surfaces="shell", hidden=True)
+    @autofire.method("tpm-uninstall", category="keyslots", surfaces="shell", hidden=True)
     def tpm_uninstall(self, print_only: bool = False) -> bool:
         """Remove cryptoluggage-tpmd, the TPM access-broker system service.
 
         Touches no users, groups, or enrolled keyslots - TPM keyslots simply stop working
-        until it is reinstalled; passphrase and FIDO2 keyslots are unaffected. Same print-then-typed-confirmation flow as `key tpm install`.
+        until it is reinstalled; passphrase and FIDO2 keyslots are unaffected. Same print-then-typed-confirmation flow as `tpm install`.
 
         :return: True if the script was printed/run successfully; False otherwise.
         """
@@ -2352,7 +2498,7 @@ class Main:
             return ex.code in (None, 0)
         return True
 
-    @autofire.method("key-tpm-info", category="keyslots", surfaces="shell", hidden=True)
+    @autofire.method("tpm-info", category="keyslots", surfaces="shell", hidden=True)
     def tpm_status(self):
         """Report which TPM access route this machine currently has (read-only).
 
@@ -2519,7 +2665,7 @@ class Main:
 
         `help -v` expands every group with all its subcommands. `help <group>` (e.g.
         `help key`) shows just that group; `help <group> <subcommand>` (e.g. `help key
-        add-tpm`) or `help <command>` (e.g. `help scat`) shows one command's full detail.
+        add tpm`) or `help <command>` (e.g. `help scat`) shows one command's full detail.
         Typing a group's name alone (`key`), or `<group> -h`, shows the group too.
 
         :param verbose: expand every group with all its subcommands and summaries.
@@ -2529,7 +2675,7 @@ class Main:
 
     def dispatch_tokens(self, tokens):
         """Run one prompt line already split into tokens: resolves the command groups
-        (`key add-tpm machine`, `secret ls`, ...) and the kept top-level names alike, binds
+        (`key add tpm machine`, `secret ls`, ...) and the kept top-level names alike, binds
         `--flags`, and dispatches. Raises autofire.UnknownCommandError / ArgumentError, or
         cli_groups.GroupError for a bad group subcommand; the prompt loop reports them."""
         if not tokens:
@@ -2671,7 +2817,7 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
 
 
 def _tpm_status_report() -> str:
-    """Read-only, no root. Shared by `cl key tpm info` (CLI) and Main.tpm_status (shell)."""
+    """Read-only, no root. Shared by `cl tpm info` (CLI) and Main.tpm_status (shell)."""
     from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend, DirectBackend
     from cryptoluggage.tpmd import protocol, units
 
@@ -2683,7 +2829,7 @@ def _tpm_status_report() -> str:
         elif os.path.exists(protocol.SOCKET_PATH):
             lines.append(
                 f"TPM support: UNAVAILABLE - a socket exists at {protocol.SOCKET_PATH} but is "
-                "not accepting connections. If you just ran `cl key tpm install`, log out and "
+                "not accepting connections. If you just ran `cl tpm install`, log out and "
                 f"back in (or run: newgrp {units.CLIENT_GROUP}) and try again. Otherwise: "
                 "systemctl status cryptoluggage-tpmd.socket")
         elif os.path.exists("/etc/systemd/system/cryptoluggage-tpmd.socket"):
@@ -2694,7 +2840,7 @@ def _tpm_status_report() -> str:
         else:
             lines.append(
                 "TPM support: UNAVAILABLE - not installed, and no direct /dev/tpmrm0 access. "
-                "Run `cl key tpm install` to set up the broker service.")
+                "Run `cl tpm install` to set up the broker service.")
         return "\n".join(lines)
 
     kind = "daemon (cryptoluggage-tpmd)" if isinstance(backend, DaemonBackend) else "direct device access"
@@ -2752,7 +2898,7 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         f"  - add YOUR user ({user!r}) to the {units.CLIENT_GROUP!r} group, NOT tss, so you "
         "can reach the service's socket;\n"
         "  - enable and start the service via systemd.\n"
-        "This is fully reversible: `cl key tpm uninstall` removes the service but touches no "
+        "This is fully reversible: `cl tpm uninstall` removes the service but touches no "
         "users, groups, or enrolled TPM keyslots - they simply stop working until "
         "reinstalled; your passphrase (and any hardware-key keyslot) is unaffected.\n")
     print("--- install script (this is exactly what will run, via sudo) ---")
@@ -2990,9 +3136,6 @@ def _register_categories(fire: autofire.AutoFire) -> None:
 _TRAILING_TOKENS_REJOIN = frozenset({"scat", "sprint", "sset", "srm", "rmsecret"})
 
 
-_COMMAND_HELP_BOX_VALUE_WIDTH = 64
-
-
 def _split_docstring_params(detail: str) -> tuple:
     """Split a docstring's detail text into (free text, [(param name, description)]), so the
     `:param x: ...` lines become rows of the help card instead of running text; `:return:`
@@ -3020,21 +3163,38 @@ def _split_docstring_params(detail: str) -> tuple:
 def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
                             arg_rows: list) -> None:
     """One command's `-h`/`--help`/`help <command>` card, boxed like cl info - a Summary/
-    Usage/per-argument box (name as the title), and the full detail text (if any) wrapped
-    below. Shared by the cli_fire-driven and Main-registered commands (see
-    _print_autofire_command_help) and the hand-written ones (open/create/info/key tpm ... -
-    see _print_argparse_command_help).
+    Usage/per-argument box, and the full detail text (if any) wrapped below. Shared by the
+    cli_fire-driven and Main-registered commands (see _print_autofire_command_help) and the
+    hand-written ones (open/create/info/tpm ... - see _print_argparse_command_help).
 
-    Each row's value is wrapped to _COMMAND_HELP_BOX_VALUE_WIDTH (continuation lines get an
-    empty label) - unlike cl info's rows (short, fixed-shape values), a flag's help= text can
-    be a full sentence, and _print_box itself never wraps a value onto multiple lines."""
-    all_rows = ([("Summary", summary)] if summary else []) + [("Usage", usage)] + arg_rows
+    Like every other screen in this family, the box title states how you got this exact card
+    ("Syntax: cl help create", "Syntax: help key add"), not the bare command name - name is
+    expected to already carry its own "cl "/"" surface prefix (see _print_help), which is
+    stripped back off here only to rebuild the title; the real command line is still the
+    Usage row below. Summary, Usage and the per-argument rows are kept as three visually
+    separate groups (one blank row between them, no added labels) so a card with several
+    options doesn't read as one long undifferentiated list.
+
+    Unlike cl info's rows (short, fixed-shape values), a flag's help= text can be a full
+    sentence - left un-wrapped here, since _print_box itself wraps a label or value onto
+    continuation lines whenever the box would otherwise overflow the terminal (see
+    _wrap_box_row), at whatever width the real terminal has room for - doing it here too, at
+    a second, fixed width, would just wrap the same text twice."""
+    prefix = "cl " if name.startswith("cl ") else ""
+    title = f"Syntax: {prefix}help {name[len(prefix):]}"
+    groups = [[("Summary", summary)]] if summary else []
+    groups.append([("Usage", usage)])
+    if arg_rows:
+        groups.append(list(arg_rows))
     rows = []
-    for label, text in all_rows:
-        lines = textwrap.wrap(text, width=_COMMAND_HELP_BOX_VALUE_WIDTH) or [""]
-        rows.append((label, lines[0]))
-        rows.extend(("", line) for line in lines[1:])
-    _print_box([(name, rows)])
+    for index, group_rows in enumerate(groups):
+        if index > 0:
+            rows.append(_BOX_BLANK_ROW)
+        rows.extend(group_rows)
+    # subheader=None: unlike the group/overview screens (a literal list of commands under a
+    # "Commands:"/"Subcommands:" sub-header), a single command's card has no such list - just
+    # the blank row under the title before its own Summary/Usage/options groups.
+    _print_box([(title, rows, None)])
     if detail:
         print()
         # Paragraph breaks (blank lines) in a docstring are kept; line breaks inside a
@@ -3043,9 +3203,8 @@ def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
         print("\n\n".join(textwrap.fill(par, width=width) for par in re.split(r"\n\s*\n", detail)))
 
 
-def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = None,
-                                 same_as: str = None) -> None:
-    """--help for a hand-written subcommand (open/create/info/key tpm ...), sourced directly
+def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = None) -> None:
+    """--help for a hand-written subcommand (open/create/info/tpm ...), sourced directly
     from its own argparse parser - positional/optional names and each flag's help= text - so
     there is exactly one place each flag's description lives, not a separate copy to keep in
     sync. parser.description is used as the one-line summary. title replaces the parser's own
@@ -3057,8 +3216,6 @@ def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = N
     usage_bits += [f"[{a.option_strings[-1]}]" for a in optionals]
     arg_rows = [(a.dest, a.help) for a in positionals if a.help]
     arg_rows += [("/".join(a.option_strings), a.help or "") for a in optionals]
-    if same_as:
-        arg_rows.append(("Same as", same_as))
     name = title or parser.prog
     _print_command_help_box(name, parser.description or "", "",
                             (name + " " + " ".join(usage_bits)).strip(), arg_rows)
@@ -3084,8 +3241,7 @@ def _params_usage(cmd: "autofire.Command", surface: str) -> str:
 
 
 def _print_autofire_command_help(cmd: "autofire.Command", prefix: str = "",
-                                 title: str = None, usage: str = None,
-                                 same_as: str = None) -> None:
+                                 title: str = None, usage: str = None) -> None:
     """Card-style help for one autofire Command, built from its own summary/detail/params.
     prefix is "cl " on the command line (where a one-shot command also takes the luggage
     path first) and "" inside the prompt, where you just type the bare name."""
@@ -3094,8 +3250,7 @@ def _print_autofire_command_help(cmd: "autofire.Command", prefix: str = "",
         head = [f"<{p.name}>" for p in cmd.resource_params if p.required]
         usage = f"{prefix}{cmd.name} " + " ".join(head + [_params_usage(cmd, surface)])
     summary, full_detail = _summary_and_detail(cmd)
-    detail, param_rows = _split_docstring_params(full_detail)
-    arg_rows = param_rows + ([("Same as", same_as)] if same_as else [])
+    detail, arg_rows = _split_docstring_params(full_detail)
     _print_command_help_box(title or prefix + "/".join(cmd.names), summary, detail,
                             usage.strip(), arg_rows)
 
@@ -3138,9 +3293,10 @@ _MAIN_COMMANDS_ORDER = ("create", "open", "info", "help")
 
 
 def _print_cli_welcome(error: str = None) -> None:
-    """The top-level "there's nothing to run here" screen: the logo, the one-line syntax
-    reminder, and a small box naming the four commands that are actually needed to get going -
-    shown for a bare `cl`, an unrecognized command, or a bad group/subcommand.
+    """The top-level "there's nothing to run here" screen: the logo, then a small box - titled
+    with the syntax itself, not a separate line above it - naming the four commands that are
+    actually needed to get going. Shown for a bare `cl`, an unrecognized command, or a bad
+    group/subcommand.
 
     :param error: the specific reason, if any (None for a bare `cl`) - printed first, above
       the logo, so it is not lost under it.
@@ -3150,9 +3306,7 @@ def _print_cli_welcome(error: str = None) -> None:
         print(flush=True)
     _print_logo()
     print(flush=True)
-    print("Syntax: cl <command>", flush=True)
-    print(flush=True)
-    _print_box([("Main commands",
+    _print_box([("Syntax: cl <command>",
                 [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER])])
 
 
@@ -3174,13 +3328,37 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
         if (surface == "shell" and not sub.shell) or (surface == "cli" and not sub.cli):
             continue
         usage = _sub_usage(sub, _sub_command(sub, fire, surface), surface)
-        label = " ".join([*sub.path] + ([usage] if usage else []))
+        # On the CLI, each row is copy-paste-ready on its own: <luggage_path> is inserted
+        # right after the subcommand words, ahead of that subcommand's own arguments - the
+        # prompt never shows it (it is implicit there, inside an already-open session). Not
+        # inserted when the sub's own usage already names it (open/create/info's usage_cli
+        # overrides already do, in their own words/brackets) - never doubled.
+        path_word = (["<luggage_path>"] if surface == "cli" and not sub.machine_level
+                    and "luggage_path" not in (usage or "") else [])
+        # On the CLI, the row is the actual, complete command line - "cl <group> " ahead of
+        # the subcommand words, not just the words after it - so it can be typed or pasted
+        # verbatim; the prompt never shows "cl" (or the group name) at all, since you type
+        # the bare subcommand there. Only the subcommand word(s) themselves are bold - the "cl
+        # <group> " prefix and any trailing <luggage_path>/options are the plain label style,
+        # so the one word that answers "what do I type" stands out from its surroundings.
+        row_prefix = f"cl {group.name} " if surface == "cli" else ""
+        subcommand = " ".join(sub.path)
+        after_words = [*path_word] + ([usage] if usage else [])
+        # A leading space only between the subcommand word and what follows - row_prefix
+        # already ends in its own space, and a group's own bare command (empty sub.path, e.g.
+        # `cl sign <file>`) has no subcommand word to separate from what follows at all.
+        after = ((" " if subcommand else "") + " ".join(after_words)) if after_words else ""
+        label = [(_BOX_LABEL_PLAIN_STYLE, row_prefix),
+                (_BOX_LABEL_STYLE, subcommand),
+                (_BOX_LABEL_PLAIN_STYLE, after)]
         summary = sub.summary
         extra = [t for t in sub.top_level if t not in [group.name, *sub.path]]
         if extra:
             summary += f" (= {', '.join(extra)})"
         rows.append((label, summary))
-    return (f"{group.name}: {group.purpose}", rows)
+    prefix = "cl " if surface == "cli" else ""
+    title = f"Syntax: {prefix}help {group.name} <subcommand>"
+    return (title, rows, "Subcommands:")
 
 
 def _top_level_shortcuts(fire: autofire.AutoFire, surface: str) -> list:
@@ -3200,37 +3378,12 @@ def _top_level_shortcuts(fire: autofire.AutoFire, surface: str) -> list:
 
 def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
                          surface: str) -> None:
+    """One group's own screen (`cl help key`, `key` alone, `help key`, ...): a single box,
+    self-contained - its title already states the syntax for getting more detail on any one
+    of its rows (`Syntax: cl help key <subcommand>`), and every row is copy-paste-ready to
+    actually run (see _group_section) - so nothing is printed outside the box."""
     _print_box([_group_section(group, fire, surface)])
     print(flush=True)
-    if surface == "cli":
-        visible = [s for s in group.subs if s.cli]
-        machine_level = [s for s in visible if s.machine_level]
-        if len(machine_level) == len(visible):
-            path_note = ""
-            path_word = ""
-        else:
-            path_word = " <luggage_path>"
-            path_note = ("" if not machine_level else
-                         " (no luggage path for " +
-                         ", ".join(f"`{group.name} {' '.join(s.path)}`" for s in machine_level)
-                         + ")")
-        print(f"Usage: cl {group.name} <subcommand>{path_word} [arguments]{path_note}; optional "
-              "arguments are --flags. `cl help " + group.name + " <subcommand>` (or -h after "
-              "it) shows one subcommand's detail.")
-    else:
-        print(f"Usage: {group.name} <subcommand> [arguments]. `help {group.name} "
-              "<subcommand>` shows one subcommand's detail.")
-    if group.name == "sign":
-        print("A subcommand name wins over a file of the same name: sign a file called "
-              "`verify` or `info` as `./verify`.")
-
-
-def _shortcut_section(group_name: str, title: str) -> tuple:
-    """The top-level commands of the secret/file group (`sls`, `scat`, `ls`, ...), listed
-    right in the main help so they are discoverable without opening the group."""
-    group = cli_groups.GROUP_BY_NAME[group_name]
-    return (title, [("/".join(sub.top_level), sub.summary)
-                    for sub in group.subs if sub.top_level and sub.path])
 
 
 def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> None:
@@ -3240,15 +3393,17 @@ def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> Non
         _print_box(sections)
         print(flush=True)
         return
-    # Non-verbose: the three sections each get their own box (rather than one shared box with
-    # three titled sections inside it, as before) - easier to take in at a glance, and each
-    # reads as its own self-contained answer ("what are the groups", "what secret shortcuts
-    # exist", "what file shortcuts exist") rather than one denser block.
-    for section in [("Command groups", [(g.name, g.purpose) for g in cli_groups.GROUPS]),
-                    _shortcut_section("secret", "Secret commands"),
-                    _shortcut_section("file", "File commands")]:
-        _print_box([section])
-        print(flush=True)
+    # Non-verbose: just the command groups - the secret/file top-level shortcuts (`scat`,
+    # `sls`, `ls`, ...) used to be listed here too, but were dropped from the default overview
+    # (still fully working, and still discoverable via `-v`, `cl help secret`, `cl help file`)
+    # to keep this screen to the one thing it answers: what are the groups. The box's own
+    # title states the syntax directly, in place of a separate line above it - specifically
+    # how to go from this list to more detail, since that's the one thing this exact screen
+    # (the result of running `help`) leads to next.
+    prefix = "cl " if surface == "cli" else ""
+    title = f"Syntax: {prefix}help <command>"
+    _print_box([(title, [(g.name, g.purpose) for g in cli_groups.GROUPS])])
+    print(flush=True)
 
 
 def _top_level_group_equivalent(name: str) -> "str | None":
@@ -3272,11 +3427,13 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
     prefix = "cl " if surface == "cli" else ""
     if surface == "cli":
         # Every CLI help screen - the bare overview, a group's section, `-h` after a specific
-        # command, a single command's card - opens with the same logo + syntax line, so `cl
-        # help` (in any of its shapes) always reads as the same screen family.
+        # command, a single command's card - opens with the logo, so `cl help` (in any of its
+        # shapes) always reads as the same screen family. The syntax itself is no longer a
+        # separate line here: each screen's own box (or, for a group section, its Usage:
+        # footer; for a command card, its own Usage row) already states the exact syntax that
+        # applies to IT, which a single generic "Syntax: cl <command>" line above everything
+        # could never be specific enough to replace.
         _print_logo()
-        print(flush=True)
-        print("Syntax: cl <command>", flush=True)
         print(flush=True)
     if not words:
         _print_overview(fire, surface, verbose)
@@ -3299,13 +3456,12 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
                 f"Available: {', '.join(' '.join(s.path) for s in group.subs if s.path)}.")
         sub = resolution.sub
         title = f"{prefix}{group.name} {' '.join(sub.path)}".strip()
-        same_as = ", ".join(sub.top_level) if [t for t in sub.top_level if t != group.name] else None
         cmd = _sub_command(sub, fire, surface)
         if surface == "cli" and (cmd is None):
             parsers = invocation_parsers or _build_invocation_parser()[1]
             name = sub.cli_command or sub.command
             if name in parsers:
-                _print_argparse_command_help(parsers[name], title=title, same_as=same_as)
+                _print_argparse_command_help(parsers[name], title=title)
                 return
             _print_command_help_box(title, sub.summary, "",
                                     f"{title} {sub.usage_cli or ''}".strip(), [])
@@ -3316,13 +3472,11 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
         if surface == "cli" and not sub.machine_level:
             usage_words = " ".join(w for w in ["<luggage_path>", usage_words] if w)
         _print_autofire_command_help(
-            cmd, prefix=prefix, title=title, same_as=same_as,
-            usage=f"{title} {usage_words}".strip())
+            cmd, prefix=prefix, title=title, usage=f"{title} {usage_words}".strip())
         return
     cmd = _find_command(fire, first, surface)
     if cmd is not None and not cli_groups.is_hidden(cmd):
-        equivalent = _top_level_group_equivalent(cmd.name)
-        _print_autofire_command_help(cmd, prefix=prefix, same_as=equivalent)
+        _print_autofire_command_help(cmd, prefix=prefix)
         return
     if surface == "cli" and first in _CLI_HANDWRITTEN_TOPLEVEL:
         if first == "help":
@@ -3331,8 +3485,7 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
                 "cl help [<group>|<command>] [-v]", [])
             return
         parsers = invocation_parsers or _build_invocation_parser()[1]
-        _print_argparse_command_help(
-            parsers[first], same_as="luggage " + first if first != "info" else "luggage info, util info")
+        _print_argparse_command_help(parsers[first])
         return
     raise autofire.UnknownCommandError(first)
 
@@ -3340,7 +3493,7 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
 # The top-level, one-shot `cl <command>` registry - built once. Every command that fits
 # autofire's open-resource -> call -> map-return-to-exit-code -> close shape is registered
 # here for real, as a thin wrapper over the same Main method the prompt runs (see
-# _register_cli_wrappers). open/create/info/key tpm ... stay hand-written argparse
+# _register_cli_wrappers). open/create/info/tpm ... stay hand-written argparse
 # subparsers (see _build_invocation_parser) since none of them fit that shape. Commands
 # marked hidden=True are reachable only through their group (`cl key list <path>`), never as
 # a top-level word.
@@ -3418,16 +3571,14 @@ def _make_cli_wrapper(method_name: str):
 
 
 # Main methods that get a one-shot twin. (print_info/`info`, `help`, `quit`, `util-info` and
-# the machine-level key tpm ... commands are not luggage-resource commands.)
+# the machine-level tpm ... commands are not luggage-resource commands.)
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
     "export_secret_csv", "delete_secret", "secret_info",
     "print_tree", "print_file_list", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",
-    "list_keyslots", "change_password", "add_key", "add_keyslot", "trust_hw_key",
-    "add_tpm", "add_recovery",
-    "remove_passphrase_keyslot", "remove_hw_key_keyslot", "remove_tpm_keyslot",
+    "list_keyslots", "change_password", "add_key", "remove_key",
     "sign_data", "verify_signature_data", "sign_info",
 )
 
@@ -3472,7 +3623,7 @@ def _cli_passgen(length=32, alphabet_type="full"):
 
 
 def _build_invocation_parser():
-    """The hand-written subparsers (open/create/info and the machine-level key tpm ...
+    """The hand-written subparsers (open/create/info and the machine-level tpm ...
     commands, under their internal names). Returns (parser, {name: subparser})."""
     invocation_parser = argparse.ArgumentParser(prog="cl", add_help=False)
     invocation_subparsers = invocation_parser.add_subparsers(dest="command")
@@ -3531,7 +3682,7 @@ def _build_invocation_parser():
              "only case where cl info touches the network at all.")
 
     tpm_install_parser = invocation_subparsers.add_parser(
-        "key-tpm-install",
+        "tpm-install",
         description="Install cryptoluggage-tpmd, the TPM access-broker system service "
                     "(see 'TPM keyslot' in the README). Generates and, unless --print-only, "
                     "runs a root-privileged install script after an explicit typed "
@@ -3541,11 +3692,11 @@ def _build_invocation_parser():
         help="Print the install script and do nothing else - for manual review/adaptation, "
              "or on a non-Debian/non-systemd system (which this refuses to auto-run on).")
     tpm_status_parser = invocation_subparsers.add_parser(
-        "key-tpm-info",
+        "tpm-info",
         description="Report the TPM access route this machine currently has. Read-only, no "
                     "root.")
     tpm_uninstall_parser = invocation_subparsers.add_parser(
-        "key-tpm-uninstall",
+        "tpm-uninstall",
         description="Remove cryptoluggage-tpmd. Touches no users, groups, or enrolled "
                     "keyslots - they simply stop working until reinstalled.")
     tpm_uninstall_parser.add_argument(
@@ -3553,8 +3704,8 @@ def _build_invocation_parser():
         help="Print the uninstall script and do nothing else.")
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
-        "key-tpm-install": tpm_install_parser, "key-tpm-info": tpm_status_parser,
-        "key-tpm-uninstall": tpm_uninstall_parser,
+        "tpm-install": tpm_install_parser, "tpm-info": tpm_status_parser,
+        "tpm-uninstall": tpm_uninstall_parser,
     }
 
 
@@ -3562,7 +3713,7 @@ _HANDWRITTEN_TOPLEVEL_NAMES = frozenset({"open", "create", "info", "help"})
 
 
 def _command_words(tokens) -> list:
-    """The command words of a token list, for messages: ["key", "add-tpm"] for a grouped line
+    """The command words of a token list, for messages: ["tpm", "install"] for a grouped line
     (["key", "tpm", "info"] for a sub-subcommand), or just the first word."""
     resolution = cli_groups.resolve(tokens, "shell")
     if resolution.kind == "command" and resolution.sub.path:
@@ -3624,11 +3775,11 @@ def __main__():
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
-    if name == "open" or (name == "info" and "--json" not in args):
-        # The logo on top, then everything else exactly as before it (open: System info
-        # banner, opening the Luggage, its info box, then the interactive prompt; info: its
-        # own System info / Luggage info box(es), also under `luggage info`/`util info`).
-        # --json must stay pure JSON on stdout, so it skips the logo too.
+    if name in ("open", "create") or (name == "info" and "--json" not in args):
+        # The logo on top, then everything else exactly as before it (open/create: System
+        # info banner, opening/creating the Luggage, its info box, then the interactive
+        # prompt; info: its own System info / Luggage info box(es), also under `luggage
+        # info`/`util info`). --json must stay pure JSON on stdout, so it skips the logo too.
         _print_logo()
         print(flush=True)
     if banner_printed:
@@ -3645,11 +3796,14 @@ def __main__():
             force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index,
             no_tpm=options.no_tpm)
     elif options.command == "create":
+        # Refuses to create anything until the passphrase is fully set up: typed, shown the
+        # strength bar, then re-typed and matched - create_new() below is the only thing that
+        # actually touches disk, and it is reached only past all of that.
         passphrase = getpass_bytes("Passphrase: ")
+        print_strength_bar(passphrase)
         confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
         try:
             if passphrase == confirmed_passphrase:
-                warn_if_weak_passphrase(passphrase)
                 try:
                     # No explicit format_version/kdf here: Luggage.create_new()'s own
                     # defaults (LuggageParams.current_format_version/default_kdf) already are
@@ -3705,13 +3859,13 @@ def __main__():
                 zero_bytearray(passphrase)
         print_luggage_info(info, as_json=options.json, check_updates=not options.quiet)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
-    elif options.command == "key-tpm-info":
+    elif options.command == "tpm-info":
         print(_tpm_status_report())
         sys.exit(0)
-    elif options.command == "key-tpm-install":
+    elif options.command == "tpm-install":
         _cli_tpm_install(print_only=options.print_only)
         sys.exit(0)
-    elif options.command == "key-tpm-uninstall":
+    elif options.command == "tpm-uninstall":
         _cli_tpm_uninstall(print_only=options.print_only)
         sys.exit(0)
     else:
@@ -3755,7 +3909,7 @@ def _dispatch_prompt_line(main: Main, commands: list) -> None:
     the prompt's message boxes. Anything else a command raises propagates, exactly as it did
     when this body lived inline in the loop."""
     # The words the messages below name: the group and subcommand for a grouped line (`key
-    # add-tpm`), the group a `help <group> ...` line asked about, or the bare first word.
+    # install`), the group a `help <group> ...` line asked about, or the bare first word.
     name = " ".join(_command_words(commands))
     group_word = (commands[1] if commands[0] == "help" and len(commands) > 1
                   else commands[0])

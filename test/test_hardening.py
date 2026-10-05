@@ -140,6 +140,25 @@ def _tmp_lug_path():
     return path
 
 
+def _box_row_value(text: str, label: str) -> str:
+    """The full value of one box row named `label`, with wrapping undone - a box never prints
+    wider than the terminal (see _print_box/_wrap_box_row in __main__.py), so a long value may
+    be spread over several physical rows (continuation rows have an empty label); this
+    reassembles them into the one string the value would have been as a single line."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if " : " in line
+                and line.split(" : ", 1)[0].strip("│ ") == label)
+    value = lines[start].split(" : ", 1)[1].strip("│ ")
+    for line in lines[start + 1:]:
+        if " : " not in line:
+            break
+        row_label, _, rest = line.partition(" : ")
+        if row_label.strip("│ ").strip():
+            break
+        value += " " + rest.strip("│ ")
+    return value
+
+
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 
@@ -3099,8 +3118,8 @@ class TestCliPasswdFormatUpgrade(unittest.TestCase):
 
 
 class TestCliPasswdUpgradeCommands(unittest.TestCase):
-    """One-shot `cl key passwd`/`cl luggage upgrade` commands - equivalents of `cl open` +
-    `key passwd`/`luggage upgrade` + `quit`, for scripting without entering the interactive shell.
+    """One-shot `cl key pass`/`cl luggage upgrade` commands - equivalents of `cl open` +
+    `key pass`/`luggage upgrade` + `quit`, for scripting without entering the interactive shell.
     Both are thin wrappers around the same Main.change_password()/Main.upgrade_format() the
     interactive shell uses (via the shared _open_luggage_or_exit() helper also used by `cl
     open` itself), so the confirmation-flow specifics are already covered by
@@ -3120,7 +3139,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
                         main_module.__main__()
                     return cm.exception.code
 
-    def test_key_passwd_on_latest_format_version_no_confirmation_needed(self):
+    def test_key_pass_on_latest_format_version_no_confirmation_needed(self):
         password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
@@ -3129,7 +3148,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
                 l.secrets["k"] = "v"
 
             code = self._run(
-                ["cl", "key", "passwd", path],
+                ["cl", "key", "pass", path],
                 [bytearray(password.encode("utf-8")),
                  bytearray(new_password.encode("utf-8")),
                  bytearray(new_password.encode("utf-8"))])
@@ -3143,14 +3162,14 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
             if os.path.exists(path + ".bak"):
                 os.remove(path + ".bak")
 
-    def test_key_passwd_wrong_current_passphrase_exits_nonzero(self):
+    def test_key_pass_wrong_current_passphrase_exits_nonzero(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 pass
 
-            code = self._run(["cl", "key", "passwd", path],
+            code = self._run(["cl", "key", "pass", path],
                              [bytearray(b"definitely-wrong-passphrase")])
             self.assertNotEqual(code, 0)
 
@@ -3160,7 +3179,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_key_passwd_triggers_format_upgrade_with_confirmation(self):
+    def test_key_pass_triggers_format_upgrade_with_confirmation(self):
         password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
@@ -3170,7 +3189,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
                 l.secrets["k"] = "v"
 
             code = self._run(
-                ["cl", "key", "passwd", path],
+                ["cl", "key", "pass", path],
                 [bytearray(password.encode("utf-8")),
                  bytearray(new_password.encode("utf-8")),
                  bytearray(new_password.encode("utf-8"))],
@@ -6069,18 +6088,21 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "ecp", "icp", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
-                    "secret-info", "file-info", "key-list", "key-passwd", "key-add-guided",
-                    "key-add-passphrase", "key-add-hw-key", "key-add-tpm", "key-add-recovery",
-                    "key-remove-passphrase", "key-remove-hw-key", "key-remove-tpm",
-                    "key-tpm-install", "key-tpm-uninstall", "key-tpm-info",
+                    "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
+                    "tpm-install", "tpm-uninstall", "tpm-info",
                     "sign-verify", "sign-info", "util-info",
                 })
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    OLD_NAMES = ("key-add", "key-revoke", "trust-hw-key", "trust-machine", "trust",
-                 "repass", "upgrade", "tpm-install", "tpm-status", "tpm-uninstall",
+    # "key-add" and "tpm-install"/"tpm-uninstall" are deliberately NOT here any more: both are
+    # legitimately reused as canonical names by the later key-add/tpm-group consolidation
+    # (confirmed elsewhere to still be unreachable as a BARE top-level word, same as before -
+    # see test_removed_and_hidden_names_are_unknown_commands_at_the_prompt and
+    # test_cli_removed_old_names_are_unknown_commands).
+    OLD_NAMES = ("key-revoke", "trust-hw-key", "trust-machine", "trust",
+                 "repass", "upgrade", "tpm-status",
                  "verify-signature", "passwd")
 
     def test_private_info_is_padded_to_the_same_ciphertext_length_for_every_slot_type(self):
@@ -6238,16 +6260,14 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertEqual([f for f in flags if "_" in f], [])
 
     def test_cli_registry_has_exactly_the_one_shot_commands(self):
-        """open/create/info/key tpm ... are deliberately NOT registered into cli_fire (they
+        """open/create/info/tpm ... are deliberately NOT registered into cli_fire (they
         don't fit its resource=-driven open/call/exit-code/close shape) - they are
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
             "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "secret-info",
             "tree", "ls", "ecp", "icp", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
-            "key-list", "key-passwd", "key-add-guided", "key-add-passphrase",
-            "key-add-hw-key", "key-add-tpm", "key-add-recovery", "key-remove-passphrase", "key-remove-hw-key",
-            "key-remove-tpm",
+            "key-list", "key-pass", "key-add", "key-remove",
             "sign", "sign-verify", "sign-info", "passgen",
         })
 
@@ -6263,8 +6283,8 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
         cli_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
-        handwritten = {"open", "create", "info", "key-tpm-install", "key-tpm-uninstall",
-                       "key-tpm-info", "help"}
+        handwritten = {"open", "create", "info", "tpm-install", "tpm-uninstall",
+                       "tpm-info", "help"}
         for group in cli_groups.GROUPS:
             for sub in group.subs:
                 if sub.shell:
@@ -6339,24 +6359,39 @@ class TestAutoFireIntegration(unittest.TestCase):
         return subprocess.run([sys.executable, "-m", "cryptoluggage", *args],
                               capture_output=True, text=True)
 
-    GROUP_NAMES = ("secret", "file", "luggage", "key", "sign", "util")
+    @staticmethod
+    def _flattened_box_labels(text: str) -> str:
+        """Every box row's label, across the whole captured output, with wrapping undone and
+        re-joined with single spaces - a box never prints wider than the terminal (see
+        _print_box/_wrap_box_row in __main__.py), so a long label/usage line may be spread over
+        several physical rows (continuation rows have an empty label); this reassembles it so a
+        test can still assertIn() a multi-word phrase without hard-coding exactly where a given
+        terminal width happens to wrap it."""
+        labels = []
+        for line in text.splitlines():
+            if " : " in line:
+                labels.append(line.split(" : ", 1)[0].strip("│ "))
+        return " ".join(labels)
+
+    GROUP_NAMES = ("secret", "file", "luggage", "key", "tpm", "sign", "util")
 
     def test_prompt_help_shows_groups_first_with_a_purpose_each(self):
         printed = self._with_main(
             lambda main, l: self._capture(main.dispatch_tokens, ["help"]))
-        for name, purpose in (("secret", "named text secrets"), ("file", "the encrypted filesystem"),
-                              ("luggage", "the vault file itself"),
-                              ("key", "keyslots, passphrase, hardware key, TPM"),
-                              ("sign", "authenticate data with the luggage's master secret"),
-                              ("util", "passgen, system info, help")):
+        for name, purpose in (("secret", "secret management"), ("file", "encrypted file management"),
+                              ("luggage", "vault file management"),
+                              ("key", "keyslot management"),
+                              ("tpm", "TPM broker service management"),
+                              ("sign", "data signing and verification"),
+                              ("util", "system utilities")):
             self.assertIn(name, printed)
             self.assertIn(purpose, printed)
-        # Not expanded: group subcommands are not listed, but the secret and file commands are
-        # listed right in the overview, and no footer text follows the box.
+        # Not expanded: group subcommands are not listed, and the secret/file top-level
+        # shortcuts (sls, scat, ls, ...) are not shown here any more either - just the groups.
         self.assertNotIn("add-passphrase", printed)
         for name in ("Secret commands", "File commands", "sls", "scat", "sset", "srm", "qr",
                      "esecrets", "isecrets", "ls", "tree", "icp", "ecp", "mv", "rm"):
-            self.assertIn(name, printed)
+            self.assertNotIn(name, printed)
         self.assertNotIn("top-level shortcuts", printed)
         self.assertNotIn("help -v", printed)
 
@@ -6365,7 +6400,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             printed = self._capture(main.dispatch_tokens, ["help", "-v"])
             for group in cli_groups.GROUPS:
-                self.assertIn(f"{group.name}: {group.purpose}", printed)
+                self.assertIn(f"Syntax: help {group.name} <subcommand>", printed)
                 for sub in group.subs:
                     if sub.shell and sub.path:
                         self.assertIn(" ".join(sub.path), printed)
@@ -6384,34 +6419,37 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             for words in (["help", "key"], ["key"], ["key", "-h"], ["key", "--help"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("add-tpm <machine|os|session>", printed, msg=words)
-                self.assertIn("remove-passphrase [slot_id] [force]", printed, msg=words)
-                self.assertIn("tpm install [--print-only]", printed, msg=words)
+                self.assertIn("add [<type>] [<mode>] [--output PATH]", printed, msg=words)
+                self.assertIn("remove [slot_id] [force]", printed, msg=words)
+                self.assertNotIn("tpm install", printed, msg=words)  # moved to its own group
                 self.assertNotIn("secret:", printed, msg=words)
-                self.assertNotIn("named text secrets", printed, msg=words)
+                self.assertNotIn("secret management", printed, msg=words)
+            for words in (["help", "tpm"], ["tpm"]):
+                printed = self._capture(main.dispatch_tokens, words)
+                self.assertIn("install [--print-only]", printed, msg=words)
             printed = self._capture(main.dispatch_tokens, ["help", "sign"])
             self.assertIn("verify <file> <signature> [prev_signature]", printed)
-            self.assertIn("./verify", printed)
+            self.assertIn("Syntax: help sign <subcommand>", printed)
         self._with_main(check)
 
     def test_prompt_help_for_grouped_and_top_level_commands(self):
         def check(main, l):
-            printed = self._capture(main.dispatch_tokens, ["help", "key", "add-tpm"])
+            printed = self._capture(main.dispatch_tokens, ["help", "key", "add"])
             self.assertIn("Usage", printed)
-            self.assertIn("key add-tpm <machine|os|session>", printed)
-            self.assertIn("EXACTLY ONE", printed)
+            self.assertIn("key add", printed)
+            self.assertIn("password", printed)
+            self.assertIn("recovery", printed)
             self.assertNotIn("cl ", printed)
-            printed = self._capture(main.dispatch_tokens, ["help", "key", "tpm", "install"])
-            self.assertIn("key tpm install", printed)
+            printed = self._capture(main.dispatch_tokens, ["help", "tpm", "install"])
+            self.assertIn("tpm install", printed)
             self.assertIn("print-only", printed)
-            printed = self._capture(main.dispatch_tokens, ["help", "key", "passwd"])
+            printed = self._capture(main.dispatch_tokens, ["help", "key", "pass"])
             self.assertIn("Also resets the kdf/argon2 settings", printed)
-            printed = self._capture(main.dispatch_tokens, ["key", "remove-tpm", "-h"])
-            self.assertIn("key remove-tpm", printed)
+            printed = self._capture(main.dispatch_tokens, ["key", "remove", "-h"])
+            self.assertIn("key remove", printed)
             self.assertIn("slot_id", printed)
             printed = self._capture(main.dispatch_tokens, ["help", "scat"])
             self.assertIn("scat/sprint", printed)
-            self.assertIn("secret cat", printed)  # names its group equivalent
             self.assertIn("Summary", printed)
             self.assertNotIn("cl scat", printed)
             with self.assertRaises(autofire.UnknownCommandError):
@@ -6423,7 +6461,7 @@ class TestAutoFireIntegration(unittest.TestCase):
 
     def test_help_hidden_canonical_names_are_not_help_topics(self):
         def check(main, l):
-            for hidden in ("key-add-tpm", "key-list", "sign-verify", "secret-info"):
+            for hidden in ("key-add", "key-list", "sign-verify", "secret-info"):
                 with self.assertRaises(autofire.UnknownCommandError):
                     main.dispatch_tokens(["help", hidden])
         self._with_main(check)
@@ -6448,27 +6486,28 @@ class TestAutoFireIntegration(unittest.TestCase):
         the logo, the syntax line, and a small box with the four commands needed to get going."""
         result = self._cl()
         self.assertNotEqual(result.returncode, 0, msg=result.stdout)
+        # The syntax is the box's own title now, not a separate line above it.
         self.assertIn("Syntax: cl <command>", result.stdout)
-        self.assertIn("Main commands", result.stdout)
+        self.assertNotIn("Main commands", result.stdout)
         for name in ("create", "open", "info", "help"):
             self.assertIn(name, result.stdout)
         for name in self.GROUP_NAMES:
             self.assertNotIn(name, result.stdout)
-        self.assertNotIn("named text secrets", result.stdout)
+        self.assertNotIn("secret management", result.stdout)
         self.assertNotIn("System info", result.stdout)
         self.assertNotIn("Insufficient commands", result.stdout)
 
-    def test_logo_has_exactly_one_blank_row_between_its_own_sections_and_before_syntax(self):
+    def test_logo_has_exactly_one_blank_row_between_its_own_sections_and_before_the_box(self):
         """print_formatted_text always appends its own trailing newline, so the logo's lines
         must not carry one on the last line too, or the gaps double up (regression: a bare
-        `cl` briefly showed two blank rows before 'Syntax: cl <command>' instead of one)."""
+        `cl` briefly showed two blank rows before the box instead of one)."""
         result = self._cl()
         lines = result.stdout.splitlines()
-        syntax_idx = next(i for i, l in enumerate(lines) if l.startswith("Syntax:"))
-        # Exactly one blank row right before "Syntax:" (not two - the old bug), and the
+        box_idx = next(i for i, l in enumerate(lines) if l.startswith("╭"))
+        # Exactly one blank row right before the box (not two - the old bug), and the
         # wordmark line right above that single blank row is real content, not another blank.
-        self.assertEqual(lines[syntax_idx - 1], "")
-        self.assertNotEqual(lines[syntax_idx - 2], "")
+        self.assertEqual(lines[box_idx - 1], "")
+        self.assertNotEqual(lines[box_idx - 2], "")
 
     def test_cli_info_shows_the_logo_but_not_with_json(self):
         result = self._cl("info")
@@ -6478,26 +6517,38 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertNotIn(";", result.stdout)
 
     def test_cli_dash_h_and_help_show_groups_without_the_banner(self):
+        """The default (non-verbose) `cl help` shows only the command groups now - no
+        secret/file top-level shortcuts inline any more (still reachable via -v, or
+        `cl help secret`/`cl help file`)."""
         for args in (("-h",), ("--help",), ("help",)):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout)
-            self.assertIn("Syntax: cl <command>", result.stdout)
+            self.assertIn("Syntax: cl help <command>", result.stdout)
             for name in self.GROUP_NAMES:
                 self.assertIn(name, result.stdout)
-            self.assertIn("named text secrets", result.stdout)
+            self.assertIn("secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)
             self.assertNotIn("add-passphrase", result.stdout)
-            self.assertIn("scat", result.stdout)
+            self.assertNotIn("scat", result.stdout)
+            self.assertNotIn("Secret commands", result.stdout)
+            self.assertNotIn("File commands", result.stdout)
 
     def test_cli_verbose_help_expands_every_group(self):
         for args in (("-h", "-v"), ("--help", "--verbose"), ("help", "-v"), ("help", "--verbose")):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            for sub in ("ls [--filter]", "add-tpm <--machine|--os|--session>",
-                        "remove-tpm [--slot-id] [--force]", "tpm install [--print-only]",
-                        "verify <file> <signature> [--prev-signature]", "passgen",
+            # Every group's combined box is wide enough that several rows no longer fit the
+            # terminal as one physical line and wrap (see _print_box's width cap) - the
+            # flattened labels undo that wrapping so these multi-word phrases can still be
+            # found regardless of exactly where a given terminal width happens to wrap them.
+            labels = self._flattened_box_labels(result.stdout)
+            for sub in ("ls <luggage_path> [--filter]",
+                        "add <luggage_path> [--type TYPE] [--mode MODE] [--output PATH]",
+                        "remove <luggage_path> [--slot-id] [--force]",
+                        "install [--print-only]",
+                        "verify <luggage_path> <file> <signature> [--prev-signature]", "passgen",
                         "open <luggage_path>", "create <luggage_path>"):
-                self.assertIn(sub, result.stdout, msg=args)
+                self.assertIn(sub, labels, msg=args)
             self.assertIn("Top-level shortcuts", result.stdout)
             self.assertNotRegex(result.stdout, r"│\s+System info\s+│")   # no banner box
 
@@ -6505,33 +6556,34 @@ class TestAutoFireIntegration(unittest.TestCase):
         for args in (("help", "key"), ("key",), ("key", "-h"), ("key", "--help")):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout + result.stderr)
-            self.assertIn("add-tpm", result.stdout)
-            self.assertIn("remove-passphrase", result.stdout)
-            self.assertNotIn("named text secrets", result.stdout)
+            self.assertIn("add", result.stdout)
+            self.assertIn("remove", result.stdout)
+            self.assertIn("pass", result.stdout)
+            self.assertNotIn("secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)  # no banner for group help
         result = self._cl("help", "sign")
-        self.assertIn("./verify", result.stdout)
+        self.assertIn("Syntax: cl help sign <subcommand>", result.stdout)
 
     def test_cli_command_help_boxes(self):
-        result = self._cl("help", "key", "add-tpm")
+        result = self._cl("help", "key", "add")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("cl key add-tpm", result.stdout)
-        self.assertIn("<luggage_path> <--machine|--os|--session>", result.stdout)
+        self.assertIn("cl key add", result.stdout)
+        self.assertIn("<luggage_path> [--type TYPE] [--mode MODE]", result.stdout)
         self.assertNotIn("System info", result.stdout)
-        result = self._cl("key", "remove-tpm", "-h")
-        self.assertIn("cl key remove-tpm <luggage_path> [--slot-id] [--force]", result.stdout)
+        result = self._cl("key", "remove", "-h")
+        self.assertIn("cl key remove <luggage_path> [--slot-id] [--force]", result.stdout)
         result = self._cl("scat", "-h")
         self.assertIn("╭", result.stdout)
-        self.assertIn("cl scat/sprint", result.stdout)
+        self.assertIn("scat/sprint", result.stdout)  # title: "Syntax: cl help scat/sprint"
         self.assertIn("cl scat <luggage_path> <secret_key>", result.stdout)
         result = self._cl("help", "scat")
-        self.assertIn("cl scat/sprint", result.stdout)
-        result = self._cl("key", "passwd", "--help")
+        self.assertIn("scat/sprint", result.stdout)
+        result = self._cl("key", "pass", "--help")
         self.assertIn("╭", result.stdout)
-        self.assertIn("cl key passwd", result.stdout)
+        self.assertIn("cl key pass", result.stdout)
         self.assertIn("<luggage_path>", result.stdout)
-        result = self._cl("help", "key", "tpm", "install")
-        self.assertIn("cl key tpm install", result.stdout)
+        result = self._cl("help", "tpm", "install")
+        self.assertIn("cl tpm install", result.stdout)
         self.assertIn("--print-only", result.stdout)
 
     def test_cli_removed_old_names_are_unknown_commands(self):
@@ -6546,7 +6598,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             result = self._cl("help", old)
             self.assertNotEqual(result.returncode, 0, msg=old)
         # the hidden canonical names cannot be typed as top-level words either
-        for hidden in ("key-list", "key-add-tpm", "key-tpm-info", "sign-verify", "secret-info"):
+        for hidden in ("key-list", "key-add", "tpm-info", "sign-verify", "secret-info"):
             result = self._cl(hidden)
             self.assertEqual(result.returncode, 2, msg=hidden)
             self.assertIn("Unrecognized command", result.stdout)
@@ -7028,10 +7080,10 @@ class TestCompaction(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             # Folded into the Size row itself (e.g. "... bytes (... KiB), N reclaimable (X%)"),
-            # not a separate row.
+            # not a separate row. The value may wrap onto continuation lines (a box never
+            # prints wider than the terminal) - _box_row_value() reassembles it.
             self.assertIn("reclaimable", result.stdout)
-            row = next(line for line in result.stdout.splitlines()
-                       if "Size" in line)
+            row = _box_row_value(result.stdout, "Size")
             self.assertIn("bytes", row)
             self.assertIn("reclaimable", row)
             self.assertRegex(row, r"\d+\.\d%")
@@ -7059,7 +7111,7 @@ class TestCompaction(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_key_passwd_also_compacts(self):
+    def test_cli_key_pass_also_compacts(self):
         """passwd/upgrade-format already rewrite every row and take a backup, so they compact
         unconditionally on top of that."""
         password = _random_cli_password()
@@ -7072,7 +7124,7 @@ class TestCompaction(unittest.TestCase):
                 l.close()
             size_before = os.path.getsize(path)
             result = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "key", "passwd", path],
+                [sys.executable, "-m", "cryptoluggage", "key", "pass", path],
                 input=f"{password}\n{new_password}\n{new_password}\n",
                 text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -7800,10 +7852,10 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                 shell_names = {n for cmd in Main(luggage=luggage).fire.commands(surface="shell")
                                for n in cmd.names}
         for names in (cli_names, shell_names):
-            for name in ("key-list", "key-add-passphrase", "key-remove-passphrase",
-                         "key-remove-hw-key", "key-remove-tpm"):
+            for name in ("key-list", "key-add", "key-remove", "key-pass"):
                 self.assertIn(name, names)
-            for name in ("keys", "key-add", "key-revoke"):
+            for name in ("keys", "key-revoke", "key-add-guided", "key-add-passphrase",
+                        "key-remove-passphrase", "key-remove-hw-key", "key-remove-tpm"):
                 self.assertNotIn(name, names)
             # Gone from both surfaces: upgrade-format now does everything it did, and there is
             # no longer any Luggage it could apply to (a v2 one always has an envelope, a v1 one
@@ -7945,12 +7997,10 @@ class TestCommandGroups(unittest.TestCase):
             "file import": "icp", "file extract": "ecp", "file mv": "mv", "file rm": "frm",
             "file info": "file-info", "luggage info": "info", "luggage upgrade": "upgrade-format",
             "luggage compact": "compact", "luggage check": "check", "luggage backup": "backup",
-            "key list": "key-list", "key passwd": "key-passwd",
-            "key add-passphrase": "key-add-passphrase", "key add-hw-key": "key-add-hw-key",
-            "key add-tpm": "key-add-tpm", "key remove-passphrase": "key-remove-passphrase",
-            "key remove-hw-key": "key-remove-hw-key", "key remove-tpm": "key-remove-tpm",
-            "key tpm install": "key-tpm-install", "key tpm uninstall": "key-tpm-uninstall",
-            "key tpm info": "key-tpm-info", "sign verify": "sign-verify", "sign info": "sign-info",
+            "key list": "key-list", "key pass": "key-pass", "key add": "key-add",
+            "key remove": "key-remove",
+            "tpm install": "tpm-install", "tpm uninstall": "tpm-uninstall",
+            "tpm info": "tpm-info", "sign verify": "sign-verify", "sign info": "sign-info",
             "sign somefile": "sign", "util passgen": "passgen", "util help": "help",
             "util quit": "quit", "util info": "util-info",
         }
@@ -7970,7 +8020,7 @@ class TestCommandGroups(unittest.TestCase):
         self.assertEqual((res.kind, res.command, res.args), ("toplevel", "scat", ["my", "secret"]))
         self.assertEqual(cli_groups.resolve(["key"], "shell").kind, "section")
         self.assertEqual(cli_groups.resolve(["key", "-h"], "cli").kind, "section")
-        self.assertEqual(cli_groups.resolve(["key", "tpm"], "shell").kind, "section")
+        self.assertEqual(cli_groups.resolve(["tpm"], "shell").kind, "section")
         for words in (["key", "nope"], ["secret", "nope"], ["key", "tpm", "nope"]):
             self.assertEqual(cli_groups.resolve(words, "shell").kind, "error", msg=words)
 
@@ -7986,23 +8036,24 @@ class TestCommandGroups(unittest.TestCase):
         self.assertEqual((res.command, res.args), ("sign-verify", ["lug.lug", "f", "r"]))
 
     def test_bare_level_words_become_flags_on_both_surfaces(self):
-        res = cli_groups.resolve(["key", "add-tpm", "machine"], "shell")
-        self.assertEqual(res.args, ["--machine"])
-        res = cli_groups.resolve(["key", "add-tpm", "--session"], "shell")
-        self.assertEqual(res.args, ["--session"])
-        # On the CLI the first argument is the luggage path and is never rewritten...
-        res = cli_groups.resolve(["key", "add-tpm", "os", "os"], "cli")
-        self.assertEqual(res.args, ["os", "--os"])
-        res = cli_groups.resolve(["key", "add-tpm", "x.lug", "--machine"], "cli")
-        self.assertEqual(res.args, ["x.lug", "--machine"])
-        res = cli_groups.resolve(["key", "remove-tpm", "force"], "shell")
-        self.assertEqual(res.args, ["--force"])
+        # `key add tpm machine`: type/mode are ordinary positionals on the prompt (no
+        # bare_flags conversion - add_key's own mode-validation is what rejects a bad one).
+        # resolve() itself is a dumb pass-through regardless of surface - it is the CLI's own
+        # argparse layer (vendored, unconditional for a non-required param) that then needs
+        # them as --type/--mode instead; see the Sub's own comment in cli_groups.py.
+        res = cli_groups.resolve(["key", "add", "tpm", "machine"], "shell")
+        self.assertEqual(res.args, ["tpm", "machine"])
+        res = cli_groups.resolve(["key", "add", "x.lug", "tpm", "machine"], "cli")
+        self.assertEqual(res.args, ["x.lug", "tpm", "machine"])
+        # `key remove`'s `force` bare word still converts, same mechanism as before.
+        res = cli_groups.resolve(["key", "remove", "abc", "force"], "shell")
+        self.assertEqual(res.args, ["abc", "--force"])
         res = cli_groups.resolve(["key", "list", "identify"], "shell")
         self.assertEqual(res.args, ["--identify"])
 
     def test_bind_arguments_positional_flags_and_errors(self):
         with self._lug() as (main, l, password, path):
-            cmd = next(c for c in main.fire.commands(surface="shell") if c.name == "key-remove-tpm")
+            cmd = next(c for c in main.fire.commands(surface="shell") if c.name == "key-remove")
             self.assertEqual(cli_groups.bind_arguments(cmd, []), {})
             self.assertEqual(cli_groups.bind_arguments(cmd, ["abc"]), {"slot_id": "abc"})
             self.assertEqual(cli_groups.bind_arguments(cmd, ["--force"]), {"force": True})
@@ -8020,16 +8071,19 @@ class TestCommandGroups(unittest.TestCase):
 
     def test_removed_and_hidden_names_are_unknown_commands_at_the_prompt(self):
         with self._lug() as (main, l, password, path):
-            for name in self.OLD_NAMES + ("key-list", "key-add-tpm", "key-tpm-info", "sign-verify",
-                                          "sign-info", "secret-info", "file-info", "util-info",
-                                          "key-passwd", "key-remove-tpm"):
+            for name in self.OLD_NAMES + (
+                    "key-list", "key-add", "tpm-info", "sign-verify",
+                    "sign-info", "secret-info", "file-info", "util-info",
+                    "key-passwd", "key-remove-tpm", "key-add-tpm", "key-add-passphrase",
+                    "key-add-hw-key", "key-add-recovery", "key-remove-passphrase",
+                    "key-remove-hw-key", "key-add-guided", "key-tpm-install",
+                    "key-tpm-uninstall", "key-tpm-info", "key-rename"):
                 with self.assertRaises(autofire.UnknownCommandError, msg=name):
                     main.dispatch_tokens([name])
-            # the old shapes of the kept names do not survive either
+            # the old shape of "revoke" does not survive
             with self.assertRaises(cli_groups.GroupError):
                 main.dispatch_tokens(["key", "revoke", "abc"])
-            with self.assertRaises(cli_groups.GroupError):
-                main.dispatch_tokens(["key", "remove", "abc"])
+            # "key remove abc" is now the real command, not an old shape - not asserted here
 
     def test_bad_group_subcommand_and_shell_only_messages(self):
         with self._lug() as (main, l, password, path):
@@ -8255,29 +8309,25 @@ class TestCommandGroups(unittest.TestCase):
 
     # --- key add-tpm: exactly one level ---------------------------------------------------------
 
-    def test_add_tpm_requires_exactly_one_level_and_enrolls_nothing_otherwise(self):
+    def test_add_tpm_bad_or_missing_mode_enrolls_nothing(self):
         with self._lug() as (main, l, password, path):
             with self._recording("trust_machine") as calls:
-                for line in ("key add-tpm", "key add-tpm machine os", "key add-tpm --machine --session",
-                             "key add-tpm machine os session"):
-                    printed = self._run(main, line)
-                    self.assertIn("Choose exactly one TPM level", printed, msg=line)
-                    self.assertIn("No keyslot was enrolled", printed)
+                printed = self._run(main, "key add tpm bogus")
+                self.assertIn("Unknown TPM scope", printed)
+                self.assertIn("No keyslot was enrolled", printed)
+                with self._answers("x", "y", "z"):
+                    printed = self._run(main, "key add tpm")
+                self.assertIn("No valid choice was made", printed)
                 self.assertEqual(calls, [])
-                self.assertIn("You gave none.", self._run(main, "key add-tpm"))
-                self.assertIn("You gave 2: machine, os.", self._run(main, "key add-tpm machine os"))
             self.assertEqual(len(l.list_keyslots()), 1)
 
     def test_add_tpm_maps_levels_to_bind_and_session(self):
         with self._lug() as (main, l, password, path):
             with self._recording("trust_machine") as calls:
                 for line, expected in (
-                        ("key add-tpm machine", dict(bind="machine", session=False)),
-                        ("key add-tpm --machine", dict(bind="machine", session=False)),
-                        ("key add-tpm os", dict(bind="os", session=False)),
-                        ("key add-tpm --os", dict(bind="os", session=False)),
-                        ("key add-tpm session", dict(bind="none", session=True)),
-                        ("key add-tpm --session", dict(bind="none", session=True))):
+                        ("key add tpm machine", dict(bind="machine", session=False)),
+                        ("key add tpm os", dict(bind="os", session=False)),
+                        ("key add tpm session", dict(bind="none", session=True))):
                     del calls[:]
                     self._run(main, line)
                     self.assertEqual(calls, [expected], msg=line)
@@ -8349,64 +8399,50 @@ class TestCommandGroups(unittest.TestCase):
 
     def test_old_persistent_unbound_tpm_level_is_not_reachable_from_add_tpm(self):
         with self._lug() as (main, l, password, path):
-            for line in ("key add-tpm none", "key add-tpm --bind none", "key add-tpm --bind=none"):
-                with self._recording("trust_machine") as calls:
-                    try:
-                        self._run(main, line)
-                    except autofire.ArgumentError:
-                        pass
-                    self.assertEqual(calls, [], msg=line)
+            with self._recording("trust_machine") as calls:
+                printed = self._run(main, "key add tpm none")
+                self.assertIn("Unknown TPM scope", printed)
+                self.assertEqual(calls, [])
 
-    # --- key remove-*: thin front-ends over revoke_keyslot ---------------------------------------
+    # --- key remove: a thin front-end over revoke_keyslot, no type filtering any more ------------
 
     def _two_passphrases(self, main, l, password):
         second = bytearray(b"a second passphrase 1")
         slot = l.enroll_keyslot(PassphraseFactor(second))
         return slot
 
-    def test_remove_passphrase_addressing(self):
+    def test_remove_addressing(self):
         with self._lug() as (main, l, password, path):
             # the last remaining keyslot is never removable, by any spelling
-            printed = self._run(main, "key remove-passphrase")
+            printed = self._run(main, "key remove")
             self.assertIn("last remaining keyslot", printed)
             self.assertEqual(len(l.list_keyslots()), 1)
             slot = self._two_passphrases(main, l, password)
-            # two passphrase slots and no id: list them, ask for the id, remove nothing
-            printed = self._run(main, "key remove-passphrase")
-            self.assertIn("There are 2 passphrase keyslots", printed)
+            # more than one keyslot and no id: list them, ask for the id, remove nothing
+            printed = self._run(main, "key remove")
+            self.assertIn("There are 2 keyslots", printed)
             self.assertIn(slot, printed)
             self.assertEqual(len(l.list_keyslots()), 2)
             # unknown id
-            printed = self._run(main, "key remove-passphrase deadbeef")
+            printed = self._run(main, "key remove deadbeef")
             self.assertIn("There is no keyslot 'deadbeef'", printed)
-            # by id
-            printed = self._run(main, f"key remove-passphrase {slot}")
+            # by id, regardless of type
+            printed = self._run(main, f"key remove {slot}")
             self.assertIn(f"Revoked keyslot {slot}.", printed)
             self.assertEqual(len(l.list_keyslots()), 1)
 
-    def test_remove_passphrase_without_id_removes_the_only_one_of_that_type(self):
+    def test_remove_without_id_removes_the_only_remaining_keyslot(self):
         with self._lug() as (main, l, password, path):
             slot = self._two_passphrases(main, l, password)
-            # make it unambiguous: with exactly one passphrase slot left AND another slot type.
-            # Here there are two passphrase slots, so remove one by id first, then show that a
-            # remaining single passphrase slot is refused as the last keyslot (guard intact).
-            self._run(main, f"key remove-passphrase {slot}")
-            self.assertIn("last remaining keyslot", self._run(main, "key remove-passphrase"))
+            self._run(main, f"key remove {slot}")
+            # exactly one keyslot left: no id given removes it directly, subject to the
+            # never-leave-zero-keyslots guard, which fires here.
+            self.assertIn("last remaining keyslot", self._run(main, "key remove"))
 
-    def test_remove_with_wrong_type_slot_id_is_refused(self):
-        with self._lug() as (main, l, password, path):
-            slot = self._two_passphrases(main, l, password)
-            for line, noun in (("key remove-tpm", "TPM"), ("key remove-hw-key", "hardware-key")):
-                printed = self._run(main, f"{line} {slot}")
-                self.assertIn("is a passphrase keyslot, not a", printed, msg=line)
-                self.assertIn(noun, printed)
-                self.assertIn("Nothing was removed", printed)
-            self.assertEqual(len(l.list_keyslots()), 2)
-            # no slot of the type at all
-            self.assertIn("There is no TPM keyslot", self._run(main, "key remove-tpm"))
-            self.assertIn("There is no hardware-key keyslot", self._run(main, "key remove-hw-key"))
-
-    def test_remove_slot_with_unreadable_label_is_refused_as_untyped(self):
+    def test_remove_works_on_a_slot_with_unreadable_private_info(self):
+        """No type check any more, so a slot whose private_info cannot be decrypted (its type
+        unreadable) can still be removed by id - only the REMAINING slots' types matter, for
+        the tier-3/tier-4 guards."""
         with self._lug() as (main, l, password, path):
             self._two_passphrases(main, l, password)
             slots = l._read_keyslots()
@@ -8415,29 +8451,29 @@ class TestCommandGroups(unittest.TestCase):
             l._write_keyslots(slots, cursor)
             l._bump_manifest(cursor)
             l.db_conn.commit()
-            printed = self._run(main, f"key remove-passphrase {slots[1]['slot_id']}")
-            self.assertIn("type cannot be read", printed)
-            self.assertEqual(len(l.list_keyslots()), 2)
+            printed = self._run(main, f"key remove {slots[1]['slot_id']}")
+            self.assertIn(f"Revoked keyslot {slots[1]['slot_id']}.", printed)
+            self.assertEqual(len(l.list_keyslots()), 1)
 
-    def test_remove_front_ends_delegate_to_revoke_keyslot_with_the_force_flag(self):
+    def test_remove_delegates_to_revoke_keyslot_with_the_force_flag(self):
         with self._lug() as (main, l, password, path):
             slot = self._two_passphrases(main, l, password)
             with self._recording("revoke_keyslot", params=("slot_id",)) as calls:
                 for suffix, force in (("", False), (" --force", True), (" force", True),
                                       (" true", True)):
                     del calls[:]
-                    self._run(main, f"key remove-passphrase {slot}{suffix}")
+                    self._run(main, f"key remove {slot}{suffix}")
                     self.assertEqual(calls, [{"slot_id": slot, "force": force}], msg=suffix)
 
-    # --- key passwd --------------------------------------------------------------------------------
+    # --- key pass ------------------------------------------------------------------------------
 
-    def test_key_passwd_is_the_old_passwd_behaviour(self):
+    def test_key_pass_is_the_old_passwd_behaviour(self):
         with self._lug() as (main, l, password, path):
             l.secrets["k"] = "v"
             new = "a brand new passphrase 42"
             with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
                                      side_effect=[bytearray(new.encode()), bytearray(new.encode())]):
-                printed = self._run(main, "key passwd")
+                printed = self._run(main, "key pass")
             self.assertIn("Passphrase changed successfully.", printed)
             self.assertIn("Backed up the current luggage", printed)
             self.assertTrue(os.path.exists(path + ".bak"))
@@ -8450,7 +8486,7 @@ class TestCommandGroups(unittest.TestCase):
             with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
                                      side_effect=[bytearray(b"one one one one"),
                                                   bytearray(b"two two two two")]):
-                printed = self._run(main, "key passwd")
+                printed = self._run(main, "key pass")
             self.assertIn("Passwords do not match", printed)
             l.close()
             with Luggage(path=path, passphrase=password):
@@ -8458,22 +8494,22 @@ class TestCommandGroups(unittest.TestCase):
 
     # --- key tpm ... (machine-level) --------------------------------------------------------------
 
-    def test_key_tpm_install_uninstall_info_at_the_prompt(self):
+    def test_tpm_install_uninstall_info_at_the_prompt(self):
         with self._lug() as (main, l, password, path):
             with unittest.mock.patch("cryptoluggage.__main__._cli_tpm_install") as install, \
                     unittest.mock.patch("cryptoluggage.__main__._cli_tpm_uninstall") as uninstall:
-                self._run(main, "key tpm install")
+                self._run(main, "tpm install")
                 install.assert_called_once_with(print_only=False)
                 install.reset_mock()
-                self._run(main, "key tpm install --print-only")
+                self._run(main, "tpm install --print-only")
                 install.assert_called_once_with(print_only=True)
-                self._run(main, "key tpm uninstall --print-only")
+                self._run(main, "tpm uninstall --print-only")
                 uninstall.assert_called_once_with(print_only=True)
-                self._run(main, "key tpm uninstall")
+                self._run(main, "tpm uninstall")
                 uninstall.assert_called_with(print_only=False)
             with unittest.mock.patch("cryptoluggage.__main__._tpm_status_report",
                                      return_value="TPM support: fake report"):
-                self.assertIn("TPM support: fake report", self._run(main, "key tpm info"))
+                self.assertIn("TPM support: fake report", self._run(main, "tpm info"))
 
     # --- util group ---------------------------------------------------------------------------
 
@@ -8596,66 +8632,61 @@ class TestCommandGroups(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_key_tpm_info_keeps_the_banner_like_the_old_tpm_status(self):
+    def test_cli_tpm_info_keeps_the_banner_like_the_old_tpm_status(self):
         with unittest.mock.patch("cryptoluggage.__main__._tpm_status_report",
                                  return_value="TPM support: fake"):
-            code, out = self._cl_run(["key", "tpm", "info"])
+            code, out = self._cl_run(["tpm", "info"])
         self.assertEqual(code, 0)
         self.assertEqual(out.count("System info"), 1)
         self.assertIn("TPM support: fake", out)
 
-    def test_cli_key_tpm_install_print_only_and_uninstall(self):
+    def test_cli_tpm_install_print_only_and_uninstall(self):
         with unittest.mock.patch("cryptoluggage.__main__._cli_tpm_install") as install, \
                 unittest.mock.patch("cryptoluggage.__main__._cli_tpm_uninstall") as uninstall:
-            self.assertEqual(self._cl_run(["key", "tpm", "install", "--print-only"])[0], 0)
+            self.assertEqual(self._cl_run(["tpm", "install", "--print-only"])[0], 0)
             install.assert_called_once_with(print_only=True)
-            self.assertEqual(self._cl_run(["key", "tpm", "uninstall"])[0], 0)
+            self.assertEqual(self._cl_run(["tpm", "uninstall"])[0], 0)
             uninstall.assert_called_once_with(print_only=False)
-            # the old spellings are not commands any more
-            for old in ("tpm-install", "tpm-status", "tpm-uninstall"):
+            # the bare (unhyphenated-group-path) spellings are not commands on their own -
+            # only reachable as `tpm install`/`tpm uninstall`/`tpm info` (two words)
+            for old in ("tpm-install", "tpm-status", "tpm-uninstall", "tpm-info"):
                 self.assertEqual(self._cl_run([old])[0], 2)
 
-    def test_cli_key_add_tpm_needs_exactly_one_level_before_touching_anything(self):
+    def test_cli_key_add_tpm_needs_a_valid_mode_before_touching_anything(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2):
                 pass
             with self._recording("trust_machine") as calls:
-                code, out = self._cl_run(["key", "add-tpm", path], [password])
+                code, out = self._cl_run(
+                    ["key", "add", path, "--type", "tpm", "--mode", "bogus"], [password])
                 self.assertEqual(code, 1)
-                self.assertIn("Choose exactly one TPM level", out)
-                code, out = self._cl_run(["key", "add-tpm", path, "machine", "--os"], [password])
-                self.assertEqual(code, 1)
+                self.assertIn("Unknown TPM scope", out)
                 self.assertEqual(calls, [])
             with self._recording("trust_machine") as calls:
-                for spelling, expected in ((["machine"], ("machine", False)),
-                                           (["--machine"], ("machine", False)),
-                                           (["os"], ("os", False)), (["--os"], ("os", False)),
-                                           (["session"], ("none", True)),
-                                           (["--session"], ("none", True))):
+                for mode, expected in (("machine", ("machine", False)), ("os", ("os", False)),
+                                       ("session", ("none", True))):
                     del calls[:]
-                    code, out = self._cl_run(["key", "add-tpm", path, *spelling], [password])
-                    self.assertEqual(code, 0, msg=spelling)
+                    code, out = self._cl_run(
+                        ["key", "add", path, "--type", "tpm", "--mode", mode], [password])
+                    self.assertEqual(code, 0, msg=mode)
                     self.assertEqual(calls, [{"bind": expected[0], "session": expected[1]}])
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_key_remove_front_ends_and_force_flag(self):
+    def test_cli_key_remove_and_force_flag(self):
         password = _random_password()
         second = "the second passphrase 1"
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 slot = l.enroll_keyslot(PassphraseFactor(bytearray(second.encode())))
-            code, out = self._cl_run(["key", "remove-tpm", path, "--slot-id", slot], [password])
+            code, out = self._cl_run(["key", "remove", path], [password])
             self.assertEqual(code, 1)
-            self.assertIn("is a passphrase keyslot, not a TPM one", out)
-            code, out = self._cl_run(["key", "remove-passphrase", path], [password])
-            self.assertEqual(code, 1)
-            self.assertIn("There are 2 passphrase keyslots", out)
-            code, out = self._cl_run(["key", "remove-passphrase", path, "--slot-id", slot,
+            self.assertIn("There are 2 keyslots", out)
+            code, out = self._cl_run(["key", "remove", path, "--slot-id", slot,
                                       "--force"], [password])
             self.assertEqual(code, 0)
             self.assertIn(f"Revoked keyslot {slot}.", out)
@@ -8752,9 +8783,10 @@ class TestCommandGroups(unittest.TestCase):
                     if cli_groups.is_hidden(c)]
         self.assertTrue(internal)
         for argv, expected in ((["sign", "verify", "x.lug"], "usage: cl sign verify"),
-                               (["key", "add-tpm", "x.lug", "--session=1"], "usage: cl key add-tpm"),
-                               (["key", "remove-tpm", "x.lug", "extra"], "usage: cl <group> <subcommand>"),
-                               (["key", "add-tpm", "x.lug", "--bind", "none"], "usage: cl <group> <subcommand>"),
+                               (["key", "remove", "x.lug", "a", "b", "c"],
+                                "usage: cl <group> <subcommand>"),
+                               (["key", "add", "x.lug", "a", "b", "c", "d"],
+                                "usage: cl <group> <subcommand>"),
                                (["secret", "cat", "x.lug"], "usage: cl scat")):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
@@ -8800,16 +8832,28 @@ class TestCommandGroups(unittest.TestCase):
                 if os.path.exists(p):
                     os.remove(p)
 
-    def test_cli_group_usage_line_omits_the_luggage_path_for_machine_level_commands(self):
+    def test_cli_group_section_omits_the_luggage_path_for_machine_level_commands(self):
+        """Every group section's own title states the help-drill-down syntax
+        (`Syntax: cl help <group> <subcommand>`), never the luggage path - that lives per row
+        instead (see _group_section), present only for a group whose subs actually need one."""
         code, out = self._cl_run(["help", "util"])
         self.assertEqual(code, 0)
-        self.assertIn("Usage: cl util <subcommand> [arguments]", out)
+        self.assertIn("Syntax: cl help util <subcommand>", out)
         self.assertNotIn("<luggage_path>", out)
+        # the tpm group is entirely machine-level now (install/uninstall/info) - same shape
+        # as util, no luggage path at all.
+        code, out = self._cl_run(["help", "tpm"])
+        self.assertEqual(code, 0)
+        self.assertIn("Syntax: cl help tpm <subcommand>", out)
+        self.assertNotIn("<luggage_path>", out)
+        # key has no machine-level subs left (install/uninstall/info moved to tpm) - every row
+        # carries <luggage_path>.
         code, out = self._cl_run(["help", "key"])
-        self.assertIn("Usage: cl key <subcommand> <luggage_path> [arguments] (no luggage path for "
-                      "`key tpm install`, `key tpm uninstall`, `key tpm info`)", out)
+        self.assertIn("Syntax: cl help key <subcommand>", out)
+        self.assertIn("<luggage_path>", out)
         code, out = self._cl_run(["help", "secret"])
-        self.assertIn("Usage: cl secret <subcommand> <luggage_path> [arguments];", out)
+        self.assertIn("Syntax: cl help secret <subcommand>", out)
+        self.assertIn("<luggage_path>", out)
 
     def test_prompt_loop_messages_name_the_words_the_user_typed(self):
         """The prompt loop's own error boxes (through _dispatch_prompt_line, the loop body):
@@ -8826,10 +8870,10 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn("Unknown subcommand 'nope' for 'key'", text)
             self.assertIn("Type 'help key'", text)
             self.assertIn("Type 'help luggage'", run("help luggage open"))
-            text = run("key add-tpm none")
-            self.assertIn("Invalid parameters for command 'key add-tpm'", text)
-            self.assertIn("Type 'help key add-tpm'", text)
-            self.assertIn("Type 'help key tpm install'", run("key tpm install a b"))
+            text = run("key add tpm machine extra1 extra2")
+            self.assertIn("Invalid parameters for command 'key add'", text)
+            self.assertIn("Type 'help key add'", text)
+            self.assertIn("Type 'help tpm install'", run("tpm install a b"))
             # `keys` is a silent alias of the `key` group, never an unknown command.
             self.assertEqual(run("keys"), run("key"))
             self.assertEqual(run("help keys"), run("help key"))

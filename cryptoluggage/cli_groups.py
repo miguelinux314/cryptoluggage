@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The command-group layer: `secret`, `file`, `luggage`, `key`, `sign` and `util`.
+"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, `sign` and `util`.
 
 This sits ON TOP of the vendored autofire registry (which is left untouched): a static table
 maps (group, subcommand[, subsubcommand]) to the canonical name a command is registered
@@ -67,7 +67,7 @@ class Group:
 _FORCE_BARE = ("force",)
 
 GROUPS = (
-    Group("secret", "named text secrets", (
+    Group("secret", "secret management", (
         Sub(("ls",), "sls", "List secrets, optionally only those whose name contains a filter.",
             top_level=("sls",)),
         Sub(("cat",), "scat", "Show a secret, given its name or index.", top_level=("scat",)),
@@ -80,7 +80,7 @@ GROUPS = (
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),
     )),
-    Group("file", "the encrypted filesystem", (
+    Group("file", "encrypted file management", (
         Sub(("ls",), "ls", "List stored files and folders.", top_level=("ls",)),
         Sub(("tree",), "tree", "Show the stored files as a tree.", top_level=("tree",)),
         Sub(("import",), "icp", "Insert a disk file or folder into the luggage.",
@@ -91,7 +91,7 @@ GROUPS = (
         Sub(("rm",), "frm", "Delete a stored file or folder.", top_level=("rm",)),
         Sub(("info",), "file-info", "Number of files and folders and their stored size."),
     )),
-    Group("luggage", "the vault file itself", (
+    Group("luggage", "vault file management", (
         Sub(("create",), "create", "Create a new luggage and start the prompt.", shell=False,
             usage_cli="<luggage_path>", top_level=("create",)),
         Sub(("open",), "open", "Open a luggage and start the prompt.", shell=False,
@@ -107,43 +107,40 @@ GROUPS = (
         Sub(("backup",), "backup", "Write a consistent copy of the luggage.",
             top_level=("backup",), bare_flags=_FORCE_BARE),
     )),
-    Group("key", "keyslots, passphrase, hardware key, TPM", (
+    Group("key", "keyslot management", (
         Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
-        Sub(("add",), "key-add-guided",
-            "Add a key, step by step: type (password, tpm, fido, recovery), then options."),
-        Sub(("passwd",), "key-passwd", "Change the passphrase."),
-        Sub(("add-passphrase",), "key-add-passphrase", "Add another passphrase."),
-        Sub(("add-recovery",), "key-add-recovery",
-            "Add a printable recovery code (a PDF; optionally password-protected).",
-            usage_shell="[--output PATH] [--label]", usage_cli="[--output PATH] [--label]"),
-        Sub(("add-hw-key",), "key-add-hw-key", "Enroll a FIDO2 hardware key."),
-        Sub(("add-tpm",), "key-add-tpm", "Enroll this machine's TPM (choose exactly one level).",
-            bare_flags=("machine", "os", "session"),
-            usage_shell="<machine|os|session> [--label]",
-            usage_cli="<--machine|--os|--session> [--label]"),
-        Sub(("remove-passphrase",), "key-remove-passphrase", "Remove a passphrase keyslot.",
-            bare_flags=_FORCE_BARE),
-        Sub(("remove-hw-key",), "key-remove-hw-key", "Remove a hardware-key keyslot.",
-            bare_flags=_FORCE_BARE),
-        Sub(("remove-tpm",), "key-remove-tpm", "Remove a TPM keyslot.", bare_flags=_FORCE_BARE),
-        Sub(("tpm", "install"), "key-tpm-install",
+        # type/mode/output are ordinary optional params (default None), so the CLI surface -
+        # unlike the prompt - can only bind them as --flags (the vendored autofire.py's own
+        # argparse builder always does this for a non-required parameter, positional or not;
+        # not something to special-case without editing that file). usage_shell states the
+        # real prompt syntax (bare positional words); usage_cli states the real CLI one.
+        Sub(("add",), "key-add",
+            "Add a key: password, tpm <mode>, fido, or recovery - step by step if type/mode "
+            "are left out.",
+            usage_shell="[<type>] [<mode>] [--output PATH]",
+            usage_cli="[--type TYPE] [--mode MODE] [--output PATH]"),
+        Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE),
+        Sub(("pass",), "key-pass", "Change the passphrase."),
+    )),
+    Group("tpm", "TPM broker service management", (
+        Sub(("install",), "tpm-install",
             "Install the cryptoluggage-tpmd broker service (asks for sudo).",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
-        Sub(("tpm", "uninstall"), "key-tpm-uninstall",
+        Sub(("uninstall",), "tpm-uninstall",
             "Remove the cryptoluggage-tpmd broker service.",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
-        Sub(("tpm", "info"), "key-tpm-info",
+        Sub(("info",), "tpm-info",
             "Report which TPM access route this machine has (read-only).",
             usage_shell="", usage_cli="", machine_level=True),
     )),
-    Group("sign", "authenticate data with the luggage's master secret", (
+    Group("sign", "data signing and verification", (
         Sub((), "sign", "Sign a file's contents, optionally chained to a previous record.",
             top_level=("sign",)),
         Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
         Sub(("info",), "sign-info", "Signing state of this luggage."),
     )),
-    Group("util", "passgen, system info, help", (
+    Group("util", "system utilities", (
         Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),
             machine_level=True),
         Sub(("help",), "help", "Show this overview (-v expands it).", top_level=("help",), machine_level=True,

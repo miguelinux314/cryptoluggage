@@ -18,14 +18,43 @@ version bump: a few of these are breaking behavior changes, called out below.
   "session" (documented as "works until reboot") is now enforced by cryptoluggage itself, not only by
   `$XDG_RUNTIME_DIR`'s own lifecycle.
 
-### New: redesigned top-level help screens
-- A bare `cl` no longer dumps the full command-group listing: it shows the logo, `Syntax: cl <command>`, and a
-  small "Main commands" box (`create`, `open`, `info`, `help`) - the four commands needed to get going. `cl help`
-  (and `-h`/`--help`, and an unrecognized command) show the fuller picture: the logo and syntax line, then the
-  command groups and the secret/file shortcuts as three separate boxes (previously one box with three sections).
-  `cl open` also opens with the logo, then the exact same sequence as before; so does `cl info` (not `--json`).
-  The logo itself now leads with a padlock (locked everywhere it's shown today; an open variant exists,
-  unwired, for a future "Luggage is now open" moment).
+### New: redesigned top-level help screens, and a general-to-specific `key`/`tpm` command surface
+- A bare `cl` no longer dumps the full command-group listing: it shows the logo, then a box titled `Syntax: cl
+  <command>` (only "Syntax:" itself in the accent color, the actual syntax in plain text, with a "Commands:"
+  sub-header ahead of its rows) naming the four commands needed to get going (`create`, `open`, `info`, `help`).
+  `cl help` (and `-h`/`--help`, and an unrecognized command) show the fuller picture: the logo, then a box
+  titled `Syntax: cl help <command>` listing the command groups (the secret/file top-level shortcuts are no
+  longer inlined there - still fully working, still discoverable via `-v`/`cl help secret`/`cl help file`). A
+  group's own section (`cl key`, `cl help file`, ...) states its real usage as its box's title/footer, and on
+  the command line every row inside is copy-paste-ready with `<luggage_path>` already in it (the interactive
+  prompt never shows it there - implicit inside an already-open session). `cl open`/`cl create`/`cl info` (not
+  `--json`) also open with the logo, then exactly what they always showed. The logo itself now leads with a
+  padlock (locked; an open one replaces it, with no other text, right after a successful unlock's status line,
+  which now reads `*click*` rather than `*click* (unlocked!)`). Every group's one-line purpose (shown in the
+  group-listing box) was also tightened to a compact "what does this group do" phrase (e.g. `luggage`: "vault
+  file management").
+- `key`'s command surface is flattened to four general verbs - `list`, `add [<type>] [<mode>]`, `remove
+  [slot_id]`, `pass` - replacing the four type-specific `add-passphrase`/`add-hw-key`/`add-tpm`/`add-recovery`
+  and three type-specific `remove-passphrase`/`remove-hw-key`/`remove-tpm` commands (`key add` alone is still
+  the full guided wizard; given a type, it skips straight to that type's own flow - `key add tpm machine`
+  enrolls a machine-bound TPM key with no prompts beyond its own typed confirmation; `key remove` with no id
+  lists every keyslot, regardless of type, and asks). `key passwd` is renamed `key pass`. The TPM **service**
+  commands (`install`/`uninstall`/`info`, machine-level, no luggage path) move out of `key` into their own new
+  top-level `tpm` group (`tpm install`/`tpm uninstall`/`tpm info`) - enrolling/removing a TPM keyslot itself
+  stays under `key` (`key add tpm <mode>`, `key remove`), since that's per-luggage like every other keyslot op.
+  None of the retired spellings keep an alias.
+- `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate right
+  after the passphrase is typed, in place of the old length-only warning sentence; the Luggage is still never
+  created until the passphrase is confirmed to match.
+- A group's own section (`cl help key`, `cl help file`, ...) is titled `Syntax: cl help <group> <subcommand>`,
+  with a "Subcommands:" sub-header (the top-level group listing keeps "Commands:"); each CLI-surface row is the
+  complete, copy-paste-ready command line, with only the subcommand word itself in bold. An individual
+  command's own card (`cl help create`, `cl help key add`, `cl <command> -h`, ...) is titled the same way
+  (`Syntax: cl help <command>`, not the bare command name as before), has no "Commands:" sub-header of its own,
+  and groups its Summary/Usage/per-option rows into three blank-line-separated blocks; a "Same as: <equivalent
+  command>" row some cards used to show is gone (redundant with `-v`'s "Top-level shortcuts" listing). No box
+  prints wider than the terminal any more - a label or value that would overflow it is wrapped onto
+  continuation lines instead.
 
 ### New: recovery code (`key add-recovery`)
 - A printable, random 160-bit recovery code as an ordinary passphrase keyslot, written to an A4 PDF (code, check group,
@@ -105,7 +134,7 @@ See "Command reference" in the README for the tree.
   newly enrolled slots are padded. The slot's public `params` and `wrapped_key` still hint at the kind of factor
   (a passphrase's KDF settings, a TPM container's readable structure). `list_keyslots()` reports an unreadable one
   as `private_info_error` instead of `label_error`.
-- **Unlock status lines** finish with the outcome: `Trying the TPM... *click* (unlocked!)` or `... Error (reason) -
+- **Unlock status lines** finish with the outcome: `Trying the TPM... *click*` (followed by the open-padlock logo) or `... Error (reason) -
   falling back to a passphrase`; the same for the FIDO2 key and for the passphrase (`Unlocking with the
   passphrase...`). On a terminal an animated `◐ ◓ ◑ ◒` indicator with the elapsed seconds runs while the key, the TPM or
   the key derivation is working (it steps aside for the touch and PIN prompts); when output is not a terminal it prints

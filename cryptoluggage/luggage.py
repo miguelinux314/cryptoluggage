@@ -1353,6 +1353,108 @@ def _draw_random_node_id(cursor: sqlite3.Cursor) -> int:
             return candidate
 
 
+class CentralIndex:
+    """format_version 4 only: owns node id=1, the central index - the root of the pointer
+    chain to everywhere else. Absorbs today's format_version 2 manifest fields
+    (generation/nonce_counter/last_compacted_generation/keyslots_digest, see _read_manifest/
+    _write_manifest) plus the new "items" map (a logical item id -> (node_id, block_index)
+    resolution - see ROADMAP.md's structural privacy redesign) and all_node_ids (every id in
+    token_store except -1/0/1, real content AND decoys - the full inventory the old
+    _verify_manifest_matches_disk checked, generalized to not reveal real/decoy status by
+    omission).
+
+    Not yet wired into Luggage's actual open/create/read/write paths - built and tested
+    standalone first, deliberately independent of _role_for_id/encrypt_row/decrypt_row (which
+    remain format_version 1/2's own code path, untouched by any of this).
+
+    Only a single-node (unchained) index is supported so far - write() raises if the JSON
+    payload does not fit in one MAX_BLOCK_SIZE node. Chaining a large index across several
+    nodes (via FLAG_CHAINED, same mechanism as JumboFile) is a known follow-up, not yet
+    implemented - see ROADMAP.md.
+    """
+
+    index_id = 1
+
+    def __init__(self, generation: int = 0, nonce_counter: int = 0,
+                 last_compacted_generation: int = 0, keyslots_digest: str = "",
+                 all_node_ids: list = None, items: dict = None):
+        self.generation = generation
+        self.nonce_counter = nonce_counter
+        self.last_compacted_generation = last_compacted_generation
+        self.keyslots_digest = keyslots_digest
+        self.all_node_ids = list(all_node_ids) if all_node_ids is not None else []
+        self.items = dict(items) if items is not None else {}
+
+    def to_jsonable(self) -> dict:
+        return {"format": "cryptoluggage-index-v1",
+                "generation": self.generation,
+                "nonce_counter": self.nonce_counter,
+                "last_compacted_generation": self.last_compacted_generation,
+                "keyslots_digest": self.keyslots_digest,
+                "all_node_ids": sorted(self.all_node_ids),
+                "items": self.items}
+
+    @classmethod
+    def from_jsonable(cls, obj: dict) -> "CentralIndex":
+        if not isinstance(obj, dict) or obj.get("format") != "cryptoluggage-index-v1":
+            raise LuggageIntegrityError(
+                f"Unrecognized central index format {obj.get('format') if isinstance(obj, dict) else obj!r}.")
+        return cls(generation=obj["generation"], nonce_counter=obj["nonce_counter"],
+                   last_compacted_generation=obj["last_compacted_generation"],
+                   keyslots_digest=obj["keyslots_digest"], all_node_ids=obj["all_node_ids"],
+                   items=obj["items"])
+
+    def dumps(self) -> bytes:
+        return json.dumps(self.to_jsonable(), sort_keys=True).encode("utf-8")
+
+    @classmethod
+    def loads(cls, data: bytes) -> "CentralIndex":
+        return cls.from_jsonable(json.loads(data.decode("utf-8")))
+
+    def write(self, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", format_version: int) -> None:
+        """Encrypt and (re)write this index to node id=1 as a whole (never patched in place,
+        same rule every node follows)."""
+        plaintext = _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_INDEX, self.dumps())])
+        aad = LuggageAEAD.make_aad(self.index_id, "index", format_version)
+        token = master_aead.encrypt_binary(plaintext, aad=aad)
+        cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                       (self.index_id, token))
+
+    @classmethod
+    def read(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", format_version: int) -> "CentralIndex":
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.index_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError("Central index (node id=1) is missing.")
+        aad = LuggageAEAD.make_aad(cls.index_id, "index", format_version)
+        plaintext = master_aead.decrypt_binary(row[0], aad=aad)
+        blocks = _unpack_node_blocks(plaintext)
+        if len(blocks) != 1 or blocks[0].content_type != BLOCK_CONTENT_TYPE_INDEX:
+            raise LuggageIntegrityError("Corrupted central index block.")
+        return cls.loads(blocks[0].payload)
+
+
+# format_version 4 only: the keyslots row (fixed node id 0 - see _v4_keyslots_id below) wrapped
+# in the same node/block envelope as everything else, so its SIZE no longer reveals the slot
+# count/shape the way format_version 1/2's bare JSON row does. Still fully unencrypted by
+# necessity (the master key is not known yet when an unlock attempt starts) - only the row's
+# size is hidden here, not its content. Standalone, not yet wired into any Luggage keyslot
+# read/write path (_read_keyslots_raw_from/_write_keyslots remain format_version 1/2's own,
+# untouched code, forever).
+def _pack_keyslots_row(slots: list, target_total_size: int = MAX_BLOCK_SIZE) -> bytes:
+    payload = json.dumps(slots).encode("utf-8")
+    return _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_KEYSLOTS, payload)],
+                              target_total_size=target_total_size)
+
+
+def _unpack_keyslots_row(data: bytes) -> list:
+    """Inverse of _pack_keyslots_row."""
+    blocks = _unpack_node_blocks(data)
+    if len(blocks) != 1 or blocks[0].content_type != BLOCK_CONTENT_TYPE_KEYSLOTS:
+        raise LuggageIntegrityError("Corrupted format_version 4 keyslots row.")
+    return json.loads(blocks[0].payload.decode("utf-8"))
+
+
 class SecretsDict(sortedcontainers.SortedDict):
     def __init__(self, luggage, *args, **kwargs):
         # Held as a weakref so this back-reference does not form a reference cycle with the
@@ -2000,6 +2102,10 @@ class Luggage:
     # likely factor category to an observer - an accepted, structurally unavoidable residue,
     # since a slot must carry enough public information to derive its own KEK from.
     keyslots_id = -5
+    # format_version 4 only: the keyslots row's fixed id - 0, not -5, since format_version 4
+    # reserves only -1 (params)/0 (keyslots)/1 (index), not a dedicated -2..-5 range.
+    # format_version 1/2 keep using keyslots_id (-5) unchanged, forever.
+    v4_keyslots_id = 0
     # Upper bound on the keyslot row's size, checked BEFORE it is parsed as JSON: a corrupted
     # or maliciously oversized row must fail cheaply instead of being handed to a parser.
     # Orders of magnitude above any realistic row (a slot is a few hundred bytes).

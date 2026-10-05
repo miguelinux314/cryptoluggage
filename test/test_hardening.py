@@ -105,6 +105,9 @@ from cryptoluggage.luggage import (
     BLOCK_CONTENT_TYPE_DECOY,
     BLOCK_CONTENT_TYPE_TREE,
     BLOCK_CONTENT_TYPE_JUMBO_FILE,
+    CentralIndex,
+    _pack_keyslots_row,
+    _unpack_keyslots_row,
 )
 from cryptoluggage.__main__ import (
     Main,
@@ -262,6 +265,129 @@ class TestNodeBlockWireFormat(unittest.TestCase):
                 cursor.execute("INSERT INTO token_store (id, token) VALUES (?, x'00')", (node_id,))
         finally:
             conn.close()
+
+
+class TestCentralIndex(unittest.TestCase):
+    """format_version 4's central index (node id=1) - built and tested standalone, against a
+    raw sqlite3 connection and a LuggageAEAD keyed with random bytes, independent of any real
+    Luggage/LuggageParams/passphrase - not yet wired into Luggage's own open/create/read/write
+    paths (see ROADMAP.md)."""
+
+    @staticmethod
+    def _conn():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+        return conn
+
+    def test_write_then_read_round_trips(self):
+        conn = self._conn()
+        try:
+            aead = LuggageAEAD(key=secrets.token_bytes(32))
+            index = CentralIndex(generation=3, nonce_counter=7, last_compacted_generation=1,
+                                  keyslots_digest="abc123", all_node_ids=[2, -5, 99],
+                                  items={"secrets": {"node_id": 99, "block_index": 0}})
+            cursor = conn.cursor()
+            index.write(cursor, aead, format_version=4)
+            conn.commit()
+            reread = CentralIndex.read(cursor, aead, format_version=4)
+            self.assertEqual(reread.generation, 3)
+            self.assertEqual(reread.nonce_counter, 7)
+            self.assertEqual(reread.last_compacted_generation, 1)
+            self.assertEqual(reread.keyslots_digest, "abc123")
+            self.assertEqual(reread.all_node_ids, [-5, 2, 99])
+            self.assertEqual(reread.items, {"secrets": {"node_id": 99, "block_index": 0}})
+        finally:
+            conn.close()
+
+    def test_write_stores_exactly_at_node_id_1(self):
+        conn = self._conn()
+        try:
+            aead = LuggageAEAD(key=secrets.token_bytes(32))
+            cursor = conn.cursor()
+            CentralIndex().write(cursor, aead, format_version=4)
+            conn.commit()
+            cursor.execute("SELECT id FROM token_store")
+            self.assertEqual([r[0] for r in cursor.fetchall()], [1])
+        finally:
+            conn.close()
+
+    def test_read_fails_with_wrong_key(self):
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            CentralIndex().write(cursor, LuggageAEAD(key=secrets.token_bytes(32)), format_version=4)
+            conn.commit()
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                CentralIndex.read(cursor, LuggageAEAD(key=secrets.token_bytes(32)), format_version=4)
+        finally:
+            conn.close()
+
+    def test_read_fails_with_wrong_format_version_aad(self):
+        """The AAD binds the stored index to its format_version, same anti-swap property
+        every other v2+ AEAD row already has - decrypting it as if it were a different
+        format_version must fail cleanly rather than silently succeed."""
+        conn = self._conn()
+        try:
+            aead = LuggageAEAD(key=secrets.token_bytes(32))
+            cursor = conn.cursor()
+            CentralIndex().write(cursor, aead, format_version=4)
+            conn.commit()
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                CentralIndex.read(cursor, aead, format_version=5)
+        finally:
+            conn.close()
+
+    def test_read_missing_node_raises_integrity_error(self):
+        conn = self._conn()
+        try:
+            cursor = conn.cursor()
+            with self.assertRaises(LuggageIntegrityError):
+                CentralIndex.read(cursor, LuggageAEAD(key=secrets.token_bytes(32)), format_version=4)
+        finally:
+            conn.close()
+
+    def test_oversized_index_raises_not_yet_chained(self):
+        conn = self._conn()
+        try:
+            aead = LuggageAEAD(key=secrets.token_bytes(32))
+            cursor = conn.cursor()
+            huge_items = {str(i): {"node_id": i, "block_index": 0} for i in range(400)}
+            with self.assertRaises(ValueError):
+                CentralIndex(items=huge_items).write(cursor, aead, format_version=4)
+        finally:
+            conn.close()
+
+    def test_from_jsonable_rejects_unrecognized_format(self):
+        with self.assertRaises(LuggageIntegrityError):
+            CentralIndex.from_jsonable({"format": "something-else"})
+
+
+class TestV4KeyslotsRowPadding(unittest.TestCase):
+    """format_version 4's keyslots-row padding (C.3): still plaintext JSON (the master key
+    isn't known yet when an unlock attempt starts), just wrapped in the same node/block
+    envelope as everything else so the row's SIZE stops revealing the slot count/shape.
+    Standalone - not yet wired into any real Luggage keyslot read/write path."""
+
+    def test_round_trips_and_hides_slot_count_in_size(self):
+        one_slot = [{"slot_id": "a", "params": {}, "wrapped_key": "x", "private_info": "y"}]
+        many_slots = [{"slot_id": str(i), "params": {}, "wrapped_key": "x", "private_info": "y"}
+                      for i in range(5)]
+        packed_one = _pack_keyslots_row(one_slot)
+        packed_many = _pack_keyslots_row(many_slots)
+        self.assertEqual(len(packed_one), MAX_BLOCK_SIZE)
+        self.assertEqual(len(packed_one), len(packed_many))
+        self.assertEqual(_unpack_keyslots_row(packed_one), one_slot)
+        self.assertEqual(_unpack_keyslots_row(packed_many), many_slots)
+
+    def test_oversized_slots_raise_not_yet_chained(self):
+        huge_slots = [{"slot_id": str(i), "blob": "x" * 100} for i in range(200)]
+        with self.assertRaises(ValueError):
+            _pack_keyslots_row(huge_slots)
+
+    def test_unpack_rejects_wrong_content_type(self):
+        wrong = _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_SECRETS, b"{}")])
+        with self.assertRaises(LuggageIntegrityError):
+            _unpack_keyslots_row(wrong)
 
 
 class TestAtomicRekey(unittest.TestCase):

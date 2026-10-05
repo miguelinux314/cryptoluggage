@@ -3958,8 +3958,12 @@ class Luggage:
             raise InvalidLuggageParamsError(
                 f"upgrade_format only supports migrating from format_version 1; this Luggage "
                 f"is already at format_version {self.params.format_version}.")
-        if (new_format_version not in LuggageParams.supported_format_versions
-                or new_format_version <= self.params.format_version):
+        if new_format_version != 2:
+            # Deliberately NOT derived from LuggageParams.supported_format_versions: that
+            # tuple's job is "which format_versions can be OPENED" (format_version 4 will
+            # join it well before this method's body knows how to actually produce a v4
+            # Luggage's node/block shape - see ROADMAP.md) - this method's own target is
+            # pinned to exactly 2, matching everything the body below actually builds.
             raise InvalidLuggageParamsError(
                 f"Unsupported upgrade target format_version {new_format_version!r}. Currently "
                 f"only upgrading format_version 1 -> 2 is supported.")

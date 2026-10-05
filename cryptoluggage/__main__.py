@@ -732,7 +732,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         else:
             # OK (green) if this is the best format/KDF this cryptoluggage version supports,
             # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key pass`, not a claim that the current choice is unsafe.
-            best_format_version = max(LuggageParams.supported_format_versions)
+            best_format_version = LuggageParams.current_format_version
             format_style = (_BOX_OK_STYLE if info["format_version"] == best_format_version
                             else _BOX_WARN_STYLE)
             rows.append(("Format version", _format_version_label(info["format_version"]),
@@ -1245,7 +1245,7 @@ def print_upgrade_recommendation_if_needed(luggage):
     slow" - particularly relevant on a memory-constrained device where the default 2 GiB
     memory cost could be a lot more than that.
     """
-    best_format_version = max(LuggageParams.supported_format_versions)
+    best_format_version = LuggageParams.current_format_version
     if luggage.params.format_version >= best_format_version and luggage.params.kdf == "argon2id":
         return
     benchmark_seconds = _run_with_spinner(
@@ -1550,7 +1550,7 @@ class Main:
         """
         if not self._reauth_guard():
             return False
-        best_format_version = max(LuggageParams.supported_format_versions)
+        best_format_version = LuggageParams.current_format_version
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
             confirm_text = (f"I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION "

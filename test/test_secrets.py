@@ -26,7 +26,7 @@ class TestSecrets(unittest.TestCase):
 
             expected_secrets = dict()
             os.remove(tmp_file.name)
-            with cryptoluggage.Luggage.create_new(path=tmp_file.name, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1:
+            with cryptoluggage.Luggage._create_new_for_tests(path=tmp_file.name, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1:
                 assert len(l1.secrets) == 0
                 l1.secrets[manual_key] = manual_value
                 expected_secrets[manual_key] = manual_value

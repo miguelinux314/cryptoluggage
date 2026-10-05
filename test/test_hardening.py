@@ -170,7 +170,7 @@ class TestAtomicRekey(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.encrypted_fs["/a.txt"] = __file__
 
@@ -203,7 +203,7 @@ class TestAtomicRekey(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
 
@@ -268,7 +268,7 @@ class TestAtomicRekey(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
@@ -330,7 +330,7 @@ class TestMissingPathOpenAndWeakrefs(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             gc.disable()
@@ -362,7 +362,7 @@ class TestMissingPathOpenAndWeakrefs(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
 
             lug = Luggage(path=path, passphrase=password)
@@ -383,7 +383,7 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
             mode = stat.S_IMODE(os.stat(path).st_mode)
             self.assertEqual(mode, 0o600)
@@ -404,7 +404,7 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
                 "with_quote": 'he said "hi"',
                 "with_both": 'a,"b",c\nmultiline',
             }
-            with Luggage.create_new(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 for k, v in secrets_in.items():
                     l.secrets[k] = v
                 main = Main(luggage=l)
@@ -423,7 +423,7 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
             # Round-trip through the actual import path into a fresh luggage
             lug_path2 = _tmp_lug_path()
             try:
-                with Luggage.create_new(path=lug_path2, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l2:
+                with Luggage._create_new_for_tests(path=lug_path2, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l2:
                     main2 = Main(luggage=l2)
                     main2.import_secret_csv(csv_path)
                     for k, v in secrets_in.items():
@@ -446,7 +446,7 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
             with open(csv_path, "w") as f:
                 f.write("preexisting content\n")
 
-            with Luggage.create_new(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 main = Main(luggage=l)
                 # export_secret_csv prints a message and returns rather than raising, but must
@@ -477,7 +477,7 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
         out_fd, out_path = tempfile.mkstemp()
         os.close(out_fd)
         try:
-            with Luggage.create_new(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=lug_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
 
                 with open(out_path, "w") as f:
@@ -560,7 +560,7 @@ class TestKdfParamsValidation(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
 
             conn = sqlite3.connect(path)
@@ -594,7 +594,7 @@ class TestFormatVersion(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
 
             conn = sqlite3.connect(path)
@@ -617,7 +617,7 @@ class TestFormatVersion(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
 
             conn = sqlite3.connect(path)
@@ -648,7 +648,7 @@ class TestFormatVersion(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
 
             conn = sqlite3.connect(path)
@@ -690,7 +690,7 @@ class TestFormatVersion(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
 
             conn = sqlite3.connect(path)
@@ -788,7 +788,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
                 l.secrets["k1"] = "v1"
                 l.encrypted_fs["/a.txt"] = __file__
@@ -821,7 +821,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 2)
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
@@ -861,7 +861,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 l.encrypted_fs["/b.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
@@ -889,7 +889,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
 
@@ -910,7 +910,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             conn = sqlite3.connect(path)
@@ -934,7 +934,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
@@ -960,7 +960,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
 
             import shutil
@@ -987,7 +987,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 manifest0 = l._read_manifest()
                 self.assertEqual(manifest0["generation"], 0)
                 self.assertEqual(manifest0["file_ids"], [])
@@ -1030,7 +1030,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.change_passphrase(new_password)
                 self.assertEqual(l.params.format_version, 2)
@@ -1046,7 +1046,7 @@ class TestV2AuthenticatedFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 mismatched_params = LuggageParams(format_version=1)
                 with self.assertRaises(InvalidLuggageParamsError):
                     l.change_passphrase(_random_password(), params=mismatched_params)
@@ -1075,7 +1075,7 @@ class TestArgon2idKdf(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.kdf, "pbkdf2")
                 self.assertIsNone(l.params.argon2_memory_cost_kib)
                 self.assertIsNone(l.params.argon2_time_cost)
@@ -1096,7 +1096,7 @@ class TestArgon2idKdf(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+            with Luggage._create_new_for_tests(path=path, passphrase=password, kdf="argon2id",
                                     **self.fast_argon2_kwargs, format_version=1) as l:
                 self.assertEqual(l.params.kdf, "argon2id")
                 self.assertEqual(l.params.argon2_memory_cost_kib, 8192)
@@ -1123,7 +1123,7 @@ class TestArgon2idKdf(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, kdf="argon2id",
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, kdf="argon2id",
                                     **self.fast_argon2_kwargs, format_version=1) as l:
                 l.secrets["k"] = "v"
 
@@ -1156,7 +1156,7 @@ class TestArgon2idKdf(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, kdf="argon2id",
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, kdf="argon2id",
                                     **self.fast_argon2_kwargs, format_version=1) as l:
                 l.secrets["k"] = "v"
 
@@ -1238,7 +1238,7 @@ class TestArgon2idKdf(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+            with Luggage._create_new_for_tests(path=path, passphrase=password, kdf="argon2id",
                                     **self.fast_argon2_kwargs, format_version=1):
                 pass
 
@@ -1277,7 +1277,7 @@ class TestArgon2idKdf(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
+            with Luggage._create_new_for_tests(path=path, passphrase=password, kdf="argon2id",
                                     **self.fast_argon2_kwargs, format_version=1):
                 pass
 
@@ -1312,7 +1312,7 @@ def _make_legacy_fixture(password):
     format_version 1 never has a keyslot row - a fixture carrying one would be exactly the
     params-row/keyslot-row inconsistency _open refuses to open (and rightly so)."""
     path = _tmp_lug_path()
-    with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2",
+    with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2",
                             allow_pbkdf2=True):
         pass
 
@@ -1342,40 +1342,23 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
     pbkdf2 Luggage's open/change_passphrase/upgrade_format paths are covered elsewhere
     (TestArgon2idKdf, TestFormatVersion) and are unaffected by this guard."""
 
-    def test_pbkdf2_without_allow_flag_raises(self):
+    def test_pbkdf2_always_raises_no_override_possible(self):
+        """Unlike the earlier allow_pbkdf2=True escape hatch (removed), there is no longer
+        any way to create a new pbkdf2 Luggage through the public API at all."""
         path = _tmp_lug_path()
         with self.assertRaises(InvalidLuggageParamsError):
             Luggage.create_new(path=path, passphrase=_random_password(), kdf="pbkdf2")
         # Refused before any file is left behind.
         self.assertFalse(os.path.exists(path))
 
-    def test_pbkdf2_with_allow_flag_succeeds_and_warns(self):
-        password = _random_password()
+    def test_allow_pbkdf2_parameter_no_longer_exists(self):
+        """create_new() must reject allow_pbkdf2 as an unexpected keyword argument - not a
+        silently-ignored no-op, an outright TypeError, confirming the parameter is gone."""
         path = _tmp_lug_path()
-        try:
-            with self.assertWarns(DeprecationWarning):
-                with Luggage.create_new(path=path, passphrase=password, kdf="pbkdf2",
-                                        allow_pbkdf2=True) as l:
-                    self.assertEqual(l.params.kdf, "pbkdf2")
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_allow_pbkdf2_flag_has_no_effect_on_argon2id(self):
-        """allow_pbkdf2=True is a no-op (no warning, no behavior change) for any kdf other
-        than "pbkdf2" - it doesn't turn into a general "suppress validation" escape hatch."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")  # any warning here fails the test
-                with Luggage.create_new(path=path, passphrase=password, kdf="argon2id",
-                                        allow_pbkdf2=True,
-                                        **TestArgon2idKdf.fast_argon2_kwargs) as l:
-                    self.assertEqual(l.params.kdf, "argon2id")
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
+        with self.assertRaises(TypeError):
+            Luggage.create_new(path=path, passphrase=_random_password(), kdf="argon2id",
+                               allow_pbkdf2=True, **TestArgon2idKdf.fast_argon2_kwargs)
+        self.assertFalse(os.path.exists(path))
 
     def test_bare_default_still_argon2id_without_needing_allow_flag(self):
         """The common case (no kdf argument at all) must never need allow_pbkdf2 or trigger
@@ -1398,7 +1381,7 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
@@ -1418,7 +1401,7 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
@@ -1445,7 +1428,7 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
         mid_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
@@ -1471,7 +1454,7 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
 
@@ -1481,6 +1464,50 @@ class TestCreateNewPbkdf2Guard(unittest.TestCase):
                 # Refused before anything was changed.
                 self.assertEqual(l.params.format_version, 1)
                 self.assertEqual(l.params.kdf, "pbkdf2")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class TestCreateNewRefusesFormatVersion1(unittest.TestCase):
+    """create_new(format_version=1) is refused outright - see ROADMAP.md's pbkdf2/v1
+    security-posture-tightening entry. Scoped to CREATING a new Luggage only: an existing
+    format_version 1 Luggage's open/change_passphrase/upgrade_format paths are unaffected
+    (TestFormatVersion, TestUpgradeFormat)."""
+
+    def test_format_version_1_always_raises(self):
+        path = _tmp_lug_path()
+        with self.assertRaises(InvalidLuggageParamsError):
+            Luggage.create_new(path=path, passphrase=_random_password(), format_version=1)
+        # Refused before any file is left behind.
+        self.assertFalse(os.path.exists(path))
+
+    def test_bare_default_still_format_version_1_unaffected(self):
+        """The common case (no format_version argument at all) must never be refused - only
+        an EXPLICIT format_version=1 request is."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password,
+                                    **TestArgon2idKdf.fast_argon2_kwargs) as l:
+                self.assertNotEqual(l.params.format_version, 1)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_existing_format_version_1_luggage_unaffected(self):
+        """The guard lives only in create_new's format_version kwarg - opening/re-keying/
+        upgrading an EXISTING format_version 1 Luggage must always keep working."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
+                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
+                l.secrets["k"] = "v"
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.params.format_version, 1)
+                self.assertEqual(l.secrets["k"], "v")
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -1546,7 +1573,7 @@ class TestLegacyHardening(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
 
             class Evil:
@@ -1779,7 +1806,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 2)
 
             with Luggage(path=path, passphrase=password) as l:
@@ -1796,7 +1823,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["unicode"] = "héllo wörld 日本語 emoji \U0001F600"
                 l.secrets["multiline"] = "line1\nline2\r\nline3\ttabbed"
                 l.secrets["empty"] = ""
@@ -1855,7 +1882,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
 
@@ -1886,7 +1913,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
 
@@ -1915,7 +1942,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 secrets_id = Luggage.secrets_id
                 master_aead = l.master_aead
@@ -1938,7 +1965,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 root_id = Luggage.root_folder_id
                 master_aead = l.master_aead
@@ -1961,7 +1988,7 @@ class TestJsonSecretsAndTree(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["unicode"] = "héllo 日本語"
                 l.encrypted_fs["/a/b.txt"] = __file__
@@ -2037,7 +2064,7 @@ class TestUpgradeFormat(unittest.TestCase):
         with open(text_path, "wb") as f:
             f.write("hello world\n".encode("utf-8"))
 
-        with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+        with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
             self.assertEqual(l.params.format_version, 1)
             for k, v in secrets_in.items():
                 l.secrets[k] = v
@@ -2122,7 +2149,7 @@ class TestUpgradeFormat(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
 
@@ -2309,7 +2336,7 @@ class TestMemoryHygiene(unittest.TestCase):
                 "very-secret-name": "very-secret-value",
                 "another-secret-name": "another-secret-value",
             }
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 for k, v in secret_names_and_values.items():
                     l.secrets[k] = v
 
@@ -2349,7 +2376,7 @@ class TestMemoryHygiene(unittest.TestCase):
         bytearray_password = bytearray(str_password.encode("utf-8"))
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with Luggage(path=path, passphrase=str_password) as l2:
@@ -2368,7 +2395,7 @@ class TestMemoryHygiene(unittest.TestCase):
         str_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=str_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=str_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with Luggage(path=path, passphrase=str_password.encode("utf-8")) as l2:
@@ -2386,7 +2413,7 @@ class TestMemoryHygiene(unittest.TestCase):
         new_bytearray_password = bytearray(new_str_password.encode("utf-8"))
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with Luggage(path=path, passphrase=old_password) as l:
@@ -2409,7 +2436,7 @@ class TestMemoryHygiene(unittest.TestCase):
         bytearray_password = bytearray(str_password.encode("utf-8"))
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=str_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=str_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
                 l.secrets["k"] = "v"
 
@@ -2430,7 +2457,7 @@ class TestMemoryHygiene(unittest.TestCase):
         wrong_password = bytearray(_random_password().encode("utf-8"))
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with self.assertRaises(BadPasswordOrCorruptedException):
@@ -2445,7 +2472,7 @@ class TestMemoryHygiene(unittest.TestCase):
         bytearray_password = bytearray(str_password.encode("utf-8"))
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 zero_bytearray(bytearray_password)
                 l.secrets["k"] = "v"
                 self.assertEqual(dict(l.secrets), {"k": "v"})
@@ -2493,7 +2520,7 @@ class TestRobustnessNits(unittest.TestCase):
             password = _random_password()
             path = _tmp_lug_path()
             try:
-                with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                     l.encrypted_fs.insert_disk_dir(virtual_path="/imported", dir_path=tmp_dir)
 
                     # Real files/dirs were inserted correctly.
@@ -2527,7 +2554,7 @@ class TestRobustnessNits(unittest.TestCase):
                 writer.writerow(["only_one_column"])  # malformed
                 writer.writerow(["k2", "v2"])
 
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 main = Main(luggage=l)
                 # Must not raise.
                 main.import_secret_csv(csv_path)
@@ -2554,7 +2581,7 @@ class TestRobustnessNits(unittest.TestCase):
                 writer.writerow(["k1", "v1"])
                 writer.writerow(["only_one_column"])  # row 2: malformed
 
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 main = Main(luggage=l)
                 with unittest.mock.patch("builtins.print") as mock_print:
                     main.import_secret_csv(csv_path)
@@ -2573,11 +2600,11 @@ class TestRobustnessNits(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with self.assertRaises(FileExistsError):
-                Luggage.create_new(path=path, passphrase=_random_password(), format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
+                Luggage._create_new_for_tests(path=path, passphrase=_random_password(), format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
 
             # The original luggage and its secrets must be completely untouched.
             with Luggage(path=path, passphrase=password) as l2:
@@ -2592,7 +2619,7 @@ class TestRobustnessNits(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 cursor = l.db_conn.cursor()
                 cursor.execute("PRAGMA secure_delete")
                 self.assertTrue(cursor.fetchone()[0])
@@ -2604,7 +2631,7 @@ class TestRobustnessNits(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with Luggage(path=path, passphrase=password) as l2:
@@ -2677,7 +2704,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.encrypted_fs["/a.txt"] = __file__
                 l.encrypted_fs["/b/c.txt"] = __file__
@@ -2696,7 +2723,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.encrypted_fs["/a.txt"] = __file__
                 l.encrypted_fs["/b/c.txt"] = __file__
@@ -2715,7 +2742,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
 
@@ -2734,7 +2761,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
                 l.encrypted_fs["/b.txt"] = __file__
@@ -2756,7 +2783,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
             with Luggage(path=path, passphrase=password) as l:
@@ -2782,7 +2809,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
 
@@ -2801,7 +2828,7 @@ class TestCheckAndBackup(unittest.TestCase):
         path = _tmp_lug_path()
         dest_path = _tmp_lug_path()  # _tmp_lug_path() already leaves this path non-existent
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.encrypted_fs["/a.txt"] = __file__
 
@@ -2828,11 +2855,11 @@ class TestCheckAndBackup(unittest.TestCase):
         other_password = _random_password()
         dest_path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
 
             # dest_path already holds an unrelated, valid Luggage.
-            with Luggage.create_new(path=dest_path, passphrase=other_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=dest_path, passphrase=other_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["existing"] = "unchanged"
 
             with open(dest_path, "rb") as f:
@@ -2860,10 +2887,10 @@ class TestCheckAndBackup(unittest.TestCase):
         other_password = _random_password()
         dest_path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
 
-            with Luggage.create_new(path=dest_path, passphrase=other_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=dest_path, passphrase=other_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["stale"] = "to_be_overwritten"
 
             with Luggage(path=path, passphrase=password) as l:
@@ -2883,7 +2910,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 main = Main(luggage=l)
                 with unittest.mock.patch("builtins.print") as mock_print:
@@ -2898,7 +2925,7 @@ class TestCheckAndBackup(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a.txt"] = __file__
                 id_a = l.encrypted_fs.get_node("/a.txt").token_id
 
@@ -2921,7 +2948,7 @@ class TestCheckAndBackup(unittest.TestCase):
         path = _tmp_lug_path()
         dest_path = _tmp_lug_path()  # _tmp_lug_path() already leaves this path non-existent
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 main = Main(luggage=l)
 
@@ -3021,7 +3048,7 @@ class TestCliPasswdFormatUpgrade(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 self._run_passwd(l, new_password, "not the right confirmation text")
@@ -3046,7 +3073,7 @@ class TestCliPasswdFormatUpgrade(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 self._run_passwd(l, new_password,
@@ -3106,7 +3133,7 @@ class TestCliPasswdFormatUpgrade(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 with self.assertRaises(InvalidLuggageParamsError):
                     l.change_passphrase(_random_password(),
@@ -3184,7 +3211,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
@@ -3224,7 +3251,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
 
@@ -3242,7 +3269,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
 
@@ -3288,7 +3315,7 @@ class TestInteractiveInfoCommand(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 main = Main(luggage=l)
                 rows_by_label = {row[0]: row for row in self._luggage_info_rows(main)}
@@ -3420,7 +3447,7 @@ class TestUpgradeRecommendation(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 with unittest.mock.patch.object(
                         LuggageParams, "benchmark_argon2id_seconds", return_value=1.23):
@@ -3438,7 +3465,7 @@ class TestUpgradeRecommendation(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 with unittest.mock.patch.object(
                         LuggageParams, "benchmark_argon2id_seconds", return_value=1.23):
@@ -3470,7 +3497,7 @@ class TestUpgradeRecommendation(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = subprocess.run(
@@ -3553,7 +3580,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
                 self.assertIsNotNone(luggage_id)
 
@@ -3581,7 +3608,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertIsNotNone(l.params.luggage_id)
                 self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
         finally:
@@ -3592,7 +3619,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
                 self.assertIsNone(l.params.luggage_id)
         finally:
@@ -3608,7 +3635,7 @@ class TestRollbackDetector(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             # Anchor now reflects the generation as of this close.
 
@@ -3641,7 +3668,7 @@ class TestRollbackDetector(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             shutil.copyfile(path, backup_path)
 
@@ -3676,7 +3703,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v0"
 
             for i in range(1, 6):
@@ -3702,7 +3729,7 @@ class TestRollbackDetector(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
                 l.change_passphrase(new_password)
 
@@ -3721,7 +3748,7 @@ class TestRollbackDetector(unittest.TestCase):
         new_password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=old_password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 original_luggage_id = l.params.luggage_id
                 self.assertIsNotNone(original_luggage_id)
                 l.change_passphrase(new_password)
@@ -3739,7 +3766,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
                 self.assertIsNone(l.params.luggage_id)
                 l.secrets["k"] = "v1"
@@ -3798,7 +3825,7 @@ class TestRollbackDetector(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             shutil.copyfile(path, backup_path)
             with Luggage(path=path, passphrase=password) as l:
@@ -3862,7 +3889,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
                 l.secrets["k1"] = "v1"
             with Luggage(path=path, passphrase=password) as l:
@@ -3886,7 +3913,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
                 l.secrets["k"] = "v1"
 
@@ -3907,7 +3934,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertEqual(l.params.format_version, 1)
                 self.assertIsNone(l.params.luggage_id)
                 l.secrets["k"] = "v0"
@@ -3930,7 +3957,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
 
             # Wipe whatever create_new's own internal open already established.
@@ -3952,7 +3979,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
                 l.secrets["k"] = "v1"
             # The local record reflects the generation seen at __init__ time, not later
@@ -3985,7 +4012,7 @@ class TestRollbackDetector(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             shutil.copyfile(path, backup_path)
             # Two more full open+write+close cycles (not just one) so the local record's
@@ -4014,7 +4041,7 @@ class TestRollbackDetector(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 result = l.check_rollback_detector()
                 self.assertFalse(result["rollback_detected"])
                 self.assertIsNone(result["current_generation"])
@@ -4033,7 +4060,7 @@ class TestRollbackDetector(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             shutil.copyfile(path, backup_path)
             with Luggage(path=path, passphrase=password) as l:
@@ -4068,7 +4095,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record = l.sign("hello world")
                 self.assertTrue(l.verify_signature("hello world", record))
 
@@ -4091,7 +4118,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record_a = l.sign("message A")
                 record_b = l.sign("message B", prev_signature=record_a)
 
@@ -4114,7 +4141,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record1 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
                 record2 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
 
@@ -4133,8 +4160,8 @@ class TestSigningPrimitive(unittest.TestCase):
         path1 = _tmp_lug_path()
         path2 = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path1, passphrase=password1, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1, \
-                    Luggage.create_new(path=path2, passphrase=password2, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l2:
+            with Luggage._create_new_for_tests(path=path1, passphrase=password1, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1, \
+                    Luggage._create_new_for_tests(path=path2, passphrase=password2, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l2:
                 record = l1.sign("shared message")
                 self.assertTrue(l1.verify_signature("shared message", record))
                 self.assertFalse(l2.verify_signature("shared message", record))
@@ -4150,7 +4177,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertIsNone(l.params.luggage_id)
 
                 record_a = l.sign("v1 message A")
@@ -4170,7 +4197,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertIsNotNone(l.params.luggage_id)
                 self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
 
@@ -4187,7 +4214,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 message_str = "café étude"  # non-ASCII, to exercise UTF-8 encoding
                 record = l.sign(message_str)
                 # sign()/verify_signature() both do
@@ -4205,7 +4232,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record = l.sign("time sensitive message")
                 tampered = dict(record)
                 tampered["timestamp"] = "1999-01-01T00:00:00+00:00"
@@ -4220,7 +4247,7 @@ class TestSigningPrimitive(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record = l.sign("authentic message")
                 tampered = dict(record)
                 tampered["message_hash"] = "0" * 64  # obviously wrong, but not consulted
@@ -4254,7 +4281,7 @@ class TestSigningPrimitive(unittest.TestCase):
         path = _tmp_lug_path()
         temp_files = []
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 main = Main(luggage=l)
                 file_a = self._write_temp_file(b"cli message A")
                 file_b = self._write_temp_file(b"cli message B")
@@ -4300,7 +4327,7 @@ class TestSigningPrimitive(unittest.TestCase):
         path = _tmp_lug_path()
         file_path = self._write_temp_file(b"\x00\xffprinted message\n")
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 main = Main(luggage=l)
                 with unittest.mock.patch("builtins.print") as mock_print:
                     self.assertTrue(main.sign_data(file_path))
@@ -4393,7 +4420,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 seen_nonces = []
                 counters_after_each_operation = []
 
@@ -4436,7 +4463,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 counter_before = l._read_manifest()["nonce_counter"]
                 l.encrypted_fs["/a.txt"] = __file__
                 counter_after = l._read_manifest()["nonce_counter"]
@@ -4467,7 +4494,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 manifest = l._read_manifest()
                 manifest["a_field_this_code_does_not_know_about"] = "please-preserve-me"
                 cursor = l.db_conn.cursor()
@@ -4507,7 +4534,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 manifest = l._read_manifest()
                 self.assertIn("nonce_counter", manifest)
                 self.assertGreater(manifest["nonce_counter"], 0)
@@ -4520,7 +4547,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 l.encrypted_fs["/a.txt"] = __file__
                 l.upgrade_format(passphrase=password)
@@ -4542,7 +4569,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         os.close(backup_fd)
         os.remove(backup_path)
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             # This is the stale backup we will roll back to.
             shutil.copyfile(path, backup_path)
@@ -4581,7 +4608,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
                 counter_before = l._read_manifest()["nonce_counter"]
 
@@ -4604,7 +4631,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 record1 = l.sign("m1")
                 record2 = l.sign("m2", prev_signature=record1)
                 record3 = l.sign("m3", prev_signature=record2)
@@ -4668,7 +4695,7 @@ class TestCounterBasedNonces(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 self.assertIsNone(l.params.luggage_id)
 
                 record1 = l.sign("m1", timestamp="2024-01-01T00:00:00+00:00")
@@ -4795,7 +4822,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             self.assertEqual(info["name"], os.path.basename(path))
@@ -4832,7 +4859,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             self.assertEqual(info["format_version"], 2)
@@ -4855,7 +4882,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
             # create_new's own internal open already writes a local rollback-detector record
             # - no passphrase needed to see that from inspect().
@@ -4871,7 +4898,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass  # format_version 1 (default) - no "rollback_record_present" key at all
             self.assertNotIn("rollback_record_present", Luggage.inspect(path))
         finally:
@@ -4892,7 +4919,7 @@ class TestLuggageInfo(unittest.TestCase):
             self.assertEqual(info["argon2_time_cost"], self.fast_argon2_kwargs["argon2_time_cost"])
             self.assertEqual(info["argon2_parallelism"], self.fast_argon2_kwargs["argon2_parallelism"])
 
-            with Luggage.create_new(path=pbkdf2_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=pbkdf2_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             pbkdf2_info = Luggage.inspect(pbkdf2_path)
             self.assertEqual(pbkdf2_info["kdf"], "pbkdf2")
@@ -4911,7 +4938,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["super_secret_name"] = "super_secret_value_xyz"
 
             with unittest.mock.patch.object(
@@ -4975,7 +5002,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
 
             conn = sqlite3.connect(path)
@@ -4999,7 +5026,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             buf = io.StringIO()
@@ -5037,9 +5064,9 @@ class TestLuggageInfo(unittest.TestCase):
         path_v1 = _tmp_lug_path()
         path_v2 = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path_v1, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path_v1, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            with Luggage.create_new(path=path_v2, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path_v2, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -5085,7 +5112,7 @@ class TestLuggageInfo(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
             result = subprocess.run(
                 [sys.executable, "-m", "cryptoluggage", "info", path],
@@ -5482,7 +5509,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             with unittest.mock.patch("builtins.print") as mock_print:
@@ -5618,7 +5645,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)  # no --check: no "rollback_check" key
             rows = self._luggage_info_rows(info)
@@ -5640,7 +5667,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             info["rollback_record_present"] = False  # simulate a wiped/new-machine state
@@ -5656,7 +5683,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             self.assertNotIn("rollback_record_present", info)  # v1 has no local state
@@ -5676,7 +5703,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5690,7 +5717,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             # what --check/rollback_check_at_open puts in the dict when no rollback is detected
@@ -5708,7 +5735,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             info["rollback_check"] = {"rollback_detected": False, "current_generation": 0,
@@ -5725,7 +5752,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
             info["rollback_check"] = {"rollback_detected": True, "current_generation": 1,
@@ -5742,7 +5769,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass  # format_version 1 (default), kdf pbkdf2 (default) - neither is "best"
             info = Luggage.inspect(path)
             rows = self._luggage_info_rows(info)
@@ -5765,7 +5792,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v1"
             result = self._run_cli_info([path, "--check", "-q"], input=f"{password}\n")
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5782,7 +5809,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
                 l.secrets["k"] = "v1"
 
@@ -5804,7 +5831,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             # create_new's own internal open already writes a local record, so this machine
             # has one - default view says "present", not a verdict about it.
@@ -5822,7 +5849,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 luggage_id = l.params.luggage_id
             os.remove(_rollback_detector_path_for(luggage_id))
             result = self._run_cli_info([path, "-q"])
@@ -5837,7 +5864,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = self._run_cli_info([path, "--check", "-q"], input="definitely-wrong-password\n")
             self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5849,7 +5876,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = self._run_cli_info([path, "--check", "--json", "-q"], input=f"{password}\n")
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5868,7 +5895,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
             result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5881,7 +5908,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
             result = self._run_cli_info([path, "--check", "-q"], input=f"{password}\n")
@@ -5896,7 +5923,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_cli_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k1"] = "v1"
                 l.secrets["k2"] = "v2"
                 l.secrets["k3"] = "v3"
@@ -5944,7 +5971,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = self._run_cli_info([path, "--json", "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -5969,7 +5996,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -6190,7 +6217,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=1,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["a"] = "1"
                 l.encrypted_fs["/f.bin"] = io.BytesIO(b"data")
@@ -6348,8 +6375,8 @@ class TestAutoFireIntegration(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password,
-                                    format_version=format_version) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password,
+                                    format_version=format_version, allow_pbkdf2=True) as l:
                 return fn(Main(luggage=l), l)
         finally:
             if os.path.exists(path):
@@ -6692,7 +6719,7 @@ class TestCompaction(unittest.TestCase):
         ends up with a large sqlite freelist - i.e. real reclaimable space. Returns the open
         Luggage. Automatic compaction may well have fired along the way for format_version 2;
         tests that care about that control it explicitly instead of relying on this."""
-        luggage = Luggage.create_new(path=path, passphrase=password,
+        luggage = Luggage._create_new_for_tests(path=path, passphrase=password,
                                      format_version=format_version, kdf="pbkdf2",
                                      allow_pbkdf2=True)
         for i in range(n_files):
@@ -6783,7 +6810,7 @@ class TestCompaction(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            l = Luggage.create_new(path=path, passphrase=password, format_version=2,
+            l = Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2,
                                    kdf="pbkdf2", allow_pbkdf2=True)
             try:
                 # Plenty of mutating operations, but tiny ones: nothing meaningful is ever
@@ -7100,7 +7127,7 @@ class TestCompaction(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2,
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2,
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 buf = io.StringIO()
@@ -7155,7 +7182,7 @@ class TestEnvelopeKeyslots(unittest.TestCase):
         return PassphraseFactor(passphrase, params=self._fast_params())
 
     def _create(self, path, password, format_version=2, **kwargs):
-        return Luggage.create_new(path=path, passphrase=password,
+        return Luggage._create_new_for_tests(path=path, passphrase=password,
                                   format_version=format_version, kdf="pbkdf2",
                                   allow_pbkdf2=True, **kwargs)
 
@@ -7948,8 +7975,8 @@ class TestCommandGroups(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password,
-                                    format_version=format_version) as l:
+            with Luggage._create_new_for_tests(path=path, passphrase=password,
+                                    format_version=format_version, allow_pbkdf2=True) as l:
                 yield Main(luggage=l), l, password, path
         finally:
             for p in (path, path + ".bak"):

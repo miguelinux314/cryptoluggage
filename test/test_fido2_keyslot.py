@@ -85,7 +85,7 @@ class TestFido2Keyslot(unittest.TestCase):
         password = password or _random_password()
         path = _tmp_lug_path()
         self._paths.append(path)
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=password, format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True, **kwargs)
         return password, path, luggage
@@ -327,7 +327,7 @@ class TestFido2Keyslot(unittest.TestCase):
         self._paths.append(path)
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
@@ -361,7 +361,7 @@ class TestFido2Keyslot(unittest.TestCase):
         self._paths.append(path)
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
@@ -446,7 +446,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         password = password or _random_password()
         path = _tmp_lug_path()
         self._paths.append(path)
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=password, format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         return password, path, luggage
@@ -751,7 +751,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         path = _tmp_lug_path()
         self._paths.append(path)
         password = _random_password()
-        Luggage.create_new(path=path, passphrase=password, format_version=1,
+        Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                            kdf="pbkdf2", allow_pbkdf2=True).close()
         with self.assertRaises(ValueError) as caught:
             Luggage(path=path, passphrase=None, fido2_interaction=Fido2Interaction(),
@@ -831,7 +831,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         base = tempfile.mkdtemp(prefix="cryptoluggage-fido2-odd ")
         path = os.path.join(base, "odd?name#100%.lug")
         self._paths.append(path)
-        luggage = Luggage.create_new(path=path, passphrase=_random_password(),
+        luggage = Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
         with luggage:
             self.assertFalse(Luggage.fido2_keyslots_present(path))

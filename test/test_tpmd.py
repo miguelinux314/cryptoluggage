@@ -435,7 +435,7 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as lug:
                 main = Main(luggage=lug)
                 for line, confirm in (("tpm install", units.INSTALL_CONFIRM_TEXT),
@@ -673,7 +673,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
@@ -728,7 +728,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         self.assertFalse(Luggage.tpm_keyslots_present("/nonexistent/path.lug"))
         path = _tmp_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray(b"x" * 10),
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray(b"x" * 10),
                                     format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
             self.assertFalse(Luggage.tpm_keyslots_present(path))
@@ -753,7 +753,7 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             with lug:
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
@@ -847,7 +847,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
@@ -1817,7 +1817,7 @@ class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:

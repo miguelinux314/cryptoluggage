@@ -74,11 +74,10 @@ compatibility guarantee is that a file created today always stays readable in th
 format_version/KDF ever shipped is supported forever for reading and writing - see "Security
 model" below), never that the *default* for a newly-created file stays frozen at whatever was
 newest when it first shipped - so this default moves forward across releases, same as it just
-did going from format_version 1/`pbkdf2` to 2/`argon2id`. Pass `format_version=1` explicitly to
-`Luggage.create_new()` if you specifically need the older format (e.g. interop with a much older
-cryptoluggage installation); `cl create` has no flag for this yet. Creating a new Luggage with
-`kdf="pbkdf2"` is deprecated and refused unless `allow_pbkdf2=True` is also passed - see
-"Security model" below.
+did going from format_version 1/`pbkdf2` to 2/`argon2id`. **Creating a brand-new Luggage at
+format_version 1, or with `kdf="pbkdf2"`, is no longer supported at all** - both always raise,
+with no override - see "Security model" below. An *existing* format_version 1 or pbkdf2 Luggage
+is completely unaffected: it still opens, re-keys, and upgrades in place exactly as before.
 
 ### Open an existing Luggage at `<luggage_path>` from the CLI
 
@@ -1047,8 +1046,10 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
   exist, so deleting or injecting an entry is detected too. It also stores your secrets and encrypted file
   system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters even though
   decryption is already authenticated. Both `cl create` and `Luggage.create_new()` now default to format
-  version 2 (the latest this cryptoluggage version supports); pass `format_version=1` explicitly to
-  `Luggage.create_new()` if you specifically need the older format.
+  version 2 (the latest this cryptoluggage version supports); **creating a brand-new format_version=1
+  Luggage is no longer supported at all** - `Luggage.create_new(..., format_version=1)` always raises
+  `InvalidLuggageParamsError`, no override. An existing format_version 1 Luggage still opens, re-keys, and
+  upgrades normally - only creating a new one is refused.
 
   An existing format version 1 Luggage can be upgraded to format version 2 in place, keeping the same
   passphrase, with `cl luggage upgrade` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API);
@@ -1079,14 +1080,16 @@ which format version you use:
   - **PBKDF2**: PBKDF2-HMAC-SHA256 with a high iteration count (1 million by default) and a random salt
     (24 bytes by default). Cheap in memory, which also makes it relatively easy to parallelize on GPU/ASIC
     hardware - resists offline brute-forcing far worse than Argon2id, and cheap enough on any regular
-    PC/laptop that there's no longer a good reason to choose it for a *new* Luggage there. **Deprecated and
-    refused by default**: `Luggage.create_new(path, passphrase, kdf="pbkdf2")` and
-    `luggage.upgrade_format(passphrase, kdf="pbkdf2")` both raise `InvalidLuggageParamsError` unless
-    `allow_pbkdf2=True` is also passed (which then emits a `DeprecationWarning`) - meant only for a genuinely
-    memory-constrained device where tuning down Argon2id isn't practical either. `cl create`/`cl
-    luggage upgrade` have no flag for this at all. Simply *opening* an existing pbkdf2 Luggage is always
-    unaffected and needs no `allow_pbkdf2` - only bringing new pbkdf2-derived key material into existence
-    (creating a Luggage, changing its passphrase, or upgrading its format) is gated.
+    PC/laptop that there's no longer a good reason to choose it for a *new* Luggage there. **Creating a new
+    Luggage with it is no longer supported at all**: `Luggage.create_new(path, passphrase, kdf="pbkdf2")`
+    always raises `InvalidLuggageParamsError`, with no override - "accept pbkdf2 only for the upgrade
+    migration" is the project's own standing rule here, not a per-device exception. `upgrade_format`
+    keeps its own, separate escape hatch (`luggage.upgrade_format(passphrase, kdf="pbkdf2",
+    allow_pbkdf2=True)`, emitting a `DeprecationWarning`) - that's the "upgrade migration" case: preserving
+    an *existing* pbkdf2 Luggage's kdf across a format upgrade, not creating new pbkdf2 key material from
+    scratch. `cl create` has no flag for pbkdf2 at all. Simply *opening* an existing pbkdf2 Luggage is
+    always unaffected and needs no escape hatch - only bringing new pbkdf2-derived key material into
+    existence (creating a Luggage, or changing its passphrase to pbkdf2) is refused outright.
   - **`change_passphrase` and `upgrade_format` both default to this cryptoluggage version's current
     strongest kdf/settings** (Argon2id, with the library's own default memory/time/parallelism) **regardless
     of what the Luggage used before** - a routine passphrase change or format upgrade is also treated as an
@@ -1140,9 +1143,10 @@ repeating it.
 - **Argon2id, opt-in becoming the default** (v4.0.0): the
   memory-hard defaults (2 GiB / 1 iteration / 4 lanes) follow RFC 9106's "memory not constrained"
   recommendation rather than OWASP's server-sized numbers, since cryptoluggage is a single local interactive
-  tool with no concurrent-login RAM budget to protect. PBKDF2 stays available (`allow_pbkdf2=True`) for
-  genuinely memory-constrained devices, but is deprecated and no longer the default. See "Both formats
-  share" above.
+  tool with no concurrent-login RAM budget to protect. PBKDF2 is deprecated and no longer the default;
+  creating a brand-new Luggage with it is refused outright (no override) - it only remains reachable via
+  `upgrade_format`'s own escape hatch, for preserving an *existing* pbkdf2 Luggage's kdf across a format
+  upgrade. See "Both formats share" above.
 - **JSON instead of pickle for secrets/tree, format version 2 only** (v4.0.0): v2's AES-256-GCM already
   authenticates the ciphertext, but "knows the key" and "gets code execution in the reading process" are
   different capability tiers - an attacker who recovers your passphrase out-of-band and plants a tampered
@@ -1232,9 +1236,9 @@ Design notes worth stating explicitly:
   silently break a legitimate way in. That is detected at the next open.
 - **Nothing happens to an existing Luggage without being asked.** A format version 1 Luggage keeps deriving
   its key from its passphrase for as long as you leave it alone; `luggage upgrade` is the explicit, one-way
-  move to format version 2, which is also what gives it keyslots - one operation, not two. Pass
-  `Luggage.create_new(..., format_version=1)` for a new Luggage that must stay readable by an older
-  cryptoluggage installation; it will have no envelope, by definition.
+  move to format version 2, which is also what gives it keyslots - one operation, not two. A brand-new
+  format_version=1 Luggage can no longer be created at all (see "Both formats share" above) - only an
+  existing one keeps working this way.
 
 ### Memory hygiene
 

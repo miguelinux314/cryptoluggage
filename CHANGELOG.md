@@ -68,6 +68,15 @@ version bump: a few of these are breaking behavior changes, called out below.
   daemon; `test/test_tpm_hardware.py` (`CRYPTOLUGGAGE_HW_TESTS=1`): the TPM keyslot against the real chip. Regular runs
   skip both and print a reminder. The FIDO2 keyslot is not yet tested on real hardware (hw key pending).
 
+### Removed: `create_new`'s `allow_pbkdf2` escape hatch and format_version=1 creation
+- Creating a brand-new Luggage with `kdf="pbkdf2"`, or at `format_version=1`, is no longer supported at all -
+  both `Luggage.create_new()` calls always raise `InvalidLuggageParamsError`, with no override (the
+  `allow_pbkdf2` parameter is gone from `create_new()`'s signature entirely - passing it now raises
+  `TypeError`, not a silently-ignored no-op). `upgrade_format()` keeps its own, separate `allow_pbkdf2`
+  escape hatch unchanged, for preserving an *existing* pbkdf2 Luggage's kdf across a format upgrade - that
+  remains the one legitimate "pbkdf2 only for the upgrade migration" path. Opening, re-keying, or
+  format-upgrading an *existing* pbkdf2 or format_version=1 Luggage is completely unaffected either way.
+
 ### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
 - The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a
   writable scratch directory; on an older systemd (e.g. Ubuntu 24.04's 255) that line is silently ignored, so

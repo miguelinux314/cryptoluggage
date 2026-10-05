@@ -3207,65 +3207,78 @@ class Luggage:
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                   argon2_parallelism: int = None, allow_pbkdf2: bool = False) -> "Luggage":
+                   argon2_parallelism: int = None) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
         :param format_version: on-disk format to create. Defaults to
           LuggageParams.current_format_version - the strongest format this cryptoluggage
-          version supports (currently 2: AES-256-GCM + authenticated manifest + envelope
-          encryption, see LuggageAEAD and KeyslotFactor - a format_version 2 Luggage ALWAYS
-          gets a random master key wrapped under one initial passphrase keyslot, which is what
-          later lets a hardware key or the TPM be enrolled as an additional, independent way in,
-          and what makes a passphrase change a cheap per-slot rewrap instead of a full
-          re-encryption). Pass 1 explicitly if you specifically need the older format (e.g.
-          interop with a much older cryptoluggage installation); there is no way to convert a
-          format_version 1 Luggage back down from format_version 2 once created - see
-          ROADMAP.md item 10 for the (one-way, opt-in) 1 -> 2 upgrade path instead.
+          version supports (AES-256-GCM + authenticated manifest + envelope encryption, see
+          LuggageAEAD and KeyslotFactor - a format_version >= 2 Luggage ALWAYS gets a random
+          master key wrapped under one initial passphrase keyslot, which is what later lets a
+          hardware key or the TPM be enrolled as an additional, independent way in, and what
+          makes a passphrase change a cheap per-slot rewrap instead of a full re-encryption).
+          format_version=1 can no longer be created (see the raise below) - an EXISTING
+          format_version 1 Luggage still opens, re-keys, and upgrades normally; only creating a
+          brand-new one is refused.
         :param kdf: "pbkdf2" or "argon2id" (default, memory-hard - see LuggageParams.kdf).
-          Independent of format_version. Creating a NEW Luggage with kdf="pbkdf2" is refused
-          unless allow_pbkdf2=True is also passed - see allow_pbkdf2 below. Only affects
-          creating a brand-new Luggage: simply opening an EXISTING pbkdf2 Luggage always keeps
-          working, unaffected. (change_passphrase/upgrade_format now also default to this
-          version's strongest kdf, same reasoning as here - not "preserve whatever this
-          Luggage had before" - see their own docstrings; pass their own escape hatches if you
-          need to keep an existing Luggage on pbkdf2 across a re-key/format upgrade.)
+          Independent of format_version. Creating a NEW Luggage with kdf="pbkdf2" is no longer
+          supported at all (see the raise below) - only affects creating a brand-new Luggage:
+          simply opening an EXISTING pbkdf2 Luggage always keeps working, unaffected.
+          (change_passphrase/upgrade_format now also default to this version's strongest kdf,
+          same reasoning as here - not "preserve whatever this Luggage had before" - see their
+          own docstrings; pass their own escape hatches if you need to keep an existing Luggage
+          on pbkdf2 across a re-key/format upgrade.)
         :param argon2_memory_cost_kib: only used when kdf is "argon2id"; see LuggageParams.
         :param argon2_time_cost: only used when kdf is "argon2id"; see LuggageParams.
         :param argon2_parallelism: only used when kdf is "argon2id"; see LuggageParams.
-        :param allow_pbkdf2: DEPRECATED escape hatch. Must be True for kdf="pbkdf2" to be
-          accepted at all; has no effect for any other kdf. Argon2id resists offline
-          brute-forcing far better than PBKDF2 (see LuggageParams.kdf) and is cheap enough on
-          any regular PC/laptop that there is no longer a good reason to choose PBKDF2 for a
-          new Luggage there. The one legitimate remaining reason is a genuinely
-          memory-constrained device (Raspberry Pi, embedded, mobile) where Argon2id's default
-          2 GiB memory cost isn't practical and tuning it down defeats its purpose - for that
-          case, prefer passing smaller explicit argon2_memory_cost_kib/argon2_time_cost/
-          argon2_parallelism values sized to the device over falling back to PBKDF2 entirely;
-          reach for allow_pbkdf2=True only when that's not workable either. Emits a
-          DeprecationWarning when used. Never required to OPEN, re-key, or upgrade-format an
-          existing pbkdf2 Luggage - only to create a brand-new one.
-        :raises InvalidLuggageParamsError: if kdf="pbkdf2" is requested without
-          allow_pbkdf2=True.
+        :raises InvalidLuggageParamsError: if kdf="pbkdf2" or format_version=1 is requested.
         :return: the newly created Luggage instance
         """
+        if format_version == 1:
+            raise InvalidLuggageParamsError(
+                "Creating a new Luggage at format_version 1 is no longer supported - it has "
+                "no envelope encryption, no authenticated manifest, and derives its key "
+                "straight from the passphrase. Omit format_version (the current strongest "
+                "format is always used by default) to get it. An EXISTING format_version 1 "
+                "Luggage can still be opened, re-keyed, and upgraded in place via "
+                "upgrade_format() without restriction - only CREATING a brand-new one is "
+                "refused.")
         if kdf == "pbkdf2":
-            if not allow_pbkdf2:
-                raise InvalidLuggageParamsError(
-                    "Creating a new Luggage with kdf=\"pbkdf2\" is deprecated and refused by "
-                    "default - Argon2id (the default) resists offline brute-forcing far "
-                    "better and is cheap enough on any regular PC/laptop. If this is for a "
-                    "genuinely memory-constrained device, prefer smaller explicit "
-                    "argon2_memory_cost_kib/argon2_time_cost/argon2_parallelism values sized "
-                    "to it instead of falling back to PBKDF2. If you specifically need "
-                    "PBKDF2 anyway, pass allow_pbkdf2=True (this does not affect opening, "
-                    "re-keying, or upgrading the format of an EXISTING pbkdf2 Luggage - only "
-                    "creating a new one).")
-            warnings.warn(
-                "kdf=\"pbkdf2\" for a new Luggage is deprecated: Argon2id (the default) "
-                "resists offline brute-forcing far better and is cheap enough on any regular "
-                "PC/laptop. allow_pbkdf2=True continues to work for now, for a genuinely "
-                "memory-constrained device where tuning down Argon2id isn't practical.",
-                DeprecationWarning, stacklevel=2)
+            raise InvalidLuggageParamsError(
+                "Creating a new Luggage with kdf=\"pbkdf2\" is no longer supported - Argon2id "
+                "(the default) resists offline brute-forcing far better and is cheap enough "
+                "on any regular PC/laptop. If this is for a genuinely memory-constrained "
+                "device, pass smaller explicit argon2_memory_cost_kib/argon2_time_cost/"
+                "argon2_parallelism values sized to it instead. An existing pbkdf2 Luggage can "
+                "still be opened, re-keyed, or format-upgraded without restriction - only "
+                "CREATING a brand-new pbkdf2 Luggage is refused.")
+        return cls._create_new_impl(path, passphrase, format_version, kdf,
+                                    argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
 
+    @classmethod
+    def _create_new_for_tests(cls, path, passphrase: "Passphrase", format_version: int = None,
+                              kdf: str = None, argon2_memory_cost_kib: int = None,
+                              argon2_time_cost: int = None, argon2_parallelism: int = None,
+                              allow_pbkdf2: bool = False) -> "Luggage":
+        """Test-only bypass of create_new()'s B.1/B.2 refusals (format_version=1, kdf="pbkdf2"
+        without allow_pbkdf2) - this is what the pre-refusal create_new() used to accept, kept
+        ONLY so the test suite can still build format_version=1/pbkdf2 fixtures to verify
+        opening/re-keying/upgrading an EXISTING old Luggage keeps working. Never call this from
+        `cl` or any shipped code path - creating a brand-new pbkdf2/format_version=1 Luggage is
+        a deliberately refused, deprecated combination for anything other than tests."""
+        if kdf == "pbkdf2" and not allow_pbkdf2:
+            raise InvalidLuggageParamsError(
+                "Creating a new Luggage with kdf=\"pbkdf2\" is deprecated and refused by "
+                "default - pass allow_pbkdf2=True to this test-only bypass if the test "
+                "genuinely needs a pbkdf2 fixture.")
+        return cls._create_new_impl(path, passphrase, format_version, kdf,
+                                    argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
+
+    @classmethod
+    def _create_new_impl(cls, path, passphrase: "Passphrase", format_version: int,
+                         kdf: str, argon2_memory_cost_kib: int, argon2_time_cost: int,
+                         argon2_parallelism: int) -> "Luggage":
+        """Shared body of create_new()/_create_new_for_tests(), after whichever kdf/
+        format_version validation the caller already did."""
         # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
         # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
         # existing file, atomically (no separate exists-check/create TOCTOU race).
@@ -3523,9 +3536,13 @@ class Luggage:
           (owner's request: an explicit format upgrade is also an opportunity to bring an
           old/weaker kdf up to today's best, same reasoning as change_passphrase). Pass
           kdf="pbkdf2" explicitly (this raises unless allow_pbkdf2=True is also passed - see
-          Luggage.create_new) to keep the current kdf/settings instead. A fresh salt is
+          allow_pbkdf2 below) to keep the current kdf/settings instead. A fresh salt is
           always generated.
-        :param allow_pbkdf2: same escape hatch as Luggage.create_new - must be True for
+        :param allow_pbkdf2: the only remaining way to get a new pbkdf2-derived keyslot
+          anywhere in this library - create_new() has no such escape hatch any more (creating
+          a brand-new pbkdf2 Luggage is refused outright); this one is "pbkdf2 only for the
+          upgrade migration" - preserving an EXISTING pbkdf2 Luggage's kdf across a format
+          upgrade, not minting new pbkdf2 key material from scratch. Must be True for
           kdf="pbkdf2" to be accepted at all. Emits a DeprecationWarning when used.
         :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1,
           new_format_version is not a supported upgrade target, or kdf="pbkdf2" is requested
@@ -3545,12 +3562,14 @@ class Luggage:
             if not allow_pbkdf2:
                 raise InvalidLuggageParamsError(
                     "upgrade_format with kdf=\"pbkdf2\" is deprecated and refused by default - "
-                    "same reasoning as Luggage.create_new. Pass allow_pbkdf2=True if you "
-                    "specifically need to keep PBKDF2 through this upgrade (this does not "
-                    "affect the Luggage's format_version 1 -> 2 upgrade itself, only its kdf).")
+                    "Argon2id resists offline brute-forcing far better and is cheap enough on "
+                    "any regular PC/laptop. Pass allow_pbkdf2=True if you specifically need to "
+                    "keep PBKDF2 through this upgrade (this does not affect the Luggage's "
+                    "format_version 1 -> 2 upgrade itself, only its kdf).")
             warnings.warn(
-                "kdf=\"pbkdf2\" via upgrade_format is deprecated: same reasoning as "
-                "Luggage.create_new. allow_pbkdf2=True continues to work for now.",
+                "kdf=\"pbkdf2\" via upgrade_format is deprecated: Argon2id (the default) "
+                "resists offline brute-forcing far better and is cheap enough on any regular "
+                "PC/laptop. allow_pbkdf2=True continues to work for now.",
                 DeprecationWarning, stacklevel=2)
 
         new_params = LuggageParams(

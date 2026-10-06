@@ -43,9 +43,11 @@ version bump: a few of these are breaking behavior changes, called out below.
   top-level `tpm` group (`tpm install`/`tpm uninstall`/`tpm info`) - enrolling/removing a TPM keyslot itself
   stays under `key` (`key add tpm <mode>`, `key remove`), since that's per-luggage like every other keyslot op.
   None of the retired spellings keep an alias.
-- `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate right
-  after the passphrase is typed, in place of the old length-only warning sentence; the Luggage is still never
-  created until the passphrase is confirmed to match.
+- `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate, now
+  also with a ballpark offline-crack-time estimate next to it (e.g. "~4 million years to crack offline") - a fixed,
+  documented, attacker-favorable guess-rate assumption against this library's own default Argon2id cost, not a
+  live benchmark - right after the passphrase is typed, in place of the old length-only warning sentence; the
+  Luggage is still never created until the passphrase is confirmed to match.
 - A group's own section (`cl help key`, `cl help file`, ...) is titled `Syntax: cl help <group> <subcommand>`,
   with a "Subcommands:" sub-header (the top-level group listing keeps "Commands:"); each CLI-surface row is the
   complete, copy-paste-ready command line, with only the subcommand word itself in bold. An individual

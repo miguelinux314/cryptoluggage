@@ -933,6 +933,62 @@ _STRENGTH_BAR_WIDTH = 16
 # reasonable "you're in good shape" ceiling, not a hard security threshold.
 _STRENGTH_BAR_MAX_BITS = 80.0
 
+# A deliberately round, attacker-favorable (i.e. erring toward UNDERESTIMATING security)
+# ballpark for an offline attacker's guess rate against THIS library's own default KDF
+# (Argon2id, ~2 GiB memory cost - LuggageParams.default_argon2_memory_cost_kib): a per-guess
+# memory requirement that large makes massive parallel/GPU/ASIC cracking far more expensive
+# per guess than it would be against a fast hash, so even a well-resourced attacker is assumed
+# capped at a few thousand guesses/second, not millions/billions. NOT a live benchmark (that
+# would make this bar take real seconds to render after every keystroke) and NOT accurate at
+# all for a weaker kdf="pbkdf2" or smaller argon2 cost settings - purely a ballpark for "how
+# scared should I be of this passphrase specifically," same uncalibrated spirit as
+# passphrase_bits itself.
+_ASSUMED_OFFLINE_GUESSES_PER_SECOND = 1_000
+_SECONDS_PER_YEAR = 365.25 * 24 * 3600
+# Beyond this, "N years" stops being a meaningful number to show - anchor to a well-known
+# reference point instead (the age of the universe, ~13.8 billion years) rather than printing
+# a huge, meaningless digit string.
+_AGE_OF_UNIVERSE_YEARS = 13_800_000_000
+
+
+def _format_crack_time(bits: float) -> str:
+    """A short, human-ballpark rendering of _ASSUMED_OFFLINE_GUESSES_PER_SECOND's implied
+    crack time for a bits-bit search space - seconds/minutes/hours/days for anything under a
+    year, "N years"/"N thousand years"/"N million years"/"N billion years" beyond that, and a
+    fixed phrase once it dwarfs the age of the universe (~13.8 billion years).
+
+    Works entirely in log10-space until the very end: bits can be arbitrarily large (a long
+    pasted passphrase), and computing 2**bits as an actual (possibly gigantic) Python int - or
+    a float overflowing past ~1.8e308 - just to throw the result away as "longer than the age
+    of the universe" would be wasted, and in the extreme case slow, work.
+    """
+    log10_years = (bits * math.log10(2) - math.log10(_ASSUMED_OFFLINE_GUESSES_PER_SECOND)
+                  - math.log10(_SECONDS_PER_YEAR))
+    if log10_years >= math.log10(_AGE_OF_UNIVERSE_YEARS):
+        return "longer than the age of the universe"
+    years = 10 ** log10_years
+    seconds = years * _SECONDS_PER_YEAR
+    if seconds < 1:
+        return "under a second"
+    if seconds < 60:
+        return f"~{seconds:.0f} seconds"
+    minutes = seconds / 60
+    if minutes < 60:
+        return f"~{minutes:.0f} minutes"
+    hours = minutes / 60
+    if hours < 24:
+        return f"~{hours:.0f} hours"
+    days = hours / 24
+    if days < 365.25:
+        return f"~{days:.0f} days"
+    if years < 1_000:
+        return f"~{years:.0f} years"
+    if years < 1_000_000:
+        return f"~{years / 1_000:.0f} thousand years"
+    if years < 1_000_000_000:
+        return f"~{years / 1_000_000:.0f} million years"
+    return f"~{years / 1_000_000_000:.0f} billion years"
+
 
 def passphrase_bits(passphrase) -> float:
     """A rough, UNCALIBRATED entropy estimate in bits: len(passphrase) * log2(charset size),
@@ -975,8 +1031,12 @@ def print_strength_bar(passphrase) -> float:
     style = (_BOX_ERROR_STYLE if bits < 40 else
             _BOX_WARN_STYLE if bits < 60 else _BOX_OK_STYLE)
     bar = "█" * filled + "░" * (_STRENGTH_BAR_WIDTH - filled)
+    crack_time = _format_crack_time(bits)
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
-        (style, bar), ("", f"  ~{bits:.0f} bits (uncalibrated estimate)"),
+        (style, bar),
+        ("", f"  ~{bits:.0f} bits (uncalibrated estimate) - {crack_time} to crack offline "
+             f"(ballpark, assumes {_ASSUMED_OFFLINE_GUESSES_PER_SECOND:,}/s against this "
+             f"library's default Argon2id cost)"),
     ]), file=sys.stdout)
     return bits
 

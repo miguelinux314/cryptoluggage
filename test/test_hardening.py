@@ -23,6 +23,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 import os
 import pickle
 import random
@@ -131,6 +132,10 @@ from cryptoluggage.__main__ import (
     cli_fire,
     _TRAILING_TOKENS_REJOIN,
     SecretNotFoundError,
+    passphrase_bits,
+    print_strength_bar,
+    _format_crack_time,
+    _ASSUMED_OFFLINE_GUESSES_PER_SECOND,
 )
 
 
@@ -3437,6 +3442,59 @@ class TestMemoryHygiene(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+
+class TestCrackTimeEstimate(unittest.TestCase):
+    """cl create's strength bar also shows a ballpark offline-crack-time estimate
+    (_format_crack_time), derived from passphrase_bits under a fixed, documented,
+    attacker-favorable guess-rate assumption (_ASSUMED_OFFLINE_GUESSES_PER_SECOND) - not a
+    live benchmark, and explicitly not accurate for a weaker kdf/cost than this library's own
+    Argon2id default."""
+
+    def test_zero_bits_is_under_a_second(self):
+        self.assertEqual(_format_crack_time(0), "under a second")
+
+    def test_buckets_scale_up_sensibly(self):
+        # log2(guesses to exhaust a `bits`-bit space) == bits; picking bits so the implied
+        # number of seconds/years lands cleanly in each bucket this function distinguishes.
+        seconds_per_year = 365.25 * 24 * 3600
+        for guesses, expected_substring in (
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 30,            "seconds"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600,          "hours"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600 * 24 * 5, "days"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5,
+                 "years"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000,
+                 "thousand years"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000_000,
+                 "million years"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000_000_000,
+                 "billion years")):
+            bits = math.log2(guesses)
+            self.assertIn(expected_substring, _format_crack_time(bits), msg=bits)
+
+    def test_huge_bit_counts_never_raise_and_say_longer_than_the_universe(self):
+        # A long pasted passphrase (hundreds of characters) must never risk OverflowError
+        # (see _format_crack_time's own docstring: it stays in log-space for exactly this).
+        for bits in (500, 10_000, 1_000_000):
+            self.assertEqual(_format_crack_time(bits), "longer than the age of the universe")
+
+    def test_print_strength_bar_includes_both_bits_and_crack_time(self):
+        with unittest.mock.patch("builtins.print"):
+            printed = self._capture_formatted(lambda: print_strength_bar("short"))
+        self.assertIn("bits", printed)
+        self.assertIn("to crack offline", printed)
+        self.assertIn(f"{_ASSUMED_OFFLINE_GUESSES_PER_SECOND:,}", printed)
+
+    @staticmethod
+    def _capture_formatted(fn):
+        import prompt_toolkit
+        buf = io.StringIO()
+        with unittest.mock.patch("cryptoluggage.__main__.print_formatted_text",
+                                 side_effect=lambda ft, file=None: buf.write(
+                                     prompt_toolkit.formatted_text.fragment_list_to_text(ft))):
+            fn()
+        return buf.getvalue()
 
 
 class TestRobustnessNits(unittest.TestCase):

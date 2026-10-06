@@ -486,7 +486,14 @@ class TestV4DecoyWrites(unittest.TestCase):
     (Luggage._v4_write_item_with_decoys): every write touches decoy_count + 1 total nodes,
     real and decoy alike relocated to fresh random ids - built on top of the create/open
     bootstrap proven in TestV4Bootstrap. Standalone, not yet wired into any real Luggage
-    write path."""
+    write path.
+
+    Critical correctness rule covered throughout: a decoy candidate must NEVER be a node
+    backing some OTHER real item (e.g. writing "secrets" must never pick "tree"'s node as a
+    decoy and destroy it) - found via an end-to-end smoke test after this class's first
+    version shipped, where writing a secret after create_new(format_version=4) silently
+    destroyed the tree. Only genuinely-decoy nodes (referenced by no item in index.items)
+    are ever eligible."""
 
     def _bootstrapped(self):
         conn = sqlite3.connect(":memory:")
@@ -500,10 +507,24 @@ class TestV4DecoyWrites(unittest.TestCase):
         index = CentralIndex.read(cursor, master_aead, format_version=4)
         return conn, cursor, master_aead, index
 
+    @staticmethod
+    def _seed_decoy(cursor, master_aead, index):
+        """Manually add one genuine decoy node to the index's inventory - there is no real
+        decoy-seeding mechanism yet (see _v4_write_item_with_decoys's own docstring), so
+        tests that need an existing decoy pool build one directly."""
+        decoy_id = _draw_random_node_id(cursor)
+        plaintext = _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_DECOY, b"filler")])
+        aad = LuggageAEAD.make_aad(decoy_id, "node", 4)
+        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                       (decoy_id, master_aead.encrypt_binary(plaintext, aad=aad)))
+        index.all_node_ids = list(set(index.all_node_ids) | {decoy_id})
+        return decoy_id
+
     def test_write_relocates_the_real_node_and_updates_the_index(self):
         conn, cursor, master_aead, index = self._bootstrapped()
         try:
             old_secrets_node_id = index.items["secrets"]["node_id"]
+            old_tree_node_id = index.items["tree"]["node_id"]
             Luggage._v4_write_item_with_decoys(
                 cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
                 json.dumps({"k": "v"}).encode("utf-8"), decoy_count=1)
@@ -513,6 +534,8 @@ class TestV4DecoyWrites(unittest.TestCase):
             # The old row is gone (converted/relocated away, never left stale).
             cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (old_secrets_node_id,))
             self.assertIsNone(cursor.fetchone())
+            # "tree" is a real item, not a decoy candidate - its node must be untouched.
+            self.assertEqual(index.items["tree"]["node_id"], old_tree_node_id)
             reread = CentralIndex.read(cursor, master_aead, format_version=4)
             aad = LuggageAEAD.make_aad(new_secrets_node_id, "node", 4)
             cursor.execute("SELECT token FROM token_store WHERE id = ?", (new_secrets_node_id,))
@@ -520,37 +543,48 @@ class TestV4DecoyWrites(unittest.TestCase):
             payload = _unpack_node_blocks(plaintext)[0].payload
             self.assertEqual(json.loads(payload), {"k": "v"})
             self.assertEqual(reread.items["secrets"]["node_id"], new_secrets_node_id)
+            self.assertEqual(reread.items["tree"]["node_id"], old_tree_node_id)
         finally:
             conn.close()
 
-    def test_write_touches_decoy_count_plus_one_nodes_total(self):
+    def test_no_decoy_pool_yet_means_only_the_real_node_is_touched(self):
+        """A freshly bootstrapped Luggage has zero genuinely-decoy nodes (only "secrets"/
+        "tree", both real items) - asking for decoys must not raise and must not touch
+        "tree", just silently write 0 decoys until a decoy pool actually exists."""
         conn, cursor, master_aead, index = self._bootstrapped()
         try:
             before_ids = set(index.all_node_ids)
             Luggage._v4_write_item_with_decoys(
                 cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
-                b"{}", decoy_count=1)
+                b"{}", decoy_count=50)
             conn.commit()
             after_ids = set(index.all_node_ids)
-            # 1 real (secrets) + 1 decoy (the only other candidate: "tree") = 2 nodes
-            # relocated; total count of ids on disk stays the same (2 before, 2 after).
             self.assertEqual(len(before_ids), 2)
             self.assertEqual(len(after_ids), 2)
-            self.assertEqual(before_ids.isdisjoint(after_ids), True)
+            # Only the secrets node id changed; tree's is untouched.
+            self.assertEqual(len(before_ids & after_ids), 1)
         finally:
             conn.close()
 
-    def test_decoy_count_is_capped_when_too_few_other_nodes_exist(self):
-        """A freshly bootstrapped Luggage only has one OTHER node ("tree") besides the one
-        being written ("secrets") - asking for more decoys than exist must not raise, just
-        silently cap to what's available."""
+    def test_existing_decoys_are_relocated_and_other_items_never_touched(self):
         conn, cursor, master_aead, index = self._bootstrapped()
         try:
+            decoy_id = self._seed_decoy(cursor, master_aead, index)
+            old_tree_node_id = index.items["tree"]["node_id"]
             Luggage._v4_write_item_with_decoys(
                 cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
-                b"{}", decoy_count=50)
+                b"{}", decoy_count=1)
             conn.commit()
-            self.assertEqual(len(index.all_node_ids), 2)
+            # The seeded decoy is gone from its old id (relocated) ...
+            cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (decoy_id,))
+            self.assertIsNone(cursor.fetchone())
+            # ... replaced by exactly one new id that is neither secrets' nor tree's.
+            other_ids = set(index.all_node_ids) - {index.items["secrets"]["node_id"],
+                                                    index.items["tree"]["node_id"]}
+            self.assertEqual(len(other_ids), 1)
+            self.assertNotIn(decoy_id, other_ids)
+            # "tree" (a real item, never a decoy candidate) is untouched.
+            self.assertEqual(index.items["tree"]["node_id"], old_tree_node_id)
         finally:
             conn.close()
 
@@ -571,6 +605,142 @@ class TestV4DecoyWrites(unittest.TestCase):
             self.assertEqual(json.loads(_unpack_node_blocks(plaintext)[0].payload), {"i": 4})
         finally:
             conn.close()
+
+
+class TestV4PublicAPI(unittest.TestCase):
+    """format_version 4 wired into the real public API: Luggage.create_new(format_version=4)
+    and Luggage(path, passphrase) now actually work, with secrets CRUD fully supported. File
+    storage, keyslot management (list/enroll/revoke), change_passphrase, and the rollback
+    detector are explicitly NOT yet implemented for format_version 4 - each raises a clear
+    error rather than silently misbehaving (see ROADMAP.md). The CLI (`cl create` etc.) has no
+    way to reach format_version 4 at all yet - this is Python-API-only, opt-in via an explicit
+    format_version=4 argument nothing in `cl` ever passes."""
+
+    def test_create_open_secrets_and_tree_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                self.assertEqual(l.params.format_version, 4)
+                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
+                l.secrets["k1"] = "v1"
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+                self.assertEqual(list(l.encrypted_fs.root.children), [])
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+                l.secrets["k2"] = "v2"
+                del l.secrets["k1"]
+
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(dict(l.secrets), {"k2": "v2"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_wrong_passphrase_fails_cleanly(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4):
+                pass
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=_random_password())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_tpm_and_fido2_are_not_yet_supported_for_open(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4):
+                pass
+            with self.assertRaises(ValueError):
+                Luggage(path=path, passphrase=None, try_tpm=False)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_file_storage_raises_not_implemented(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                with self.assertRaises(NotImplementedError):
+                    l.encrypted_fs.insert_disk_file("/a.txt", __file__)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_keyslot_management_raises_not_implemented(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                with self.assertRaises(NotImplementedError):
+                    l.list_keyslots()
+                with self.assertRaises(NotImplementedError):
+                    l.enroll_keyslot(PassphraseFactor(_random_password()))
+                with self.assertRaises(NotImplementedError):
+                    l.revoke_keyslot("whatever")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_raises_not_implemented(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                with self.assertRaises(NotImplementedError):
+                    l.change_passphrase(_random_password())
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rollback_detector_reports_nothing_to_check(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                result = l.check_rollback_detector()
+                self.assertEqual(result, {"rollback_detected": False,
+                                          "current_generation": None,
+                                          "recorded_generation": None})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_compact_force_works_and_updates_last_compacted_generation(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["k"] = "v"
+                result = l.compact(force=True)
+                self.assertTrue(result["compacted"])
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=4)
+                self.assertEqual(index.last_compacted_generation, index.generation)
+            # Still opens and reads correctly after compaction.
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(dict(l.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cl_create_cannot_reach_format_version_4(self):
+        """The CLI's one-shot `create` dispatch never passes format_version to
+        Luggage.create_new() at all - format_version 4 is Python-API-only for now, reachable
+        only via an explicit keyword argument nothing in cl ever passes. This is what keeps
+        it fully isolated from ordinary cl users. Checked textually (not by calling create,
+        which would prompt for a passphrase) against the actual dispatch source."""
+        import inspect as _inspect
+        source = _inspect.getsource(cryptoluggage.__main__)
+        call_start = source.index("cryptoluggage.Luggage.create_new(")
+        call_text = source[call_start:source.index(")", call_start) + 1]
+        self.assertNotIn("format_version", call_text)
 
 
 class TestAtomicRekey(unittest.TestCase):
@@ -6448,8 +6618,7 @@ class TestCliCreateDefaults(unittest.TestCase):
                 input=f"{password}\n{password}\n", text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             info = Luggage.inspect(path)
-            self.assertEqual(info["format_version"],
-                            max(LuggageParams.supported_format_versions))
+            self.assertEqual(info["format_version"], LuggageParams.current_format_version)
             self.assertEqual(info["kdf"], "argon2id")
             self.assertIn("luggage_id", info)
             self.assertIsNotNone(info["luggage_id"])
@@ -6468,8 +6637,7 @@ class TestCliCreateDefaults(unittest.TestCase):
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password) as l:
-                self.assertEqual(l.params.format_version,
-                                max(LuggageParams.supported_format_versions))
+                self.assertEqual(l.params.format_version, LuggageParams.current_format_version)
                 self.assertEqual(l.params.kdf, "argon2id")
         finally:
             if os.path.exists(path):

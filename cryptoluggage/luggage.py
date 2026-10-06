@@ -718,7 +718,13 @@ class LuggageParams:
     # nothing about opening an existing Luggage depends on this constant, only on
     # supported_format_versions/supported_kdfs staying a superset of every format ever shipped.
     current_format_version = 2
-    supported_format_versions = (1, 2)
+    # 4 is deliberately listed here (openable) even though create_new()'s own default
+    # (current_format_version above) does not yet point at it - see
+    # print_luggage_info/print_upgrade_recommendation_if_needed/Main.change_password in
+    # __main__.py, which key their "is this the best format" nudge off current_format_version
+    # directly, never off max(supported_format_versions), exactly so that growing this tuple
+    # ahead of promoting a new default never mis-recommends an unready format to a real user.
+    supported_format_versions = (1, 2, 4)
 
     # Key derivation function. Independent of format_version (it only affects how the master
     # key is derived from the passphrase, not how tokens are subsequently encrypted), so an
@@ -1488,6 +1494,11 @@ class SecretsDict(sortedcontainers.SortedDict):
         self.write_to_db(commit=True)
 
     def write_to_db(self, commit=True):
+        if self.luggage.params.format_version == 4:
+            self.luggage._v4_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps())
+            if commit:
+                self.luggage.db_conn.commit()
+            return
         cursor = self.luggage.db_conn.cursor()
         cursor.execute(
             "REPLACE INTO token_store (id, token) VALUES (?, ?)",
@@ -1519,6 +1530,19 @@ class SecretsDict(sortedcontainers.SortedDict):
                 raise LuggageClosedError()
             else:
                 raise ex
+
+        if luggage.params.format_version == 4:
+            luggage._secrets = SecretsDict(luggage=luggage)
+            payload = luggage._v4_read_item("secrets", BLOCK_CONTENT_TYPE_SECRETS)
+            try:
+                secrets_dict = json.loads(payload.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+                raise BadPasswordOrCorruptedException(
+                    "Could not JSON-decode the secrets dict.") from ex
+            if not isinstance(secrets_dict, dict):
+                raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
+            luggage._secrets.update(secrets_dict)
+            return luggage._secrets
 
         # Load encrypted secrets
         for secrets_token, in cursor.execute(r"SELECT token FROM token_store"
@@ -1557,7 +1581,17 @@ class EncryptedFS(model.Dir):
         # Held as a weakref for the same reason as SecretsDict._luggage_ref above.
         self._luggage_ref = weakref.ref(luggage)
         cursor = self.luggage.db_conn.cursor()
-        if root is None:
+        if root is None and self.luggage.params.format_version == 4:
+            payload = self.luggage._v4_read_item("tree", BLOCK_CONTENT_TYPE_TREE)
+            try:
+                root_obj = _tree_from_jsonable(json.loads(payload.decode("utf-8")))
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as ex:
+                raise BadPasswordOrCorruptedException(
+                    "Could not JSON-decode the encrypted filesystem tree.") from ex
+            if not isinstance(root_obj, model.Dir):
+                raise pickle.UnpicklingError("Loaded root is not a Dir")
+            self.root = root_obj
+        elif root is None:
             for root_node_token, in cursor.execute(r"SELECT token FROM token_store"
                                                    f" WHERE id={self.luggage.root_folder_id:d}"):
                 decrypted = self.luggage.decrypt_row(self.luggage.root_folder_id, root_node_token)
@@ -1623,6 +1657,12 @@ class EncryptedFS(model.Dir):
           to the db, and changes are commited after insertion. If not None,
           this cursor is used and changes are NOT commited.
         """
+        if self.luggage.params.format_version == 4:
+            raise NotImplementedError(
+                "File storage is not yet implemented for format_version 4 (it needs the "
+                "logical item-id indirection through the central index that attached "
+                "secret files will also use - see ROADMAP.md). Only secrets are supported "
+                "so far.")
         target_dir, target_name = self.get_target_dir_and_name(
             target_path=virtual_path, source_file_or_path=file_or_path)
 
@@ -1989,6 +2029,12 @@ class EncryptedFS(model.Dir):
             pass
 
     def _replace_root_dumps(self, cursor, commit=False):
+        if self.luggage.params.format_version == 4:
+            self.luggage._v4_write_item(
+                "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
+            if commit:
+                self.luggage.db_conn.commit()
+            return
         cursor.execute(r"REPLACE INTO token_store (id, token) VALUES (?, ?)",
                        (self.luggage.root_folder_id,
                         self.luggage.encrypt_row(
@@ -2110,6 +2156,12 @@ class Luggage:
     # or maliciously oversized row must fail cheaply instead of being handed to a parser.
     # Orders of magnitude above any realistic row (a slot is a few hundred bytes).
     max_keyslots_row_bytes = 1024 * 1024
+    # format_version 4 only: how many OTHER existing nodes also get relocated as decoys on
+    # every write (see _v4_write_item_with_decoys) - a placeholder default, NOT yet tuned:
+    # the plan's own design explicitly defers the real default to empirical measurement
+    # (block/timing counts on realistic data), not a number picked in the abstract. Revisit
+    # before this is considered production-ready.
+    v4_decoy_count = 2
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -2340,11 +2392,16 @@ class Luggage:
         """
         if self.params.format_version == 1:
             return False
-        manifest = self._read_manifest()
-        generation = manifest["generation"]
-        # Absent on any manifest predating this feature - treat as "never compacted", i.e. 0,
-        # exactly like nonce_counter's own absent-means-nothing-reserved-yet convention.
-        last_compacted = manifest.get("last_compacted_generation", 0)
+        if self.params.format_version == 4:
+            index = CentralIndex.read(self.db_conn.cursor(), self.master_aead, format_version=4)
+            generation, last_compacted = index.generation, index.last_compacted_generation
+        else:
+            manifest = self._read_manifest()
+            generation = manifest["generation"]
+            # Absent on any manifest predating this feature - treat as "never compacted",
+            # i.e. 0, exactly like nonce_counter's own absent-means-nothing-reserved-yet
+            # convention.
+            last_compacted = manifest.get("last_compacted_generation", 0)
         if generation - last_compacted < self.compaction_cooldown_generations:
             return False
         file_size = os.path.getsize(self.path)
@@ -2448,7 +2505,13 @@ class Luggage:
         # Record that a compaction actually ran, so the cooldown restarts from here (see
         # _compaction_is_due). format_version 1 has no manifest to record it in, and never
         # auto-compacts anyway.
-        if self.params.format_version >= 2:
+        if self.params.format_version == 4:
+            cursor = self.db_conn.cursor()
+            index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+            index.last_compacted_generation = index.generation
+            index.write(cursor, self.master_aead, format_version=4)
+            self.db_conn.commit()
+        elif self.params.format_version >= 2:
             cursor = self.db_conn.cursor()
             manifest = self._read_manifest()
             new_manifest = dict(manifest)
@@ -2953,6 +3016,13 @@ class Luggage:
                 "This is a format_version 1 Luggage, so it has no keyslots - its master key is "
                 "derived directly from its passphrase. Upgrade it to format_version 2 "
                 "(upgrade_format) to give it keyslots.")
+        if self.params.format_version == 4:
+            # format_version 4's keyslot row lives at a different id/shape (padded, id=0) -
+            # _read_keyslots below assumes format_version 1/2's keyslots_id (-5) and would
+            # otherwise raise a confusing "keyslot row is missing" rather than this clear
+            # message. Not yet implemented for format_version 4 - see ROADMAP.md.
+            raise NotImplementedError(
+                "list_keyslots is not yet implemented for format_version 4 - see ROADMAP.md.")
         listed = []
         for slot in self._read_keyslots():
             entry = {"slot_id": slot.get("slot_id"), "type": None}
@@ -3053,6 +3123,9 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
+        if self.params.format_version == 4:
+            raise NotImplementedError(
+                "enroll_keyslot is not yet implemented for format_version 4 - see ROADMAP.md.")
         # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
         # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
         # slots (e.g. TPM slots at different PCR levels, looked up by slot_id in local per-user
@@ -3117,6 +3190,9 @@ class Luggage:
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to revoke.")
+        if self.params.format_version == 4:
+            raise NotImplementedError(
+                "revoke_keyslot is not yet implemented for format_version 4 - see ROADMAP.md.")
         slots = self._read_keyslots()
         remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
         if len(remaining) == len(slots):
@@ -3274,7 +3350,11 @@ class Luggage:
           if this Luggage has no luggage_id (format_version 1, or a format_version 2 file
           predating item 16) - there is nothing to check.
         """
-        if self.params.format_version < 2 or self.params.luggage_id is None:
+        # format_version 4: no rollback detector yet (it is built on format_version 2's
+        # manifest row, which v4 has no equivalent of) - a known, explicitly scoped gap (see
+        # ROADMAP.md), treated the same as "nothing to check" rather than raising.
+        if (self.params.format_version < 2 or self.params.format_version == 4
+                or self.params.luggage_id is None):
             return {"rollback_detected": False, "current_generation": None,
                    "recorded_generation": None}
         verified, stored_info, current_generation = self._read_rollback_detector()
@@ -3446,7 +3526,11 @@ class Luggage:
             # Ensure the secrets and the fs can be decrypted with the provided password
             _ = self.secrets
             _ = self.encrypted_fs
-            if self.params.format_version >= 2:
+            # format_version 4: no manifest-equivalent integrity check or rollback detector
+            # yet (both are shaped around format_version 2's manifest row, which v4 has no
+            # equivalent of) - a known, explicitly scoped gap (see ROADMAP.md), not a silent
+            # omission. format_version 1 never had either, unchanged.
+            if self.params.format_version == 2:
                 self._verify_manifest_matches_disk()
                 if update_rollback_detector:
                     self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
@@ -3536,6 +3620,9 @@ class Luggage:
                          argon2_parallelism: int) -> "Luggage":
         """Shared body of create_new()/_create_new_for_tests(), after whichever kdf/
         format_version validation the caller already did."""
+        if format_version == 4:
+            return cls._create_new_v4_file(path, passphrase, kdf, argon2_memory_cost_kib,
+                                           argon2_time_cost, argon2_parallelism)
         # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
         # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
         # existing file, atomically (no separate exists-check/create TOCTOU race).
@@ -3648,6 +3735,43 @@ class Luggage:
         return Luggage(path=path, passphrase=passphrase)
 
     @classmethod
+    def _create_new_v4_file(cls, path, passphrase: "Passphrase", kdf: str = None,
+                            argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
+                            argon2_parallelism: int = None) -> "Luggage":
+        """format_version 4's create_new()/_create_new_impl dispatch target: pre-creates the
+        file/table exactly like format_version 1/2 (see _create_new_impl just above), then
+        bootstraps the node/block state via _create_new_v4_bootstrap and saves the plaintext
+        params row. kdf is always None or "argon2id" here - create_new()'s own guard already
+        refuses kdf="pbkdf2" for every format_version before this is ever reached."""
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            raise FileExistsError(
+                f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
+                f"manually first if you want to proceed.") from None
+
+        conn = sqlite3.connect(path)
+        c = conn.cursor()
+        c.execute("PRAGMA secure_delete = ON")
+        c.execute(r"CREATE TABLE token_store ("
+                  r"    id INTEGER PRIMARY KEY, "
+                  r"    token BLOB)")
+        c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
+
+        luggage_id = cls._create_new_v4_bootstrap(
+            c, passphrase, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
+
+        luggage_params = LuggageParams(
+            format_version=4, kdf=kdf, argon2_memory_cost_kib=argon2_memory_cost_kib,
+            argon2_time_cost=argon2_time_cost, argon2_parallelism=argon2_parallelism,
+            luggage_id=luggage_id)
+        cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
+
+        conn.commit()
+        conn.close()
+        return Luggage(path=path, passphrase=passphrase)
+
+    @classmethod
     def _create_new_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase",
                                  argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
                                  argon2_parallelism: int = None) -> str:
@@ -3704,14 +3828,12 @@ class Luggage:
         return luggage_id
 
     @classmethod
-    def _open_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> dict:
-        """Inverse of _create_new_v4_bootstrap: unlock a format_version 4 Luggage's keyslots
-        and read back its full node/block state. Same standalone caveat as above.
+    def _v4_unlock(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> bytes:
+        """format_version 4 only: read the keyslots row (id=0) and unwrap the master key via
+        the given passphrase - the v4 equivalent of _open()'s keyslot-trial step for v1/v2.
 
-        :return: {"master_key": bytes, "secrets": dict, "tree": model.Dir}, exactly the
-          in-memory shapes format_version 1/2 already use.
-        """
-        format_version = 4
+        Currently passphrase-only: no TPM/FIDO2 attempt yet for format_version 4 - a known,
+        explicitly scoped gap (see ROADMAP.md), not a silent omission."""
         cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.v4_keyslots_id,))
         row = cursor.fetchone()
         if row is None:
@@ -3719,28 +3841,48 @@ class Luggage:
         slots = _unpack_keyslots_row(bytes(row[0]))
         master_key, _slot_id, _slot_type = cls._master_key_from_keyslots(
             slots, [PassphraseFactor(passphrase)], luggage_id)
-        master_aead = LuggageAEAD(key=master_key)
+        return master_key
 
-        index = CentralIndex.read(cursor, master_aead, format_version)
+    @classmethod
+    def _v4_read_item_payload(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
+                              index: "CentralIndex", item_name: str,
+                              expected_content_type: int) -> bytes:
+        """format_version 4 only: resolve item_name through index and return its decrypted,
+        unpacked payload bytes (caller decodes - JSON for secrets/tree today)."""
+        item = index.items.get(item_name)
+        if item is None:
+            raise LuggageIntegrityError(f"Central index is missing its {item_name!r} item.")
+        node_id = item["node_id"]
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,))
+        node_row = cursor.fetchone()
+        if node_row is None:
+            raise LuggageIntegrityError(f"Node {node_id} ({item_name}) is missing.")
+        aad = LuggageAEAD.make_aad(node_id, "node", 4)
+        plaintext = master_aead.decrypt_binary(bytes(node_row[0]), aad=aad)
+        blocks = _unpack_node_blocks(plaintext)
+        if len(blocks) != 1 or blocks[0].content_type != expected_content_type:
+            raise LuggageIntegrityError(f"Corrupted {item_name} block.")
+        return blocks[0].payload
+
+    @classmethod
+    def _open_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> dict:
+        """Inverse of _create_new_v4_bootstrap: unlock a format_version 4 Luggage's keyslots
+        and read back its full node/block state. Same standalone caveat as above.
+
+        :return: {"master_key": bytes, "secrets": dict, "tree": model.Dir}, exactly the
+          in-memory shapes format_version 1/2 already use.
+        """
+        master_key = cls._v4_unlock(cursor, passphrase, luggage_id)
+        master_aead = LuggageAEAD(key=master_key)
+        index = CentralIndex.read(cursor, master_aead, format_version=4)
         result = {"master_key": master_key}
         for item_name, expected_content_type, decode in (
                 ("secrets", BLOCK_CONTENT_TYPE_SECRETS, json.loads),
                 ("tree", BLOCK_CONTENT_TYPE_TREE,
                  lambda raw: _tree_from_jsonable(json.loads(raw)))):
-            item = index.items.get(item_name)
-            if item is None:
-                raise LuggageIntegrityError(f"Central index is missing its {item_name!r} item.")
-            node_id = item["node_id"]
-            cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,))
-            node_row = cursor.fetchone()
-            if node_row is None:
-                raise LuggageIntegrityError(f"Node {node_id} ({item_name}) is missing.")
-            aad = LuggageAEAD.make_aad(node_id, "node", format_version)
-            plaintext = master_aead.decrypt_binary(bytes(node_row[0]), aad=aad)
-            blocks = _unpack_node_blocks(plaintext)
-            if len(blocks) != 1 or blocks[0].content_type != expected_content_type:
-                raise LuggageIntegrityError(f"Corrupted {item_name} block.")
-            result[item_name] = decode(blocks[0].payload.decode("utf-8"))
+            payload = cls._v4_read_item_payload(cursor, master_aead, index, item_name,
+                                                expected_content_type)
+            result[item_name] = decode(payload.decode("utf-8"))
         return result
 
     @classmethod
@@ -3749,25 +3891,35 @@ class Luggage:
                                    payload: bytes, decoy_count: int) -> None:
         """format_version 4 only: write (or overwrite) the node backing logical item
         item_name with payload, relocating it to a freshly drawn random node id - never
-        patched in place - plus decoy_count additional decoys, each an EXISTING other node
-        also relocated to a fresh random id with fresh (meaningless) content. A write
-        therefore always touches decoy_count + 1 total nodes, real and decoy alike
-        indistinguishable from outside (same AAD role "node", same padded size, same
-        relocate-on-every-write treatment - see ROADMAP.md's structural privacy redesign).
+        patched in place - plus decoy_count additional decoys, each an EXISTING PURE-DECOY
+        node (one backing no item at all) also relocated to a fresh random id with fresh
+        (meaningless) content. A write therefore always touches decoy_count + 1 total nodes,
+        real and decoy alike indistinguishable from outside (same AAD role "node", same
+        padded size, same relocate-on-every-write treatment - see ROADMAP.md's structural
+        privacy redesign).
+
+        Critical correctness rule, found by an end-to-end smoke test, not by design review:
+        a decoy candidate must NEVER be a node backing some OTHER real item (e.g. relocating
+        "secrets" must never pick the node backing "tree" as a decoy and overwrite it with
+        meaningless content) - only genuinely-decoy nodes (not referenced by ANY item in
+        index.items) are eligible.
 
         Mutates and re-writes index (caller still owns committing the transaction).
         Standalone, not yet wired into any real Luggage write path (SecretsDict/EncryptedFS
         still only know format_version 1/2's fixed ids).
 
-        :param decoy_count: how many OTHER existing nodes to also relocate as decoys this
-          write - capped to however many other nodes actually exist (e.g. a near-empty,
-          freshly created Luggage may have none yet; this is an expected, not an error,
-          condition - early writes simply get fewer decoys until real content accumulates).
+        :param decoy_count: how many existing PURE-DECOY nodes to also relocate this write -
+          capped to however many actually exist. **Known gap, not yet addressed**: nothing
+          currently seeds the decoy pool itself - a freshly bootstrapped Luggage starts with
+          zero decoy nodes (only "secrets"/"tree", both real items), so decoy_count has no
+          effect at all until some future mechanism actually creates decoy nodes to draw
+          from. See ROADMAP.md.
         """
         format_version = 4
         old_node_id = index.items.get(item_name, {}).get("node_id")
-        other_ids = [nid for nid in index.all_node_ids if nid != old_node_id]
-        decoy_ids = secrets.SystemRandom().sample(other_ids, min(decoy_count, len(other_ids)))
+        real_node_ids = {item["node_id"] for item in index.items.values()}
+        decoy_pool = [nid for nid in index.all_node_ids if nid not in real_node_ids]
+        decoy_ids = secrets.SystemRandom().sample(decoy_pool, min(decoy_count, len(decoy_pool)))
 
         remaining_ids = set(index.all_node_ids) - {old_node_id} - set(decoy_ids)
 
@@ -3794,6 +3946,24 @@ class Luggage:
         index.all_node_ids = list(remaining_ids)
         index.generation += 1
         index.write(cursor, master_aead, format_version)
+
+    def _v4_read_item(self, item_name: str, expected_content_type: int) -> bytes:
+        """format_version 4 only: instance-level convenience wrapper around
+        _v4_read_item_payload, for an already-open Luggage (self.db_conn/self.master_aead)."""
+        cursor = self.db_conn.cursor()
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        return self._v4_read_item_payload(cursor, self.master_aead, index, item_name,
+                                          expected_content_type)
+
+    def _v4_write_item(self, item_name: str, content_type: int, payload: bytes,
+                       cursor: sqlite3.Cursor = None) -> None:
+        """format_version 4 only: instance-level convenience wrapper around
+        _v4_write_item_with_decoys, for an already-open Luggage. Does not commit - same
+        convention as encrypt_row's own cursor parameter."""
+        cursor = self.db_conn.cursor() if cursor is None else cursor
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        self._v4_write_item_with_decoys(cursor, self.master_aead, index, item_name, content_type,
+                                        payload, decoy_count=self.v4_decoy_count)
 
     def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.
@@ -3834,6 +4004,18 @@ class Luggage:
             params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
         else:
             params.luggage_id = None
+
+        if self.params.format_version == 4:
+            # format_version 4's keyslot row lives at a different id/shape (padded, id=0)
+            # and _rewrap_keyslot_for_new_passphrase below assumes format_version 1/2's
+            # manifest-based nonce counter and keyslots_id (-5) throughout - reusing it
+            # unguarded would silently write the new slot to the wrong, unused location,
+            # leaving the OLD passphrase in effect with no visible error. Not yet
+            # implemented for format_version 4 - a known, explicitly scoped gap (see
+            # ROADMAP.md), not a silent omission.
+            raise NotImplementedError(
+                "change_passphrase is not yet implemented for format_version 4 - see "
+                "ROADMAP.md.")
 
         # format_version >= 2 always means an envelope (see LuggageParams), so a re-key is a
         # cheap per-slot rewrap: the master key is random and never changes, so not one content
@@ -4527,6 +4709,20 @@ class Luggage:
         self._keyslots_digest = None
         self._unlocked_slot_id = None
         self._unlocked_slot_type = None
+        if self.params.format_version == 4:
+            # format_version 4 only: a different keyslot row location/shape (padded, id=0 -
+            # see _v4_unlock) and no central-index concept for TPM/FIDO2 yet - passphrase-only
+            # for now, a known, explicitly scoped gap (see ROADMAP.md), not a silent omission.
+            if passphrase is None:
+                raise ValueError(
+                    "This is a format_version 4 Luggage: it currently only supports opening "
+                    "with a passphrase (TPM/FIDO2 keyslots are not yet wired for format_version "
+                    "4 - see ROADMAP.md).")
+            master_key = self._v4_unlock(c, passphrase, self.params.luggage_id)
+            self._unlocked_slot_type = "passphrase"
+            master_fernet = None
+            master_aead = LuggageAEAD(key=master_key)
+            return conn, master_fernet, master_aead
         if self.params.format_version >= 2:
             factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
             # Order: passphrase first when supplied (an API caller who typed one never pays for a

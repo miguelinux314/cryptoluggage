@@ -724,14 +724,24 @@ class TestLuggageIntegration(FakeTpmTestCase):
                 self.assertEqual(reopened.params.format_version, 4)
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
 
-    # NOTE: test_multiple_bind_levels_coexist's 3-bind-level scenario is NOT mirrored here
-    # for format_version 4. Measured directly: an initial passphrase slot plus one TPM-sealed
-    # slot is 2949 bytes (fits the 4032-byte MAX_BLOCK_SIZE keyslots row); a SECOND TPM slot
-    # pushes it to 4931 bytes, over the limit, since format_version 4's keyslots row (id=0)
-    # is still a single, unchained block (chaining it is the very next item on ROADMAP.md's
-    # own list, reprioritized ahead of decoy-pool seeding specifically because of this
-    # finding). This is a real, pre-existing ceiling on today's format_version 4 - not a bug
-    # in, and not fixed by, the TPM/FIDO2 open-support work this file's new tests check.
+    def test_multiple_bind_levels_coexist_format_version_4(self):
+        """Originally failed (not a bug in TPM/FIDO2 open support, but a real, pre-existing
+        gap it exposed): an initial passphrase slot plus one TPM-sealed slot is 2949 bytes
+        (fits the 4032-byte MAX_BLOCK_SIZE keyslots row); a second TPM slot pushed it to
+        4931 bytes, over the limit, since format_version 4's keyslots row was a single,
+        unchained block. Now chains (see _pack_keyslots_row_chain/_read_keyslots_row_chain)
+        - this is the exact scenario that motivated adding that."""
+        with self._v4_lug() as (password, path, lug):
+            with lug:
+                slot_none = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                slot_machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                slot_os = lug.enroll_keyslot(Tpm2Factor(bind="os"))
+                self.assertEqual(len({slot_none, slot_machine, slot_os}), 3)
+                with self.assertRaises(KeyslotError):
+                    lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
+                self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+                self.assertEqual(len(reopened.list_keyslots()), 4)
 
     def test_revoke_forgets_local_auth_secret_format_version_4(self):
         with self._v4_lug() as (password, path, lug):

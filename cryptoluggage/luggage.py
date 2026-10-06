@@ -1523,21 +1523,107 @@ class CentralIndex:
 # in the same node/block envelope as everything else, so its SIZE no longer reveals the slot
 # count/shape the way format_version 1/2's bare JSON row does. Still fully unencrypted by
 # necessity (the master key is not known yet when an unlock attempt starts) - only the row's
-# size is hidden here, not its content. Standalone, not yet wired into any Luggage keyslot
-# read/write path (_read_keyslots_raw_from/_write_keyslots remain format_version 1/2's own,
-# untouched code, forever).
-def _pack_keyslots_row(slots: list, target_total_size: int = MAX_BLOCK_SIZE) -> bytes:
+# size is hidden here, not its content.
+def _pack_keyslots_row(slots: list, cursor: sqlite3.Cursor = None,
+                       target_total_size: int = MAX_BLOCK_SIZE) -> bytes:
+    """Pack slots into a single MAX_BLOCK_SIZE block if it fits. If it does not, chains
+    across additional PLAINTEXT nodes (see _pack_keyslots_row_chain) - cursor is then
+    required, to draw the continuation links' node ids; omitting it in that case raises
+    ValueError exactly as before chaining existed (a caller with no cursor, e.g. a test
+    exercising the pure single-block primitive, gets the same clean failure it always has).
+    Returns the HEAD node's bytes only (what the caller stores at id=0); any continuation
+    links are inserted into token_store directly, as a side effect, via cursor."""
     payload = json.dumps(slots).encode("utf-8")
-    return _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_KEYSLOTS, payload)],
-                              target_total_size=target_total_size)
+    try:
+        return _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_KEYSLOTS, payload)],
+                                  target_total_size=target_total_size)
+    except ValueError:
+        if cursor is None:
+            raise
+        return _pack_keyslots_row_chain(cursor, payload, target_total_size)
+
+
+def _pack_keyslots_row_chain(cursor: sqlite3.Cursor, payload: bytes,
+                             target_total_size: int) -> bytes:
+    """format_version 4 only: the chained case _pack_keyslots_row falls back to once the
+    keyslot array no longer fits in one block - the same FLAG_CHAINED mechanism
+    _write_jumbo_chain uses for file content, but entirely in the clear (no AEAD at all): a
+    keyslots row must stay readable before the master key is known regardless of how many
+    physical rows it spans (the whole reason it was ever plaintext in the first place).
+
+    The chain-end sentinel (next_block_id == 0) stays unambiguous even though the HEAD link
+    legitimately lives AT id 0: _draw_random_node_id never assigns 0 to a continuation link
+    (it excludes -1/0/1), so a next_block_id of 0 can only ever mean "no further link."
+    """
+    chunk_size = target_total_size - 1 - _BLOCK_COMMON_HEADER.size - _BLOCK_CHAIN_POINTERS.size
+    chunks = [payload[i:i + chunk_size] for i in range(0, len(payload), chunk_size)]
+    link_ids = [0] + [_draw_random_node_id(cursor) for _ in chunks[1:]]
+    # Reserve each continuation link's row immediately after drawing its id (mirrors
+    # _write_jumbo_chain's own draw-then-immediately-insert pattern), so a later draw in
+    # this same chain can never collide with an earlier, not-yet-finalized one.
+    for link_id in link_ids[1:]:
+        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)", (link_id, b""))
+    head_bytes = None
+    for i, (link_id, chunk) in enumerate(zip(link_ids, chunks)):
+        next_id = link_ids[i + 1] if i + 1 < len(link_ids) else 0
+        prev_id = link_ids[i - 1] if i > 0 else 0
+        block = BlockSpec(BLOCK_CONTENT_TYPE_KEYSLOTS, chunk, chained=True,
+                           next_block_id=next_id, prev_block_id=prev_id)
+        link_bytes = _pack_node_blocks([block], target_total_size=target_total_size)
+        if link_id == 0:
+            head_bytes = link_bytes
+        else:
+            cursor.execute("UPDATE token_store SET token = ? WHERE id = ?",
+                           (link_bytes, link_id))
+    return head_bytes
 
 
 def _unpack_keyslots_row(data: bytes) -> list:
-    """Inverse of _pack_keyslots_row."""
+    """Inverse of _pack_keyslots_row for the single-block (non-chained) case - data is one
+    node's already-read bytes. For a row that may be chained, use
+    _read_keyslots_row_chain/_unpack_keyslots_row_chain instead, which follow next_block_id
+    via a cursor rather than assuming everything is in one block."""
     blocks = _unpack_node_blocks(data)
     if len(blocks) != 1 or blocks[0].content_type != BLOCK_CONTENT_TYPE_KEYSLOTS:
         raise LuggageIntegrityError("Corrupted format_version 4 keyslots row.")
     return json.loads(blocks[0].payload.decode("utf-8"))
+
+
+def _read_keyslots_row_chain(cursor: sqlite3.Cursor,
+                             head_node_id: int = 0) -> "list[tuple[int, BlockSpec]]":
+    """format_version 4 only: walk the (optionally chained) PLAINTEXT keyslots row starting
+    at head_node_id (0, the fixed anchor) and return [(node_id, BlockSpec), ...] in order -
+    no AEAD, mirrors _walk_node_chain's structure exactly, minus the decrypt step (a
+    keyslots row is always plaintext, chained or not)."""
+    result = []
+    current = head_node_id
+    while current is not None:
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (current,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError(f"format_version 4 keyslots row (node {current}) is missing.")
+        blocks = _unpack_node_blocks(bytes(row[0]))
+        if len(blocks) != 1 or blocks[0].content_type != BLOCK_CONTENT_TYPE_KEYSLOTS:
+            raise LuggageIntegrityError("Corrupted format_version 4 keyslots row.")
+        block = blocks[0]
+        result.append((current, block))
+        current = block.next_block_id if block.chained and block.next_block_id != 0 else None
+    return result
+
+
+def _read_keyslots_row_chain_ids(cursor: sqlite3.Cursor, head_node_id: int = 0) -> "list[int]":
+    """The node ids alone (head plus any continuation links) - what a caller needs to clean
+    up an old chain before overwriting it, or to exclude from a disk-tampering inventory
+    check."""
+    return [node_id for node_id, _spec in _read_keyslots_row_chain(cursor, head_node_id)]
+
+
+def _unpack_keyslots_row_chain(cursor: sqlite3.Cursor, head_node_id: int = 0) -> list:
+    """Cursor-based inverse of _pack_keyslots_row: walks the full chain (one link if not
+    chained at all) and parses the reassembled JSON."""
+    links = _read_keyslots_row_chain(cursor, head_node_id)
+    payload = b"".join(spec.payload for _node_id, spec in links)
+    return json.loads(payload.decode("utf-8"))
 
 
 class SecretsDict(sortedcontainers.SortedDict):
@@ -2776,13 +2862,10 @@ class Luggage:
         except (json.JSONDecodeError, UnicodeDecodeError, AttributeError, TypeError):
             return None
         if format_version == 4:
-            cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.v4_keyslots_id,))
-            row = cursor.fetchone()
-            if row is None:
-                return None
             try:
-                return json.dumps(_unpack_keyslots_row(bytes(row[0]))).encode("utf-8")
-            except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                return json.dumps(
+                    _unpack_keyslots_row_chain(cursor, cls.v4_keyslots_id)).encode("utf-8")
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError, LuggageIntegrityError):
                 return None
         cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
         row = cursor.fetchone()
@@ -4039,7 +4122,7 @@ class Luggage:
         # make the digest useless for integrity checking).
         keyslots_digest = cls._keyslots_digest_of(json.dumps([slot]).encode("utf-8"))
         cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
-                       (cls.v4_keyslots_id, _pack_keyslots_row([slot])))
+                       (cls.v4_keyslots_id, _pack_keyslots_row([slot], cursor=cursor)))
 
         secrets_node_id = _draw_random_node_id(cursor)
         tree_node_id = _draw_random_node_id(cursor)
@@ -4063,16 +4146,12 @@ class Luggage:
 
     @classmethod
     def _v4_read_keyslots_via_cursor(cls, cursor: sqlite3.Cursor) -> list:
-        """format_version 4 only: read and parse the padded keyslots row (id=0) using an
-        already-open cursor alone - the building block _v4_unlock (and _open()'s v4 branch,
-        before self.db_conn even exists yet) use. _v4_read_keyslots (an already-open
-        Luggage's own instance method, used by enroll_keyslot/list_keyslots/revoke_keyslot)
-        is a thin wrapper around this."""
-        cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.v4_keyslots_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
-        return _unpack_keyslots_row(bytes(row[0]))
+        """format_version 4 only: read and parse the padded keyslots row (id=0), chained or
+        not, using an already-open cursor alone - the building block _v4_unlock (and
+        _open()'s v4 branch, before self.db_conn even exists yet) use. _v4_read_keyslots (an
+        already-open Luggage's own instance method, used by enroll_keyslot/list_keyslots/
+        revoke_keyslot) is a thin wrapper around this."""
+        return _unpack_keyslots_row_chain(cursor, cls.v4_keyslots_id)
 
     @classmethod
     def _v4_unlock(cls, cursor: sqlite3.Cursor, factors: list, luggage_id: str) -> tuple:
@@ -4289,14 +4368,25 @@ class Luggage:
         (which updates the v2 manifest's own keyslots_digest field instead). The digest
         covers the raw JSON slots array, not the padded on-disk bytes (whose padding is
         fresh random data on every write - see _create_new_v4_bootstrap). Does not commit,
-        same convention as every other v4 write helper."""
+        same convention as every other v4 write helper.
+
+        If the OLD row was chained (see _pack_keyslots_row_chain), every one of its
+        continuation links is deleted first - the head (id=0) is always overwritten via
+        INSERT OR REPLACE below regardless, but a stale continuation link from a since-
+        shrunk keyslot array would otherwise be left dangling, outside the central index's
+        own accounting (keyslot-chain links are never part of all_node_ids - see
+        _v4_verify_index_matches_disk)."""
         raw = json.dumps(slots).encode("utf-8")
         if len(raw) > self.max_keyslots_row_bytes:
             raise KeyslotError(
                 f"The resulting keyslot row would be {len(raw)} bytes, over the "
                 f"{self.max_keyslots_row_bytes}-byte limit. Revoke an unused keyslot first.")
+        old_chain_ids = _read_keyslots_row_chain_ids(cursor, self.v4_keyslots_id)
+        for old_link_id in old_chain_ids:
+            if old_link_id != self.v4_keyslots_id:
+                cursor.execute("DELETE FROM token_store WHERE id = ?", (old_link_id,))
         cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
-                       (self.v4_keyslots_id, _pack_keyslots_row(slots)))
+                       (self.v4_keyslots_id, _pack_keyslots_row(slots, cursor=cursor)))
         index = CentralIndex.read(cursor, self.master_aead, format_version=4)
         index.keyslots_digest = self._keyslots_digest_of(raw)
         index.generation += 1
@@ -4314,8 +4404,15 @@ class Luggage:
         (format_version 4 previously had NO disk-tampering check at all)."""
         cursor = self.db_conn.cursor()
         index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        # Keyslot-chain continuation links (if the row is big enough to need one - see
+        # _pack_keyslots_row_chain) are never part of all_node_ids, same as the fixed id=0
+        # head itself: they are discovered by walking the keyslots row's own chain, not
+        # through the central index, so all of them (not just id=0) must be excluded here
+        # too, or a real continuation link would be misreported as an "extra row injected".
+        keyslots_chain_ids = set(_read_keyslots_row_chain_ids(cursor, self.v4_keyslots_id))
         actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()
-                      if row[0] not in (self.params_id, self.v4_keyslots_id, CentralIndex.index_id)}
+                      if row[0] not in keyslots_chain_ids
+                      and row[0] not in (self.params_id, CentralIndex.index_id)}
         expected_ids = set(index.all_node_ids)
         if actual_ids != expected_ids:
             raise LuggageIntegrityError(
@@ -4323,12 +4420,8 @@ class Luggage:
                 "disk (a row may have been deleted, or an extra one injected, by someone "
                 "with write access to the file but not the passphrase). Refusing to "
                 "continue.")
-        cursor.execute("SELECT token FROM token_store WHERE id = ?", (self.v4_keyslots_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
         actual_keyslots_digest = self._keyslots_digest_of(
-            json.dumps(_unpack_keyslots_row(bytes(row[0]))).encode("utf-8"))
+            json.dumps(_unpack_keyslots_row_chain(cursor, self.v4_keyslots_id)).encode("utf-8"))
         if index.keyslots_digest and actual_keyslots_digest != index.keyslots_digest:
             raise LuggageIntegrityError(
                 "This Luggage's keyslot row does not match the digest recorded in its "

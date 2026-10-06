@@ -109,6 +109,9 @@ from cryptoluggage.luggage import (
     CentralIndex,
     _pack_keyslots_row,
     _unpack_keyslots_row,
+    _read_keyslots_row_chain,
+    _read_keyslots_row_chain_ids,
+    _unpack_keyslots_row_chain,
     _walk_node_chain,
     _write_node_or_chain,
 )
@@ -388,7 +391,10 @@ class TestV4KeyslotsRowPadding(unittest.TestCase):
     """format_version 4's keyslots-row padding (C.3): still plaintext JSON (the master key
     isn't known yet when an unlock attempt starts), just wrapped in the same node/block
     envelope as everything else so the row's SIZE stops revealing the slot count/shape.
-    Standalone - not yet wired into any real Luggage keyslot read/write path."""
+    Wired into every real Luggage keyslot read/write path for format_version 4 (see
+    TestV4PublicAPI's keyslot-management tests); this class exercises the pack/unpack
+    primitives directly, including the chained case (too big for one MAX_BLOCK_SIZE
+    block - see _pack_keyslots_row_chain/_read_keyslots_row_chain)."""
 
     def test_round_trips_and_hides_slot_count_in_size(self):
         one_slot = [{"slot_id": "a", "params": {}, "wrapped_key": "x", "private_info": "y"}]
@@ -401,10 +407,32 @@ class TestV4KeyslotsRowPadding(unittest.TestCase):
         self.assertEqual(_unpack_keyslots_row(packed_one), one_slot)
         self.assertEqual(_unpack_keyslots_row(packed_many), many_slots)
 
-    def test_oversized_slots_raise_not_yet_chained(self):
+    def test_oversized_slots_raise_without_a_cursor(self):
+        """Chaining (see test_oversized_slots_chain_with_a_cursor below) needs a cursor to
+        draw continuation-link node ids - omitting it keeps the original, pre-chaining
+        behavior: a clean ValueError, not a half-written row."""
         huge_slots = [{"slot_id": str(i), "blob": "x" * 100} for i in range(200)]
         with self.assertRaises(ValueError):
             _pack_keyslots_row(huge_slots)
+
+    def test_oversized_slots_chain_with_a_cursor(self):
+        huge_slots = [{"slot_id": str(i), "blob": "x" * 100} for i in range(200)]
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE token_store (id INTEGER PRIMARY KEY, token BLOB)")
+            cursor = conn.cursor()
+            head_bytes = _pack_keyslots_row(huge_slots, cursor=cursor)
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (0, ?)", (head_bytes,))
+            conn.commit()
+            links = _read_keyslots_row_chain(cursor, head_node_id=0)
+            self.assertGreater(len(links), 1)
+            self.assertTrue(all(spec.chained for _node_id, spec in links))
+            node_ids = _read_keyslots_row_chain_ids(cursor, head_node_id=0)
+            self.assertEqual(node_ids[0], 0)
+            self.assertEqual(len(set(node_ids)), len(node_ids))  # every link id is distinct
+            self.assertEqual(_unpack_keyslots_row_chain(cursor, head_node_id=0), huge_slots)
+        finally:
+            conn.close()
 
     def test_unpack_rejects_wrong_content_type(self):
         wrong = _pack_node_blocks([BlockSpec(BLOCK_CONTENT_TYPE_SECRETS, b"{}")])

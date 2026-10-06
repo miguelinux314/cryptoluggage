@@ -44,10 +44,13 @@ version bump: a few of these are breaking behavior changes, called out below.
   stays under `key` (`key add tpm <mode>`, `key remove`), since that's per-luggage like every other keyslot op.
   None of the retired spellings keep an alias.
 - `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate, now
-  also with a ballpark offline-crack-time estimate next to it (e.g. "~57 bits (est. > ~4 million years time to
-  crack)") - a fixed, documented, attacker-favorable guess-rate assumption against this library's own default
-  Argon2id cost, not a live benchmark - right after the passphrase is typed, in place of the old length-only
-  warning sentence; the
+  also with a ballpark offline-crack-time estimate next to it (e.g. "~57 bits (est. > years to crack)") - a
+  named interval (seconds/hours/days/months/years/"the age of the universe"), not a specific digit count, from a
+  fixed, documented, attacker-favorable guess-rate assumption against this library's own default Argon2id cost,
+  halved in effective bits to also assume a quantum attacker's Grover-algorithm speedup - not a live benchmark.
+  `cl help create`/`cl create -h` explain the assumption in full (Argon2id cost, the quantum halving, the
+  dictionary-attack caveat) without needing external docs; the bar itself stays terse. Right after the
+  passphrase is typed, in place of the old length-only warning sentence; the
   Luggage is still never created until the passphrase is confirmed to match.
 - A group's own section (`cl help key`, `cl help file`, ...) is titled `Syntax: cl help <group> <subcommand>`,
   with a "Subcommands:" sub-header (the top-level group listing keeps "Commands:"); each CLI-surface row is the

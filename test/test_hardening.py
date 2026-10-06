@@ -136,6 +136,7 @@ from cryptoluggage.__main__ import (
     print_strength_bar,
     _format_crack_time,
     _ASSUMED_OFFLINE_GUESSES_PER_SECOND,
+    _AGE_OF_UNIVERSE_YEARS,
 )
 
 
@@ -3446,44 +3447,79 @@ class TestMemoryHygiene(unittest.TestCase):
 
 class TestCrackTimeEstimate(unittest.TestCase):
     """cl create's strength bar also shows a ballpark offline-crack-time estimate
-    (_format_crack_time), derived from passphrase_bits under a fixed, documented,
-    attacker-favorable guess-rate assumption (_ASSUMED_OFFLINE_GUESSES_PER_SECOND) - not a
-    live benchmark, and explicitly not accurate for a weaker kdf/cost than this library's own
-    Argon2id default."""
+    (_format_crack_time), bucketed into named intervals (seconds/hours/days/months/years/
+    "the age of the universe") rather than a specific digit count, derived from
+    passphrase_bits under a fixed, documented, attacker-favorable guess-rate assumption
+    (_ASSUMED_OFFLINE_GUESSES_PER_SECOND) against this library's own Argon2id default - not a
+    live benchmark. The bit count is also halved (quantum_bits = bits / 2) before converting
+    to a bucket, assuming a quantum attacker's Grover-algorithm quadratic speedup - the most
+    conservative choice, even though whether that speedup is practically achievable against a
+    memory-hard KDF like Argon2id is itself uncertain (owner's explicit choice: assume the
+    worst case regardless)."""
 
-    def test_zero_bits_is_under_a_second(self):
-        self.assertEqual(_format_crack_time(0), "under a second")
+    def test_zero_bits_is_seconds(self):
+        self.assertEqual(_format_crack_time(0), "seconds")
 
     def test_buckets_scale_up_sensibly(self):
-        # log2(guesses to exhaust a `bits`-bit space) == bits; picking bits so the implied
-        # number of seconds/years lands cleanly in each bucket this function distinguishes.
+        # _format_crack_time halves bits (Grover) before classifying - pick 2*log2(guesses)
+        # so the EFFECTIVE (post-halving) guess count lands in each named bucket.
         seconds_per_year = 365.25 * 24 * 3600
-        for guesses, expected_substring in (
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 30,            "seconds"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600,          "hours"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600 * 24 * 5, "days"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5,
-                 "years"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000,
-                 "thousand years"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000_000,
-                 "million years"),
-                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5_000_000_000,
-                 "billion years")):
-            bits = math.log2(guesses)
-            self.assertIn(expected_substring, _format_crack_time(bits), msg=bits)
+        for guesses, expected_bucket in (
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 30,                "seconds"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600 * 5,          "hours"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * 3600 * 24 * 5,     "days"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year / 4, "months"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5, "years"),
+                (_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 10 ** 15,
+                 "the age of the universe")):
+            bits = 2 * math.log2(guesses)
+            self.assertEqual(_format_crack_time(bits), expected_bucket, msg=guesses)
 
-    def test_huge_bit_counts_never_raise_and_say_longer_than_the_universe(self):
+    def test_huge_bit_counts_never_raise_and_say_the_age_of_the_universe(self):
         # A long pasted passphrase (hundreds of characters) must never risk OverflowError
         # (see _format_crack_time's own docstring: it stays in log-space for exactly this).
         for bits in (500, 10_000, 1_000_000):
-            self.assertEqual(_format_crack_time(bits), "longer than the age of the universe")
+            self.assertEqual(_format_crack_time(bits), "the age of the universe")
+
+    def test_grover_halving_is_actually_applied(self):
+        # Feeding bits (not 2*log2(guesses)) directly, unhalved, would describe a search
+        # space of 2**bits guesses - with the halving applied, _format_crack_time instead
+        # treats it as sqrt(2**bits) == 2**(bits/2) guesses, landing in a SMALLER bucket
+        # than a naive (no-Grover) reading of the same bits would. Picking bits so the
+        # unhalved reading would land in "the age of the universe" but the halved one in
+        # "years" demonstrates the halving is actually doing something, not a no-op.
+        seconds_per_year = 365.25 * 24 * 3600
+        bits = 2 * math.log2(_ASSUMED_OFFLINE_GUESSES_PER_SECOND * seconds_per_year * 5)
+        self.assertEqual(_format_crack_time(bits), "years")
+        self.assertGreater(bits, math.log2(_AGE_OF_UNIVERSE_YEARS * seconds_per_year
+                                           * _ASSUMED_OFFLINE_GUESSES_PER_SECOND))
 
     def test_print_strength_bar_includes_both_bits_and_crack_time(self):
         with unittest.mock.patch("builtins.print"):
             printed = self._capture_formatted(lambda: print_strength_bar("short"))
         self.assertIn("bits", printed)
-        self.assertIn("time to crack", printed)
+        self.assertIn("to crack", printed)
+
+    def test_cl_help_create_explains_the_assumptions_without_external_docs(self):
+        """The strength bar itself stays terse (not "en medio", not in the middle of the
+        actual create flow) - the full explanation (Argon2id-cost assumption, the Grover/
+        quantum halving, the dictionary-attack caveat) lives in cl help create / cl create
+        -h instead, discoverable without needing README or any other external doc."""
+        result = subprocess.run(
+            [sys.executable, "-m", "cryptoluggage", "help", "create"],
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("Grover", result.stdout)
+        self.assertIn("quantum", result.stdout)
+        self.assertIn("Argon2id", result.stdout)
+        self.assertIn("dictionary", result.stdout)
+
+    def test_print_strength_bar_shows_empty_for_an_empty_passphrase(self):
+        for empty in ("", bytearray(), b""):
+            with unittest.mock.patch("builtins.print"):
+                printed = self._capture_formatted(lambda: print_strength_bar(empty))
+            self.assertIn("(empty)", printed, msg=empty)
+            self.assertNotIn("bits", printed, msg=empty)
 
     @staticmethod
     def _capture_formatted(fn):

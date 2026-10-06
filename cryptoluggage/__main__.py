@@ -944,50 +944,51 @@ _STRENGTH_BAR_MAX_BITS = 80.0
 # scared should I be of this passphrase specifically," same uncalibrated spirit as
 # passphrase_bits itself.
 _ASSUMED_OFFLINE_GUESSES_PER_SECOND = 1_000
-_SECONDS_PER_YEAR = 365.25 * 24 * 3600
-# Beyond this, "N years" stops being a meaningful number to show - anchor to a well-known
-# reference point instead (the age of the universe, ~13.8 billion years) rather than printing
-# a huge, meaningless digit string.
+_SECONDS_PER_HOUR = 3600
+_SECONDS_PER_DAY = 24 * _SECONDS_PER_HOUR
+_SECONDS_PER_MONTH = 30.44 * _SECONDS_PER_DAY  # average month length
+_SECONDS_PER_YEAR = 365.25 * _SECONDS_PER_DAY
+# Beyond this, "years" stops being a meaningful bucket - anchor to a well-known reference
+# point instead (the age of the universe, ~13.8 billion years).
 _AGE_OF_UNIVERSE_YEARS = 13_800_000_000
 
 
 def _format_crack_time(bits: float) -> str:
-    """A short, human-ballpark rendering of _ASSUMED_OFFLINE_GUESSES_PER_SECOND's implied
-    crack time for a bits-bit search space - seconds/minutes/hours/days for anything under a
-    year, "N years"/"N thousand years"/"N million years"/"N billion years" beyond that, and a
-    fixed phrase once it dwarfs the age of the universe (~13.8 billion years).
+    """A bucketed, interval-style ballpark (seconds / hours / days / months / years / "the
+    age of the universe") for how long _ASSUMED_OFFLINE_GUESSES_PER_SECOND implies this
+    search space would take to exhaust - a named interval, not a specific digit count: a
+    precise-looking number (e.g. "~4 million years") overstates the accuracy of an
+    already-uncalibrated ballpark built on an assumed, not measured, guess rate.
 
-    Works entirely in log10-space until the very end: bits can be arbitrarily large (a long
-    pasted passphrase), and computing 2**bits as an actual (possibly gigantic) Python int - or
-    a float overflowing past ~1.8e308 - just to throw the result away as "longer than the age
-    of the universe" would be wasted, and in the extreme case slow, work.
+    Owner's explicit choice: the MOST conservative estimate, assuming a quantum-capable
+    attacker. Grover's algorithm gives a quadratic speedup against exactly this kind of
+    brute-force search - the number of guesses needed drops from 2**bits to sqrt(2**bits) ==
+    2**(bits/2), i.e. the usable security is HALVED in bits. Applied unconditionally here
+    (bits/2 below), even though whether this is practically realizable against a memory-hard
+    KDF like Argon2id - building an efficient quantum oracle for it is believed to need far
+    more coherent qubits than any known or near-term quantum computer has - is genuinely
+    uncertain: the owner's call is to assume the worst case regardless, not to rely on that
+    uncertainty for comfort.
+
+    Works entirely in log10-space: bits can be arbitrarily large (a long pasted passphrase),
+    and this must never risk OverflowError, or waste time computing an astronomical number,
+    just to classify it into the top bucket.
     """
-    log10_years = (bits * math.log10(2) - math.log10(_ASSUMED_OFFLINE_GUESSES_PER_SECOND)
+    quantum_bits = bits / 2
+    log10_years = (quantum_bits * math.log10(2) - math.log10(_ASSUMED_OFFLINE_GUESSES_PER_SECOND)
                   - math.log10(_SECONDS_PER_YEAR))
     if log10_years >= math.log10(_AGE_OF_UNIVERSE_YEARS):
-        return "longer than the age of the universe"
-    years = 10 ** log10_years
-    seconds = years * _SECONDS_PER_YEAR
-    if seconds < 1:
-        return "under a second"
-    if seconds < 60:
-        return f"~{seconds:.0f} seconds"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"~{minutes:.0f} minutes"
-    hours = minutes / 60
-    if hours < 24:
-        return f"~{hours:.0f} hours"
-    days = hours / 24
-    if days < 365.25:
-        return f"~{days:.0f} days"
-    if years < 1_000:
-        return f"~{years:.0f} years"
-    if years < 1_000_000:
-        return f"~{years / 1_000:.0f} thousand years"
-    if years < 1_000_000_000:
-        return f"~{years / 1_000_000:.0f} million years"
-    return f"~{years / 1_000_000_000:.0f} billion years"
+        return "the age of the universe"
+    log10_seconds = log10_years + math.log10(_SECONDS_PER_YEAR)
+    if log10_seconds < math.log10(_SECONDS_PER_HOUR):
+        return "seconds"
+    if log10_seconds < math.log10(_SECONDS_PER_DAY):
+        return "hours"
+    if log10_seconds < math.log10(_SECONDS_PER_MONTH):
+        return "days"
+    if log10_years < 0:
+        return "months"
+    return "years"
 
 
 def passphrase_bits(passphrase) -> float:
@@ -1031,10 +1032,10 @@ def print_strength_bar(passphrase) -> float:
     style = (_BOX_ERROR_STYLE if bits < 40 else
             _BOX_WARN_STYLE if bits < 60 else _BOX_OK_STYLE)
     bar = "█" * filled + "░" * (_STRENGTH_BAR_WIDTH - filled)
-    crack_time = _format_crack_time(bits)
+    label = ("(empty)" if not passphrase else
+            f"~{bits:.0f} bits (est. > {_format_crack_time(bits)} to crack)")
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
-        (style, bar),
-        ("", f"  ~{bits:.0f} bits (est. > {crack_time} time to crack)"),
+        (style, bar), ("", f"  {label}"),
     ]), file=sys.stdout)
     return bits
 
@@ -3701,7 +3702,14 @@ def _build_invocation_parser():
         help="Never attempt an enrolled TPM keyslot automatically - go straight to the "
              "passphrase prompt. Same effect as setting CRYPTOLUGGAGE_NO_TPM=1.")
     create_parser = invocation_subparsers.add_parser(
-        "create", description="Create a new Luggage and start the interactive shell.")
+        "create", description=(
+            "Create a new Luggage and start the interactive shell. While typing the "
+            "passphrase, a strength bar shows an uncalibrated bit estimate and a ballpark "
+            "time-to-crack bucket (seconds/hours/days/months/years/the age of the universe) "
+            "for a conservative offline attacker against this library's default Argon2id "
+            "cost - halved in effective bits to assume a quantum attacker's Grover-algorithm "
+            "speedup too. A rough nudge, not a certified score: it ignores dictionary "
+            "attacks, and is not accurate for a weaker kdf or cost setting."))
     create_parser.add_argument("luggage_path")
     info_parser = invocation_subparsers.add_parser(
         "info",

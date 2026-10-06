@@ -2671,6 +2671,45 @@ class Luggage:
         return self.params.format_version >= 2
 
     @classmethod
+    def _public_keyslots_raw_from(cls, conn: sqlite3.Connection) -> "bytes | None":
+        """Read-only, no-passphrase: the keyslots row's raw (still-plaintext) JSON bytes -
+        the slots array itself, with format_version 4's padding/block-wrapper already
+        stripped if that's what this file is - or None if nothing usable is there (missing
+        params row, unparseable params, missing keyslots row, or a format_version 4 row
+        that doesn't even unwrap). Reads the params row first specifically to find out
+        WHICH fixed id actually holds the keyslots (-5 for format_version 1/2, 0 for
+        format_version 4) - a check none of this file's three public, pre-passphrase
+        keyslot-inspection methods (tpm_keyslots_present/public_keyslot_counts/
+        fido2_keyslots_present) used to do, which meant each one silently looked at the
+        wrong (empty) id and reported "none" for an actual format_version 4 Luggage, even
+        though real keyslots exist and are fully manageable via the Python API (see
+        ROADMAP.md). A format_version 1 Luggage (no keyslots at all, by design) still
+        correctly yields None here, the same as before this existed - it just never finds a
+        params-declared format_version worth paired with a real keyslots row for one.
+        """
+        cursor = conn.cursor()
+        cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.params_id,))
+        params_row = cursor.fetchone()
+        if params_row is None:
+            return None
+        try:
+            format_version = json.loads(params_row[0]).get("format_version")
+        except (json.JSONDecodeError, UnicodeDecodeError, AttributeError, TypeError):
+            return None
+        if format_version == 4:
+            cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.v4_keyslots_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            try:
+                return json.dumps(_unpack_keyslots_row(bytes(row[0]))).encode("utf-8")
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                return None
+        cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
+        row = cursor.fetchone()
+        return bytes(row[0]) if row is not None else None
+
+    @classmethod
     def tpm_keyslots_present(cls, path: str) -> bool:
         """Read-only, no-lock, no-passphrase peek at path: does it have at least one keyslot
         that LOOKS like a TPM container? Used as a gate BEFORE constructing any Luggage at all
@@ -2689,12 +2728,10 @@ class Luggage:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
             conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
-                cursor = conn.cursor()
-                cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
-                row = cursor.fetchone()
-                if row is None:
+                raw = cls._public_keyslots_raw_from(conn)
+                if raw is None:
                     return False
-                slots = json.loads(row[0])
+                slots = json.loads(raw)
                 if not isinstance(slots, list):
                     return False
                 for slot in slots:
@@ -2729,12 +2766,10 @@ class Luggage:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
             conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
-                cursor = conn.cursor()
-                cursor.execute("SELECT token FROM token_store WHERE id=?", (cls.keyslots_id,))
-                row = cursor.fetchone()
-                if row is None:
+                raw = cls._public_keyslots_raw_from(conn)
+                if raw is None:
                     return None
-                slots = json.loads(row[0])
+                slots = json.loads(raw)
                 if not isinstance(slots, list):
                     return None
                 counts = {}
@@ -2829,8 +2864,10 @@ class Luggage:
             return False
         try:
             try:
-                raw = cls._read_keyslots_raw_from(conn)
-            except (LuggageIntegrityError, sqlite3.Error):
+                raw = cls._public_keyslots_raw_from(conn)
+                if raw is None:
+                    return False
+            except sqlite3.Error:
                 return False
             try:
                 slots = cls._parse_keyslots(raw)

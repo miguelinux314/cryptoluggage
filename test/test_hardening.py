@@ -1169,6 +1169,34 @@ class TestV4PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_public_keyslot_counts_reports_correctly_for_format_version_4(self):
+        """public_keyslot_counts/tpm_keyslots_present/fido2_keyslots_present each used to
+        look only at keyslots_id (-5, format_version 1/2's location), silently finding
+        nothing for a real format_version 4 Luggage. Fixed via _public_keyslots_raw_from,
+        which reads the plaintext params row first to find the right fixed id."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4):
+                pass
+            self.assertEqual(Luggage.public_keyslot_counts(path), {"passphrase": 1})
+            self.assertFalse(Luggage.tpm_keyslots_present(path))
+            self.assertFalse(Luggage.fido2_keyslots_present(path))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_public_keyslot_counts_tracks_enrollment_changes_for_format_version_4(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.enroll_keyslot(PassphraseFactor(_random_password()))
+            self.assertEqual(Luggage.public_keyslot_counts(path), {"passphrase": 2})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
 
 class TestAtomicRekey(unittest.TestCase):
     """Hardening item 1: change_passphrase is atomic."""

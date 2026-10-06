@@ -1515,6 +1515,18 @@ class SecretsDict(sortedcontainers.SortedDict):
         # the residual case where an attacker has recovered the master key out-of-band
         # (e.g. offline-cracked a weak passphrase) and plants a tampered file back for the
         # legitimate user to reopen. v1 keeps pickling forever, unconditionally.
+        #
+        # format_version 4 only: each value is a model.Secret (the structured identity/
+        # fields/attachments model, Change D) rather than a plain string - serialized via
+        # its own to_jsonable(), not json.dumps(dict(self)) directly.
+        if self.luggage.params.format_version == 4:
+            for name, value in self.items():
+                if not isinstance(value, model.Secret):
+                    raise TypeError(
+                        f"format_version 4 secrets must be model.Secret instances, got "
+                        f"{type(value).__name__} for {name!r}.")
+            return json.dumps({name: secret.to_jsonable()
+                               for name, secret in self.items()}).encode("utf-8")
         if self.luggage.params.format_version >= 2:
             return json.dumps(dict(self)).encode("utf-8")
         return pickle.dumps(dict(self))
@@ -1535,12 +1547,18 @@ class SecretsDict(sortedcontainers.SortedDict):
             luggage._secrets = SecretsDict(luggage=luggage)
             payload = luggage._v4_read_item("secrets", BLOCK_CONTENT_TYPE_SECRETS)
             try:
-                secrets_dict = json.loads(payload.decode("utf-8"))
+                raw_dict = json.loads(payload.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError) as ex:
                 raise BadPasswordOrCorruptedException(
                     "Could not JSON-decode the secrets dict.") from ex
-            if not isinstance(secrets_dict, dict):
+            if not isinstance(raw_dict, dict):
                 raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
+            try:
+                secrets_dict = {name: model.Secret.from_jsonable(obj)
+                                for name, obj in raw_dict.items()}
+            except (KeyError, TypeError, AttributeError) as ex:
+                raise BadPasswordOrCorruptedException(
+                    "Could not decode one or more stored secrets as a model.Secret.") from ex
             luggage._secrets.update(secrets_dict)
             return luggage._secrets
 

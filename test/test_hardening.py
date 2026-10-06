@@ -153,6 +153,18 @@ def _tmp_lug_path():
     return path
 
 
+def _v4_secret(value: str) -> "model.Secret":
+    """A minimal model.Secret wrapping a single string value under one field, for test
+    brevity where the exact identity/field structure doesn't matter - format_version 4
+    secrets are always model.Secret instances now (Change D), never plain strings."""
+    return model.Secret(type_or_site="test", identities=[model.Identity(fields={"value": value})])
+
+
+def _v4_secret_value(secret: "model.Secret") -> str:
+    """Inverse of _v4_secret, for test assertions."""
+    return secret.identities[0].fields["value"]
+
+
 def _box_row_value(text: str, label: str) -> str:
     """The full value of one box row named `label`, with wrapping undone - a box never prints
     wider than the terminal (see _print_box/_wrap_box_row in __main__.py), so a long value may
@@ -623,17 +635,17 @@ class TestV4PublicAPI(unittest.TestCase):
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
                 self.assertEqual(l.params.format_version, 4)
                 self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
-                l.secrets["k1"] = "v1"
-                self.assertEqual(dict(l.secrets), {"k1": "v1"})
+                l.secrets["k1"] = _v4_secret("v1")
+                self.assertEqual(dict(l.secrets), {"k1": _v4_secret("v1")})
                 self.assertEqual(list(l.encrypted_fs.root.children), [])
 
             with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(dict(l.secrets), {"k1": "v1"})
-                l.secrets["k2"] = "v2"
+                self.assertEqual(dict(l.secrets), {"k1": _v4_secret("v1")})
+                l.secrets["k2"] = _v4_secret("v2")
                 del l.secrets["k1"]
 
             with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(dict(l.secrets), {"k2": "v2"})
+                self.assertEqual(dict(l.secrets), {"k2": _v4_secret("v2")})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -717,7 +729,7 @@ class TestV4PublicAPI(unittest.TestCase):
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                l.secrets["k"] = "v"
+                l.secrets["k"] = _v4_secret("v")
                 result = l.compact(force=True)
                 self.assertTrue(result["compacted"])
                 cursor = l.db_conn.cursor()
@@ -725,7 +737,7 @@ class TestV4PublicAPI(unittest.TestCase):
                 self.assertEqual(index.last_compacted_generation, index.generation)
             # Still opens and reads correctly after compaction.
             with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(dict(l.secrets), {"k": "v"})
+                self.assertEqual(dict(l.secrets), {"k": _v4_secret("v")})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -750,7 +762,7 @@ class TestV4PublicAPI(unittest.TestCase):
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                l.secrets["k"] = "v"
+                l.secrets["k"] = _v4_secret("v")
                 cursor = l.db_conn.cursor()
                 index = CentralIndex.read(cursor, l.master_aead, format_version=4)
                 tree_node_id = index.items["tree"]["node_id"]
@@ -839,15 +851,60 @@ class TestV4PublicAPI(unittest.TestCase):
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                l.secrets["k"] = "v"
+                l.secrets["k"] = _v4_secret("v")
             with Luggage(path=path, passphrase=password) as l:
                 cursor = l.db_conn.cursor()
                 l._v4_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS,
-                                 json.dumps({"k": "CRASHED"}).encode("utf-8"), cursor=cursor)
+                                 json.dumps({"k": {"CRASHED": True}}).encode("utf-8"), cursor=cursor)
                 l.db_conn.close()  # simulated crash: never committed
                 l.db_conn = None
             with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(dict(l.secrets), {"k": "v"})
+                self.assertEqual(dict(l.secrets), {"k": _v4_secret("v")})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_secrets_must_be_model_secret_instances(self):
+        """format_version 4 secrets are always model.Secret instances (Change D) - a plain
+        string, which format_version 1/2 happily accept, must be rejected clearly rather
+        than silently stored in some other shape."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                with self.assertRaises(TypeError):
+                    l.secrets["k"] = "just a string"
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_structured_secret_with_identities_fields_and_attachments_round_trips(self):
+        """The full structured shape (Change D): a secret with zero identities, one with
+        several typed fields, and one with an attachment reference (the attachment's
+        item_id is just an opaque string here - resolving it to a real file is file
+        storage's own, not-yet-implemented concern, see test_file_storage_raises_not_implemented)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            secret = model.Secret(type_or_site="example.com", identities=[
+                model.Identity(),
+                model.Identity(fields={"username": "alice", "password": "p4ss",
+                                      "otp_seed": "JBSWY3DPEHPK3PXP"}),
+                model.Identity(fields={"username": "bob"},
+                              attachments=[model.Attachment(
+                                  name="id_rsa", type="ssh_private_key", item_id="abc123")]),
+            ])
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["example"] = secret
+            with Luggage(path=path, passphrase=password) as l:
+                reread = l.secrets["example"]
+                self.assertEqual(reread, secret)
+                self.assertEqual(reread.type_or_site, "example.com")
+                self.assertEqual(len(reread.identities), 3)
+                self.assertEqual(reread.identities[0].fields, {})
+                self.assertEqual(reread.identities[1].fields["otp_seed"], "JBSWY3DPEHPK3PXP")
+                self.assertEqual(reread.identities[2].attachments[0].name, "id_rsa")
+                self.assertEqual(reread.identities[2].attachments[0].item_id, "abc123")
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -3008,16 +3065,37 @@ class TestMemoryHygiene(unittest.TestCase):
     _derive_master_key_bytes, Luggage.__init__/create_new/change_passphrase/upgrade_format,
     LuggageFernet/LuggageAEAD.key_from_password, and the CLI's zero_bytearray helper)."""
 
-    def test_secret_repr_redacts_contents_but_keeps_name_and_tags(self):
-        secret_contents = "th1s-is-th3-s3cr3t-c0nt3nt5"
-        secret = model.Secret(name="my secret name", contents=secret_contents,
-                               tags=["tag-one", "tag-two"])
+    def test_secret_repr_redacts_identity_field_values_but_keeps_site_and_field_names(self):
+        secret_password = "th1s-is-th3-s3cr3t-c0nt3nt5"
+        secret = model.Secret(type_or_site="my secret site", identities=[
+            model.Identity(fields={"username": "alice", "password": secret_password},
+                           attachments=[model.Attachment(name="id_rsa", type="ssh_private_key",
+                                                         item_id="abc123")])])
         r = repr(secret)
-        self.assertNotIn(secret_contents, r)
-        self.assertIn("<redacted>", r)
-        self.assertIn("my secret name", r)
-        self.assertIn("tag-one", r)
-        self.assertIn("tag-two", r)
+        self.assertNotIn(secret_password, r)
+        self.assertNotIn("alice", r)
+        self.assertIn("<values redacted>", r)
+        self.assertIn("my secret site", r)
+        self.assertIn("'username'", r)
+        self.assertIn("'password'", r)
+        self.assertIn("id_rsa", r)  # attachment names are not secret values, kept visible
+
+    def test_secret_jsonable_round_trips(self):
+        secret = model.Secret(type_or_site="example.com", identities=[
+            model.Identity(fields={"username": "alice", "password": "p4ss"},
+                           attachments=[model.Attachment(name="id_rsa", type="ssh_private_key",
+                                                         item_id="abc123")]),
+            model.Identity()])
+        rebuilt = model.Secret.from_jsonable(secret.to_jsonable())
+        self.assertEqual(rebuilt.type_or_site, "example.com")
+        self.assertEqual(len(rebuilt.identities), 2)
+        self.assertEqual(rebuilt.identities[0].fields, {"username": "alice", "password": "p4ss"})
+        self.assertEqual(len(rebuilt.identities[0].attachments), 1)
+        self.assertEqual(rebuilt.identities[0].attachments[0].name, "id_rsa")
+        self.assertEqual(rebuilt.identities[0].attachments[0].type, "ssh_private_key")
+        self.assertEqual(rebuilt.identities[0].attachments[0].item_id, "abc123")
+        self.assertEqual(rebuilt.identities[1].fields, {})
+        self.assertEqual(rebuilt.identities[1].attachments, [])
 
     def test_secrets_dict_repr_and_str_redact_names_and_values(self):
         password = _random_password()

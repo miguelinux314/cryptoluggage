@@ -3483,8 +3483,7 @@ class TestCrackTimeEstimate(unittest.TestCase):
         with unittest.mock.patch("builtins.print"):
             printed = self._capture_formatted(lambda: print_strength_bar("short"))
         self.assertIn("bits", printed)
-        self.assertIn("to crack offline", printed)
-        self.assertIn(f"{_ASSUMED_OFFLINE_GUESSES_PER_SECOND:,}", printed)
+        self.assertIn("time to crack", printed)
 
     @staticmethod
     def _capture_formatted(fn):

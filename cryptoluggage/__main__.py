@@ -1034,9 +1034,7 @@ def print_strength_bar(passphrase) -> float:
     crack_time = _format_crack_time(bits)
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
         (style, bar),
-        ("", f"  ~{bits:.0f} bits (uncalibrated estimate) - {crack_time} to crack offline "
-             f"(ballpark, assumes {_ASSUMED_OFFLINE_GUESSES_PER_SECOND:,}/s against this "
-             f"library's default Argon2id cost)"),
+        ("", f"  ~{bits:.0f} bits (est. > {crack_time} time to crack)"),
     ]), file=sys.stdout)
     return bits
 

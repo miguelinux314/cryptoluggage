@@ -105,16 +105,16 @@ version bump: a few of these are breaking behavior changes, called out below.
   only then find out from `Luggage.create_new()`'s own check that the file already existed. It now checks existence
   immediately and refuses with the same message, before reading any passphrase at all.
 
-### New: `key list` shows a DIFFICULTY and a PQ column
+### New: `key list` shows a DIFFICULTY column
 - The table is now titled "Keyslots - independent ways to unlock this Luggage's secrets and files" so it reads
-  as what it protects, not just an abstract list. DIFFICULTY is a conservative, ballpark guesses/second assumption
-  against a passphrase/recovery slot's own KDF cost alone (Argon2id scaled relative to this library's default,
-  PBKDF2 against a real-world GPU benchmark anchor) - "-" for FIDO2/TPM, which have no KDF concept at all. PQ says
-  whether that slot type's own mechanism is known to resist a quantum attacker ("yes": FIDO2, confirmed symmetric
-  HKDF/hmac-secret only - no EC in its KEK path), known not to ("no": TPM - its sealed objects are wrapped under
-  an ECC P-256 primary key, broken by Shor's algorithm given a large enough quantum computer), or genuinely
-  unproven either way ("unproven": passphrase/recovery - Argon2id/PBKDF2 are not a certified post-quantum
-  primitive).
+  as what it protects, not just an abstract list. DIFFICULTY is a conservative, ballpark ESTIMATED CRACK TIME
+  (the same seconds/hours/days/months/years/"the age of the universe" bucket scale the strength bar uses while
+  typing a passphrase) against a passphrase/recovery slot's own KDF cost alone, assuming a reference passphrase
+  at this project's own recommended strength (the real passphrase's entropy is never knowable after enrollment -
+  only the KDF cost is, since it's stored in plaintext in the slot) - "-" for FIDO2/TPM, which have no KDF
+  concept at all. Argon2id is scaled relative to this library's own default cost; PBKDF2 against a real-world
+  GPU benchmark anchor (WPA2/hashcat-style figures) - comparing the two side by side during development caught
+  a real modeling bug where PBKDF2 looked harder to attack than Argon2id, backwards from reality.
 
 ### Command groups (breaking: command names changed)
 

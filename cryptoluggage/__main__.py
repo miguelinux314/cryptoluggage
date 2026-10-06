@@ -991,6 +991,89 @@ def _format_crack_time(bits: float) -> str:
     return "years"
 
 
+# `cl key list`'s DIFFICULTY column: a conservative (attacker-favorable) ballpark
+# guesses/second achievable against ONE SLOT's own KDF cost settings alone - not a
+# crack-time (that also needs the actual passphrase's entropy, which is never knowable
+# after enrollment - only the KDF cost is, since it is stored in plaintext in the slot, see
+# Luggage.list_keyslots's "params"). PBKDF2-HMAC-SHA256 has no memory-hardness at all, unlike
+# Argon2id - a different, much faster-crackable regime, needing its own baseline rather than
+# _ASSUMED_OFFLINE_GUESSES_PER_SECOND (which is specifically calibrated for Argon2id's memory
+# cost). Anchored to a well-known, widely-cited real-world benchmark class rather than a
+# guess: WPA2's own PBKDF2-HMAC-SHA1 (4096 iterations) cracks at roughly 1-2 million
+# guesses/second on a single high-end consumer GPU in public hashcat-style benchmarks, which
+# implies a raw throughput on the order of several billion underlying HMAC operations/second
+# for that GPU - rounded here to 5 billion. A determined attacker with many such GPUs scales
+# this up further, same caveat as everywhere else in this feature. Deliberately NOT the
+# earlier, much-too-low value this constant originally had: that made a 1,000,000-iteration
+# PBKDF2 slot look HARDER to attack than this library's own Argon2id default, which
+# contradicts the well-established reason Argon2id was chosen as the default at all (memory-
+# hardness resists GPU/ASIC parallelization far better than PBKDF2's lack of it) - caught by
+# actually comparing the two outputs side by side, not just unit-testing each in isolation.
+_ASSUMED_PBKDF2_RAW_OPS_PER_SECOND = 5_000_000_000
+
+
+def _slot_guesses_per_second(params: dict) -> "float | None":
+    """A ballpark guesses/second for ONE keyslot's own KDF cost settings (see
+    _format_slot_difficulty). None for a slot with no KDF concept at all (FIDO2/TPM -
+    hardware-bound, not a low-entropy secret run through a slow function at all)."""
+    if not isinstance(params, dict) or not params:
+        return None
+    kdf = params.get("kdf")
+    if kdf == "argon2id":
+        memory_cost_kib = params.get("argon2_memory_cost_kib")
+        time_cost = params.get("argon2_time_cost")
+        if not memory_cost_kib or not time_cost:
+            return None
+        default_cost = (LuggageParams.default_argon2_memory_cost_kib
+                        * LuggageParams.default_argon2_time_cost)
+        slot_cost = memory_cost_kib * time_cost
+        return _ASSUMED_OFFLINE_GUESSES_PER_SECOND * default_cost / slot_cost
+    if kdf == "pbkdf2":
+        iterations = params.get("master_key_iterations")
+        if not iterations:
+            return None
+        return _ASSUMED_PBKDF2_RAW_OPS_PER_SECOND / iterations
+    return None
+
+
+def _format_slot_difficulty(params: dict) -> str:
+    """`cl key list`'s DIFFICULTY column text - see _slot_guesses_per_second."""
+    rate = _slot_guesses_per_second(params)
+    if rate is None:
+        return "-"
+    if rate >= 1:
+        return f"~{rate:,.0f}/s assumed"
+    return f"~{1 / rate:,.0f}s/guess assumed"
+
+
+# `cl key list`'s PQ column: whether this SLOT TYPE's own mechanism (not the passphrase/
+# secret it protects) is known to be broken, known to be fine, or genuinely unproven either
+# way against a quantum attacker - verified against this project's own code, not general
+# assumption (see ROADMAP.md for the full citations):
+#   - "fido2": the KEK comes from HKDF-SHA256 over the authenticator's hmac-secret output,
+#     fed straight into LuggageAEAD (AES-256-GCM) - no ECDH/ECDSA anywhere in that path
+#     (fido2_keyslot.py). Grover-only exposure, same as AES-256 itself.
+#   - "tpm2": cryptoluggage-tpmd's PRIMARY_TEMPLATE is "ecc256:null:aes128cfb" - an ECC P-256
+#     primary key, broken by Shor's algorithm given a large enough quantum computer. A real,
+#     code-confirmed exposure, not a hypothetical one.
+#   - "passphrase"/"recovery": Argon2id/PBKDF2 are not a certified post-quantum primitive.
+#     Grover's quadratic speedup is believed hard to apply practically against a memory-hard
+#     function like Argon2id (building an efficient quantum oracle for it is believed to need
+#     far more coherent qubits than any known or near-term quantum computer has), but this is
+#     NOT a proven guarantee - hence "unproven", not "yes".
+_SLOT_PQ_STATUS = {
+    "passphrase": "unproven",
+    "recovery": "unproven",
+    "fido2": "yes",
+    "tpm2": "no",
+}
+
+
+def _format_slot_pq_status(slot_type) -> str:
+    """`cl key list`'s PQ column text - see _SLOT_PQ_STATUS."""
+    return _SLOT_PQ_STATUS.get(slot_type, "?")
+
+
 def passphrase_bits(passphrase) -> float:
     """A rough, UNCALIBRATED entropy estimate in bits: len(passphrase) * log2(charset size),
     the charset inferred from which character classes appear (lowercase, uppercase, digit,
@@ -1033,7 +1116,7 @@ def print_strength_bar(passphrase) -> float:
             _BOX_WARN_STYLE if bits < 60 else _BOX_OK_STYLE)
     bar = "█" * filled + "░" * (_STRENGTH_BAR_WIDTH - filled)
     label = ("(empty)" if not passphrase else
-            f"~{bits:.0f} bits (est. > {_format_crack_time(bits)} to crack)")
+            f"~{bits:.0f} bits (est. {_format_crack_time(bits)} to crack)")
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
         (style, bar), ("", f"  {label}"),
     ]), file=sys.stdout)
@@ -1861,6 +1944,16 @@ class Main:
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
         which (or whose) keys are enrolled in it, or even what kind of key they are.
 
+        DIFFICULTY is a conservative, ballpark guesses/second assumption against ONLY this
+        slot's own KDF cost (passphrase/recovery slots only; "-" for FIDO2/TPM, which have no
+        KDF concept at all) - not a crack time, since the actual passphrase's entropy is never
+        knowable after enrollment (see _format_slot_difficulty). PQ says whether this SLOT
+        TYPE's own mechanism is known to resist a quantum attacker ("yes": FIDO2, symmetric
+        HKDF/hmac-secret only), known not to ("no": TPM, an ECC P-256 primary key - broken by
+        Shor's algorithm given a large enough quantum computer), or genuinely unproven either
+        way ("unproven": passphrase/recovery, Argon2id/PBKDF2 - not a certified post-quantum
+        primitive, see _SLOT_PQ_STATUS).
+
         :param identify: if true, also touch a connected FIDO2 key (one touch, a PIN prompt
           only if the key's own policy demands it) and say which keyslot it opens - the
           master-key-authenticated version of "is this physical device the one behind slot N",
@@ -1883,10 +1976,14 @@ class Main:
         rows = []
         counts = {}
         for slot in slots:
+            # DIFFICULTY and PQ are properties of the plaintext params/type alone - available
+            # even for a slot whose label does not decrypt (params lives in the plaintext
+            # structure, not inside the label - see Luggage.list_keyslots).
+            difficulty = _format_slot_difficulty(slot.get("params") or {})
             if "private_info_error" in slot:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                rows.append(((slot["slot_id"], "unknown", "-",
+                rows.append(((slot["slot_id"], "unknown", "-", difficulty, "?",
                               f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
                              _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
@@ -1902,13 +1999,16 @@ class Main:
             # rename still carries.
             created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
-            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-",
-                          "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
+            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-", difficulty,
+                          _format_slot_pq_status(kind), "; ".join(details) or "-", created),
+                         _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
         if not rows:
             print("No keyslots.")
             return
-        _print_table(None, ["ID", "TYPE", "DEVICE", "DETAILS", "CREATED (UTC)"], rows)
+        _print_table("Keyslots - independent ways to unlock this Luggage's secrets and files",
+                    ["ID", "TYPE", "DEVICE", "DIFFICULTY", "PQ", "DETAILS", "CREATED (UTC)"],
+                    rows)
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:
             if identified_slot_id is not None:

@@ -44,7 +44,7 @@ version bump: a few of these are breaking behavior changes, called out below.
   stays under `key` (`key add tpm <mode>`, `key remove`), since that's per-luggage like every other keyslot op.
   None of the retired spellings keep an alias.
 - `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate, now
-  also with a ballpark offline-crack-time estimate next to it (e.g. "~57 bits (est. > years to crack)") - a
+  also with a ballpark offline-crack-time estimate next to it (e.g. "~57 bits (est. years to crack)") - a
   named interval (seconds/hours/days/months/years/"the age of the universe"), not a specific digit count, from a
   fixed, documented, attacker-favorable guess-rate assumption against this library's own default Argon2id cost,
   halved in effective bits to also assume a quantum attacker's Grover-algorithm speedup - not a live benchmark.
@@ -104,6 +104,17 @@ version bump: a few of these are breaking behavior changes, called out below.
 - Previously, `cl create <path>` for a path that already exists would prompt for and confirm a passphrase first,
   only then find out from `Luggage.create_new()`'s own check that the file already existed. It now checks existence
   immediately and refuses with the same message, before reading any passphrase at all.
+
+### New: `key list` shows a DIFFICULTY and a PQ column
+- The table is now titled "Keyslots - independent ways to unlock this Luggage's secrets and files" so it reads
+  as what it protects, not just an abstract list. DIFFICULTY is a conservative, ballpark guesses/second assumption
+  against a passphrase/recovery slot's own KDF cost alone (Argon2id scaled relative to this library's default,
+  PBKDF2 against a real-world GPU benchmark anchor) - "-" for FIDO2/TPM, which have no KDF concept at all. PQ says
+  whether that slot type's own mechanism is known to resist a quantum attacker ("yes": FIDO2, confirmed symmetric
+  HKDF/hmac-secret only - no EC in its KEK path), known not to ("no": TPM - its sealed objects are wrapped under
+  an ECC P-256 primary key, broken by Shor's algorithm given a large enough quantum computer), or genuinely
+  unproven either way ("unproven": passphrase/recovery - Argon2id/PBKDF2 are not a certified post-quantum
+  primitive).
 
 ### Command groups (breaking: command names changed)
 

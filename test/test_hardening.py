@@ -137,6 +137,9 @@ from cryptoluggage.__main__ import (
     _format_crack_time,
     _ASSUMED_OFFLINE_GUESSES_PER_SECOND,
     _AGE_OF_UNIVERSE_YEARS,
+    _slot_guesses_per_second,
+    _format_slot_difficulty,
+    _format_slot_pq_status,
 )
 
 
@@ -9474,6 +9477,74 @@ class TestCommandGroups(unittest.TestCase):
             self.assertLess(header.index("ID"), header.index("TYPE"))
             self.assertLess(header.index("TYPE"), header.index("DEVICE"))
             self.assertIn("we:tb:ra:in", printed)
+
+    def test_key_list_title_makes_clear_these_slots_protect_the_luggage(self):
+        with self._lug() as (main, l, password, path):
+            printed = self._run(main, "key list")
+            self.assertIn("unlock this Luggage's secrets and files", printed)
+
+    def test_key_list_shows_difficulty_and_pq_columns_for_a_passphrase_slot(self):
+        with self._lug() as (main, l, password, path):
+            printed = self._run(main, "key list")
+            header = next(line for line in printed.splitlines() if "DIFFICULTY" in line)
+            self.assertLess(header.index("DEVICE"), header.index("DIFFICULTY"))
+            self.assertLess(header.index("DIFFICULTY"), header.index("PQ"))
+            self.assertLess(header.index("PQ"), header.index("DETAILS"))
+            # The default Argon2id-protected passphrase slot: a ballpark guesses/s figure,
+            # and "unproven" (not a certified post-quantum primitive, but not Shor-broken
+            # either) for PQ.
+            self.assertIn("/s assumed", printed)
+            self.assertIn("unproven", printed)
+
+    def test_key_list_pbkdf2_slot_shows_a_weaker_difficulty_than_argon2id_default(self):
+        """A real modeling bug was caught this session by comparing the two side by side,
+        not by testing each KDF in isolation: PBKDF2 (no memory-hardness at all) must show
+        as EASIER to attack than this library's own Argon2id default, matching the whole
+        reason Argon2id was chosen as the default to begin with."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password,
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True) as l:
+                main = Main(luggage=l)
+                printed = self._run(main, "key list")
+            argon2_rate = _slot_guesses_per_second(
+                {"kdf": "argon2id",
+                 "argon2_memory_cost_kib": LuggageParams.default_argon2_memory_cost_kib,
+                 "argon2_time_cost": LuggageParams.default_argon2_time_cost})
+            pbkdf2_rate = _slot_guesses_per_second({"kdf": "pbkdf2", "master_key_iterations": 1000000})
+            self.assertGreater(pbkdf2_rate, argon2_rate)
+            self.assertIn("/s assumed", printed)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_format_slot_difficulty_handles_no_kdf_and_weak_argon2id(self):
+        self.assertEqual(_format_slot_difficulty({}), "-")  # FIDO2/TPM: no KDF concept
+        self.assertEqual(_format_slot_difficulty({"kdf": "unknown"}), "-")
+        weak = _format_slot_difficulty({"kdf": "argon2id", "argon2_memory_cost_kib": 64 * 1024,
+                                        "argon2_time_cost": 1})
+        default = _format_slot_difficulty(
+            {"kdf": "argon2id",
+             "argon2_memory_cost_kib": LuggageParams.default_argon2_memory_cost_kib,
+             "argon2_time_cost": LuggageParams.default_argon2_time_cost})
+        self.assertIn("/s assumed", weak)
+        self.assertIn("/s assumed", default)
+        self.assertGreater(_slot_guesses_per_second({"kdf": "argon2id", "argon2_memory_cost_kib": 64 * 1024,
+                                                      "argon2_time_cost": 1}),
+                           _slot_guesses_per_second(
+                               {"kdf": "argon2id",
+                                "argon2_memory_cost_kib": LuggageParams.default_argon2_memory_cost_kib,
+                                "argon2_time_cost": LuggageParams.default_argon2_time_cost}))
+
+    def test_format_slot_pq_status_matches_each_slot_type(self):
+        self.assertEqual(_format_slot_pq_status("fido2"), "yes")
+        self.assertEqual(_format_slot_pq_status("tpm2"), "no")
+        self.assertEqual(_format_slot_pq_status("passphrase"), "unproven")
+        self.assertEqual(_format_slot_pq_status("recovery"), "unproven")
+        self.assertEqual(_format_slot_pq_status("something_new"), "?")
+        self.assertEqual(_format_slot_pq_status(None), "?")
 
     def test_old_persistent_unbound_tpm_level_is_not_reachable_from_add_tpm(self):
         with self._lug() as (main, l, password, path):

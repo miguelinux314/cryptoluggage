@@ -3084,6 +3084,13 @@ class Luggage:
           the point of this command is often to find out what is wrong with a Luggage.
         :raises KeyslotError: if this Luggage has no envelope (format_version 1 - nothing to
           list).
+
+        Every entry also carries "params": the slot's plaintext KDF settings (kdf, salt,
+        argon2_memory_cost_kib/time_cost/parallelism, or master_key_iterations for pbkdf2) -
+        {} for a factor with no KDF concept at all (FIDO2/TPM). Nothing new is revealed by
+        this: the plaintext structure (see keyslots_id) already carries it, unauthenticated,
+        before any passphrase is even tried - public_keyslot_counts reads the exact same
+        field pre-unlock. Used by `cl key list`'s difficulty/PQ columns.
         """
         if not self.envelope_active:
             raise KeyslotError(
@@ -3099,7 +3106,8 @@ class Luggage:
                 "list_keyslots is not yet implemented for format_version 4 - see ROADMAP.md.")
         listed = []
         for slot in self._read_keyslots():
-            entry = {"slot_id": slot.get("slot_id"), "type": None}
+            entry = {"slot_id": slot.get("slot_id"), "type": None,
+                    "params": slot.get("params") or {}}
             try:
                 label = self._decrypt_keyslot_label(slot)
             except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
@@ -3107,9 +3115,10 @@ class Luggage:
                 entry["private_info_error"] = str(ex) or type(ex).__name__
             else:
                 # Verbatim pass-through of every label field - except that the plaintext
-                # structure's own slot_id (the one every keyslot operation addresses the
-                # slot by) is never shadowed by a same-named label field.
-                entry.update({key: value for key, value in label.items() if key != "slot_id"})
+                # structure's own slot_id/params (the ones already set above) are never
+                # shadowed by a same-named label field.
+                entry.update({key: value for key, value in label.items()
+                             if key not in ("slot_id", "params")})
             listed.append(entry)
         return listed
 

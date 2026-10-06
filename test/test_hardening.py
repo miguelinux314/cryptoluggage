@@ -802,28 +802,95 @@ class TestV4PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_keyslot_management_raises_not_implemented(self):
+    def test_keyslot_management_round_trip(self):
         password = _random_password()
+        second_password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                with self.assertRaises(NotImplementedError):
-                    l.list_keyslots()
-                with self.assertRaises(NotImplementedError):
-                    l.enroll_keyslot(PassphraseFactor(_random_password()))
-                with self.assertRaises(NotImplementedError):
-                    l.revoke_keyslot("whatever")
+                initial = l.list_keyslots()
+                self.assertEqual(len(initial), 1)
+                self.assertEqual(initial[0]["type"], "passphrase")
+                self.assertIn("params", initial[0])
+                new_slot_id = l.enroll_keyslot(PassphraseFactor(second_password))
+                self.assertEqual(len(l.list_keyslots()), 2)
+
+            # The newly-enrolled passphrase actually opens the Luggage, independently.
+            with Luggage(path=path, passphrase=second_password) as l:
+                self.assertEqual(len(l.list_keyslots()), 2)
+                l.revoke_keyslot(new_slot_id)
+                self.assertEqual(len(l.list_keyslots()), 1)
+
+            # The revoked passphrase no longer works; the original still does.
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=second_password)
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(len(l.list_keyslots()), 1)
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_change_passphrase_raises_not_implemented(self):
+    def test_enroll_keyslot_refuses_an_already_enrolled_passphrase(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                with self.assertRaises(NotImplementedError):
-                    l.change_passphrase(_random_password())
+                with self.assertRaises(KeyslotError):
+                    l.enroll_keyslot(PassphraseFactor(password))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_revoke_keyslot_refuses_the_last_remaining_one(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                only_slot_id = l.list_keyslots()[0]["slot_id"]
+                with self.assertRaises(KeyslotError):
+                    l.revoke_keyslot(only_slot_id)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_round_trip(self):
+        password = _random_password()
+        new_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["k"] = _v4_secret("v")
+                l.change_passphrase(new_password)
+
+            with Luggage(path=path, passphrase=new_password) as l:
+                self.assertEqual(dict(l.secrets), {"k": _v4_secret("v")})
+                self.assertEqual(len(l.list_keyslots()), 1)
+
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_change_passphrase_only_rewraps_the_unlocked_slot(self):
+        """Rewrapping one keyslot must leave every OTHER enrolled keyslot - and the master
+        key itself - completely untouched, same guarantee format_version 2 already has."""
+        password = _random_password()
+        second_password = _random_password()
+        rekeyed_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.enroll_keyslot(PassphraseFactor(second_password))
+                l.change_passphrase(rekeyed_password)
+
+            with Luggage(path=path, passphrase=rekeyed_password) as l:
+                self.assertEqual(len(l.list_keyslots()), 2)
+            # The second, untouched passphrase keyslot still opens the exact same Luggage.
+            with Luggage(path=path, passphrase=second_password) as l:
+                self.assertEqual(len(l.list_keyslots()), 2)
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
         finally:
             if os.path.exists(path):
                 os.remove(path)

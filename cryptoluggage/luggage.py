@@ -3097,15 +3097,10 @@ class Luggage:
                 "This is a format_version 1 Luggage, so it has no keyslots - its master key is "
                 "derived directly from its passphrase. Upgrade it to format_version 2 "
                 "(upgrade_format) to give it keyslots.")
-        if self.params.format_version == 4:
-            # format_version 4's keyslot row lives at a different id/shape (padded, id=0) -
-            # _read_keyslots below assumes format_version 1/2's keyslots_id (-5) and would
-            # otherwise raise a confusing "keyslot row is missing" rather than this clear
-            # message. Not yet implemented for format_version 4 - see ROADMAP.md.
-            raise NotImplementedError(
-                "list_keyslots is not yet implemented for format_version 4 - see ROADMAP.md.")
+        slots_source = (self._v4_read_keyslots if self.params.format_version == 4
+                       else self._read_keyslots)
         listed = []
-        for slot in self._read_keyslots():
+        for slot in slots_source():
             entry = {"slot_id": slot.get("slot_id"), "type": None,
                     "params": slot.get("params") or {}}
             try:
@@ -3136,7 +3131,8 @@ class Luggage:
                 "against.")
         current = self._raw_master_key_bytes()
         has_post_check = self._factor_has_post_check(factor)
-        for slot in self._read_keyslots():
+        slots = self._v4_read_keyslots() if self.params.format_version == 4 else self._read_keyslots()
+        for slot in slots:
             # Every slot is tried, not just ones of a matching type: a slot carries no
             # plaintext type at all (see keyslots_id). Parameters/slots this factor cannot work
             # from raise KeyslotError/BadPasswordOrCorruptedException and are skipped, exactly
@@ -3171,7 +3167,8 @@ class Luggage:
         find_keyslot_for_factor happened to reach first in slot order."""
         current = self._raw_master_key_bytes()
         matches = []
-        for slot in self._read_keyslots():
+        slots = self._v4_read_keyslots() if self.params.format_version == 4 else self._read_keyslots()
+        for slot in slots:
             try:
                 candidate = self._unwrap_master_key(slot, factor, self.params.luggage_id)
             except (KeyslotError, BadPasswordOrCorruptedException):
@@ -3206,9 +3203,8 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
-        if self.params.format_version == 4:
-            raise NotImplementedError(
-                "enroll_keyslot is not yet implemented for format_version 4 - see ROADMAP.md.")
+        is_v4 = self.params.format_version == 4
+        read_keyslots = self._v4_read_keyslots if is_v4 else self._read_keyslots
         # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
         # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
         # slots (e.g. TPM slots at different PCR levels, looked up by slot_id in local per-user
@@ -3224,7 +3220,7 @@ class Luggage:
         for existing_slot_id in self._find_all_keyslots_for_factor(factor):
             try:
                 existing_slot = next(
-                    s for s in self._read_keyslots() if s.get("slot_id") == existing_slot_id)
+                    s for s in read_keyslots() if s.get("slot_id") == existing_slot_id)
                 existing_label = self._decrypt_keyslot_label(existing_slot)
             except (StopIteration, BadPasswordOrCorruptedException, KeyError, TypeError,
                     ValueError, binascii.Error, json.JSONDecodeError):
@@ -3235,26 +3231,40 @@ class Luggage:
                     "with this exact configuration - nothing to do. Enroll a different one, or "
                     "revoke the existing slot first.")
 
-        slots = self._read_keyslots()
+        slots = read_keyslots()
         cursor = self.db_conn.cursor()
         try:
+            # format_version 4 has no manifest/nonce_counter concept at all - every write
+            # (content or label alike) uses a fresh random nonce, same as
+            # _create_new_v4_bootstrap already does. format_version 1 has no keyslots to
+            # begin with (envelope_active is False), so this is only ever None there too.
             label_nonce = None
-            if self.params.format_version >= 2:
+            if self.params.format_version == 2:
                 label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
             slot = self._new_keyslot(
                 master_key=self._raw_master_key_bytes(), factor=factor,
                 luggage_id=self.params.luggage_id, format_version=self.params.format_version,
                 label_nonce=label_nonce)
-            self._write_keyslots(slots + [slot], cursor)
-            self._bump_manifest(cursor)
+            if is_v4:
+                self._v4_write_keyslots(slots + [slot], cursor)
+            else:
+                self._write_keyslots(slots + [slot], cursor)
+                self._bump_manifest(cursor)
         except Exception:
             self.db_conn.rollback()
-            # The cached digest may have been updated before the failure; restore it from what
-            # is actually (still) on disk, so later manifest writes record the truth.
-            self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
+            # The cached digest (format_version 2 only - v4 never caches one, it always
+            # reads the central index fresh) may have been updated before the failure;
+            # restore it from what is actually (still) on disk, so later manifest writes
+            # record the truth.
+            if not is_v4:
+                self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
             raise
         self.db_conn.commit()
-        self._maybe_auto_compact()
+        if not is_v4:
+            # format_version 4's own write paths don't auto-compact yet either (see
+            # SecretsDict.write_to_db) - compact() itself works for v4 (force=True), but
+            # nothing calls it automatically from here yet.
+            self._maybe_auto_compact()
         return slot["slot_id"]
 
     def revoke_keyslot(self, slot_id: str) -> None:
@@ -3273,10 +3283,8 @@ class Luggage:
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to revoke.")
-        if self.params.format_version == 4:
-            raise NotImplementedError(
-                "revoke_keyslot is not yet implemented for format_version 4 - see ROADMAP.md.")
-        slots = self._read_keyslots()
+        is_v4 = self.params.format_version == 4
+        slots = self._v4_read_keyslots() if is_v4 else self._read_keyslots()
         remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
         if len(remaining) == len(slots):
             raise KeyslotError(f"This Luggage has no keyslot with slot_id {slot_id!r}.")
@@ -3294,14 +3302,19 @@ class Luggage:
             revoked_label = {}
         cursor = self.db_conn.cursor()
         try:
-            self._write_keyslots(remaining, cursor)
-            self._bump_manifest(cursor)
+            if is_v4:
+                self._v4_write_keyslots(remaining, cursor)
+            else:
+                self._write_keyslots(remaining, cursor)
+                self._bump_manifest(cursor)
         except Exception:
             self.db_conn.rollback()
-            self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
+            if not is_v4:
+                self._keyslots_digest = self._keyslots_digest_of(self._read_keyslots_raw())
             raise
         self.db_conn.commit()
-        self._maybe_auto_compact()
+        if not is_v4:
+            self._maybe_auto_compact()
         if revoked_label.get("type") == "tpm2":
             # Best-effort, after the row commit (never before), never raises - a leftover
             # orphan local-state entry is inert, never a correctness issue (ROADMAP.md).
@@ -3333,7 +3346,8 @@ class Luggage:
         treated as "not a passphrase slot": it is left strictly alone rather than being
         rewrapped on a guess.
         """
-        slots = self._read_keyslots()
+        is_v4 = self.params.format_version == 4
+        slots = self._v4_read_keyslots() if is_v4 else self._read_keyslots()
         passphrase_slot_indices = []
         for i, slot in enumerate(slots):
             try:
@@ -3360,7 +3374,9 @@ class Luggage:
         cursor = self.db_conn.cursor()
         old_params, old_keyslots_digest = self.params, self._keyslots_digest
         try:
-            label_nonce = self._next_nonce_counter(cursor).to_bytes(12, "big")
+            # format_version 4 has no manifest/nonce_counter concept at all - every write
+            # uses a fresh random nonce (see enroll_keyslot's own identical reasoning).
+            label_nonce = None if is_v4 else self._next_nonce_counter(cursor).to_bytes(12, "big")
             new_slot = self._new_keyslot(
                 master_key=master_key, factor=factor, luggage_id=params.luggage_id,
                 format_version=params.format_version, label_nonce=label_nonce)
@@ -3371,8 +3387,11 @@ class Luggage:
                 new_slots[target_index] = new_slot
 
             self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
-            self._write_keyslots(new_slots, cursor)
-            self._bump_manifest(cursor)
+            if is_v4:
+                self._v4_write_keyslots(new_slots, cursor)
+            else:
+                self._write_keyslots(new_slots, cursor)
+                self._bump_manifest(cursor)
         except Exception:
             self.db_conn.rollback()
             self.params, self._keyslots_digest = old_params, old_keyslots_digest
@@ -3913,20 +3932,23 @@ class Luggage:
         return luggage_id
 
     @classmethod
-    def _v4_unlock(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> bytes:
+    def _v4_unlock(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> tuple:
         """format_version 4 only: read the keyslots row (id=0) and unwrap the master key via
         the given passphrase - the v4 equivalent of _open()'s keyslot-trial step for v1/v2.
 
         Currently passphrase-only: no TPM/FIDO2 attempt yet for format_version 4 - a known,
-        explicitly scoped gap (see ROADMAP.md), not a silent omission."""
+        explicitly scoped gap (see ROADMAP.md), not a silent omission.
+
+        :return: (master_key, slot_id, slot_type) - same shape as _master_key_from_keyslots,
+          so callers (e.g. _open(), for _rewrap_keyslot_for_new_passphrase's own slot lookup)
+          know exactly which slot was actually unlocked, not just that unlocking succeeded.
+        """
         cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.v4_keyslots_id,))
         row = cursor.fetchone()
         if row is None:
             raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
         slots = _unpack_keyslots_row(bytes(row[0]))
-        master_key, _slot_id, _slot_type = cls._master_key_from_keyslots(
-            slots, [PassphraseFactor(passphrase)], luggage_id)
-        return master_key
+        return cls._master_key_from_keyslots(slots, [PassphraseFactor(passphrase)], luggage_id)
 
     @classmethod
     def _v4_read_item_payload(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
@@ -3957,7 +3979,7 @@ class Luggage:
         :return: {"master_key": bytes, "secrets": dict, "tree": model.Dir}, exactly the
           in-memory shapes format_version 1/2 already use.
         """
-        master_key = cls._v4_unlock(cursor, passphrase, luggage_id)
+        master_key, _slot_id, _slot_type = cls._v4_unlock(cursor, passphrase, luggage_id)
         master_aead = LuggageAEAD(key=master_key)
         index = CentralIndex.read(cursor, master_aead, format_version=4)
         result = {"master_key": master_key}
@@ -4097,6 +4119,39 @@ class Luggage:
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=4)
 
+    def _v4_read_keyslots(self) -> list:
+        """format_version 4 only: read and parse the padded keyslots row (id=0) - the v4
+        equivalent of _read_keyslots (which assumes v1/v2's keyslots_id, -5, and a bare,
+        unpadded JSON row)."""
+        cursor = self.db_conn.cursor()
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (self.v4_keyslots_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
+        slots = _unpack_keyslots_row(bytes(row[0]))
+        if not isinstance(slots, list) or not all(isinstance(slot, dict) for slot in slots):
+            raise LuggageIntegrityError("This Luggage's keyslot row is not a JSON array of objects.")
+        return slots
+
+    def _v4_write_keyslots(self, slots: list, cursor: sqlite3.Cursor) -> None:
+        """format_version 4 only: write the padded keyslots row (id=0) and update the
+        central index's keyslots_digest to match - the v4 equivalent of _write_keyslots
+        (which updates the v2 manifest's own keyslots_digest field instead). The digest
+        covers the raw JSON slots array, not the padded on-disk bytes (whose padding is
+        fresh random data on every write - see _create_new_v4_bootstrap). Does not commit,
+        same convention as every other v4 write helper."""
+        raw = json.dumps(slots).encode("utf-8")
+        if len(raw) > self.max_keyslots_row_bytes:
+            raise KeyslotError(
+                f"The resulting keyslot row would be {len(raw)} bytes, over the "
+                f"{self.max_keyslots_row_bytes}-byte limit. Revoke an unused keyslot first.")
+        cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                       (self.v4_keyslots_id, _pack_keyslots_row(slots)))
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        index.keyslots_digest = self._keyslots_digest_of(raw)
+        index.generation += 1
+        index.write(cursor, self.master_aead, format_version=4)
+
     def _v4_verify_index_matches_disk(self) -> None:
         """format_version 4 only: the central-index equivalent of
         _verify_manifest_matches_disk - raise LuggageIntegrityError if the set of node ids
@@ -4168,18 +4223,6 @@ class Luggage:
             params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
         else:
             params.luggage_id = None
-
-        if self.params.format_version == 4:
-            # format_version 4's keyslot row lives at a different id/shape (padded, id=0)
-            # and _rewrap_keyslot_for_new_passphrase below assumes format_version 1/2's
-            # manifest-based nonce counter and keyslots_id (-5) throughout - reusing it
-            # unguarded would silently write the new slot to the wrong, unused location,
-            # leaving the OLD passphrase in effect with no visible error. Not yet
-            # implemented for format_version 4 - a known, explicitly scoped gap (see
-            # ROADMAP.md), not a silent omission.
-            raise NotImplementedError(
-                "change_passphrase is not yet implemented for format_version 4 - see "
-                "ROADMAP.md.")
 
         # format_version >= 2 always means an envelope (see LuggageParams), so a re-key is a
         # cheap per-slot rewrap: the master key is random and never changes, so not one content
@@ -4882,8 +4925,8 @@ class Luggage:
                     "This is a format_version 4 Luggage: it currently only supports opening "
                     "with a passphrase (TPM/FIDO2 keyslots are not yet wired for format_version "
                     "4 - see ROADMAP.md).")
-            master_key = self._v4_unlock(c, passphrase, self.params.luggage_id)
-            self._unlocked_slot_type = "passphrase"
+            master_key, self._unlocked_slot_id, self._unlocked_slot_type = self._v4_unlock(
+                c, passphrase, self.params.luggage_id)
             master_fernet = None
             master_aead = LuggageAEAD(key=master_key)
             return conn, master_fernet, master_aead

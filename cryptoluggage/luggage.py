@@ -3526,14 +3526,16 @@ class Luggage:
             # Ensure the secrets and the fs can be decrypted with the provided password
             _ = self.secrets
             _ = self.encrypted_fs
-            # format_version 4: no manifest-equivalent integrity check or rollback detector
-            # yet (both are shaped around format_version 2's manifest row, which v4 has no
-            # equivalent of) - a known, explicitly scoped gap (see ROADMAP.md), not a silent
-            # omission. format_version 1 never had either, unchanged.
+            # format_version 4: no rollback detector yet (shaped around format_version 2's
+            # manifest row, which v4 has no equivalent of) - a known, explicitly scoped gap
+            # (see ROADMAP.md), not a silent omission. format_version 1 never had either,
+            # unchanged. The disk-tampering integrity check DOES have a v4 equivalent, below.
             if self.params.format_version == 2:
                 self._verify_manifest_matches_disk()
                 if update_rollback_detector:
                     self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
+            elif self.params.format_version == 4:
+                self._v4_verify_index_matches_disk()
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
                 PossibleRollbackDetected) as ex:
             self.close()
@@ -3964,6 +3966,38 @@ class Luggage:
         index = CentralIndex.read(cursor, self.master_aead, format_version=4)
         self._v4_write_item_with_decoys(cursor, self.master_aead, index, item_name, content_type,
                                         payload, decoy_count=self.v4_decoy_count)
+
+    def _v4_verify_index_matches_disk(self) -> None:
+        """format_version 4 only: the central-index equivalent of
+        _verify_manifest_matches_disk - raise LuggageIntegrityError if the set of node ids
+        actually present in token_store (excluding the three reserved anchors) does not
+        match the authenticated central index's own all_node_ids inventory, or if the
+        keyslots row's current content does not match the digest the index recorded at the
+        last write. Catches a row deleted or injected out-of-band, or the keyslot row
+        swapped out, by someone with write access to the file but not the passphrase - same
+        threat model as format_version 2's check, added here per ROADMAP.md's hardening pin
+        (format_version 4 previously had NO disk-tampering check at all)."""
+        cursor = self.db_conn.cursor()
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        actual_ids = {row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()
+                      if row[0] not in (self.params_id, self.v4_keyslots_id, CentralIndex.index_id)}
+        expected_ids = set(index.all_node_ids)
+        if actual_ids != expected_ids:
+            raise LuggageIntegrityError(
+                "This Luggage's central index does not match what is actually stored on "
+                "disk (a row may have been deleted, or an extra one injected, by someone "
+                "with write access to the file but not the passphrase). Refusing to "
+                "continue.")
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (self.v4_keyslots_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
+        actual_keyslots_digest = self._keyslots_digest_of(
+            json.dumps(_unpack_keyslots_row(bytes(row[0]))).encode("utf-8"))
+        if index.keyslots_digest and actual_keyslots_digest != index.keyslots_digest:
+            raise LuggageIntegrityError(
+                "This Luggage's keyslot row does not match the digest recorded in its "
+                "central index - it may have been tampered with. Refusing to continue.")
 
     def change_passphrase(self, new_passphrase: "Passphrase", params: LuggageParams = None):
         """Change the luggage's master passphrase to new_passphrase.

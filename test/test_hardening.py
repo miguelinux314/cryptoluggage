@@ -742,6 +742,116 @@ class TestV4PublicAPI(unittest.TestCase):
         call_text = source[call_start:source.index(")", call_start) + 1]
         self.assertNotIn("format_version", call_text)
 
+    def test_detects_a_node_deleted_out_of_band(self):
+        """format_version 4's disk-tampering integrity check (ROADMAP.md's hardening pin):
+        a node deleted directly via sqlite3, bypassing the Luggage API entirely, must be
+        caught on the next open - not silently tolerated."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["k"] = "v"
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=4)
+                tree_node_id = index.items["tree"]["node_id"]
+            conn = sqlite3.connect(path)
+            conn.execute("DELETE FROM token_store WHERE id = ?", (tree_node_id,))
+            conn.commit()
+            conn.close()
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_detects_an_extra_node_injected_out_of_band(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4):
+                pass
+            conn = sqlite3.connect(path)
+            conn.execute("INSERT INTO token_store (id, token) VALUES (?, ?)", (12345, b"junk"))
+            conn.commit()
+            conn.close()
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_detects_keyslot_row_tampered_out_of_band(self):
+        """The keyslots row is still-unlockable plaintext JSON by necessity (the chicken-
+        and-egg constraint - the master key is not known yet when an unlock attempt
+        starts), so nothing stops someone with write access from editing it directly. A
+        tampered row that still happens to unlock (here: the same real slot, duplicated)
+        must still be caught by the digest check, not silently accepted just because
+        unlocking succeeded."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4):
+                pass
+            conn = sqlite3.connect(path)
+            cursor = conn.cursor()
+            row = cursor.execute(
+                "SELECT token FROM token_store WHERE id = 0").fetchone()[0]
+            slots = _unpack_keyslots_row(bytes(row))
+            tampered = _pack_keyslots_row(slots + slots)  # duplicate the one real slot
+            cursor.execute("UPDATE token_store SET token = ? WHERE id = 0", (tampered,))
+            conn.commit()
+            conn.close()
+            with self.assertRaises(LuggageIntegrityError):
+                Luggage(path=path, passphrase=password)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_nested_directories_round_trip(self):
+        """Tree writes (create/rename/delete empty dirs) go through the same
+        _v4_write_item/_replace_root_dumps path as secrets - basic coverage that directory
+        structure, not just a bare empty root, survives a close/reopen cycle."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.encrypted_fs.dir_from_path("/a/b/c", create=True)
+                l.encrypted_fs._replace_root_dumps(cursor=l.db_conn.cursor(), commit=True)
+                self.assertIn("a", l.encrypted_fs.root.children)
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertIn("a", l.encrypted_fs.root.children)
+                self.assertIn("b", l.encrypted_fs.root.children["a"].children)
+                self.assertIn("c", l.encrypted_fs.root.children["a"].children["b"].children)
+                del l.encrypted_fs["/a"]
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertNotIn("a", l.encrypted_fs.root.children)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_uncommitted_write_does_not_persist_after_a_simulated_crash(self):
+        """Every write goes through one sqlite transaction (the real node's write, its
+        decoys, and the index update all share one cursor, committed once) - a crash
+        between the last statement and the commit must leave the PREVIOUS state intact,
+        not a half-written one. Simulated by writing without committing, then closing the
+        connection directly instead of calling commit()."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["k"] = "v"
+            with Luggage(path=path, passphrase=password) as l:
+                cursor = l.db_conn.cursor()
+                l._v4_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                                 json.dumps({"k": "CRASHED"}).encode("utf-8"), cursor=cursor)
+                l.db_conn.close()  # simulated crash: never committed
+                l.db_conn = None
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(dict(l.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
 
 class TestAtomicRekey(unittest.TestCase):
     """Hardening item 1: change_passphrase is atomic."""

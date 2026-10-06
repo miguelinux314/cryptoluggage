@@ -2401,6 +2401,16 @@ class Luggage:
     # (block/timing counts on realistic data), not a number picked in the abstract. Revisit
     # before this is considered production-ready.
     v4_decoy_count = 2
+    # format_version 4 only: how many genuinely-decoy nodes (content_type=DECOY, in
+    # all_node_ids but never in index.items) a brand-new Luggage is seeded with at
+    # create_new time (see _create_new_v4_bootstrap) - without this, v4_decoy_count has NO
+    # effect at all until some real item is deleted (the only other way a decoy-eligible
+    # node currently comes into existence), since a fresh Luggage otherwise starts with
+    # zero decoys. Same placeholder-default caveat as v4_decoy_count: not yet empirically
+    # tuned, and ONGOING replenishment over a Luggage's lifetime (beyond this one-time seed)
+    # is a separate, deliberately deferred future workstream (see ROADMAP.md's own note on a
+    # background decoy-write service) - this constant only governs the INITIAL pool size.
+    v4_initial_decoy_count = 8
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -4136,9 +4146,25 @@ class Luggage:
             cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
                            (node_id, master_aead.encrypt_binary(node_plaintext, aad=aad)))
 
+        # Seed the decoy pool (see v4_initial_decoy_count's own docstring): without this, a
+        # brand-new Luggage has zero genuinely-decoy nodes, so v4_decoy_count's relocate-on-
+        # write mechanism would have nothing to draw from until some real item is deleted.
+        # Each seeded node is registered in all_node_ids but never in items - exactly what
+        # makes it decoy-eligible (see _v4_write_item_with_decoys).
+        decoy_node_ids = []
+        for _ in range(cls.v4_initial_decoy_count):
+            decoy_node_id = _draw_random_node_id(cursor)
+            decoy_plaintext = _pack_node_blocks(
+                [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, secrets.token_bytes(secrets.randbelow(200)))])
+            decoy_aad = LuggageAEAD.make_aad(decoy_node_id, "node", format_version)
+            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                           (decoy_node_id, master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
+            decoy_node_ids.append(decoy_node_id)
+
         index = CentralIndex(
             generation=0, nonce_counter=0, last_compacted_generation=0,
-            keyslots_digest=keyslots_digest, all_node_ids=[secrets_node_id, tree_node_id],
+            keyslots_digest=keyslots_digest,
+            all_node_ids=[secrets_node_id, tree_node_id] + decoy_node_ids,
             items={"secrets": {"node_id": secrets_node_id, "block_index": 0},
                    "tree": {"node_id": tree_node_id, "block_index": 0}})
         index.write(cursor, master_aead, format_version)
@@ -4238,16 +4264,20 @@ class Luggage:
         and overwrite it with meaningless content) - only genuinely-decoy nodes (not
         reachable by walking the chain of ANY item in index.items) are eligible.
 
-        Mutates and re-writes index (caller still owns committing the transaction).
-        Standalone, not yet wired into any real Luggage write path (SecretsDict/EncryptedFS
-        still only know format_version 1/2's fixed ids).
+        Mutates and re-writes index (caller still owns committing the transaction). Wired
+        into every real format_version 4 write path (SecretsDict/EncryptedFS/keyslot
+        management all go through this).
 
         :param decoy_count: how many existing PURE-DECOY nodes to also relocate this write -
-          capped to however many actually exist. **Known gap, not yet addressed**: nothing
-          currently seeds the decoy pool itself - a freshly bootstrapped Luggage starts with
-          zero decoy nodes (only "secrets"/"tree", both real items), so decoy_count has no
-          effect at all until some future mechanism actually creates decoy nodes to draw
-          from. See ROADMAP.md.
+          capped to however many actually exist. A brand-new Luggage is seeded with
+          v4_initial_decoy_count genuinely-decoy nodes at create_new time (see its own
+          docstring) specifically so this has something to draw from from the very first
+          write - before that seeding existed, decoy_count had no effect at all until some
+          real item was deleted (the only other way a decoy-eligible node came into being).
+          Ongoing replenishment beyond that one-time seed (so the pool keeps growing/rotating
+          over a Luggage's whole lifetime, not just at creation) is a separate, deliberately
+          deferred future workstream - see ROADMAP.md's note on a background decoy-write
+          service.
         """
         format_version = 4
         old_node_id = index.items.get(item_name, {}).get("node_id")

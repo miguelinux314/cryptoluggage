@@ -477,12 +477,13 @@ class TestV4Bootstrap(unittest.TestCase):
             conn.commit()
             cursor.execute("SELECT id FROM token_store ORDER BY id")
             ids = [r[0] for r in cursor.fetchall()]
-            # keyslots (0) + index (1) + one secrets node + one tree node = 4 rows; none of
-            # the three reserved anchors (-1/0/1) is reused for real content.
-            self.assertEqual(len(ids), 4)
+            # keyslots (0) + index (1) + one secrets node + one tree node + the seeded decoy
+            # pool (v4_initial_decoy_count) = 4 + v4_initial_decoy_count rows; none of the
+            # three reserved anchors (-1/0/1) is reused for real content.
+            self.assertEqual(len(ids), 4 + Luggage.v4_initial_decoy_count)
             self.assertIn(0, ids)
             self.assertIn(1, ids)
-            self.assertEqual(len(set(ids) - {0, 1}), 2)
+            self.assertEqual(len(set(ids) - {0, 1}), 2 + Luggage.v4_initial_decoy_count)
             for extra_id in set(ids) - {0, 1}:
                 self.assertGreaterEqual(abs(extra_id), 2)
         finally:
@@ -598,10 +599,13 @@ class TestV4DecoyWrites(unittest.TestCase):
             conn.close()
 
     def test_no_decoy_pool_yet_means_only_the_real_node_is_touched(self):
-        """A freshly bootstrapped Luggage has zero genuinely-decoy nodes (only "secrets"/
-        "tree", both real items) - asking for decoys must not raise and must not touch
-        "tree", just silently write 0 decoys until a decoy pool actually exists."""
-        conn, cursor, master_aead, index = self._bootstrapped()
+        """A Luggage bootstrapped with NO seeded decoys (v4_initial_decoy_count patched to 0
+        - see Luggage.v4_initial_decoy_count's own docstring for the real, non-zero default)
+        has zero genuinely-decoy nodes at all (only "secrets"/"tree", both real items) -
+        asking for decoys must not raise and must not touch "tree", just silently write 0
+        decoys since none exist to draw from."""
+        with unittest.mock.patch.object(Luggage, "v4_initial_decoy_count", 0):
+            conn, cursor, master_aead, index = self._bootstrapped()
         try:
             before_ids = set(index.all_node_ids)
             Luggage._v4_write_item_with_decoys(
@@ -617,7 +621,11 @@ class TestV4DecoyWrites(unittest.TestCase):
             conn.close()
 
     def test_existing_decoys_are_relocated_and_other_items_never_touched(self):
-        conn, cursor, master_aead, index = self._bootstrapped()
+        """v4_initial_decoy_count patched to 0 so this test's exact "exactly one other id"
+        arithmetic stays meaningful - the one decoy it cares about is the one _seed_decoy
+        adds deliberately, not any of the real default's seeded pool."""
+        with unittest.mock.patch.object(Luggage, "v4_initial_decoy_count", 0):
+            conn, cursor, master_aead, index = self._bootstrapped()
         try:
             decoy_id = self._seed_decoy(cursor, master_aead, index)
             old_tree_node_id = index.items["tree"]["node_id"]
@@ -711,7 +719,9 @@ class TestV4DecoyWrites(unittest.TestCase):
                     json.dumps({"i": i}).encode("utf-8"), decoy_count=1)
                 conn.commit()
                 cursor.execute("SELECT COUNT(*) FROM token_store")
-                self.assertEqual(cursor.fetchone()[0], 4)  # keyslots(0) + index(1) + 2 nodes
+                # keyslots(0) + index(1) + 2 real nodes + the seeded decoy pool; relocating
+                # decoys on each write never changes the total count.
+                self.assertEqual(cursor.fetchone()[0], 4 + Luggage.v4_initial_decoy_count)
             final_aad = LuggageAEAD.make_aad(index.items["secrets"]["node_id"], "node", 4)
             cursor.execute("SELECT token FROM token_store WHERE id = ?",
                            (index.items["secrets"]["node_id"],))

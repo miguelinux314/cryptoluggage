@@ -1343,6 +1343,85 @@ def _unpack_node_blocks(data: bytes) -> "list[BlockSpec]":
     return specs
 
 
+# format_version 4 only: JumboFile chaining. A chained block's payload capacity is
+# MAX_BLOCK_SIZE minus the leading discriminator byte, the common header, and the chain
+# pointers (padding_length may be 0 - nothing requires a chain link to waste any space).
+_JUMBO_FILE_CHUNK_SIZE = MAX_BLOCK_SIZE - 1 - _BLOCK_COMMON_HEADER.size - _BLOCK_CHAIN_POINTERS.size
+
+
+def _walk_node_chain(cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", head_node_id: int,
+                      format_version: int) -> "list[tuple[int, BlockSpec]]":
+    """format_version 4 only: follow a chain starting at head_node_id, returning
+    [(node_id, BlockSpec), ...] in order. Works uniformly for an ordinary (non-chained,
+    single-block) item too - it just returns the one (head_node_id, spec) pair, since a
+    non-chained block's own `chained` flag is False and the loop stops after one hop."""
+    result = []
+    current = head_node_id
+    while current is not None:
+        cursor.execute("SELECT token FROM token_store WHERE id = ?", (current,))
+        row = cursor.fetchone()
+        if row is None:
+            raise LuggageIntegrityError(f"Node {current} (part of a chain) is missing.")
+        aad = LuggageAEAD.make_aad(current, "node", format_version)
+        plaintext = master_aead.decrypt_binary(bytes(row[0]), aad=aad)
+        blocks = _unpack_node_blocks(plaintext)
+        if len(blocks) != 1:
+            raise LuggageIntegrityError(f"Corrupted node {current}: expected exactly one block.")
+        block = blocks[0]
+        result.append((current, block))
+        current = block.next_block_id if block.chained and block.next_block_id != 0 else None
+    return result
+
+
+def _write_jumbo_chain(cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", payload: bytes,
+                        format_version: int) -> "list[int]":
+    """format_version 4 only: write payload as a JumboFile chain (BLOCK_CONTENT_TYPE_JUMBO_FILE,
+    FLAG_CHAINED), splitting it across as many freshly-drawn nodes as needed. Returns the
+    node ids in chain order, head first.
+
+    Each node id is reserved with an empty placeholder row immediately after being drawn -
+    before any are filled in with real (linked) content - so a later draw in this same chain
+    can never collide with an earlier, not-yet-finalized link (mirrors the existing
+    draw-then-immediately-insert pattern _v4_write_item_with_decoys already uses for decoys).
+    """
+    chunks = [payload[i:i + _JUMBO_FILE_CHUNK_SIZE]
+              for i in range(0, len(payload), _JUMBO_FILE_CHUNK_SIZE)] or [b""]
+    node_ids = []
+    for _ in chunks:
+        node_ids.append(_draw_random_node_id(cursor))
+        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)", (node_ids[-1], b""))
+    for i, (node_id, chunk) in enumerate(zip(node_ids, chunks)):
+        next_id = node_ids[i + 1] if i + 1 < len(node_ids) else 0
+        prev_id = node_ids[i - 1] if i > 0 else 0
+        block = BlockSpec(BLOCK_CONTENT_TYPE_JUMBO_FILE, chunk, chained=True,
+                           next_block_id=next_id, prev_block_id=prev_id)
+        plaintext = _pack_node_blocks([block])
+        aad = LuggageAEAD.make_aad(node_id, "node", format_version)
+        cursor.execute("UPDATE token_store SET token = ? WHERE id = ?",
+                       (master_aead.encrypt_binary(plaintext, aad=aad), node_id))
+    return node_ids
+
+
+def _write_node_or_chain(cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", content_type: int,
+                          payload: bytes, format_version: int) -> "list[int]":
+    """format_version 4 only: write payload as a single packed block if it fits in one node,
+    otherwise as a JumboFile chain (content_type must be BLOCK_CONTENT_TYPE_FILE to chain -
+    chaining for the central index/keyslots row/Secrets/Tree is a known, separately-tracked
+    gap, see ROADMAP.md; those raise the same ValueError _pack_node_blocks already raises,
+    unchanged). Returns the node id(s) written, head first."""
+    try:
+        plaintext = _pack_node_blocks([BlockSpec(content_type, payload)])
+    except ValueError:
+        if content_type != BLOCK_CONTENT_TYPE_FILE:
+            raise
+        return _write_jumbo_chain(cursor, master_aead, payload, format_version)
+    new_id = _draw_random_node_id(cursor)
+    aad = LuggageAEAD.make_aad(new_id, "node", format_version)
+    cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                   (new_id, master_aead.encrypt_binary(plaintext, aad=aad)))
+    return [new_id]
+
+
 def _draw_random_node_id(cursor: sqlite3.Cursor) -> int:
     """Draw a fresh, unused token_store row id for format_version 4's random-everything-else
     scheme: the full signed 64-bit INTEGER PRIMARY KEY range, excluding the three reserved
@@ -3992,21 +4071,23 @@ class Luggage:
                               index: "CentralIndex", item_name: str,
                               expected_content_type: int) -> bytes:
         """format_version 4 only: resolve item_name through index and return its decrypted,
-        unpacked payload bytes (caller decodes - JSON for secrets/tree today)."""
+        unpacked payload bytes (caller decodes - JSON for secrets/tree today), transparently
+        reassembling a JumboFile chain if the item is too big for one block (expected_content_type
+        == BLOCK_CONTENT_TYPE_FILE: a chained head node carries BLOCK_CONTENT_TYPE_JUMBO_FILE,
+        not FILE itself - see _write_node_or_chain)."""
         item = index.items.get(item_name)
         if item is None:
             raise LuggageIntegrityError(f"Central index is missing its {item_name!r} item.")
-        node_id = item["node_id"]
-        cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,))
-        node_row = cursor.fetchone()
-        if node_row is None:
-            raise LuggageIntegrityError(f"Node {node_id} ({item_name}) is missing.")
-        aad = LuggageAEAD.make_aad(node_id, "node", 4)
-        plaintext = master_aead.decrypt_binary(bytes(node_row[0]), aad=aad)
-        blocks = _unpack_node_blocks(plaintext)
-        if len(blocks) != 1 or blocks[0].content_type != expected_content_type:
+        links = _walk_node_chain(cursor, master_aead, item["node_id"], format_version=4)
+        head_content_type = links[0][1].content_type
+        is_jumbo = (expected_content_type == BLOCK_CONTENT_TYPE_FILE
+                    and head_content_type == BLOCK_CONTENT_TYPE_JUMBO_FILE)
+        if head_content_type != expected_content_type and not is_jumbo:
             raise LuggageIntegrityError(f"Corrupted {item_name} block.")
-        return blocks[0].payload
+        link_expected_type = BLOCK_CONTENT_TYPE_JUMBO_FILE if is_jumbo else expected_content_type
+        if any(spec.content_type != link_expected_type for _node_id, spec in links):
+            raise LuggageIntegrityError(f"Corrupted {item_name} chain.")
+        return b"".join(spec.payload for _node_id, spec in links)
 
     @classmethod
     def _open_v4_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> dict:
@@ -4033,20 +4114,22 @@ class Luggage:
     def _v4_write_item_with_decoys(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
                                    index: "CentralIndex", item_name: str, content_type: int,
                                    payload: bytes, decoy_count: int) -> None:
-        """format_version 4 only: write (or overwrite) the node backing logical item
-        item_name with payload, relocating it to a freshly drawn random node id - never
+        """format_version 4 only: write (or overwrite) the node(s) backing logical item
+        item_name with payload, relocating it to freshly drawn random node id(s) - never
         patched in place - plus decoy_count additional decoys, each an EXISTING PURE-DECOY
         node (one backing no item at all) also relocated to a fresh random id with fresh
-        (meaningless) content. A write therefore always touches decoy_count + 1 total nodes,
-        real and decoy alike indistinguishable from outside (same AAD role "node", same
-        padded size, same relocate-on-every-write treatment - see ROADMAP.md's structural
-        privacy redesign).
+        (meaningless) content. A write therefore always touches decoy_count + 1 total real
+        nodes (more than 1 if item_name's payload is big enough to need a JumboFile chain,
+        see _write_node_or_chain), real and decoy alike indistinguishable from outside (same
+        AAD role "node", same padded size, same relocate-on-every-write treatment - see
+        ROADMAP.md's structural privacy redesign).
 
         Critical correctness rule, found by an end-to-end smoke test, not by design review:
-        a decoy candidate must NEVER be a node backing some OTHER real item (e.g. relocating
-        "secrets" must never pick the node backing "tree" as a decoy and overwrite it with
-        meaningless content) - only genuinely-decoy nodes (not referenced by ANY item in
-        index.items) are eligible.
+        a decoy candidate must NEVER be a node backing some OTHER real item, including any
+        non-head link of another item's JumboFile chain (e.g. relocating "secrets" must
+        never pick a node backing "tree" - or one of some file's chain links - as a decoy
+        and overwrite it with meaningless content) - only genuinely-decoy nodes (not
+        reachable by walking the chain of ANY item in index.items) are eligible.
 
         Mutates and re-writes index (caller still owns committing the transaction).
         Standalone, not yet wired into any real Luggage write path (SecretsDict/EncryptedFS
@@ -4061,20 +4144,25 @@ class Luggage:
         """
         format_version = 4
         old_node_id = index.items.get(item_name, {}).get("node_id")
-        real_node_ids = {item["node_id"] for item in index.items.values()}
+        old_chain_ids = ([node_id for node_id, _spec in
+                          _walk_node_chain(cursor, master_aead, old_node_id, format_version)]
+                         if old_node_id is not None else [])
+
+        real_node_ids = set()
+        for other_item in index.items.values():
+            real_node_ids.update(
+                node_id for node_id, _spec in
+                _walk_node_chain(cursor, master_aead, other_item["node_id"], format_version))
         decoy_pool = [nid for nid in index.all_node_ids if nid not in real_node_ids]
         decoy_ids = secrets.SystemRandom().sample(decoy_pool, min(decoy_count, len(decoy_pool)))
 
-        remaining_ids = set(index.all_node_ids) - {old_node_id} - set(decoy_ids)
+        remaining_ids = set(index.all_node_ids) - set(old_chain_ids) - set(decoy_ids)
 
-        new_real_id = _draw_random_node_id(cursor)
-        real_plaintext = _pack_node_blocks([BlockSpec(content_type, payload)])
-        real_aad = LuggageAEAD.make_aad(new_real_id, "node", format_version)
-        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
-                       (new_real_id, master_aead.encrypt_binary(real_plaintext, aad=real_aad)))
-        remaining_ids.add(new_real_id)
-        if old_node_id is not None:
-            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_node_id,))
+        new_real_ids = _write_node_or_chain(cursor, master_aead, content_type, payload,
+                                            format_version)
+        remaining_ids.update(new_real_ids)
+        for old_id in old_chain_ids:
+            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_id,))
 
         for old_decoy_id in decoy_ids:
             cursor.execute("DELETE FROM token_store WHERE id = ?", (old_decoy_id,))
@@ -4086,7 +4174,7 @@ class Luggage:
                            (new_decoy_id, master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
             remaining_ids.add(new_decoy_id)
 
-        index.items[item_name] = {"node_id": new_real_id, "block_index": 0}
+        index.items[item_name] = {"node_id": new_real_ids[0], "block_index": 0}
         index.all_node_ids = list(remaining_ids)
         index.generation += 1
         index.write(cursor, master_aead, format_version)
@@ -4124,9 +4212,10 @@ class Luggage:
 
     def _v4_write_file_content(self, payload: bytes, cursor: sqlite3.Cursor = None) -> str:
         """format_version 4 only: write payload as a new file-content item, returning its
-        logical item id. Raises ValueError if it does not fit in one MAX_BLOCK_SIZE block -
-        JumboFile chaining for a file bigger than that is not yet implemented (same known
-        gap as CentralIndex/keyslots - see ROADMAP.md)."""
+        logical item id. Transparently chains across several nodes (JumboFile, see
+        _write_node_or_chain) if payload does not fit in one MAX_BLOCK_SIZE block - the
+        caller never needs to know which case applies. Chaining the central index itself
+        or the keyslots row is a separate, still-unaddressed gap - see ROADMAP.md."""
         cursor = self.db_conn.cursor() if cursor is None else cursor
         item_id = self._v4_draw_item_id(cursor)
         self._v4_write_item(item_id, BLOCK_CONTENT_TYPE_FILE, payload, cursor=cursor)

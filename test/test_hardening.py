@@ -109,6 +109,8 @@ from cryptoluggage.luggage import (
     CentralIndex,
     _pack_keyslots_row,
     _unpack_keyslots_row,
+    _walk_node_chain,
+    _write_node_or_chain,
 )
 from cryptoluggage.__main__ import (
     Main,
@@ -608,6 +610,70 @@ class TestV4DecoyWrites(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_decoy_selection_never_picks_a_non_head_chain_link(self):
+        """A JumboFile chain's non-head links are only reachable by walking the chain from
+        its head - they are never themselves a key in index.items. A decoy-pool computation
+        that only excluded index.items' own node_id values (not every id reachable by
+        walking each item's full chain) would wrongly treat a chain's tail link as fair
+        game for decoy relocation, silently corrupting that file."""
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            big_payload = secrets.token_bytes(2 * MAX_BLOCK_SIZE)
+            chain_ids = _write_node_or_chain(cursor, master_aead, BLOCK_CONTENT_TYPE_FILE,
+                                             big_payload, format_version=4)
+            self.assertGreater(len(chain_ids), 1)
+            index.items["big"] = {"node_id": chain_ids[0], "block_index": 0}
+            index.all_node_ids = list(set(index.all_node_ids) | set(chain_ids))
+            index.write(cursor, master_aead, format_version=4)
+            conn.commit()
+
+            tail_link_id = chain_ids[1]
+            for _ in range(10):
+                Luggage._v4_write_item_with_decoys(
+                    cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                    b"{}", decoy_count=5)
+                conn.commit()
+                cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (tail_link_id,))
+                self.assertIsNotNone(cursor.fetchone())
+                links = _walk_node_chain(cursor, master_aead, index.items["big"]["node_id"],
+                                         format_version=4)
+                self.assertEqual(b"".join(spec.payload for _n, spec in links), big_payload)
+        finally:
+            conn.close()
+
+    def test_overwriting_a_chained_item_relocates_every_old_link(self):
+        """Unlike _v4_delete_item (index-only, deferred cleanup), overwriting an EXISTING
+        item_name's content via _v4_write_item_with_decoys eagerly deletes every one of
+        that item's old chain links, not just its head - exercised today only by "secrets"/
+        "tree" (always written under a fixed, stable item_name), but the same chain-walk-
+        based cleanup applies regardless of content_type or chain length."""
+        conn, cursor, master_aead, index = self._bootstrapped()
+        try:
+            first_payload = secrets.token_bytes(3 * MAX_BLOCK_SIZE)
+            Luggage._v4_write_item_with_decoys(
+                cursor, master_aead, index, "big", BLOCK_CONTENT_TYPE_FILE, first_payload,
+                decoy_count=0)
+            conn.commit()
+            old_links = {node_id for node_id, _spec in
+                        _walk_node_chain(cursor, master_aead, index.items["big"]["node_id"],
+                                         format_version=4)}
+            self.assertGreater(len(old_links), 1)
+
+            second_payload = secrets.token_bytes(2 * MAX_BLOCK_SIZE)
+            Luggage._v4_write_item_with_decoys(
+                cursor, master_aead, index, "big", BLOCK_CONTENT_TYPE_FILE, second_payload,
+                decoy_count=0)
+            conn.commit()
+
+            for old_id in old_links:
+                cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (old_id,))
+                self.assertIsNone(cursor.fetchone())
+            links = _walk_node_chain(cursor, master_aead, index.items["big"]["node_id"],
+                                     format_version=4)
+            self.assertEqual(b"".join(spec.payload for _n, spec in links), second_payload)
+        finally:
+            conn.close()
+
     def test_row_count_never_grows_across_repeated_writes(self):
         conn, cursor, master_aead, index = self._bootstrapped()
         try:
@@ -629,12 +695,13 @@ class TestV4DecoyWrites(unittest.TestCase):
 
 class TestV4PublicAPI(unittest.TestCase):
     """format_version 4 wired into the real public API: Luggage.create_new(format_version=4)
-    and Luggage(path, passphrase) now actually work, with secrets CRUD fully supported. File
-    storage, keyslot management (list/enroll/revoke), change_passphrase, and the rollback
-    detector are explicitly NOT yet implemented for format_version 4 - each raises a clear
-    error rather than silently misbehaving (see ROADMAP.md). The CLI (`cl create` etc.) has no
-    way to reach format_version 4 at all yet - this is Python-API-only, opt-in via an explicit
-    format_version=4 argument nothing in `cl` ever passes."""
+    and Luggage(path, passphrase) now actually work, with secrets CRUD, file storage
+    (including JumboFile chaining for oversized files), and keyslot management (list/
+    enroll/revoke/change_passphrase) all supported. The rollback detector and TPM/FIDO2
+    open support are explicitly NOT yet implemented for format_version 4 - each raises a
+    clear error rather than silently misbehaving (see ROADMAP.md). The CLI (`cl create`
+    etc.) has no way to reach format_version 4 at all yet - this is Python-API-only, opt-in
+    via an explicit format_version=4 argument nothing in `cl` ever passes."""
 
     def test_create_open_secrets_and_tree_round_trip(self):
         password = _random_password()
@@ -684,8 +751,9 @@ class TestV4PublicAPI(unittest.TestCase):
 
     @staticmethod
     def _small_disk_file(content: bytes = b"hello format_version 4 file storage"):
-        """A small file on disk, well within MAX_BLOCK_SIZE - JumboFile chaining for
-        anything bigger is not yet implemented (see test_oversized_file_raises_not_yet_chained)."""
+        """A small file on disk, well within MAX_BLOCK_SIZE - see
+        test_oversized_file_chains_across_several_nodes for a file big enough to need
+        JumboFile chaining instead."""
         f = tempfile.NamedTemporaryFile(delete=False)
         f.write(content)
         f.close()
@@ -761,23 +829,63 @@ class TestV4PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_oversized_file_raises_not_yet_chained(self):
-        """JumboFile chaining (a file too big for one MAX_BLOCK_SIZE block) is not yet
-        implemented for format_version 4 - same known gap as the central index/keyslots
-        row, see ROADMAP.md."""
+    def test_oversized_file_chains_across_several_nodes(self):
+        """A file too big for one MAX_BLOCK_SIZE block is transparently stored as a
+        JumboFile chain (several nodes, FLAG_CHAINED) - verified both by content round-trip
+        and by inspecting that the item's head node is actually chained on disk."""
         password = _random_password()
         path = _tmp_lug_path()
+        big_content = secrets.token_bytes(3 * MAX_BLOCK_SIZE + 123)
+        big = tempfile.NamedTemporaryFile(delete=False)
+        big.write(big_content)
+        big.close()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                big = tempfile.NamedTemporaryFile(delete=False)
-                try:
-                    big.write(secrets.token_bytes(MAX_BLOCK_SIZE + 1))
-                    big.close()
-                    with self.assertRaises(ValueError):
-                        l.encrypted_fs.insert_disk_file("/big.bin", big.name)
-                finally:
-                    os.remove(big.name)
+                l.encrypted_fs.insert_disk_file("/big.bin", big.name)
+                self.assertEqual(l.encrypted_fs["/big.bin"], big_content)
+                item_id = l.encrypted_fs.root.children["big.bin"].token_id
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=4)
+                links = _walk_node_chain(cursor, l.master_aead, index.items[item_id]["node_id"],
+                                         format_version=4)
+                self.assertGreater(len(links), 1)
+                self.assertTrue(all(spec.chained for _node_id, spec in links))
+                self.assertTrue(
+                    all(spec.content_type == BLOCK_CONTENT_TYPE_JUMBO_FILE for _n, spec in links))
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.encrypted_fs["/big.bin"], big_content)
         finally:
+            os.remove(big.name)
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_oversized_file_delete_leaves_row_count_stable(self):
+        """Deleting a chained file, like deleting a single-node file (see
+        test_file_delete_removes_item_from_index_and_row_count_stays_stable), is an
+        index-only operation - the chain's links are not immediately dropped, only made
+        decoy-eligible on some later write (see _v4_delete_item's own docstring). So the
+        row count right after delete must equal the row count right after insert (every
+        link still physically present, just unreferenced), not the count from before the
+        file ever existed."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        big = tempfile.NamedTemporaryFile(delete=False)
+        big.write(secrets.token_bytes(3 * MAX_BLOCK_SIZE))
+        big.close()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                cursor = l.db_conn.cursor()
+                l.encrypted_fs.insert_disk_file("/big.bin", big.name)
+                cursor.execute("SELECT COUNT(*) FROM token_store")
+                count_after_insert = cursor.fetchone()[0]
+
+                del l.encrypted_fs["/big.bin"]
+
+                self.assertNotIn("big.bin", l.encrypted_fs.root.children)
+                cursor.execute("SELECT COUNT(*) FROM token_store")
+                self.assertEqual(cursor.fetchone()[0], count_after_insert)
+        finally:
+            os.remove(big.name)
             if os.path.exists(path):
                 os.remove(path)
 

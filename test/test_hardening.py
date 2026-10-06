@@ -990,8 +990,8 @@ class TestV4PublicAPI(unittest.TestCase):
     def test_structured_secret_with_identities_fields_and_attachments_round_trips(self):
         """The full structured shape (Change D): a secret with zero identities, one with
         several typed fields, and one with an attachment reference (the attachment's
-        item_id is just an opaque string here - resolving it to a real file is file
-        storage's own, not-yet-implemented concern, see test_file_storage_raises_not_implemented)."""
+        item_id is just an opaque placeholder string here, not a real stored file - see
+        test_attachment_item_id_resolves_to_a_real_stored_file for the real thing)."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -1014,6 +1014,82 @@ class TestV4PublicAPI(unittest.TestCase):
                 self.assertEqual(reread.identities[1].fields["otp_seed"], "JBSWY3DPEHPK3PXP")
                 self.assertEqual(reread.identities[2].attachments[0].name, "id_rsa")
                 self.assertEqual(reread.identities[2].attachments[0].item_id, "abc123")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_attachment_item_id_resolves_to_a_real_stored_file(self):
+        """The two pieces built independently (the structured Secret model and file
+        storage via logical item ids) compose correctly: an Attachment's item_id, stored
+        via _v4_write_file_content, resolves back to the real file content via
+        _v4_read_file_content after a close/reopen cycle - the key handles connecting
+        Change D's model to file storage at all."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        key_bytes = b"-----BEGIN KEY-----\nabc\n-----END KEY-----"
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                item_id = l._v4_write_file_content(key_bytes)
+                l.secrets["example"] = model.Secret(type_or_site="example.com", identities=[
+                    model.Identity(fields={"username": "alice"},
+                                  attachments=[model.Attachment(
+                                      name="id_rsa", type="ssh_private_key", item_id=item_id)])])
+            with Luggage(path=path, passphrase=password) as l:
+                att = l.secrets["example"].identities[0].attachments[0]
+                self.assertEqual(l._v4_read_file_content(att.item_id), key_bytes)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_deleting_a_secret_orphans_its_attachments_node(self):
+        """Closes a real gap the plan's own verification criteria call out explicitly:
+        deleting the owning secret must convert its attachment's node to a decoy
+        (eventually - see _cleanup_orphaned_attachments's own docstring for the "eventual,
+        not immediate" tradeoff) rather than leaving an orphaned, still-"real" node behind
+        forever."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                item_id = l._v4_write_file_content(b"key bytes")
+                l.secrets["example"] = model.Secret(identities=[
+                    model.Identity(attachments=[
+                        model.Attachment(name="id_rsa", type="ssh_private_key", item_id=item_id)])])
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=4)
+                self.assertIn(item_id, index.items)
+                attachment_node_id = index.items[item_id]["node_id"]
+
+                del l.secrets["example"]
+
+                index_after = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=4)
+                self.assertNotIn(item_id, index_after.items)
+                # The physical row is still there, just no longer "real" - eligible as a
+                # decoy candidate on the next write, not deleted outright (row count never
+                # shrinks).
+                self.assertIn(attachment_node_id, index_after.all_node_ids)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_overwriting_a_secret_orphans_dropped_attachments_but_keeps_shared_ones(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                kept_id = l._v4_write_file_content(b"kept")
+                dropped_id = l._v4_write_file_content(b"dropped")
+                l.secrets["example"] = model.Secret(identities=[model.Identity(attachments=[
+                    model.Attachment(name="a", type="x", item_id=kept_id),
+                    model.Attachment(name="b", type="x", item_id=dropped_id)])])
+
+                # Overwrite, keeping only the "kept" attachment.
+                l.secrets["example"] = model.Secret(identities=[model.Identity(attachments=[
+                    model.Attachment(name="a", type="x", item_id=kept_id)])])
+
+                index = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=4)
+                self.assertIn(kept_id, index.items)
+                self.assertNotIn(dropped_id, index.items)
         finally:
             if os.path.exists(path):
                 os.remove(path)

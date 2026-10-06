@@ -1486,12 +1486,55 @@ class SecretsDict(sortedcontainers.SortedDict):
     __str__ = __repr__
 
     def __setitem__(self, key, value):
+        if self.luggage.params.format_version == 4:
+            old_value = self.get(key)
+            super().__setitem__(key, value)
+            self.write_to_db(commit=True)
+            self._cleanup_orphaned_attachments(old_value)
+            return
         super().__setitem__(key, value)
         self.write_to_db(commit=True)
 
     def __delitem__(self, key):
+        if self.luggage.params.format_version == 4:
+            old_value = self.get(key)
+            super().__delitem__(key)
+            self.write_to_db(commit=True)
+            self._cleanup_orphaned_attachments(old_value)
+            return
         super().__delitem__(key)
         self.write_to_db(commit=True)
+
+    def _cleanup_orphaned_attachments(self, old_value) -> None:
+        """format_version 4 only: after overwriting/deleting a secret, remove (from the
+        central index) any attachment item_id old_value referenced that is no longer
+        referenced by ANY secret currently in this dict - closes a real gap the plan's own
+        verification criteria call out explicitly: deleting/replacing a secret with
+        attachments must not leave an orphaned, still-"real" node behind (one that would
+        never become eligible as a decoy, since decoy selection only ever excludes nodes
+        still referenced by some item in the central index).
+
+        A second, separate commit from the secret write itself (not atomic with it) - if the
+        process crashes between the two, the orphan simply waits for the next write that
+        touches this same secret name again; it is never treated as real content lost, since
+        it was already dereferenced from every secret. Same "eventual, not immediate"
+        tradeoff already accepted for decoy relabeling (see _v4_delete_item).
+        """
+        if not isinstance(old_value, model.Secret):
+            return
+        old_item_ids = {a.item_id for identity in old_value.identities
+                       for a in identity.attachments}
+        if not old_item_ids:
+            return
+        still_referenced = {a.item_id for secret in self.values()
+                           if isinstance(secret, model.Secret)
+                           for identity in secret.identities for a in identity.attachments}
+        orphans = old_item_ids - still_referenced
+        if not orphans:
+            return
+        for item_id in orphans:
+            self.luggage._v4_delete_item(item_id)
+        self.luggage.db_conn.commit()
 
     def write_to_db(self, commit=True):
         if self.luggage.params.format_version == 4:

@@ -3531,7 +3531,9 @@ class Luggage:
           for why that's deliberate rather than an oversight).
         """
         path = _rollback_detector_path_for(self.params.luggage_id)
-        current_generation = self._read_manifest()["generation"]
+        current_generation = (self._v4_current_generation()
+                              if self.params.format_version == 4
+                              else self._read_manifest()["generation"])
 
         stored_info, record = None, None
         if os.path.exists(path):
@@ -3553,6 +3555,14 @@ class Luggage:
 
         return verified, (stored_info if verified else None), current_generation
 
+    def _v4_current_generation(self) -> int:
+        """format_version 4 only: the central index's own generation counter, read fresh
+        from disk - the v4 equivalent of the old manifest's "generation" field, used by the
+        rollback detector exactly like _read_manifest()["generation"] is for format_version
+        2 (see _read_rollback_detector)."""
+        cursor = self.db_conn.cursor()
+        return CentralIndex.read(cursor, self.master_aead, format_version=4).generation
+
     def check_rollback_detector(self) -> dict:
         """Non-mutating primitive: checks this machine's local rollback-detector record
         against this Luggage's current state, without writing anything - safe to call any
@@ -3568,11 +3578,7 @@ class Luggage:
           if this Luggage has no luggage_id (format_version 1, or a format_version 2 file
           predating item 16) - there is nothing to check.
         """
-        # format_version 4: no rollback detector yet (it is built on format_version 2's
-        # manifest row, which v4 has no equivalent of) - a known, explicitly scoped gap (see
-        # ROADMAP.md), treated the same as "nothing to check" rather than raising.
-        if (self.params.format_version < 2 or self.params.format_version == 4
-                or self.params.luggage_id is None):
+        if self.params.format_version < 2 or self.params.luggage_id is None:
             return {"rollback_detected": False, "current_generation": None,
                    "recorded_generation": None}
         verified, stored_info, current_generation = self._read_rollback_detector()
@@ -3584,9 +3590,10 @@ class Luggage:
                "recorded_generation": recorded_generation}
 
     def _check_and_update_rollback_detector(self, accept_rollback: bool = False) -> None:
-        """format_version >= 2 only, and only once this Luggage has a luggage_id (item 16;
-        an older v2 file without one simply skips this until its next change_passphrase/
-        upgrade_format assigns it one). See PossibleRollbackDetected for exactly what this
+        """format_version >= 2 only (2 or 4), and only once this Luggage has a luggage_id
+        (item 16; an older v2 file without one simply skips this until its next
+        change_passphrase/upgrade_format assigns it one - format_version 4 always has one,
+        assigned at create_new time). See PossibleRollbackDetected for exactly what this
         does and does not guarantee.
 
         :param accept_rollback: if a rollback is detected and this is True, do not raise -
@@ -3636,14 +3643,20 @@ class Luggage:
             # this branch's future nonce_counter values don't overlap whatever the discarded
             # branch already used - not general-purpose randomization, just a patch at this
             # one detectable seam.
-            manifest = self._read_manifest()
-            jumped_counter = (manifest.get("nonce_counter", 0) + 1
-                             + int.from_bytes(secrets.token_bytes(8), "big"))
-            new_manifest = dict(manifest)
-            new_manifest["nonce_counter"] = jumped_counter
-            jump_cursor = self.db_conn.cursor()
-            self._write_manifest(new_manifest, jump_cursor)
-            self.db_conn.commit()
+            #
+            # format_version 4 has no counter-based nonce scheme at all (every node write
+            # uses a fresh random AEAD nonce, see _v4_write_item_with_decoys/LuggageAEAD) -
+            # the hazard this jump exists for simply does not apply to it, so it is skipped
+            # entirely rather than invented a v4 equivalent for a problem v4 does not have.
+            if self.params.format_version != 4:
+                manifest = self._read_manifest()
+                jumped_counter = (manifest.get("nonce_counter", 0) + 1
+                                 + int.from_bytes(secrets.token_bytes(8), "big"))
+                new_manifest = dict(manifest)
+                new_manifest["nonce_counter"] = jumped_counter
+                jump_cursor = self.db_conn.cursor()
+                self._write_manifest(new_manifest, jump_cursor)
+                self.db_conn.commit()
 
         new_info = _rollback_detector_info(
             format_version=self.params.format_version, kdf=self.params.kdf,
@@ -3744,16 +3757,17 @@ class Luggage:
             # Ensure the secrets and the fs can be decrypted with the provided password
             _ = self.secrets
             _ = self.encrypted_fs
-            # format_version 4: no rollback detector yet (shaped around format_version 2's
-            # manifest row, which v4 has no equivalent of) - a known, explicitly scoped gap
-            # (see ROADMAP.md), not a silent omission. format_version 1 never had either,
-            # unchanged. The disk-tampering integrity check DOES have a v4 equivalent, below.
+            # The disk-tampering integrity check differs by format_version (manifest-based
+            # for 2, central-index-based for 4); the rollback detector itself is now
+            # format-version-agnostic past this point (see _read_rollback_detector/
+            # _check_and_update_rollback_detector) and applies to both. format_version 1
+            # never had either, unchanged.
             if self.params.format_version == 2:
                 self._verify_manifest_matches_disk()
-                if update_rollback_detector:
-                    self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
             elif self.params.format_version == 4:
                 self._v4_verify_index_matches_disk()
+            if self.params.format_version in (2, 4) and update_rollback_detector:
+                self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
                 PossibleRollbackDetected) as ex:
             self.close()

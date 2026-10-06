@@ -696,12 +696,12 @@ class TestV4DecoyWrites(unittest.TestCase):
 class TestV4PublicAPI(unittest.TestCase):
     """format_version 4 wired into the real public API: Luggage.create_new(format_version=4)
     and Luggage(path, passphrase) now actually work, with secrets CRUD, file storage
-    (including JumboFile chaining for oversized files), and keyslot management (list/
-    enroll/revoke/change_passphrase) all supported. The rollback detector and TPM/FIDO2
-    open support are explicitly NOT yet implemented for format_version 4 - each raises a
-    clear error rather than silently misbehaving (see ROADMAP.md). The CLI (`cl create`
-    etc.) has no way to reach format_version 4 at all yet - this is Python-API-only, opt-in
-    via an explicit format_version=4 argument nothing in `cl` ever passes."""
+    (including JumboFile chaining for oversized files), keyslot management (list/enroll/
+    revoke/change_passphrase), and the rollback detector all supported. TPM/FIDO2 open
+    support is explicitly NOT yet implemented for format_version 4 - it raises a clear error
+    rather than silently misbehaving (see ROADMAP.md). The CLI (`cl create` etc.) has no way
+    to reach format_version 4 at all yet - this is Python-API-only, opt-in via an explicit
+    format_version=4 argument nothing in `cl` ever passes."""
 
     def test_create_open_secrets_and_tree_round_trip(self):
         password = _random_password()
@@ -1004,14 +1004,20 @@ class TestV4PublicAPI(unittest.TestCase):
                 os.remove(path)
 
     def test_rollback_detector_reports_nothing_to_check(self):
+        """The rollback detector IS active for format_version 4 (see
+        _v4_current_generation/_check_and_update_rollback_detector) - create_new's own
+        internal open already wrote an initial local record (generation 0), exactly like
+        format_version 2's create_new does (see test_check_rollback_detector_no_record_yet's
+        own comment about this), so checking right after creation reports "matches", not
+        "nothing to check"."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
                 result = l.check_rollback_detector()
                 self.assertEqual(result, {"rollback_detected": False,
-                                          "current_generation": None,
-                                          "recorded_generation": None})
+                                          "current_generation": 0,
+                                          "recorded_generation": 0})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -1304,6 +1310,48 @@ class TestV4PublicAPI(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+    def test_rollback_detector_detects_an_actual_rollback_for_format_version_4(self):
+        """The v4 equivalent of TestRollbackDetector's test_check_rollback_detector_
+        detects_an_actual_rollback: the central index's own generation counter (C.2) plays
+        exactly the role the old manifest's "generation" field played for format_version 2
+        - _v4_current_generation is what makes this work without a manifest row at all."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.secrets["k"] = _v4_secret("v1")
+            shutil.copyfile(path, backup_path)
+            # Same one-open-behind lag format_version 2 has (see
+            # _check_and_update_rollback_detector's docstring) - two more full cycles so the
+            # local record ends up strictly ahead of the restored backup's generation.
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = _v4_secret("v2")
+            with Luggage(path=path, passphrase=password) as l:
+                l.secrets["k"] = _v4_secret("v3")
+            shutil.copyfile(backup_path, path)
+
+            with Luggage(path=path, passphrase=password, update_rollback_detector=False) as l:
+                result = l.check_rollback_detector()
+                self.assertTrue(result["rollback_detected"])
+                self.assertLess(result["current_generation"], result["recorded_generation"])
+            with self.assertRaises(PossibleRollbackDetected):
+                Luggage(path=path, passphrase=password)
+            # accept_rollback=True heals it - no nonce-jump write for v4 (it has no counter-
+            # based nonce scheme to protect, see _check_and_update_rollback_detector), but
+            # the local record itself must still be accepted as the new baseline.
+            with Luggage(path=path, passphrase=password, accept_rollback=True) as l:
+                pass
+            with Luggage(path=path, passphrase=password) as l:
+                pass  # no longer raises - the healed baseline sticks
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
 
 
 class TestAtomicRekey(unittest.TestCase):

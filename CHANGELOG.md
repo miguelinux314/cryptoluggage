@@ -94,6 +94,11 @@ version bump: a few of these are breaking behavior changes, called out below.
   filesystem/sandbox failure now fails closed with a real reason instead of an unhandled exception, and `cl key tpm
   info`/`key add-tpm` show the daemon's actual error instead of `None`.
 
+### Fixed: `cl create` on an existing path now refuses before asking for a passphrase
+- Previously, `cl create <path>` for a path that already exists would prompt for and confirm a passphrase first,
+  only then find out from `Luggage.create_new()`'s own check that the file already existed. It now checks existence
+  immediately and refuses with the same message, before reading any passphrase at all.
+
 ### Command groups (breaking: command names changed)
 
 The command surface is restructured into six groups - `secret`, `file`, `luggage`, `key`, `sign` and

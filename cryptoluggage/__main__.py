@@ -3785,6 +3785,15 @@ def __main__():
             force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index,
             no_tpm=options.no_tpm)
     elif options.command == "create":
+        # Check existence BEFORE ever prompting for a passphrase: create_new() itself would
+        # catch this too (its own O_EXCL open), but only after the user has already typed and
+        # confirmed one for nothing - a wasted, sensitive-input round trip for a mistake this
+        # cheap to catch upfront.
+        create_path = os.path.expanduser(options.luggage_path)
+        if os.path.exists(create_path):
+            print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
+                  f"delete it manually first if you want to proceed.")
+            sys.exit(-1)
         # Refuses to create anything until the passphrase is fully set up: typed, shown the
         # strength bar, then re-typed and matched - create_new() below is the only thing that
         # actually touches disk, and it is reached only past all of that.
@@ -3803,9 +3812,10 @@ def __main__():
                     # supported_format_versions), never about create_new's own default
                     # staying pinned to whatever the newest format was when it first shipped.
                     luggage = cryptoluggage.Luggage.create_new(
-                        path=os.path.expanduser(options.luggage_path),
-                        passphrase=passphrase)
+                        path=create_path, passphrase=passphrase)
                 except FileExistsError as ex:
+                    # Still possible (TOCTOU): something created the file between the check
+                    # above and this call. Same message either way.
                     print(str(ex))
                     sys.exit(-1)
             else:

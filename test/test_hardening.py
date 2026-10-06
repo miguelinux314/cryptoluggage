@@ -3567,6 +3567,31 @@ class TestRobustnessNits(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_cli_create_checks_existence_before_prompting_for_a_passphrase(self):
+        """cl create on an already-existing path must refuse immediately - before ever
+        reading a passphrase - rather than making the user type and confirm one for
+        nothing. Checked with EMPTY stdin: if the old behavior (prompt first, only then
+        call create_new and catch FileExistsError) were still in effect, getpass's
+        non-tty fallback would hit EOF trying to read a passphrase that was never going
+        to be used, instead of this clean, immediate refusal."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password) as l:
+                l.secrets["k"] = "v"
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "create", path],
+                input="", text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already exists", result.stdout + result.stderr)
+            self.assertNotIn("Passphrase", result.stdout + result.stderr)
+            # The original luggage and its secrets must be completely untouched.
+            with Luggage(path=path, passphrase=password) as l2:
+                self.assertEqual(dict(l2.secrets), {"k": "v"})
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     # --- 4. secure_delete PRAGMA on every connection -----------------------------------------
 
     def test_create_new_enables_secure_delete_pragma(self):

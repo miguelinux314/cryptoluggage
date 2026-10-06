@@ -1675,12 +1675,6 @@ class EncryptedFS(model.Dir):
           to the db, and changes are commited after insertion. If not None,
           this cursor is used and changes are NOT commited.
         """
-        if self.luggage.params.format_version == 4:
-            raise NotImplementedError(
-                "File storage is not yet implemented for format_version 4 (it needs the "
-                "logical item-id indirection through the central index that attached "
-                "secret files will also use - see ROADMAP.md). Only secrets are supported "
-                "so far.")
         target_dir, target_name = self.get_target_dir_and_name(
             target_path=virtual_path, source_file_or_path=file_or_path)
 
@@ -1708,14 +1702,20 @@ class EncryptedFS(model.Dir):
             raise BadPathException(f"The target path {file_or_path!r} cannot be read due to permission errors.")
         assert contents is not None
 
-        # Store new token. The row id is needed before encryption (it is part of the AAD for
-        # format_version >= 2, see Luggage.encrypt_row), so insert a placeholder first to
-        # claim the id, then overwrite it with the real encrypted token.
         file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
-        file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)", (b"",))
-        new_token_id = file_cursor.lastrowid
-        file_cursor.execute(r"UPDATE token_store SET token=? WHERE id=?",
-                            (self.luggage.encrypt_row(new_token_id, contents), new_token_id))
+        if self.luggage.params.format_version == 4:
+            # token_id is a logical item id (C.4), resolved through the central index -
+            # never a raw node id, so relocating the underlying node on a future
+            # decoy-shuffle only ever needs the index updated, never this tree entry.
+            new_token_id = self.luggage._v4_write_file_content(contents, cursor=file_cursor)
+        else:
+            # Store new token. The row id is needed before encryption (it is part of the
+            # AAD for format_version >= 2, see Luggage.encrypt_row), so insert a placeholder
+            # first to claim the id, then overwrite it with the real encrypted token.
+            file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)", (b"",))
+            new_token_id = file_cursor.lastrowid
+            file_cursor.execute(r"UPDATE token_store SET token=? WHERE id=?",
+                                (self.luggage.encrypt_row(new_token_id, contents), new_token_id))
         new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
         target_dir.children[new_file.name] = new_file
         self._replace_root_dumps(cursor=file_cursor, commit=cursor is None)
@@ -1924,6 +1924,8 @@ class EncryptedFS(model.Dir):
             target_element.children
         except AttributeError:
             if load_contents:
+                if self.luggage.params.format_version == 4:
+                    return self.luggage._v4_read_file_content(target_element.token_id)
                 cursor = self.luggage.db_conn.cursor()
                 for token_data, in cursor.execute("SELECT token FROM token_store "
                                                   f"WHERE id={target_element.token_id:d}"):
@@ -2115,13 +2117,24 @@ class EncryptedFS(model.Dir):
         else:
             target = target_dir.children[name]
         cursor = self.luggage.db_conn.cursor()
-        try:
-            # Assume it is a file
-            cursor.execute(f"DELETE FROM token_store WHERE id={target.token_id:d}")
-        except AttributeError:
-            # It must be a directory
-            for file in target.get_descendents(get_files=True, get_dirs=False):
-                cursor.execute(f"DELETE FROM token_store WHERE id={file.token_id:d}")
+        if self.luggage.params.format_version == 4:
+            try:
+                # Assume it is a file - removes its item from the central index; the old
+                # node becomes eligible as a decoy candidate on a future write (see
+                # _v4_write_item_with_decoys), not immediately relabeled - see ROADMAP.md.
+                self.luggage._v4_delete_item(target.token_id, cursor=cursor)
+            except AttributeError:
+                # It must be a directory
+                for file in target.get_descendents(get_files=True, get_dirs=False):
+                    self.luggage._v4_delete_item(file.token_id, cursor=cursor)
+        else:
+            try:
+                # Assume it is a file
+                cursor.execute(f"DELETE FROM token_store WHERE id={target.token_id:d}")
+            except AttributeError:
+                # It must be a directory
+                for file in target.get_descendents(get_files=True, get_dirs=False):
+                    cursor.execute(f"DELETE FROM token_store WHERE id={file.token_id:d}")
 
         del target.parent.children[target.name]
         self._replace_root_dumps(cursor, commit=True)
@@ -3984,6 +3997,53 @@ class Luggage:
         index = CentralIndex.read(cursor, self.master_aead, format_version=4)
         self._v4_write_item_with_decoys(cursor, self.master_aead, index, item_name, content_type,
                                         payload, decoy_count=self.v4_decoy_count)
+
+    def _v4_draw_item_id(self, cursor: sqlite3.Cursor) -> str:
+        """format_version 4 only: a stable, randomly-generated logical item id (C.4) for a
+        file or a Secret attachment - resolved through the central index's items map, never
+        a raw node/block coordinate, so relocating the underlying node on a future
+        decoy-shuffle only ever needs the index updated. Collision-checked against the
+        index's own items map (vanishingly unlikely to ever collide at 128 bits of
+        randomness, checked anyway for defense in depth)."""
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        while True:
+            item_id = secrets.token_hex(16)
+            if item_id not in index.items:
+                return item_id
+
+    def _v4_write_file_content(self, payload: bytes, cursor: sqlite3.Cursor = None) -> str:
+        """format_version 4 only: write payload as a new file-content item, returning its
+        logical item id. Raises ValueError if it does not fit in one MAX_BLOCK_SIZE block -
+        JumboFile chaining for a file bigger than that is not yet implemented (same known
+        gap as CentralIndex/keyslots - see ROADMAP.md)."""
+        cursor = self.db_conn.cursor() if cursor is None else cursor
+        item_id = self._v4_draw_item_id(cursor)
+        self._v4_write_item(item_id, BLOCK_CONTENT_TYPE_FILE, payload, cursor=cursor)
+        return item_id
+
+    def _v4_read_file_content(self, item_id: str) -> bytes:
+        """format_version 4 only: inverse of _v4_write_file_content."""
+        return self._v4_read_item(item_id, BLOCK_CONTENT_TYPE_FILE)
+
+    def _v4_delete_item(self, item_id: str, cursor: sqlite3.Cursor = None) -> None:
+        """format_version 4 only: remove item_id from the central index (file content or a
+        Secret attachment). Does not commit, matching encrypt_row's own cursor convention.
+
+        The old node is NOT immediately relabeled as a decoy - it simply becomes eligible
+        as a decoy candidate the next time some other write draws one (see
+        _v4_write_item_with_decoys's real_node_ids check, which only consults index.items).
+        A deliberate simplification versus the plan's stated ideal ("deleting = converting
+        to a decoy in place" immediately) - accepted because the privacy property this is
+        for (hiding real vs. decoy from someone WITHOUT the master key) holds regardless:
+        the stale content_type is only visible to whoever already has the key, and the
+        plan's own design already accepts that holder can tell real from decoy trivially
+        anyway. See ROADMAP.md.
+        """
+        cursor = self.db_conn.cursor() if cursor is None else cursor
+        index = CentralIndex.read(cursor, self.master_aead, format_version=4)
+        index.items.pop(item_id, None)
+        index.generation += 1
+        index.write(cursor, self.master_aead, format_version=4)
 
     def _v4_verify_index_matches_disk(self) -> None:
         """format_version 4 only: the central-index equivalent of

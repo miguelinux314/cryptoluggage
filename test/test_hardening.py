@@ -674,14 +674,123 @@ class TestV4PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_file_storage_raises_not_implemented(self):
+    @staticmethod
+    def _small_disk_file(content: bytes = b"hello format_version 4 file storage"):
+        """A small file on disk, well within MAX_BLOCK_SIZE - JumboFile chaining for
+        anything bigger is not yet implemented (see test_oversized_file_raises_not_yet_chained)."""
+        f = tempfile.NamedTemporaryFile(delete=False)
+        f.write(content)
+        f.close()
+        return f.name, content
+
+    def test_file_insert_export_and_reopen_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        tmp_dir = None
+        disk_path, original = self._small_disk_file()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.encrypted_fs.insert_disk_file("/a.txt", disk_path)
+                self.assertEqual(l.encrypted_fs["/a.txt"], original)
+                # token_id is a logical item id (C.4), never a raw node id.
+                self.assertIsInstance(l.encrypted_fs.root.children["a.txt"].token_id, str)
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertEqual(l.encrypted_fs["/a.txt"], original)
+                tmp_dir = tempfile.mkdtemp()
+                l.encrypted_fs.export("/a.txt", tmp_dir)
+                with open(os.path.join(tmp_dir, "a.txt"), "rb") as f:
+                    self.assertEqual(f.read(), original)
+        finally:
+            os.remove(disk_path)
+            if os.path.exists(path):
+                os.remove(path)
+            if tmp_dir and os.path.isdir(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_file_delete_removes_item_from_index_and_row_count_stays_stable(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        disk_path, _ = self._small_disk_file()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.encrypted_fs.insert_disk_file("/a.txt", disk_path)
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=4)
+                item_id = l.encrypted_fs.root.children["a.txt"].token_id
+                self.assertIn(item_id, index.items)
+                cursor.execute("SELECT COUNT(*) FROM token_store")
+                count_before = cursor.fetchone()[0]
+
+                del l.encrypted_fs["/a.txt"]
+
+                self.assertNotIn("a.txt", l.encrypted_fs.root.children)
+                index_after = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=4)
+                self.assertNotIn(item_id, index_after.items)
+                cursor.execute("SELECT COUNT(*) FROM token_store")
+                self.assertEqual(cursor.fetchone()[0], count_before)  # row count unchanged
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertNotIn("a.txt", l.encrypted_fs.root.children)
+        finally:
+            os.remove(disk_path)
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_file_move_preserves_content_and_item_id(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        disk_path, original = self._small_disk_file()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.encrypted_fs.insert_disk_file("/a.txt", disk_path)
+                item_id = l.encrypted_fs.root.children["a.txt"].token_id
+                l.encrypted_fs.move("/a.txt", "/sub/b.txt")
+                self.assertNotIn("a.txt", l.encrypted_fs.root.children)
+                moved = l.encrypted_fs.root.children["sub"].children["b.txt"]
+                self.assertEqual(moved.token_id, item_id)
+                self.assertEqual(l.encrypted_fs["/sub/b.txt"], original)
+        finally:
+            os.remove(disk_path)
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_oversized_file_raises_not_yet_chained(self):
+        """JumboFile chaining (a file too big for one MAX_BLOCK_SIZE block) is not yet
+        implemented for format_version 4 - same known gap as the central index/keyslots
+        row, see ROADMAP.md."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
-                with self.assertRaises(NotImplementedError):
-                    l.encrypted_fs.insert_disk_file("/a.txt", __file__)
+                big = tempfile.NamedTemporaryFile(delete=False)
+                try:
+                    big.write(secrets.token_bytes(MAX_BLOCK_SIZE + 1))
+                    big.close()
+                    with self.assertRaises(ValueError):
+                        l.encrypted_fs.insert_disk_file("/big.bin", big.name)
+                finally:
+                    os.remove(big.name)
         finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_insert_disk_dir_round_trip(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        src_dir = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(src_dir, "x.txt"), "wb") as f:
+                f.write(b"x-content")
+            os.mkdir(os.path.join(src_dir, "sub"))
+            with open(os.path.join(src_dir, "sub", "y.txt"), "wb") as f:
+                f.write(b"y-content")
+            with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
+                l.encrypted_fs.insert_disk_dir("/imported", src_dir)
+            with Luggage(path=path, passphrase=password) as l:
+                base = os.path.basename(src_dir)
+                self.assertEqual(l.encrypted_fs[f"/imported/{base}/x.txt"], b"x-content")
+                self.assertEqual(l.encrypted_fs[f"/imported/{base}/sub/y.txt"], b"y-content")
+        finally:
+            shutil.rmtree(src_dir, ignore_errors=True)
             if os.path.exists(path):
                 os.remove(path)
 

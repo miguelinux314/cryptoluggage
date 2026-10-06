@@ -4062,23 +4062,36 @@ class Luggage:
         return luggage_id
 
     @classmethod
-    def _v4_unlock(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase", luggage_id: str) -> tuple:
-        """format_version 4 only: read the keyslots row (id=0) and unwrap the master key via
-        the given passphrase - the v4 equivalent of _open()'s keyslot-trial step for v1/v2.
-
-        Currently passphrase-only: no TPM/FIDO2 attempt yet for format_version 4 - a known,
-        explicitly scoped gap (see ROADMAP.md), not a silent omission.
-
-        :return: (master_key, slot_id, slot_type) - same shape as _master_key_from_keyslots,
-          so callers (e.g. _open(), for _rewrap_keyslot_for_new_passphrase's own slot lookup)
-          know exactly which slot was actually unlocked, not just that unlocking succeeded.
-        """
+    def _v4_read_keyslots_via_cursor(cls, cursor: sqlite3.Cursor) -> list:
+        """format_version 4 only: read and parse the padded keyslots row (id=0) using an
+        already-open cursor alone - the building block _v4_unlock (and _open()'s v4 branch,
+        before self.db_conn even exists yet) use. _v4_read_keyslots (an already-open
+        Luggage's own instance method, used by enroll_keyslot/list_keyslots/revoke_keyslot)
+        is a thin wrapper around this."""
         cursor.execute("SELECT token FROM token_store WHERE id = ?", (cls.v4_keyslots_id,))
         row = cursor.fetchone()
         if row is None:
             raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
-        slots = _unpack_keyslots_row(bytes(row[0]))
-        return cls._master_key_from_keyslots(slots, [PassphraseFactor(passphrase)], luggage_id)
+        return _unpack_keyslots_row(bytes(row[0]))
+
+    @classmethod
+    def _v4_unlock(cls, cursor: sqlite3.Cursor, factors: list, luggage_id: str) -> tuple:
+        """format_version 4 only: read the keyslots row (id=0) and unwrap the master key by
+        trying each of factors in order - the v4 equivalent of _open()'s keyslot-trial step
+        for v1/v2 (_master_key_from_keyslots itself was already fully format-version-
+        agnostic; passphrase, TPM, and FIDO2 factors are all supported now - previously this
+        only ever tried a single PassphraseFactor, a known, explicitly scoped gap, see
+        ROADMAP.md).
+
+        :param factors: an ORDERED list of factors to try, same convention as
+          _master_key_from_keyslots (e.g. [PassphraseFactor(passphrase), Tpm2Factor(),
+          Fido2Factor(...)]).
+        :return: (master_key, slot_id, slot_type) - same shape as _master_key_from_keyslots,
+          so callers (e.g. _open(), for _rewrap_keyslot_for_new_passphrase's own slot lookup)
+          know exactly which slot was actually unlocked, not just that unlocking succeeded.
+        """
+        slots = cls._v4_read_keyslots_via_cursor(cursor)
+        return cls._master_key_from_keyslots(slots, factors, luggage_id)
 
     @classmethod
     def _v4_read_item_payload(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
@@ -4111,7 +4124,8 @@ class Luggage:
         :return: {"master_key": bytes, "secrets": dict, "tree": model.Dir}, exactly the
           in-memory shapes format_version 1/2 already use.
         """
-        master_key, _slot_id, _slot_type = cls._v4_unlock(cursor, passphrase, luggage_id)
+        master_key, _slot_id, _slot_type = cls._v4_unlock(
+            cursor, [PassphraseFactor(passphrase)], luggage_id)
         master_aead = LuggageAEAD(key=master_key)
         index = CentralIndex.read(cursor, master_aead, format_version=4)
         result = {"master_key": master_key}
@@ -4262,13 +4276,9 @@ class Luggage:
     def _v4_read_keyslots(self) -> list:
         """format_version 4 only: read and parse the padded keyslots row (id=0) - the v4
         equivalent of _read_keyslots (which assumes v1/v2's keyslots_id, -5, and a bare,
-        unpadded JSON row)."""
-        cursor = self.db_conn.cursor()
-        cursor.execute("SELECT token FROM token_store WHERE id = ?", (self.v4_keyslots_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise LuggageIntegrityError("format_version 4 keyslots row (id=0) is missing.")
-        slots = _unpack_keyslots_row(bytes(row[0]))
+        unpadded JSON row). Thin wrapper around _v4_read_keyslots_via_cursor, for an
+        already-open Luggage (self.db_conn)."""
+        slots = self._v4_read_keyslots_via_cursor(self.db_conn.cursor())
         if not isinstance(slots, list) or not all(isinstance(slot, dict) for slot in slots):
             raise LuggageIntegrityError("This Luggage's keyslot row is not a JSON array of objects.")
         return slots
@@ -5056,27 +5066,18 @@ class Luggage:
         self._keyslots_digest = None
         self._unlocked_slot_id = None
         self._unlocked_slot_type = None
-        if self.params.format_version == 4:
-            # format_version 4 only: a different keyslot row location/shape (padded, id=0 -
-            # see _v4_unlock) and no central-index concept for TPM/FIDO2 yet - passphrase-only
-            # for now, a known, explicitly scoped gap (see ROADMAP.md), not a silent omission.
-            if passphrase is None:
-                raise ValueError(
-                    "This is a format_version 4 Luggage: it currently only supports opening "
-                    "with a passphrase (TPM/FIDO2 keyslots are not yet wired for format_version "
-                    "4 - see ROADMAP.md).")
-            master_key, self._unlocked_slot_id, self._unlocked_slot_type = self._v4_unlock(
-                c, passphrase, self.params.luggage_id)
-            master_fernet = None
-            master_aead = LuggageAEAD(key=master_key)
-            return conn, master_fernet, master_aead
         if self.params.format_version >= 2:
+            is_v4 = self.params.format_version == 4
             factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
             # Order: passphrase first when supplied (an API caller who typed one never pays for a
             # TPM subprocess/RPC or a blocking hardware touch unless it turns out to be wrong),
             # then TPM (silent, near-instant, cannot lock anything out), then FIDO2 (blocks a
             # human for a touch and may touch a PIN retry counter) - never make a human touch a
-            # key when a chip would have opened the Luggage already.
+            # key when a chip would have opened the Luggage already. Format-version-agnostic:
+            # format_version 4's keyslots are tried through exactly the same factors/slot-wrap
+            # machinery as format_version 2's (_master_key_from_keyslots never cared which
+            # format_version it was called for) - only WHERE the slot array itself lives on
+            # disk differs (see the is_v4 branch just below).
             if try_tpm and os.environ.get("CRYPTOLUGGAGE_NO_TPM") != "1":
                 from cryptoluggage.tpm_keyslot import Tpm2Factor, prune_stale_session_secrets
                 # Best-effort local-state hygiene, not a correctness dependency of the unlock
@@ -5100,9 +5101,15 @@ class Luggage:
                 raise ValueError(
                     "No unlock factor given: pass a passphrase, or leave try_tpm=True, or give "
                     "fido2_interaction=... , to open a format_version >= 2 Luggage.")
-            raw_keyslots = self._read_keyslots_raw_from(conn)
-            self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
-            slots = self._parse_keyslots(raw_keyslots)
+            if is_v4:
+                # format_version 4's keyslot array lives at a different fixed id (0, padded -
+                # see _v4_unlock) and never caches a digest the way format_version 2 does -
+                # it always reads the central index fresh instead (see _v4_write_keyslots).
+                slots = self._v4_read_keyslots_via_cursor(c)
+            else:
+                raw_keyslots = self._read_keyslots_raw_from(conn)
+                self._keyslots_digest = self._keyslots_digest_of(raw_keyslots)
+                slots = self._parse_keyslots(raw_keyslots)
             master_key, self._unlocked_slot_id, self._unlocked_slot_type = \
                 self._master_key_from_keyslots(
                     slots=slots, factors=factors, luggage_id=self.params.luggage_id)

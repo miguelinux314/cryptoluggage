@@ -697,6 +697,50 @@ class TestLuggageIntegration(FakeTpmTestCase):
             with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
 
+    @contextlib.contextmanager
+    def _v4_lug(self):
+        """format_version 4 equivalent of _v2_lug - TPM wrap()/unwrap() never reference
+        format_version at all (see KeyslotFactor/_keyslot_wrap_aad), so this is the same
+        fake-backend fixture against a format_version 4 Luggage instead of 2."""
+        password = _random_password()
+        path = _tmp_path()
+        try:
+            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+                                     format_version=4)
+            yield password, path, lug
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_open_via_tpm_only_format_version_4(self):
+        """TPM/FIDO2 open support used to be passphrase-only for format_version 4 (a known,
+        explicitly scoped gap) - _open()'s v2/v4 branches are now unified past the
+        "where do the slots live on disk" split, so the exact same trial-unlock machinery
+        applies. Mirrors test_open_via_tpm_only exactly, just against a v4 Luggage."""
+        with self._v4_lug() as (password, path, lug):
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
+                self.assertEqual(reopened.params.format_version, 4)
+                self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+
+    # NOTE: test_multiple_bind_levels_coexist's 3-bind-level scenario is NOT mirrored here
+    # for format_version 4. Measured directly: an initial passphrase slot plus one TPM-sealed
+    # slot is 2949 bytes (fits the 4032-byte MAX_BLOCK_SIZE keyslots row); a SECOND TPM slot
+    # pushes it to 4931 bytes, over the limit, since format_version 4's keyslots row (id=0)
+    # is still a single, unchained block (chaining it is the very next item on ROADMAP.md's
+    # own list, reprioritized ahead of decoy-pool seeding specifically because of this
+    # finding). This is a real, pre-existing ceiling on today's format_version 4 - not a bug
+    # in, and not fixed by, the TPM/FIDO2 open-support work this file's new tests check.
+
+    def test_revoke_forgets_local_auth_secret_format_version_4(self):
+        with self._v4_lug() as (password, path, lug):
+            with lug:
+                slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                self.assertIsNotNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
+                lug.revoke_keyslot(slot_id)
+                self.assertIsNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
+
     def test_revoke_forgets_local_auth_secret(self):
         with self._v2_lug() as (password, path, lug):
             with lug:

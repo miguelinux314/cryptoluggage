@@ -116,6 +116,30 @@ class TestFido2Keyslot(unittest.TestCase):
         finally:
             reopened.close()
 
+    def test_round_trip_enrollment_and_unlock_format_version_4(self):
+        """FIDO2 open support used to be passphrase-only for format_version 4 (a known,
+        explicitly scoped gap) - _open()'s v2/v4 branches are now unified past the "where do
+        the slots live on disk" split, and wrap()/unwrap() never referenced format_version
+        at all (see KeyslotFactor/_keyslot_wrap_aad) - so this is the exact same round trip
+        as test_round_trip_enrollment_and_unlock, just against a v4 Luggage."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        self._paths.append(path)
+        luggage = Luggage.create_new(path=path, passphrase=password, format_version=4)
+        device = FakeCtap2Device()
+        with luggage:
+            slot_id, _ = _enroll_fido2(luggage, device)
+            self.assertEqual(len(luggage.list_keyslots()), 2)
+
+        reopened = Luggage(path=path, passphrase=None, try_fido2=True,
+                           fido2_interaction=Fido2Interaction(), fido2_device=device)
+        try:
+            self.assertEqual(reopened.params.format_version, 4)
+            self.assertEqual(reopened._unlocked_slot_type, "fido2")
+            self.assertEqual(reopened._unlocked_slot_id, slot_id)
+        finally:
+            reopened.close()
+
     def test_kek_and_device_id_pinned_vectors(self):
         """Guards the salt/HKDF encodings against silent drift - a failure here means every
         enrolled key would be orphaned by a change to this module's constants."""

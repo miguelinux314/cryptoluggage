@@ -114,7 +114,11 @@ from cryptoluggage.luggage import (
     _unpack_keyslots_row_chain,
     _walk_node_chain,
     _write_node_or_chain,
+    _luggage_id_filename_token,
+    _derive_identity_seed,
+    _identity_private_key,
 )
+from cryptoluggage.tpm_keyslot import _auth_secret_path
 from cryptoluggage.__main__ import (
     Main,
     parse_bool_flag,
@@ -122,6 +126,8 @@ from cryptoluggage.__main__ import (
     print_luggage_info,
     print_upgrade_recommendation_if_needed,
     _format_size_human,
+    _format_luggage_id_display,
+    _read_identity_public_key_hex,
     _print_box,
     _print_message_box,
     _box_widths,
@@ -459,7 +465,9 @@ class TestV4Bootstrap(unittest.TestCase):
             password = _random_password()
             luggage_id = Luggage._create_new_v4_bootstrap(cursor, password)
             conn.commit()
-            self.assertRegex(luggage_id, r"^[0-9a-f]{32}$")
+            # format_version 4's luggage_id is the hex-encoded ML-DSA-87 public key (Change
+            # A), not a plain uuid4().hex - see TestV4PQIdentitySigning for the full picture.
+            self.assertRegex(luggage_id, r"^[0-9a-f]{5184}$")
             opened = Luggage._open_v4_bootstrap(cursor, password, luggage_id)
             self.assertEqual(len(opened["master_key"]), LuggageAEAD.key_length_bytes)
             self.assertEqual(opened["secrets"], {})
@@ -747,7 +755,8 @@ class TestV4PublicAPI(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=4) as l:
                 self.assertEqual(l.params.format_version, 4)
-                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{32}$")
+                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{5184}$")
+                self.assertTrue(l.params.luggage_id_is_identity_key)
                 l.secrets["k1"] = _v4_secret("v1")
                 self.assertEqual(dict(l.secrets), {"k1": _v4_secret("v1")})
                 self.assertEqual(list(l.encrypted_fs.root.children), [])
@@ -1437,6 +1446,529 @@ class TestV4PublicAPI(unittest.TestCase):
                 os.remove(path)
             if os.path.exists(backup_path):
                 os.remove(backup_path)
+
+
+class TestV4PQIdentitySigning(unittest.TestCase):
+    """format_version 4's PQ identity signing (Change A): luggage_id becomes an ML-DSA-87
+    (FIPS 204) public key, the identity private key is HKDF-derived from the raw master key
+    (never stored), and Luggage.sign_identity()/the module-level
+    verify_identity_signature() let a low-trust verifier check a signature with ONLY a bare
+    public-key hex string - no passphrase, no open Luggage, no .lug file at all. Coexists
+    with (does not replace) the existing symmetric sign()/verify_signature() primitive.
+    format_version 1/2 keep a plain uuid4().hex luggage_id, completely unaffected (see
+    TestSigningPrimitive/TestEnvelopeKeyslots for those)."""
+
+    # RFC 9106's stated absolute minimum - keeps every create_new(format_version=4) call in
+    # this class fast; the identity keypair is HKDF-derived from the master key, not from
+    # anything argon2-related, so this has no bearing on what's actually under test.
+    fast_argon2_kwargs = dict(argon2_memory_cost_kib=8192, argon2_time_cost=1, argon2_parallelism=1)
+
+    def _v4_lug(self, path=None, password=None):
+        path = path or _tmp_lug_path()
+        password = password if password is not None else _random_password()
+        luggage = Luggage.create_new(path=path, passphrase=password, format_version=4,
+                                     **self.fast_argon2_kwargs)
+        return luggage, path, password
+
+    # --- HKDF seed derivation -------------------------------------------------------------------
+
+    def test_identity_seed_is_deterministic_and_domain_separated(self):
+        raw_master_key = secrets.token_bytes(32)
+        seed_a = _derive_identity_seed(raw_master_key)
+        seed_b = _derive_identity_seed(raw_master_key)
+        self.assertEqual(seed_a, seed_b)
+        self.assertEqual(len(seed_a), 32)
+        # A different master key must produce a different seed (not a constant/ignored
+        # input).
+        self.assertNotEqual(seed_a, _derive_identity_seed(secrets.token_bytes(32)))
+        # Domain separation from the existing symmetric signature key and from the master
+        # key itself: the identity seed must not equal either (same raw_master_key input).
+        from cryptoluggage.luggage import _derive_signature_key
+        self.assertNotEqual(seed_a, _derive_signature_key(raw_master_key))
+        self.assertNotEqual(seed_a, raw_master_key)
+
+    def test_identity_private_key_recomputation_is_deterministic(self):
+        raw_master_key = secrets.token_bytes(32)
+        pub_a = _identity_private_key(raw_master_key).public_key().public_bytes_raw()
+        pub_b = _identity_private_key(raw_master_key).public_key().public_bytes_raw()
+        self.assertEqual(pub_a, pub_b)
+        self.assertEqual(len(pub_a), 2592)  # ML-DSA-87 raw public key length
+
+    # --- create_new(format_version=4) luggage_id ------------------------------------------------
+
+    def test_create_new_v4_luggage_id_is_identity_public_key(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            self.assertEqual(len(luggage.params.luggage_id), 5184)
+            self.assertRegex(luggage.params.luggage_id, r"^[0-9a-f]{5184}$")
+            self.assertTrue(luggage.params.luggage_id_is_identity_key)
+            # The public key really is derivable from this Luggage's own master key - not
+            # an unrelated random value.
+            recomputed = _identity_private_key(
+                luggage._raw_master_key_bytes()).public_key().public_bytes_raw().hex()
+            self.assertEqual(recomputed, luggage.params.luggage_id)
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_two_v4_luggages_get_independent_identities(self):
+        luggage_a, path_a, _ = self._v4_lug()
+        luggage_b, path_b, _ = self._v4_lug()
+        try:
+            self.assertNotEqual(luggage_a.params.luggage_id, luggage_b.params.luggage_id)
+        finally:
+            luggage_a.close()
+            luggage_b.close()
+            for p in (path_a, path_b):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_v1_v2_luggage_id_is_not_an_identity_key(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True) as l:
+                self.assertEqual(len(l.params.luggage_id), 32)
+                self.assertFalse(l.params.luggage_id_is_identity_key)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_luggage_id_pattern_accepts_both_lengths(self):
+        uuid_id = uuid.uuid4().hex
+        pubkey_id = secrets.token_bytes(2592).hex()
+        self.assertTrue(LuggageParams.luggage_id_pattern.match(uuid_id))
+        self.assertTrue(LuggageParams.luggage_id_pattern.match(pubkey_id))
+        self.assertFalse(LuggageParams.luggage_id_pattern.match("a" * 33))
+        self.assertFalse(LuggageParams.luggage_id_pattern.match("a" * 5183))
+        params_uuid = LuggageParams(luggage_id=uuid_id)
+        params_pubkey = LuggageParams(luggage_id=pubkey_id)
+        self.assertFalse(params_uuid.luggage_id_is_identity_key)
+        self.assertTrue(params_pubkey.luggage_id_is_identity_key)
+
+    # --- sign_identity() / verify_identity_signature() round trip -------------------------------
+
+    def test_sign_identity_raises_for_non_identity_luggage(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True) as l:
+                with self.assertRaises(InvalidLuggageParamsError):
+                    l.sign_identity(b"message")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_sign_identity_round_trips_with_public_key_alone(self):
+        """The core A.5 payoff: verify_identity_signature() needs ONLY the public key hex
+        string - never the Luggage object, never the passphrase. Simulated here by deleting
+        the Luggage reference and running gc before verifying, to approximate a genuinely
+        separate, low-trust verifier process that never held either secret."""
+        luggage, path, password = self._v4_lug()
+        try:
+            public_key_hex = luggage.params.luggage_id
+            record = luggage.sign_identity(b"hello identity world")
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+        del luggage
+        gc.collect()
+        self.assertTrue(
+            cryptoluggage.verify_identity_signature(
+                public_key_hex, b"hello identity world", record))
+
+    def test_sign_identity_record_shape(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            record = luggage.sign_identity(b"shape check")
+            self.assertEqual(set(record), {"version", "luggage_id", "timestamp",
+                                           "message_hash", "algorithms", "signatures"})
+            self.assertEqual(record["luggage_id"], luggage.params.luggage_id)
+            self.assertEqual(record["algorithms"], ["mldsa87"])
+            self.assertEqual(set(record["signatures"]), {"mldsa87"})
+            self.assertEqual(record["message_hash"],
+                             hashlib.sha256(b"shape check").hexdigest())
+            # No chaining fields at all (Change E) - a general-purpose primitive has no
+            # opinion on ordering.
+            self.assertNotIn("prev_signature", record)
+            self.assertNotIn("prev_record_hash", record)
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_sign_identity_accepts_str_message(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            record = luggage.sign_identity("a str message, not bytes")
+            self.assertTrue(cryptoluggage.verify_identity_signature(
+                luggage.params.luggage_id, "a str message, not bytes", record))
+            self.assertTrue(cryptoluggage.verify_identity_signature(
+                luggage.params.luggage_id, b"a str message, not bytes", record))
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- tamper detection ------------------------------------------------------------------------
+
+    def test_verify_identity_signature_rejects_tampered_message(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            public_key_hex = luggage.params.luggage_id
+            record = luggage.sign_identity(b"original message")
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+        self.assertFalse(cryptoluggage.verify_identity_signature(
+            public_key_hex, b"tampered message", record))
+
+    def test_verify_identity_signature_rejects_tampered_signature(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            public_key_hex = luggage.params.luggage_id
+            record = luggage.sign_identity(b"a message")
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+        tampered = dict(record)
+        tampered["signatures"] = dict(record["signatures"])
+        original_sig = bytearray(bytes.fromhex(record["signatures"]["mldsa87"]))
+        original_sig[0] ^= 0xFF
+        tampered["signatures"]["mldsa87"] = bytes(original_sig).hex()
+        self.assertFalse(cryptoluggage.verify_identity_signature(
+            public_key_hex, b"a message", tampered))
+
+    def test_verify_identity_signature_rejects_wrong_public_key(self):
+        luggage_a, path_a, _ = self._v4_lug()
+        luggage_b, path_b, _ = self._v4_lug()
+        try:
+            record = luggage_a.sign_identity(b"signed by A")
+            self.assertFalse(cryptoluggage.verify_identity_signature(
+                luggage_b.params.luggage_id, b"signed by A", record))
+            self.assertTrue(cryptoluggage.verify_identity_signature(
+                luggage_a.params.luggage_id, b"signed by A", record))
+        finally:
+            luggage_a.close()
+            luggage_b.close()
+            for p in (path_a, path_b):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_verify_identity_signature_rejects_malformed_record(self):
+        for bad_record in ({}, {"algorithms": []}, {"algorithms": ["mldsa87"], "signatures": {}},
+                           {"algorithms": ["mldsa87"], "signatures": {"mldsa87": "not hex!"}},
+                           None, "not a dict"):
+            self.assertFalse(cryptoluggage.verify_identity_signature(
+                "a" * 5184, b"message", bad_record))
+
+    def test_sign_identity_does_not_persist_the_private_key(self):
+        """The identity private key must never be written to disk - always recomputed from
+        the master key on demand (A.2)."""
+        luggage, path, password = self._v4_lug()
+        try:
+            before = open(path, "rb").read()
+            luggage.sign_identity(b"a signed message")
+            after = open(path, "rb").read()
+            self.assertEqual(before, after, "sign_identity() must not write to the .lug file")
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- filename-safety fix (A.7) -----------------------------------------------------------
+
+    def test_filename_token_is_fixed_length_regardless_of_luggage_id_length(self):
+        uuid_id = uuid.uuid4().hex
+        pubkey_id = secrets.token_bytes(2592).hex()
+        token_uuid = _luggage_id_filename_token(uuid_id)
+        token_pubkey = _luggage_id_filename_token(pubkey_id)
+        self.assertEqual(len(token_uuid), 64)
+        self.assertEqual(len(token_pubkey), 64)
+        self.assertNotEqual(token_uuid, token_pubkey)
+        # Deterministic (same luggage_id -> same filename, every time).
+        self.assertEqual(token_pubkey, _luggage_id_filename_token(pubkey_id))
+
+    def test_local_state_paths_stay_short_for_a_v4_luggage_id(self):
+        """A 5184-hex-char luggage_id WOULD overflow NAME_MAX (255 bytes on ext4/most Linux
+        filesystems) if used raw in a filename - the whole point of A.7's fix."""
+        luggage, path, password = self._v4_lug()
+        try:
+            luggage_id = luggage.params.luggage_id
+            self.assertEqual(len(luggage_id), 5184)
+            for path_fn in (_signing_state_path_for, _rollback_detector_path_for):
+                built_path = path_fn(luggage_id)
+                basename = os.path.basename(built_path)
+                self.assertLessEqual(len(basename.encode("utf-8")), 255)
+                # The raw luggage_id must never appear verbatim in the filename.
+                self.assertNotIn(luggage_id, basename)
+            for session in (True, False):
+                auth_path = _auth_secret_path(luggage_id, session=session, create=False)
+                if auth_path is not None:
+                    basename = os.path.basename(auth_path)
+                    self.assertLessEqual(len(basename.encode("utf-8")), 255)
+                    self.assertNotIn(luggage_id, basename)
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_signing_state_actually_usable_end_to_end_for_v4(self):
+        """Not just a path-length smoke test: the symmetric sign()/_next_local_signing_nonce
+        machinery (which keys its local state file by luggage_id) must still actually work
+        for a format_version 4 Luggage with its long luggage_id."""
+        luggage, path, password = self._v4_lug()
+        try:
+            record = luggage.sign(b"symmetric sign still works on v4")
+            self.assertTrue(luggage.verify_signature(
+                b"symmetric sign still works on v4", record))
+            state_path = _signing_state_path_for(luggage.params.luggage_id)
+            self.assertTrue(os.path.exists(state_path))
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- `cl sign export-identity` / `cl sign verify-identity` CLI, end to end ------------------
+
+    def test_cli_export_and_verify_identity_end_to_end(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            record = luggage.sign_identity(b"cli round trip message")
+        finally:
+            luggage.close()
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            message_path = os.path.join(tmp_dir, "message.bin")
+            with open(message_path, "wb") as f:
+                f.write(b"cli round trip message")
+            record_path = os.path.join(tmp_dir, "record.json")
+            with open(record_path, "w") as f:
+                json.dump(record, f)
+            identity_path = os.path.join(tmp_dir, "identity.pub")
+
+            export_result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "export-identity",
+                 path, identity_path],
+                capture_output=True, text=True)
+            self.assertEqual(export_result.returncode, 0,
+                             msg=export_result.stdout + export_result.stderr)
+            with open(identity_path, "r") as f:
+                exported = f.read()
+            self.assertEqual(len(exported), 5184)
+
+            # --public-key-file
+            verify_result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path, "--public-key-file", identity_path],
+                capture_output=True, text=True)
+            self.assertEqual(verify_result.returncode, 0,
+                             msg=verify_result.stdout + verify_result.stderr)
+            self.assertIn("Valid signature.", verify_result.stdout)
+
+            # --public-key
+            verify_result2 = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path, "--public-key", exported],
+                capture_output=True, text=True)
+            self.assertEqual(verify_result2.returncode, 0)
+            self.assertIn("Valid signature.", verify_result2.stdout)
+
+            # --luggage-path (no passphrase prompt - must not hang waiting for stdin)
+            verify_result3 = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path, "--luggage-path", path],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(verify_result3.returncode, 0,
+                             msg=verify_result3.stdout + verify_result3.stderr)
+            self.assertIn("Valid signature.", verify_result3.stdout)
+
+            # Tampering the message must make verification fail (nonzero exit).
+            with open(message_path, "ab") as f:
+                f.write(b"TAMPERED")
+            tampered_result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path, "--public-key-file", identity_path],
+                capture_output=True, text=True)
+            self.assertNotEqual(tampered_result.returncode, 0)
+            self.assertIn("INVALID signature.", tampered_result.stdout)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_export_identity_refuses_for_non_v4_luggage(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True):
+                pass
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                out_path = os.path.join(tmp_dir, "identity.pub")
+                result = subprocess.run(
+                    [sys.executable, "-m", "cryptoluggage", "sign", "export-identity",
+                     path, out_path],
+                    capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(os.path.exists(out_path))
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_verify_identity_requires_exactly_one_key_source(self):
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            message_path = os.path.join(tmp_dir, "message.bin")
+            with open(message_path, "wb") as f:
+                f.write(b"irrelevant")
+            record_path = os.path.join(tmp_dir, "record.json")
+            with open(record_path, "w") as f:
+                json.dump({"version": "x", "luggage_id": "a" * 5184, "timestamp": "t",
+                          "message_hash": "h", "algorithms": ["mldsa87"],
+                          "signatures": {"mldsa87": "00"}}, f)
+            # Zero sources.
+            result_none = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path],
+                capture_output=True, text=True)
+            self.assertNotEqual(result_none.returncode, 0)
+            # Two sources at once.
+            result_both = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "sign", "verify-identity",
+                 message_path, record_path, "--public-key", "a" * 5184,
+                 "--public-key-file", record_path],
+                capture_output=True, text=True)
+            self.assertNotEqual(result_both.returncode, 0)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # --- shell-surface (Main) wrappers for the same two commands ---------------------------------
+
+    def test_shell_export_and_verify_identity(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            main = Main(luggage=luggage)
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                out_path = os.path.join(tmp_dir, "id.pub")
+                self.assertTrue(main.export_identity(out_path))
+                with open(out_path, "r") as f:
+                    exported = f.read()
+                self.assertEqual(exported, luggage.params.luggage_id)
+
+                message_path = os.path.join(tmp_dir, "msg.bin")
+                with open(message_path, "wb") as f:
+                    f.write(b"shell round trip")
+                record = luggage.sign_identity(b"shell round trip")
+                record_path = os.path.join(tmp_dir, "record.json")
+                with open(record_path, "w") as f:
+                    json.dump(record, f)
+
+                # Defaults to this session's own identity when no source is given.
+                self.assertTrue(main.verify_identity(message_path, record_path))
+                self.assertTrue(main.verify_identity(
+                    message_path, record_path, public_key_file=out_path))
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        finally:
+            luggage.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shell_export_identity_refuses_for_non_v4_luggage(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True) as l:
+                main = Main(luggage=l)
+                tmp_dir = tempfile.mkdtemp()
+                try:
+                    out_path = os.path.join(tmp_dir, "id.pub")
+                    self.assertFalse(main.export_identity(out_path))
+                    self.assertFalse(os.path.exists(out_path))
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- `cl info`/`cl sign info` fingerprint display (A.8) --------------------------------------
+
+    def test_info_box_shows_fingerprint_not_raw_identity(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            luggage_id = luggage.params.luggage_id
+        finally:
+            luggage.close()
+        info = Luggage.inspect(path)
+        self.assertEqual(info["luggage_id"], luggage_id)  # raw value preserved in the dict
+        display = _format_luggage_id_display(luggage_id)
+        self.assertNotEqual(display, luggage_id)
+        self.assertIn("sha256:", display)
+        self.assertEqual(len(display.split("sha256:")[1].split()[0]), 16)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            print_luggage_info(info)
+        printed = buf.getvalue()
+        self.assertNotIn(luggage_id, printed)
+        self.assertIn("sha256:", printed)
+        if os.path.exists(path):
+            os.remove(path)
+
+    def test_info_json_keeps_full_raw_identity(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            luggage_id = luggage.params.luggage_id
+        finally:
+            luggage.close()
+        info = Luggage.inspect(path)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            print_luggage_info(info, as_json=True)
+        printed_json = json.loads(buf.getvalue())
+        self.assertEqual(printed_json["luggage_id"], luggage_id)
+        if os.path.exists(path):
+            os.remove(path)
+
+    def test_format_luggage_id_display_passthrough_for_v1_v2(self):
+        uuid_id = uuid.uuid4().hex
+        self.assertEqual(_format_luggage_id_display(uuid_id), uuid_id)
+        self.assertIsNone(_format_luggage_id_display(None))
+
+    # --- _read_identity_public_key_hex helper (used by both CLI and shell dispatch) -------------
+
+    def test_read_identity_public_key_hex_resolution(self):
+        luggage, path, password = self._v4_lug()
+        try:
+            luggage_id = luggage.params.luggage_id
+        finally:
+            luggage.close()
+        try:
+            self.assertEqual(
+                _read_identity_public_key_hex(luggage_path=path), luggage_id)
+            self.assertEqual(
+                _read_identity_public_key_hex(public_key=luggage_id), luggage_id)
+            with self.assertRaises(ValueError):
+                _read_identity_public_key_hex()
+            with self.assertRaises(ValueError):
+                _read_identity_public_key_hex(luggage_path=path, public_key=luggage_id)
+            self.assertEqual(
+                _read_identity_public_key_hex(default_luggage_id=luggage_id), luggage_id)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 class TestAtomicRekey(unittest.TestCase):
@@ -7510,6 +8042,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
                     "tpm-install", "tpm-uninstall", "tpm-info",
                     "sign-verify", "sign-info", "util-info",
+                    "sign-export-identity", "sign-verify-identity",
                 })
         finally:
             if os.path.exists(path):
@@ -7702,7 +8235,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 os.remove(path)
         cli_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
         handwritten = {"open", "create", "info", "tpm-install", "tpm-uninstall",
-                       "tpm-info", "help"}
+                       "tpm-info", "help", "sign-export-identity", "sign-verify-identity"}
         for group in cli_groups.GROUPS:
             for sub in group.subs:
                 if sub.shell:

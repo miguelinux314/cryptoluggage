@@ -12,6 +12,7 @@ from .luggage import KeyslotFactor
 from .luggage import AEADKeyslotFactor
 from .luggage import PassphraseFactor
 from .luggage import RecoveryFactor
+from .luggage import verify_identity_signature
 from . import model
 from .model import Secret
 from .model import Node

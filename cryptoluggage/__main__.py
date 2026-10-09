@@ -9,6 +9,7 @@ import csv
 import math
 import datetime
 import getpass
+import hashlib
 import inspect
 import json
 import os
@@ -667,6 +668,67 @@ def _format_keyslot_counts(counts: dict) -> str:
             + ", ".join(f"{n} {_KEYSLOT_KIND_NAMES.get(k, k)}" for k, n in counts.items()) + ")")
 
 
+def _format_luggage_id_display(luggage_id: str) -> str:
+    """Human-facing display for a luggage_id in a table row: the raw value for a
+    format_version 1/2 uuid (32 hex chars - short enough to print directly), or a short
+    SHA-256 fingerprint for a format_version 4 ML-DSA-87 public key (5184 hex chars - not
+    reasonable to print raw in a table box, the same convention SSH/TLS use for long public
+    keys). `--json` output always keeps the full raw value (see print_luggage_info) - this
+    helper is for the table box only."""
+    if luggage_id is not None and len(luggage_id) == 5184:
+        fingerprint = hashlib.sha256(bytes.fromhex(luggage_id)).hexdigest()[:16]
+        return f"sha256:{fingerprint} (ML-DSA-87 identity, fingerprint)"
+    return luggage_id
+
+
+def _read_identity_public_key_hex(luggage_path: str = None, public_key: str = None,
+                                  public_key_file: str = None,
+                                  default_luggage_id: str = None) -> str:
+    """Resolve a bare ML-DSA-87 public-key hex string (5184 hex chars) from one of
+    --luggage-path/--public-key/--public-key-file, or default_luggage_id (an already-open
+    shell session's own identity, used only when none of the three explicit sources is
+    given - the hand-written, no-session CLI command never has one). Raises ValueError with
+    a user-facing message on a bad combination, an unreadable source, or a key that isn't a
+    format_version 4 ML-DSA-87 identity (not the 32-char uuid of format_version 1/2, or
+    absent entirely).
+
+    No passphrase, no open Luggage, and no .lug file at all required for --public-key/
+    --public-key-file; --luggage-path reads only the plaintext params row via
+    Luggage.inspect(), same as `cl info` does without a passphrase."""
+    given = [name for name, val in (("--luggage-path", luggage_path),
+                                    ("--public-key", public_key),
+                                    ("--public-key-file", public_key_file)) if val]
+    if len(given) > 1:
+        raise ValueError(
+            f"Only one of --luggage-path, --public-key, or --public-key-file is accepted "
+            f"(got: {', '.join(given)}).")
+    if not given:
+        if default_luggage_id:
+            luggage_id = default_luggage_id
+        else:
+            raise ValueError(
+                "One of --luggage-path, --public-key, or --public-key-file is required.")
+    elif luggage_path:
+        try:
+            info = cryptoluggage.Luggage.inspect(os.path.expanduser(luggage_path))
+        except FileNotFoundError as ex:
+            raise ValueError(str(ex)) from ex
+        luggage_id = info.get("luggage_id")
+    elif public_key:
+        luggage_id = public_key.strip()
+    else:
+        try:
+            with open(os.path.expanduser(public_key_file), "r") as f:
+                luggage_id = f.read().strip()
+        except OSError as ex:
+            raise ValueError(f"Cannot read {public_key_file!r}: {ex.strerror or ex}.") from ex
+    if not luggage_id or len(luggage_id) != 5184:
+        raise ValueError(
+            "Not an ML-DSA-87 identity public key: expected 5184 hex characters, got "
+            f"{0 if not luggage_id else len(luggage_id)}.")
+    return luggage_id
+
+
 def print_luggage_info(info: dict = None, as_json: bool = False,
                        check_updates: bool = False, include_system: bool = True) -> None:
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
@@ -755,7 +817,8 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             # unauthenticated box.
             if info["format_version"] >= 2:
                 rows.append(("Luggage ID",
-                             info.get("luggage_id") or "(none - predates item 16)"))
+                             _format_luggage_id_display(info.get("luggage_id"))
+                             or "(none - predates item 16)"))
                 # Like the secret count, only known to a caller that already has an open
                 # session (types are inside the encrypted labels): never in a bare `cl info`.
                 if info.get("keyslot_counts") is not None:
@@ -2869,7 +2932,8 @@ class Main:
         No key material is ever printed."""
         from cryptoluggage.luggage import _signing_state_path_for
         params = self.luggage.params
-        rows = [("Luggage ID", str(params.luggage_id) if params.luggage_id else "none (format_version 1)"),
+        rows = [("Luggage ID", _format_luggage_id_display(params.luggage_id)
+                              if params.luggage_id else "none (format_version 1)"),
                 ("Format version", str(params.format_version)),
                 ("Record format", "cryptoluggage-signature-v1")]
         state = None
@@ -2895,6 +2959,64 @@ class Main:
             except OSError:
                 pass
         _print_box([("Signing info", rows)])
+
+    @autofire.method("sign-export-identity", category="signing", surfaces="shell", hidden=True)
+    def export_identity(self, output_file: str):
+        """Export this Luggage's ML-DSA-87 identity public key (the hex value of its own
+        luggage_id) to output_file, plain text, no passphrase re-check needed (this session
+        is already open). This is what provisions a separate, low-trust verifier process/
+        device - see `sign verify-identity`'s --public-key-file.
+
+        :param output_file: path to write the raw hex public key to.
+        :return: False (and a message) if this Luggage is not format_version 4 (no ML-DSA-87
+          identity to export); True on success.
+        """
+        if not self.luggage.params.luggage_id_is_identity_key:
+            print("This Luggage has no ML-DSA-87 identity to export (not format_version 4).")
+            return False
+        try:
+            with open(os.path.expanduser(output_file), "w") as f:
+                f.write(self.luggage.params.luggage_id)
+        except OSError as ex:
+            print(f"Cannot write {output_file!r}: {ex.strerror or ex}.")
+            return False
+        print(f"Identity public key written to {output_file!r}.")
+        return True
+
+    @autofire.method("sign-verify-identity", category="signing", surfaces="shell", hidden=True)
+    def verify_identity(self, file: str, signature: str, luggage_path: str = None,
+                        public_key: str = None, public_key_file: str = None):
+        """Verify an identity signature (from Luggage.sign_identity()) using only a public
+        key - no passphrase needed for the key lookup itself. If none of --luggage-path/
+        --public-key/--public-key-file is given, defaults to this session's own open
+        Luggage's identity public key (self.luggage.params.luggage_id).
+
+        :param file: path of the file that was signed (its contents are the message).
+        :param signature: path to the identity-signature record's JSON file.
+        :param luggage_path: read the public key from another Luggage's plaintext params
+          (Luggage.inspect() - no passphrase).
+        :param public_key: a bare 5184-hex-char ML-DSA-87 public key string.
+        :param public_key_file: path to a file holding that same bare hex string (see
+          `sign export-identity`).
+        :return: True for a valid signature; False for an invalid one or unreadable input.
+        """
+        message = self._read_file_bytes(file)
+        record = self._read_record(signature)
+        if message is None or record is None:
+            return False
+        try:
+            public_key_hex = _read_identity_public_key_hex(
+                luggage_path=luggage_path, public_key=public_key,
+                public_key_file=public_key_file,
+                default_luggage_id=self.luggage.params.luggage_id)
+        except ValueError as ex:
+            print(str(ex))
+            return False
+        if cryptoluggage.verify_identity_signature(public_key_hex, message, record):
+            print("Valid signature.")
+            return True
+        print("INVALID signature.")
+        return False
 
     @autofire.method("passgen", category="util", surfaces="shell")
     def generate_password(self, length: int = 32, alphabet_type: str = "full"):
@@ -3979,6 +4101,31 @@ def _build_invocation_parser():
              "degrading to 'unknown' (not an error) if offline or PyPI is unreachable. The "
              "only case where cl info touches the network at all.")
 
+    sign_export_identity_parser = invocation_subparsers.add_parser(
+        "sign-export-identity",
+        description="Export a format_version 4 Luggage's ML-DSA-87 identity public key to "
+                    "a file. No passphrase needed - reads only the plaintext params row, "
+                    "like `cl info`.")
+    sign_export_identity_parser.add_argument("luggage_path")
+    sign_export_identity_parser.add_argument("output_file")
+
+    sign_verify_identity_parser = invocation_subparsers.add_parser(
+        "sign-verify-identity",
+        description="Verify an identity signature (from Luggage.sign_identity()) using "
+                    "only a public key - no passphrase, no Luggage file needed at all for "
+                    "--public-key/--public-key-file.")
+    sign_verify_identity_parser.add_argument("file")
+    sign_verify_identity_parser.add_argument("signature")
+    sign_verify_identity_parser.add_argument(
+        "--luggage-path", default=None, dest="luggage_path",
+        help="Read the public key from another Luggage's plaintext params (no passphrase).")
+    sign_verify_identity_parser.add_argument(
+        "--public-key", default=None, dest="public_key",
+        help="A bare 5184-hex-char ML-DSA-87 public key string.")
+    sign_verify_identity_parser.add_argument(
+        "--public-key-file", default=None, dest="public_key_file",
+        help="Path to a file holding that same bare hex string (see sign export-identity).")
+
     tpm_install_parser = invocation_subparsers.add_parser(
         "tpm-install",
         description="Install cryptoluggage-tpmd, the TPM access-broker system service "
@@ -4002,6 +4149,8 @@ def _build_invocation_parser():
         help="Print the uninstall script and do nothing else.")
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
+        "sign-export-identity": sign_export_identity_parser,
+        "sign-verify-identity": sign_verify_identity_parser,
         "tpm-install": tpm_install_parser, "tpm-info": tpm_status_parser,
         "tpm-uninstall": tpm_uninstall_parser,
     }
@@ -4066,10 +4215,12 @@ def __main__():
         sys.exit(2)
 
     # System info first, on every command - except the info family (`info`, `luggage info`,
-    # `util info`), which prints its own System info box (and must stay clean for --json).
-    # For a command whose stdout is a document (`cl sign ... > record.json`) the banner goes
-    # to stderr, like the boxes its resource prints (see _open_luggage_resource_boxes_to_stderr).
-    banner_printed = name != "info"
+    # `util info`) and the two no-session identity commands below (same reasoning: no
+    # passphrase, no open Luggage, stay clean/quiet by design), which print their own output
+    # only. For a command whose stdout is a document (`cl sign ... > record.json`) the
+    # banner goes to stderr, like the boxes its resource prints (see
+    # _open_luggage_resource_boxes_to_stderr).
+    banner_printed = name not in ("info", "sign-export-identity", "sign-verify-identity")
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
@@ -4184,6 +4335,47 @@ def __main__():
                 zero_bytearray(passphrase)
         print_luggage_info(info, as_json=options.json, check_updates=not options.quiet)
         sys.exit(1 if ("error" in info or "params_error" in info) else 0)
+    elif options.command == "sign-export-identity":
+        # No passphrase, no open Luggage - reads only the plaintext params row, exactly
+        # like `cl info` does (see Luggage.inspect()).
+        try:
+            info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))
+        except FileNotFoundError as ex:
+            print(str(ex))
+            sys.exit(-1)
+        luggage_id = info.get("luggage_id")
+        if not luggage_id or len(luggage_id) != 5184:
+            print(f"{options.luggage_path!r} has no ML-DSA-87 identity to export (not "
+                 f"format_version 4, or this Luggage predates luggage_id).")
+            sys.exit(-1)
+        try:
+            with open(os.path.expanduser(options.output_file), "w") as f:
+                f.write(luggage_id)
+        except OSError as ex:
+            print(f"Cannot write {options.output_file!r}: {ex.strerror or ex}.")
+            sys.exit(-1)
+        print(f"Identity public key written to {options.output_file!r}.")
+        sys.exit(0)
+    elif options.command == "sign-verify-identity":
+        # Deliberately NOT dispatched through the normal open-session machinery (unlike
+        # every other `sign` subcommand): no passphrase prompt, no Luggage file required at
+        # all for --public-key/--public-key-file - see _read_identity_public_key_hex.
+        message = Main._read_file_bytes(options.file)
+        record = Main._read_record(options.signature)
+        if message is None or record is None:
+            sys.exit(-1)
+        try:
+            public_key_hex = _read_identity_public_key_hex(
+                luggage_path=options.luggage_path, public_key=options.public_key,
+                public_key_file=options.public_key_file)
+        except ValueError as ex:
+            print(str(ex))
+            sys.exit(-1)
+        if cryptoluggage.verify_identity_signature(public_key_hex, message, record):
+            print("Valid signature.")
+            sys.exit(0)
+        print("INVALID signature.")
+        sys.exit(1)
     elif options.command == "tpm-info":
         print(_tpm_status_report())
         sys.exit(0)

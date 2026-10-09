@@ -106,6 +106,30 @@ version bump: a few of these are breaking behavior changes, called out below.
   message it signs. `cl sign info`'s "Chain" row is gone (there was never anything to show there). This
   primitive's symmetric, passphrase-required verification behavior is otherwise unchanged.
 
+### New: PQ identity signing - `luggage_id` becomes a verifiable public key (format_version 4, opt-in)
+- For a `format_version=4` Luggage (still strictly opt-in - `create_new()`/`cl create` keep defaulting to
+  format_version 2), `luggage_id` is now the hex-encoded raw ML-DSA-87 (FIPS 204) public key (5184 hex chars)
+  instead of a plain `uuid.uuid4().hex`. New API: `Luggage.sign_identity(message, timestamp=None) -> dict`
+  (asymmetric; raises `InvalidLuggageParamsError` on a non-format_version-4 Luggage) and module-level
+  `verify_identity_signature(public_key_hex, message, record) -> bool` - verifiable by anyone holding only the
+  bare public-key hex string, with no passphrase, no open Luggage, and no `.lug` file at all. This coexists
+  with (does not replace) the existing symmetric `sign()`/`verify_signature()`. New
+  `LuggageParams.luggage_id_is_identity_key` property.
+- New dependency floor: `cryptography>=48` (previously unpinned) - the minimum version shipping
+  `cryptography.hazmat.primitives.asymmetric.mldsa`.
+- New CLI commands: `cl sign export-identity <luggage_path> <output_file>` (writes the full public key, no
+  passphrase needed) and `cl sign verify-identity <file> <signature_record_file> (--luggage-path <path> |
+  --public-key <hex> | --public-key-file <file>)` (verifies with only a public key - no passphrase prompt, no
+  `.lug` file needed for `--public-key`/`--public-key-file`). `cl info`/`cl sign info` show a short
+  `sha256:`-prefixed fingerprint instead of the raw 5184-char value for a format_version 4 Luggage;
+  `--json` output is unaffected.
+- Internal: every local-state filename keyed by `luggage_id` (the signing-state and rollback-detector files in
+  `luggage.py`, and `tpm_keyslot.py`'s TPM auth-secret file) now hashes it to a fixed-length token first,
+  instead of using it raw - a 5184-char value would otherwise overflow a filename (`NAME_MAX` on most Linux
+  filesystems). Any pre-existing local-state file for a Luggage created before this change becomes unreachable
+  under its new filename - harmless (matches this project's existing "missing local state is never an error"
+  design).
+
 ### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
 - The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a
   writable scratch directory; on an older systemd (e.g. Ubuntu 24.04's 255) that line is silently ignored, so

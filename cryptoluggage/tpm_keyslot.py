@@ -26,7 +26,8 @@ import portalocker
 
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
-    KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic)
+    KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic,
+    _luggage_id_filename_token)
 from cryptoluggage.tpmd import protocol
 
 TPM2_SLOT_TYPE = "tpm2"
@@ -250,13 +251,16 @@ def _runtime_dir_base(create: bool):
 
 
 def _auth_secret_path(luggage_id: str, session: bool, create: bool):
+    # luggage_id is hashed to a fixed-length token before it ever reaches a filename (see
+    # _luggage_id_filename_token) - a format_version 4 luggage_id (an ML-DSA-87 public key,
+    # 5184 hex chars) would otherwise overflow a filename on every common filesystem.
     if session:
         base = _runtime_dir_base(create=create)
         if base is None:
             return None
     else:
         base = _local_state_dir()
-    return os.path.join(base, f"tpm-slot-{luggage_id}.json")
+    return os.path.join(base, f"tpm-slot-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 def _load_auth_state(path) -> dict:

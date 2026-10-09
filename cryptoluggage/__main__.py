@@ -39,11 +39,13 @@ from packaging.version import parse as parse_version
 import cryptography
 import cryptoluggage
 from cryptoluggage import autofire
+from cryptoluggage import model
 from cryptoluggage import recovery
 from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
-                                   KeyslotError, PassphraseFactor)
+                                   KeyslotError, PassphraseFactor,
+                                   CentralIndex, _walk_node_chain)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -1401,6 +1403,34 @@ class SecretNotFoundError(Exception):
         self.secret_name = secret_name
 
 
+def _render_v4_secret(secret: "model.Secret") -> str:
+    """Render a structured format_version 4 secret (model.Secret: a type_or_site string plus
+    zero-or-more Identity objects, each holding open-ended typed fields and zero-or-more named
+    Attachments - see ROADMAP.md's structural privacy redesign, Change D) as readable plain
+    text for `secret cat`/`secret qr`'s refusal message/etc.
+
+    Nothing is redacted: the caller explicitly asked to see THIS secret, exactly like
+    format_version 1/2's plain `print(luggage.secrets[name])` - unlike model.Secret.__repr__,
+    which redacts field values so an uncaught exception/log line never leaks one by accident.
+
+    Attachments are listed by name/type only, never their content: attachment content access
+    from the CLI is deferred for format_version 4 (see ROADMAP.md) - nothing here reads one.
+    """
+    lines = [f"Type/site: {secret.type_or_site}"]
+    if not secret.identities:
+        lines.append("(no identities)")
+    for index, identity in enumerate(secret.identities, start=1):
+        lines.append(f"Identity {index}:")
+        if not identity.fields:
+            lines.append("  (no fields)")
+        for field_name, field_value in identity.fields.items():
+            lines.append(f"  {field_name}: {field_value}")
+        if identity.attachments:
+            attachment_desc = ", ".join(f"{a.name!r} ({a.type})" for a in identity.attachments)
+            lines.append(f"  Attachments (names/types only - see ROADMAP.md): {attachment_desc}")
+    return "\n".join(lines)
+
+
 class Main:
     def __init__(self, luggage):
         self.luggage = luggage
@@ -1418,6 +1448,9 @@ class Main:
         secret_name = self.parse_secret_name_or_index(param=secret_key)
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
+        if self.luggage.params.format_version == 4:
+            print(_render_v4_secret(self.luggage.secrets[secret_name]))
+            return
         print(self.luggage.secrets[secret_name])
 
     @autofire.method("qr", category="secrets", surfaces="shell")
@@ -1425,6 +1458,12 @@ class Main:
         """Show the contents of a secret and display a QR for all '<prefix> <pass>' lines.
         By default, prefix is 'pass:'. Spaces between the prefix and the pass, and all spaces after the pass
         are automatically ignored."""
+        if self.luggage.params.format_version == 4:
+            print("`secret qr` is not yet supported for format_version 4 (a secret is a "
+                  "structured type_or_site + Identity/field object, not a single string to "
+                  "scan 'prefix: value' lines out of - see ROADMAP.md). Use `secret cat` to "
+                  "view the secret instead. Nothing was shown.")
+            return False
         colon_warn_text = prompt_toolkit.formatted_text.FormattedText([
             ("bold", "Warning: "),
             ("", f"prefix usually contains a colon (:), but yours doesn't ({prefix!r}) "
@@ -1457,6 +1496,8 @@ class Main:
             secret_name = self.parse_secret_name_or_index(param=secret_key)
         except SecretNotFoundError as ex:
             secret_name = secret_key
+        if self.luggage.params.format_version == 4:
+            return self._write_secret_v4(secret_name)
         try:
             self.luggage.secrets[secret_name] = prompt_toolkit.prompt(
                 f"Editing secret '{secret_name}'. ESC,Enter to save. Ctrl+C to cancel.\n\n",
@@ -1465,6 +1506,64 @@ class Main:
         except KeyboardInterrupt:
             print(f"Aborting editing of secret '{secret_name}'")
             pass
+
+    def _write_secret_v4(self, secret_name: str) -> bool:
+        """format_version 4's `secret set` flow: a secret here is a structured model.Secret
+        (type_or_site + zero-or-more Identity objects, each with open-ended typed fields and
+        zero-or-more Attachments - Change D), not a single string a text editor can round-trip,
+        so this asks for the shape directly instead of reusing write_secret's free-text prompt.
+
+        Builds (or entirely replaces) the named secret: a type_or_site line, then one or more
+        Identities, each a loop of "field name" / "field value" pairs (blank name stops the
+        current identity's fields) followed by a yes/no to add another identity. At least one
+        identity with at least one field is required, or nothing is saved.
+
+        Editing an EXISTING secret that has one or more attachments is refused outright:
+        attachment handling is not yet implemented for this flow (see ROADMAP.md), and
+        replacing the secret here would silently drop them (SecretsDict's own orphan-cleanup
+        would then delete the now-unreferenced attachment nodes for good) - so this stops
+        before asking anything rather than risk that.
+        """
+        existing = self.luggage.secrets.get(secret_name)
+        if existing is not None and any(identity.attachments for identity in existing.identities):
+            print(f"Secret {secret_name!r} has one or more attachments; editing it via "
+                  f"`secret set` is not yet supported for format_version 4 (this flow would "
+                  f"silently drop them - see ROADMAP.md). Nothing was changed.")
+            return False
+        if existing is not None:
+            identity_count = len(existing.identities)
+            print(f"Editing secret {secret_name!r} (currently: type/site {existing.type_or_site!r}, "
+                  f"{identity_count} identit{'y' if identity_count == 1 else 'ies'}). The "
+                  f"prompts below replace its contents entirely.")
+        default_type_or_site = existing.type_or_site if existing is not None else ""
+        type_or_site = _ask_line(
+            f"Type or site{f' [{default_type_or_site}]' if default_type_or_site else ''}: "
+        ).strip()
+        if not type_or_site:
+            type_or_site = default_type_or_site
+        identities = []
+        while True:
+            fields = {}
+            print(f"Identity {len(identities) + 1}: enter fields (blank field name to stop).")
+            while True:
+                field_name = _ask_line("  Field name: ").strip()
+                if not field_name:
+                    break
+                fields[field_name] = _ask_line(f"  Value for {field_name!r}: ")
+            if fields:
+                identities.append(model.Identity(fields=fields))
+            elif not identities:
+                print("No fields entered for this identity.")
+            if _ask_line("Add another identity? [y/N]: ").strip().lower() not in ("y", "yes"):
+                break
+        if not identities:
+            print(f"Aborting: secret {secret_name!r} needs at least one identity with at "
+                  f"least one field. Nothing was saved.")
+            return False
+        self.luggage.secrets[secret_name] = model.Secret(
+            type_or_site=type_or_site, identities=identities)
+        print(f"Saved secret {secret_name!r}.")
+        return True
 
     @autofire.method("sls", "slist", category="secrets", surfaces="shell")
     def list_secrets(self, filter=None):
@@ -1493,6 +1592,12 @@ class Main:
         The CSV must have at least two columns. The first column must contain keys
         and the second column must contain their values.
         """
+        if self.luggage.params.format_version == 4:
+            print("`secret import` (CSV) is not yet supported for format_version 4 (a "
+                  "secret is a structured type_or_site + Identity/field object, not a single "
+                  "string a CSV column can hold - see ROADMAP.md). Use `secret set` instead. "
+                  "Nothing was imported.")
+            return False
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
 
@@ -1522,6 +1627,12 @@ class Main:
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           csv_path. Pass true/--force to allow overwriting.
         """
+        if self.luggage.params.format_version == 4:
+            print("`secret export` (CSV) is not yet supported for format_version 4 (a "
+                  "secret is a structured type_or_site + Identity/field object, not a single "
+                  "string a CSV column can hold - see ROADMAP.md). Use `secret cat` to view "
+                  "secrets one at a time instead. Nothing was exported.")
+            return False
         csv_path = os.path.expanduser(csv_path)
         if not parse_bool_flag(force) and os.path.exists(csv_path):
             print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
@@ -1543,7 +1654,14 @@ class Main:
         """Show how many secrets this Luggage holds and the total size of their values.
 
         Only counts and sizes are shown, never names or values."""
-        total_bytes = sum(len(value.encode("utf-8")) for value in self.luggage.secrets.values())
+        if self.luggage.params.format_version == 4:
+            # Values are model.Secret instances here, not plain strings - sized via their own
+            # JSON serialization (the same bytes write_to_db would persist), still without
+            # ever touching field VALUES for anything other than their encoded length.
+            total_bytes = sum(len(json.dumps(secret.to_jsonable()).encode("utf-8"))
+                              for secret in self.luggage.secrets.values())
+        else:
+            total_bytes = sum(len(value.encode("utf-8")) for value in self.luggage.secrets.values())
         _print_box([("Secrets info", [
             ("Secrets", str(len(self.luggage.secrets))),
             ("Total size of values", f"{_format_size_human(total_bytes)} ({total_bytes} bytes)"),
@@ -1648,17 +1766,46 @@ class Main:
         root = self.luggage.encrypted_fs.root
         files = list(root.get_descendents(get_files=True, get_dirs=False))
         dirs = [d for d in root.get_descendents(get_files=False, get_dirs=True) if d is not root]
-        cursor = self.luggage.db_conn.cursor()
         stored_bytes = 0
-        for node in files:
-            row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
-                                 (node.token_id,)).fetchone()
-            stored_bytes += int(row[0]) if row and row[0] is not None else 0
+        if self.luggage.params.format_version == 4:
+            # node.token_id is a logical item id here (resolved through the central index),
+            # never a direct token_store row id - see model.File/Attachment's own docstrings
+            # and ROADMAP.md's structural privacy redesign. Summed via each file's own node
+            # chain (JumboFile, if it needed more than one block) instead of the v1/v2 query
+            # below, which would silently match nothing (and so always report 0 bytes) here.
+            for node in files:
+                stored_bytes += self._v4_file_stored_bytes(node.token_id)
+        else:
+            cursor = self.luggage.db_conn.cursor()
+            for node in files:
+                row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
+                                     (node.token_id,)).fetchone()
+                stored_bytes += int(row[0]) if row and row[0] is not None else 0
         _print_box([("Files info", [
             ("Files", str(len(files))),
             ("Folders", str(len(dirs))),
             ("Stored size (encrypted)", f"{_format_size_human(stored_bytes)} ({stored_bytes} bytes)"),
         ])])
+
+    def _v4_file_stored_bytes(self, item_id: str) -> int:
+        """format_version 4 only: total on-disk (encrypted, block-padded) bytes for a file
+        content item, for `file info`'s size total. item_id is a logical item id (see
+        model.File's token_id/model.Attachment's item_id) resolved through the central
+        index to a physical node id, then walked as a chain (JumboFile, for a file that
+        needed more than one MAX_BLOCK_SIZE block) summing each real row's stored length -
+        never the item_id used directly as a token_store row id, which would not exist."""
+        cursor = self.luggage.db_conn.cursor()
+        index = CentralIndex.read(cursor, self.luggage.master_aead, format_version=4)
+        item = index.items.get(item_id)
+        if item is None:
+            return 0
+        total = 0
+        for node_id, _ in _walk_node_chain(cursor, self.luggage.master_aead, item["node_id"],
+                                           format_version=4):
+            row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
+                                 (node_id,)).fetchone()
+            total += int(row[0]) if row and row[0] is not None else 0
+        return total
 
     @autofire.method("key-pass", category="keyslots", surfaces="shell", hidden=True)
     def change_password(self) -> bool:
@@ -3796,6 +3943,17 @@ def _build_invocation_parser():
             "speedup too. A rough nudge, not a certified score: it ignores dictionary "
             "attacks, and is not accurate for a weaker kdf or cost setting."))
     create_parser.add_argument("luggage_path")
+    create_parser.add_argument(
+        "--format-version", type=int, default=None, dest="format_version", metavar="N",
+        help="Create the new Luggage at this on-disk format_version instead of the default "
+             "(the current strongest format this cryptoluggage version supports, "
+             "format_version 2). format_version 4 is a structural privacy redesign (random "
+             "node ids reshuffled on every write, decoy writes, a structured Secret/Identity/"
+             "Attachment model instead of a plain string per secret - see ROADMAP.md's "
+             "\"PQ identity signing + structural privacy redesign\" section) that `cl` "
+             "otherwise has no way to reach at all - pass --format-version 4 to explicitly "
+             "opt in. Only 2 (the default) or 4 are accepted here; format_version 1 can no "
+             "longer be created for a brand-new Luggage.")
     info_parser = invocation_subparsers.add_parser(
         "info",
         description="Show information about a Luggage (or this machine) without opening it.")
@@ -3945,6 +4103,18 @@ def __main__():
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)
+        # --format-version is None (the default, unchanged behavior) unless the user
+        # explicitly opted in. Validated here, BEFORE ever prompting for a passphrase, same
+        # reasoning as the existence check above - a mistake this cheap to catch shouldn't
+        # cost a wasted, sensitive-input round trip. 1 is refused by create_new() itself with
+        # its own clear message; anything else outside {2, 4} has no clear path at all (see
+        # LuggageParams.supported_format_versions), so it is refused here instead of letting
+        # create_new() pre-create an empty file before its own validation gets a chance to run.
+        if options.format_version is not None and options.format_version not in (2, 4):
+            print(f"--format-version must be 2 (the default) or 4 (got "
+                  f"{options.format_version}). format_version 1 can no longer be created for "
+                  f"a brand-new Luggage, and no other value is supported.")
+            sys.exit(-1)
         # Refuses to create anything until the passphrase is fully set up: typed, shown the
         # strength bar, then re-typed and matched - create_new() below is the only thing that
         # actually touches disk, and it is reached only past all of that.
@@ -3954,16 +4124,21 @@ def __main__():
         try:
             if passphrase == confirmed_passphrase:
                 try:
-                    # No explicit format_version/kdf here: Luggage.create_new()'s own
-                    # defaults (LuggageParams.current_format_version/default_kdf) already are
-                    # the strongest this cryptoluggage version supports - see ROADMAP.md's
-                    # backward-compatibility strategy. That guarantee is about a file created
-                    # today always staying readable in the future (permanent read/write
-                    # support for every format_version ever shipped, gated only by
+                    # options.format_version is None unless --format-version was passed
+                    # explicitly, and None here means exactly the same thing to create_new()
+                    # as never passing the keyword at all: its own default
+                    # (LuggageParams.current_format_version) is already the strongest format
+                    # this cryptoluggage version supports - see ROADMAP.md's backward-
+                    # compatibility strategy. That guarantee is about a file created today
+                    # always staying readable in the future (permanent read/write support for
+                    # every format_version ever shipped, gated only by
                     # supported_format_versions), never about create_new's own default
                     # staying pinned to whatever the newest format was when it first shipped.
+                    # format_version 4 is reachable ONLY through this explicit flag - never the
+                    # bare default - so a plain `cl create path` stays byte-for-byte unchanged.
                     luggage = cryptoluggage.Luggage.create_new(
-                        path=create_path, passphrase=passphrase)
+                        path=create_path, passphrase=passphrase,
+                        format_version=options.format_version)
                 except FileExistsError as ex:
                     # Still possible (TOCTOU): something created the file between the check
                     # above and this call. Same message either way.

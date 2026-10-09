@@ -83,6 +83,21 @@ version bump: a few of these are breaking behavior changes, called out below.
   remains the one legitimate "pbkdf2 only for the upgrade migration" path. Opening, re-keying, or
   format-upgrading an *existing* pbkdf2 or format_version=1 Luggage is completely unaffected either way.
 
+### New: format_version 4, a structural-privacy redesign (experimental, opt-in only)
+- `cl create <path> --format-version 4` (or `Luggage.create_new(..., format_version=4)`) creates a Luggage on a
+  new on-disk format: random node ids reshuffled on every write, decoy writes alongside every real one, and a
+  structured `Secret` (`model.Secret`/`Identity`/`Attachment`: a type/site plus zero-or-more identities, each
+  with open-ended typed fields and zero-or-more named attachments) instead of a plain string per secret.
+  **format_version 2 stays the default and is completely unaffected** - no existing command's behavior changes
+  with no flag given; format_version 4 is reachable only through this explicit opt-in.
+- `secret set|cat|ls|rm|info` work against a format_version 4 Luggage (`set` is a guided prompt flow: type/site,
+  then fields per identity, then optionally more identities); `secret qr`, `secret export`/`import` (CSV), and
+  editing an existing secret's attachments are not yet implemented for format_version 4 and refuse clearly
+  instead of crashing or misbehaving. `file`/`key`/`luggage` commands already work unmodified.
+- No migration path exists yet from an existing format_version 1/2 Luggage to format_version 4 - it is create-only
+  for now. See `ROADMAP.md`'s "PQ identity signing + structural privacy redesign (format_version 4)" section for
+  the full design and status.
+
 ### Removed: signature chaining (`prev_signature`) from `sign()`/`cl sign`
 - `Luggage.sign()`/`verify_signature()` drop the `prev_signature` parameter and the record's
   `prev_record_hash` field entirely - the Luggage no longer has any opinion on ordering a sequence of

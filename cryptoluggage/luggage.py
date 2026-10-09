@@ -39,6 +39,7 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -755,11 +756,15 @@ class LuggageParams:
     min_argon2_parallelism = 1
     max_argon2_parallelism = 8
 
-    # A plain 32-hex-char uuid4().hex - nothing else is accepted, since this value is used to
-    # build a local filesystem path (the rollback-anchor file, item 16); a permissive format
-    # here would open a path-traversal hole for a tampered (unauthenticated - see below)
-    # luggage_id field.
-    luggage_id_pattern = re.compile(r"^[0-9a-f]{32}$")
+    # Two accepted shapes, never anything else - this value is used to build a local
+    # filesystem path (the rollback-anchor file, item 16, and the signing-state/TPM
+    # auth-secret paths - see _luggage_id_filename_token, which hashes it before it ever
+    # reaches a filename, so a permissive pattern here still can't open a path-traversal
+    # hole for a tampered, unauthenticated luggage_id field):
+    #   - 32 lowercase hex chars: a plain uuid4().hex (format_version 1/2).
+    #   - 5184 lowercase hex chars: a raw ML-DSA-87 public key, hex-encoded (2592 bytes * 2
+    #     hex chars/byte - format_version 4, see luggage_id_is_identity_key below).
+    luggage_id_pattern = re.compile(r"^(?:[0-9a-f]{32}|[0-9a-f]{5184})$")
 
     def __init__(self, master_key_salt=None, master_key_iterations=1000000, format_version=None,
                  kdf=None, argon2_memory_cost_kib=None, argon2_time_cost=None,
@@ -785,7 +790,9 @@ class LuggageParams:
           every format_version 1 Luggage (the rollback anchor is v2-only) - assigned once,
           automatically, by create_new (format_version >= 2) and by change_passphrase/
           upgrade_format (which also preserve an existing one across a re-key). If not None,
-          must look like uuid.uuid4().hex - see luggage_id_pattern.
+          must look like uuid.uuid4().hex (format_version 1/2) or be a hex-encoded ML-DSA-87
+          public key (format_version 4, see luggage_id_is_identity_key) - see
+          luggage_id_pattern.
         :raises InvalidLuggageParamsError: if any parameter is missing, malformed, or out of
           the accepted range.
         """
@@ -855,9 +862,18 @@ class LuggageParams:
 
         if luggage_id is not None and not self.luggage_id_pattern.match(luggage_id):
             raise InvalidLuggageParamsError(
-                f"luggage_id must be a 32-character lowercase hex string (uuid4().hex), "
-                f"got {luggage_id!r}.")
+                f"luggage_id must be either a 32-character lowercase hex string "
+                f"(uuid4().hex, format_version 1/2) or a 5184-character lowercase hex "
+                f"string (a raw ML-DSA-87 public key, format_version 4), got {luggage_id!r}.")
         self.luggage_id = luggage_id
+
+    @property
+    def luggage_id_is_identity_key(self) -> bool:
+        """True iff luggage_id is a format_version 4 ML-DSA-87 public key (5184 hex chars)
+        rather than a plain uuid4().hex identity string (32 hex chars, format_version 1/2) -
+        inferred from length alone, so this keeps working even if a future algorithm reuses
+        the convention with a different encoded length."""
+        return self.luggage_id is not None and len(self.luggage_id) == 5184
 
     def dumps(self) -> str:
         """Return a serialized, plain-text version of the parameters.
@@ -1045,8 +1061,29 @@ _SIGNATURE_VERSION = "cryptoluggage-signature-v1"
 _SIGNATURE_KEY_INFO = b"cryptoluggage-signature-v1"
 
 
+def _luggage_id_filename_token(luggage_id: str) -> str:
+    """Fixed-length (64 hex char), filesystem-safe token derived from luggage_id, for use
+    in a LOCAL STATE FILENAME only - never the raw value, regardless of its length/
+    generation. A format_version 1/2 luggage_id (32 hex chars) was always short enough to
+    use raw, but a format_version 4 luggage_id (an ML-DSA-87 public key, 5184 hex chars)
+    WOULD overflow a filename on every common filesystem (NAME_MAX is 255 bytes on ext4/
+    most Linux filesystems) - sha256 keeps every local-state filename the same short length
+    no matter how large a future identity key gets, and keeps the path-traversal safety
+    argument length-independent. Do NOT use this for an AAD builder (_keyslot_wrap_aad,
+    _keyslot_label_aad, _signature_aad, fido2_keyslot.py's _kek_salt/_derive_kek) - those
+    already hash luggage_id themselves for their own (different) reasons.
+
+    Consequence accepted, not fixed: any already-existing local-state file for a Luggage
+    created before this landed becomes unreachable under this new hashed filename -
+    harmless, matching this project's existing "missing/unverifiable local state is never
+    an error, just a fresh baseline" design (same as the rollback detector's own handling
+    of a missing record)."""
+    return hashlib.sha256((luggage_id or "").encode("utf-8")).hexdigest()
+
+
 def _signing_state_path_for(luggage_id: str) -> str:
-    return os.path.join(_local_state_dir(), f"signing-state-{luggage_id}.json")
+    return os.path.join(
+        _local_state_dir(), f"signing-state-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 # --- Rollback detector (item 16, format_version >= 2 only) ------------------------------------
@@ -1077,10 +1114,13 @@ def _signing_state_path_for(luggage_id: str) -> str:
 # real, clumsy rollback signal.
 
 def _rollback_detector_path_for(luggage_id: str) -> str:
-    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 lowercase hex
-    # chars) before it can ever reach here, so this is never a path-traversal risk even
-    # though luggage_id itself lives in the Luggage's unauthenticated plaintext params.
-    return os.path.join(_local_state_dir(), f"rollback-detector-{luggage_id}.json")
+    # luggage_id is validated against LuggageParams.luggage_id_pattern (32 or 5184
+    # lowercase hex chars) before it can ever reach here, so this is never a
+    # path-traversal risk even though luggage_id itself lives in the Luggage's
+    # unauthenticated plaintext params - hashed via _luggage_id_filename_token regardless,
+    # since a 5184-char format_version 4 luggage_id would overflow a filename raw.
+    return os.path.join(
+        _local_state_dir(), f"rollback-detector-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 def _rollback_detector_info(format_version: int, kdf: str, luggage_id: str, name: str,
@@ -1154,6 +1194,83 @@ def _derive_signature_key(raw_master_key: bytes) -> bytes:
     never collide with any other purpose's key derived the same way."""
     return HKDF(algorithm=hashes.SHA256(), length=LuggageAEAD.key_length_bytes, salt=None,
                 info=_SIGNATURE_KEY_INFO, backend=default_backend()).derive(raw_master_key)
+
+
+# --- PQ identity signing (format_version 4 only, Change A) -------------------------------------
+#
+# A sibling of _derive_signature_key immediately above: same input (the raw master key), same
+# technique (HKDF-SHA256, no salt), its own fixed info string so it can never collide with the
+# signature key, the content-encryption master key itself, or any future sibling derived the
+# same way. One-way: recovering raw_master_key (or any sibling derived key) from this seed is as
+# hard as inverting HKDF - compromising the ML-DSA-87 identity private key never exposes the
+# symmetric signature key or the master key, and vice versa. The identity private key is NEVER
+# stored on disk - always recomputed here, on demand, from _raw_master_key_bytes(), exactly like
+# _derive_signature_key's own output is never cached.
+
+_IDENTITY_SEED_INFO = b"cryptoluggage-pq-identity-mldsa87-v1"
+_IDENTITY_SIGNATURE_VERSION = "cryptoluggage-identity-signature-v1"
+
+
+def _derive_identity_seed(raw_master_key: bytes) -> bytes:
+    """HKDF-expand a 32-byte ML-DSA-87 seed from the raw master key - see the module comment
+    above. mldsa.MLDSA87PrivateKey.from_seed_bytes takes exactly a 32-byte seed, the same
+    length HKDF already produces for _derive_signature_key."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=_IDENTITY_SEED_INFO, backend=default_backend()).derive(raw_master_key)
+
+
+def _identity_private_key(raw_master_key: bytes) -> "mldsa.MLDSA87PrivateKey":
+    """Deterministically recompute this Luggage's ML-DSA-87 identity private key from its raw
+    master key - never stored, always recomputed on demand (see the module comment above)."""
+    return mldsa.MLDSA87PrivateKey.from_seed_bytes(_derive_identity_seed(raw_master_key))
+
+
+def _identity_signature_payload(version: str, luggage_id: str, timestamp: str,
+                                message: bytes) -> bytes:
+    """Build the signed payload for one identity-signature record - mirrors _signature_aad's
+    canonicalization-safety shape (fixed-length hashed fields only, no chain field, see Change
+    E): sha256(version) || sha256(luggage_id) || sha256(timestamp) || sha256(message). Each
+    variable-length field is hashed to a fixed 32 bytes before concatenation - never
+    raw-concatenate variable-length strings, which opens a canonicalization-ambiguity hole."""
+    return (hashlib.sha256(version.encode("utf-8")).digest()
+            + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
+            + hashlib.sha256(timestamp.encode("utf-8")).digest()
+            + hashlib.sha256(message).digest())
+
+
+def verify_identity_signature(public_key_hex: str, message: "Passphrase", record: dict) -> bool:
+    """Verify a record produced by Luggage.sign_identity() using ONLY a public key - no
+    passphrase, no open Luggage, no .lug file required at all. Deliberately a module-level
+    function, not a Luggage method: this is the concrete mechanism behind an external,
+    low-trust verifier process/device that only ever holds a bare hex public-key string
+    (e.g. exported via `cl sign export-identity`), persisted however it likes, never a
+    Luggage's passphrase or any of its secrets.
+
+    :param public_key_hex: the identity's raw ML-DSA-87 public key, hex-encoded (5184 hex
+      chars - the same string as the signing Luggage's params.luggage_id). Does NOT need to
+      match record["luggage_id"] for this call to run - a caller that wants to also check
+      "this was signed by the specific identity I expect" should compare public_key_hex ==
+      record.get("luggage_id") itself; this function only answers "does this signature
+      verify against this public key", on purpose, so a future second-algorithm record
+      (see sign_identity's "algorithms" list) could still be checked against a different
+      key without this function needing to change.
+    :param message: the same bytes (or str) originally passed to sign_identity().
+    :param record: the record returned by sign_identity().
+    :return: True for a valid signature; False for an invalid one, a tampered/malformed
+      record, or any other error (never raises).
+    """
+    try:
+        if "mldsa87" not in record.get("algorithms", []):
+            return False
+        signature = bytes.fromhex(record["signatures"]["mldsa87"])
+        message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+        payload = _identity_signature_payload(
+            record["version"], record["luggage_id"], record["timestamp"], message)
+        public_key = mldsa.MLDSA87PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
+        public_key.verify(signature, payload)
+        return True
+    except Exception:
+        return False
 
 
 def _canonical_record_bytes(record: dict) -> bytes:
@@ -4104,22 +4221,22 @@ class Luggage:
                                  argon2_parallelism: int = None) -> str:
         """format_version 4 only: bootstrap a brand-new, empty Luggage's node/block state onto
         an already-created token_store (the keyslots row at id=0, the central index at id=1,
-        and one content node each for an empty secrets dict and an empty tree).
+        and one content node each for an empty secrets dict and an empty tree). Reached from
+        create_new(format_version=4) via _create_new_v4_file.
 
-        A building block toward the eventual create_new()/Luggage.__init__ integration - NOT
-        yet reachable from either. Built and tested standalone first (against a raw sqlite3
-        connection, like CentralIndex/_pack_keyslots_row before it) so the hardest parts (AAD
-        construction, block packing, keyslot wrap/unwrap, the central index) are proven
-        correct in isolation before anything public depends on them.
-
-        :return: the generated luggage_id - today a plain uuid4().hex placeholder, exactly
-          like format_version 1/2 (Change A will make this an ML-DSA-87 public key instead,
-          a change scoped to luggage_id generation alone, not to anything else here).
+        :return: the generated luggage_id - the hex-encoded raw ML-DSA-87 public key (5184
+          hex chars, see LuggageParams.luggage_id_is_identity_key) derived from the master
+          key generated here (see _identity_private_key), NOT a uuid4().hex like
+          format_version 1/2 - Change A's whole point: the identity keypair must be derived
+          from the master key, so the master key has to exist first, which is why this
+          flips the format_version 1/2 ordering (there, luggage_id - a plain random uuid,
+          independent of the master key - is assigned before the master key is even
+          generated; see _create_new_impl).
         """
         format_version = 4
-        luggage_id = uuid.uuid4().hex
         master_key = secrets.token_bytes(LuggageAEAD.key_length_bytes)
         master_aead = LuggageAEAD(key=master_key)
+        luggage_id = _identity_private_key(master_key).public_key().public_bytes_raw().hex()
 
         slot_kdf_params = LuggageParams(argon2_memory_cost_kib=argon2_memory_cost_kib,
                                         argon2_time_cost=argon2_time_cost,
@@ -4487,11 +4604,19 @@ class Luggage:
                 "is not yet supported here). Omit params, or pass one with the same "
                 "format_version as the current Luggage, to re-key without changing format.")
 
-        # luggage_id (item 16's rollback anchor identity) is always preserved across a
-        # re-key, regardless of whether params was passed in explicitly - losing it would
-        # silently break rollback-anchor continuity. Opportunistically assign a fresh one if
+        # luggage_id (item 16's rollback anchor identity, and format_version 4's ML-DSA-87
+        # identity public key - Change A) is always preserved across a re-key, regardless of
+        # whether params was passed in explicitly - losing it would silently break
+        # rollback-anchor continuity (and, for format_version 4, change the Luggage's
+        # externally-verified identity entirely). Opportunistically assign a fresh one if
         # this format_version >= 2 Luggage never had one (predates item 16); force None for
-        # format_version 1 (the anchor feature is v2-only).
+        # format_version 1 (the anchor feature is v2-only). The uuid4().hex fallback below is
+        # format_version 1/2 only in practice: a format_version 4 Luggage's master key never
+        # changes on a passphrase change (only its wrapping keyslot is rewrapped - see
+        # _rewrap_keyslot_for_new_passphrase below), so self.params.luggage_id is always
+        # already truthy and this `or` chain short-circuits before ever reaching uuid4() -
+        # the identity keypair, derived from the unchanged master key, is never regenerated
+        # by a passphrase change.
         if params.format_version >= 2:
             params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
         else:
@@ -5119,6 +5244,53 @@ class Luggage:
             return True
         except Exception:
             return False
+
+    def sign_identity(self, message: "Passphrase", timestamp: str = None) -> dict:
+        """Asymmetrically sign using this Luggage's ML-DSA-87 identity (public key ==
+        self.params.luggage_id, format_version 4 only). Unlike sign() (a symmetric MAC -
+        verifying requires this Luggage's passphrase), a record from this method is
+        independently verifiable by anyone holding only the public key - see the
+        module-level verify_identity_signature(), which needs no passphrase, no open
+        Luggage, and no .lug file at all.
+
+        No chaining (same simplification as sign(), see Change E/_signature_aad): embed any
+        predecessor reference you need directly in `message` itself.
+
+        :param message: the bytes (or str, encoded as UTF-8) to sign.
+        :param timestamp: ISO-8601 string to embed and authenticate. Defaults to the current
+          UTC time if not given.
+        :return: a JSON-serializable dict: {"version", "luggage_id", "timestamp",
+          "message_hash", "algorithms", "signatures"}. "signatures" is keyed by algorithm
+          name (today just "mldsa87") so a second algorithm could be added later with no
+          format break and no change to old verifiers (they would simply ignore a key they
+          don't recognize).
+        :raises InvalidLuggageParamsError: if self.params.luggage_id_is_identity_key is
+          False (format_version 1/2, no ML-DSA-87 identity).
+        """
+        if not self.params.luggage_id_is_identity_key:
+            raise InvalidLuggageParamsError(
+                "sign_identity() requires a format_version 4 Luggage (luggage_id must be "
+                "an ML-DSA-87 public key) - this Luggage's luggage_id is "
+                f"{'absent' if self.params.luggage_id is None else 'a plain identity string'} "
+                "(format_version "
+                f"{self.params.format_version}). Use sign()/verify_signature() instead.")
+        message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+        if timestamp is None:
+            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        payload = _identity_signature_payload(
+            _IDENTITY_SIGNATURE_VERSION, self.params.luggage_id, timestamp, message)
+        identity_key = _identity_private_key(self._raw_master_key_bytes())
+        signature = identity_key.sign(payload)
+
+        return {
+            "version": _IDENTITY_SIGNATURE_VERSION,
+            "luggage_id": self.params.luggage_id,
+            "timestamp": timestamp,
+            "message_hash": hashlib.sha256(message).hexdigest(),
+            "algorithms": ["mldsa87"],
+            "signatures": {"mldsa87": signature.hex()},
+        }
 
     @property
     def secrets(self):

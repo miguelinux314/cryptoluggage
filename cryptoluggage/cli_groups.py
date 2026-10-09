@@ -138,6 +138,17 @@ GROUPS = (
         Sub((), "sign", "Sign a file's contents.", top_level=("sign",)),
         Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
         Sub(("info",), "sign-info", "Signing state of this luggage."),
+        Sub(("export-identity",), "sign-export-identity",
+            "Export a format_version 4 Luggage's ML-DSA-87 identity public key to a file "
+            "(no passphrase needed).",
+            usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
+        Sub(("verify-identity",), "sign-verify-identity",
+            "Verify an identity signature using only a public key - no passphrase, no "
+            "Luggage file needed.",
+            usage_shell="<file> <signature> [--luggage-path PATH] [--public-key HEX] "
+                       "[--public-key-file FILE]",
+            usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
+                      "--public-key HEX | --public-key-file FILE)"),
     )),
     Group("util", "system utilities", (
         Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),

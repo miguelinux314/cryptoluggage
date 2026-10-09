@@ -1078,17 +1078,64 @@ class TestV4PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cl_create_cannot_reach_format_version_4(self):
-        """The CLI's one-shot `create` dispatch never passes format_version to
-        Luggage.create_new() at all - format_version 4 is Python-API-only for now, reachable
-        only via an explicit keyword argument nothing in cl ever passes. This is what keeps
-        it fully isolated from ordinary cl users. Checked textually (not by calling create,
-        which would prompt for a passphrase) against the actual dispatch source."""
-        import inspect as _inspect
-        source = _inspect.getsource(cryptoluggage.__main__)
-        call_start = source.index("cryptoluggage.Luggage.create_new(")
-        call_text = source[call_start:source.index(")", call_start) + 1]
-        self.assertNotIn("format_version", call_text)
+    def test_cl_create_defaults_to_format_version_2_not_4(self):
+        """`cl create` with no --format-version flag must stay byte-for-byte the same as
+        before this CLI surface existed: format_version 2 (LuggageParams.current_format_version
+        - today's real on-disk default, which this test also pins literally to 2, not just to
+        the constant, since the whole point is that a bare `cl create` must never silently
+        start producing format_version 4). Exercised end to end (actually running `cl create`,
+        not sniffing the dispatch source) - the owner has a real, in-daily-use format_version 2
+        Luggage, so this is the actual safety guarantee that matters, replacing the old purely
+        textual check now that an explicit opt-in flag exists."""
+        self.assertEqual(LuggageParams.current_format_version, 2)
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "create", path],
+                input=f"{password}\n{password}\n", text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            info = Luggage.inspect(path)
+            self.assertEqual(info["format_version"], 2)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cl_create_format_version_4_flag_opts_in(self):
+        """format_version 4 is reachable from `cl create` ONLY through the explicit
+        --format-version 4 flag - never the bare default (see the test above)."""
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "create", path,
+                 "--format-version", "4"],
+                input=f"{password}\n{password}\n", text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            info = Luggage.inspect(path)
+            self.assertEqual(info["format_version"], 4)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cl_create_rejects_unsupported_format_version_before_prompting(self):
+        """An out-of-range --format-version (anything other than 2 or 4) is refused up front,
+        before ever asking for a passphrase, and never leaves a file behind - mirrors the
+        existing "file already exists" upfront check's own reasoning (never waste a sensitive
+        input round trip on a mistake this cheap to catch, and never let create_new() itself
+        pre-create an empty file before its own validation gets a chance to run)."""
+        path = _tmp_lug_path()
+        try:
+            for bad_version in ("1", "3", "99"):
+                result = subprocess.run(
+                    [sys.executable, "-m", "cryptoluggage", "create", path,
+                     "--format-version", bad_version],
+                    input="", text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+                self.assertFalse(os.path.exists(path), msg=f"format_version {bad_version}")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
     def test_detects_a_node_deleted_out_of_band(self):
         """format_version 4's disk-tampering integrity check (ROADMAP.md's hardening pin):
@@ -9511,6 +9558,136 @@ class TestCommandGroups(unittest.TestCase):
                 for p in (csv_path, src, out):
                     if os.path.exists(p):
                         os.remove(p)
+
+    # --- format_version 4 CLI surface -----------------------------------------------------------
+    # The structured Secret/Identity/field model (Change D) and file storage's logical-item-id
+    # indirection (Change C.4), exercised through the actual `secret`/`file` group commands -
+    # not just the Python API, which TestV4PublicAPI etc. already cover thoroughly.
+
+    def test_file_commands_round_trip_for_format_version_4(self):
+        """`file ls`/`tree`/`import`/`extract`/`mv`/`rm`/`info` need no CLI-layer change for
+        format_version 4 (EncryptedFS already resolves the logical-item-id indirection
+        internally) - verified end to end through the actual CLI commands, not just the
+        Python API."""
+        with self._lug(format_version=4) as (main, l, password, path):
+            src = path + ".src"
+            out = path + ".out"
+            with open(src, "w") as f:
+                f.write("v4 file body")
+            try:
+                self._run(main, f"file import {src} /docs/a.txt")
+                listing = self._run(main, "file ls")
+                self.assertIn("a.txt", listing)
+                tree = self._run(main, "file tree")
+                self.assertIn("a.txt", tree)
+                self._run(main, "file mv /docs/a.txt /docs/b.txt")
+                self.assertNotIn("a.txt", self._run(main, "file ls"))
+                self._run(main, f"file extract /docs/b.txt {out}")
+                with open(out) as f:
+                    self.assertEqual(f.read(), "v4 file body")
+                info_text = self._run(main, "file info")
+                self.assertIn("Files info", info_text)
+                self.assertRegex(info_text, r"Files\s*:\s*1")
+                # format_version 4's own node ids are never used directly as token_store
+                # rows (see model.File's token_id docstring) - this is the regression guard
+                # for that: the stored size must reflect the real content, not silently
+                # read back as 0 bytes for a query against the wrong id space.
+                self.assertNotRegex(info_text, r"Stored size \(encrypted\)\s*:\s*0 B")
+                with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                         return_value="2"):
+                    self._run(main, "file rm /docs")
+                self.assertNotIn("b.txt", self._run(main, "file ls"))
+            finally:
+                for p in (src, out):
+                    if os.path.exists(p):
+                        os.remove(p)
+
+    def test_structured_secret_set_cat_ls_round_trip_for_format_version_4(self):
+        """`secret set` builds a structured model.Secret (type_or_site + one or more
+        Identities, each a loop of field name/value pairs) from plain line prompts;
+        `secret cat`/`secret ls` render it readably, with nothing redacted (the user
+        explicitly asked to see this one secret - same as format_version 1/2's plain
+        `print(value)`); the result survives a reopen."""
+        with self._lug(format_version=4) as (main, l, password, path):
+            answers = iter(["example.com", "username", "alice", "password", "s3cr3t", "", "n"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                self._run(main, "secret set mysecret")
+            self.assertIn("mysecret", l.secrets)
+            saved = l.secrets["mysecret"]
+            self.assertIsInstance(saved, model.Secret)
+            self.assertEqual(saved.type_or_site, "example.com")
+            self.assertEqual(saved.identities[0].fields, {"username": "alice",
+                                                           "password": "s3cr3t"})
+            cat_text = self._run(main, "secret cat mysecret")
+            self.assertIn("example.com", cat_text)
+            self.assertIn("username: alice", cat_text)
+            self.assertIn("password: s3cr3t", cat_text)
+            ls_text = self._run(main, "secret ls")
+            self.assertIn("mysecret", ls_text)
+            self._run(main, "secret rm mysecret")
+            self.assertNotIn("mysecret", l.secrets)
+        # Reopen (a fresh Luggage instance, not the same in-memory object) and confirm the
+        # structured secret itself (re-saved below) still round-trips through disk.
+        with self._lug(format_version=4) as (main, l, password, path):
+            answers = iter(["", "token", "abc123", "", "n"])     # blank type_or_site allowed
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                self._run(main, "secret set other")
+            l.close()
+            with Luggage(path=path, passphrase=password) as reopened:
+                reread = reopened.secrets["other"]
+                self.assertEqual(reread.type_or_site, "")
+                self.assertEqual(reread.identities[0].fields, {"token": "abc123"})
+
+    def test_secret_set_refuses_to_edit_an_existing_secret_with_attachments_for_v4(self):
+        """Editing (not creating) a format_version 4 secret that already has one or more
+        attachments is refused outright by `secret set` - this flow would otherwise replace
+        the whole secret and silently drop them (SecretsDict's own orphan-cleanup would then
+        delete the now-unreferenced attachment nodes for good)."""
+        with self._lug(format_version=4) as (main, l, password, path):
+            l.secrets["has-attachment"] = model.Secret(
+                type_or_site="example.com",
+                identities=[model.Identity(fields={"a": "b"}, attachments=[
+                    model.Attachment(name="key.pem", type="ssh", item_id="deadbeef")])])
+            printed = self._run(main, "secret set has-attachment")
+            self.assertIn("not yet supported", printed)
+            # Unchanged - still the exact same secret, attachment included.
+            self.assertEqual(l.secrets["has-attachment"].identities[0].attachments[0].name,
+                             "key.pem")
+
+    def test_secret_qr_export_import_refuse_clearly_for_format_version_4(self):
+        """QR generation and CSV export/import are deliberately scoped out for format_version
+        4 secrets (structured Identity/field objects, not a single string) - each must say so
+        clearly and do nothing, never crash or silently misbehave."""
+        with self._lug(format_version=4) as (main, l, password, path):
+            l.secrets["k"] = _v4_secret("v")
+            csv_path = path + ".csv"
+            try:
+                qr_text = self._run(main, "secret qr k")
+                self.assertIn("not yet supported", qr_text)
+                export_text = self._run(main, f"secret export {csv_path}")
+                self.assertIn("not yet supported", export_text)
+                self.assertFalse(os.path.exists(csv_path))
+                with open(csv_path, "w") as f:
+                    f.write("x,y\n")
+                import_text = self._run(main, f"secret import {csv_path}")
+                self.assertIn("not yet supported", import_text)
+                # Nothing was imported: the only secret is still "k".
+                self.assertEqual(list(l.secrets.keys()), ["k"])
+            finally:
+                if os.path.exists(csv_path):
+                    os.remove(csv_path)
+
+    def test_secret_info_for_format_version_4_counts_but_never_shows_names_or_values(self):
+        with self._lug(format_version=4) as (main, l, password, path):
+            l.secrets["visible-name"] = _v4_secret("abcde")
+            l.secrets["other-name"] = _v4_secret("héé")
+            printed = self._run(main, "secret info")
+            self.assertIn("Secrets info", printed)
+            self.assertRegex(printed, r"Secrets\s*:\s*2")
+            self.assertNotIn("visible-name", printed)
+            self.assertNotIn("abcde", printed)
 
     # --- info in every section -----------------------------------------------------------------
 

@@ -39,7 +39,7 @@ from cryptoluggage.luggage import BadPasswordOrCorruptedException, KeyslotError,
 from cryptoluggage.fido2_keyslot import (
     Fido2Factor, Fido2Interaction, Fido2NoCredentialError, FIDO2_RP_ID, FIDO2_USER_ID,
     _derive_kek, _derive_device_id, _classify_uv_capability)
-from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction
+from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction, _v4_wrap_flat_secret
 
 from fake_fido2 import FakeCtap2Device
 
@@ -86,7 +86,7 @@ class TestFido2Keyslot(unittest.TestCase):
         path = _tmp_lug_path()
         self._paths.append(path)
         luggage = Luggage._create_new_for_tests(
-            path=path, passphrase=password, format_version=2, kdf="pbkdf2",
+            path=path, passphrase=password, format_version=4, kdf="pbkdf2",
             allow_pbkdf2=True, **kwargs)
         return password, path, luggage
 
@@ -103,14 +103,14 @@ class TestFido2Keyslot(unittest.TestCase):
         password, path, luggage = self._create_luggage()
         device = FakeCtap2Device()
         with luggage:
-            luggage.secrets["k"] = "v"
+            luggage.secrets["k"] = _v4_wrap_flat_secret("k", "v")
             slot_id, _ = _enroll_fido2(luggage, device)
             self.assertEqual(len(luggage.list_keyslots()), 2)
 
         reopened = Luggage(path=path, passphrase=None, try_fido2=True,
                            fido2_interaction=Fido2Interaction(), fido2_device=device)
         try:
-            self.assertEqual(reopened.secrets["k"], "v")
+            self.assertEqual(reopened.secrets["k"], _v4_wrap_flat_secret("k", "v"))
             self.assertEqual(reopened._unlocked_slot_type, "fido2")
             self.assertEqual(reopened._unlocked_slot_id, slot_id)
         finally:
@@ -193,7 +193,7 @@ class TestFido2Keyslot(unittest.TestCase):
         device = FakeCtap2Device()
         _, path_a, luggage_a = self._create_luggage()
         with luggage_a:
-            luggage_a.secrets["only_in_a"] = "a"
+            luggage_a.secrets["only_in_a"] = _v4_wrap_flat_secret("only_in_a", "a")
             _enroll_fido2(luggage_a, device)
 
         _, path_b, luggage_b = self._create_luggage()
@@ -206,7 +206,7 @@ class TestFido2Keyslot(unittest.TestCase):
         reopened_a = Luggage(path=path_a, passphrase=None, try_fido2=True,
                              fido2_interaction=Fido2Interaction(), fido2_device=device)
         try:
-            self.assertEqual(reopened_a.secrets["only_in_a"], "a")
+            self.assertEqual(reopened_a.secrets["only_in_a"], _v4_wrap_flat_secret("only_in_a", "a"))
         finally:
             reopened_a.close()
 
@@ -334,7 +334,7 @@ class TestFido2Keyslot(unittest.TestCase):
         _, path, luggage = self._create_luggage()
         device = FakeCtap2Device(product_name="A Very Distinctive Product Name XYZ")
         with luggage:
-            luggage.secrets["a_secret_name"] = "a_very_secret_value"
+            luggage.secrets["a_secret_name"] = _v4_wrap_flat_secret("a_secret_name", "a_very_secret_value")
             _enroll_fido2(luggage, device)
         with open(path, "rb") as f:
             raw = f.read()
@@ -352,7 +352,7 @@ class TestFido2Keyslot(unittest.TestCase):
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
         luggage = Luggage._create_new_for_tests(
-            path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
+            path=path, passphrase=_random_password(), format_version=4, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
             fido2_slot, _ = _enroll_fido2(luggage, device)
@@ -386,7 +386,7 @@ class TestFido2Keyslot(unittest.TestCase):
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
         luggage = Luggage._create_new_for_tests(
-            path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
+            path=path, passphrase=_random_password(), format_version=4, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
             fido2_slot, _ = _enroll_fido2(luggage, device)
@@ -471,7 +471,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         path = _tmp_lug_path()
         self._paths.append(path)
         luggage = Luggage._create_new_for_tests(
-            path=path, passphrase=password, format_version=2, kdf="pbkdf2",
+            path=path, passphrase=password, format_version=4, kdf="pbkdf2",
             allow_pbkdf2=True)
         return password, path, luggage
 
@@ -572,7 +572,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         device = FakeCtap2Device()
         with luggage:
             slot_id, _ = _enroll_fido2(luggage, device)
-            slots = luggage._read_keyslots()
+            slots = luggage._v4_read_keyslots()
             import base64
             for slot in slots:
                 if slot["slot_id"] == slot_id:
@@ -580,8 +580,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
                     token[len(token) // 2] ^= 0xFF  # corrupt the ciphertext body
                     slot["private_info"] = base64.b64encode(bytes(token)).decode("utf-8")
             cursor = luggage.db_conn.cursor()
-            luggage._write_keyslots(slots, cursor)
-            luggage._bump_manifest(cursor)
+            luggage._v4_write_keyslots(slots, cursor)
             luggage.db_conn.commit()
         opened = self._open_fido2(path, device)
         try:
@@ -856,7 +855,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         path = os.path.join(base, "odd?name#100%.lug")
         self._paths.append(path)
         luggage = Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
-                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
         with luggage:
             self.assertFalse(Luggage.fido2_keyslots_present(path))
             _enroll_fido2(luggage, FakeCtap2Device())

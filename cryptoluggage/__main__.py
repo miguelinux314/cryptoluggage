@@ -31,6 +31,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 
@@ -626,7 +627,7 @@ def _print_message_box(text: str, style: str = None) -> None:
 # _format_version_label() itself, not baked into these constants.
 _FORMAT_VERSION_SINCE_VERSION = {
     1: "0.0.1",
-    2: "4.0.0",
+    4: "4.0.0",
 }
 
 
@@ -783,9 +784,17 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     if "error" in info:
         rows.append(("Error", info["error"]))
     else:
-        rows.append(("Files", str(info["file_row_count"])))
-        # Unlike Files (visible from row roles alone, no passphrase needed - see
-        # Luggage.inspect()), the actual secret count requires an authenticated session:
+        # format_version 4's file_row_count is None (Luggage.inspect() cannot tell files,
+        # decoys and everything else apart without the master key, by design) - show that
+        # honestly rather than printing "None" or a bogus count. format_version 1/2's own
+        # row ids ARE visible pre-passphrase, so Files is unconditional for them.
+        files_text = (str(info["file_row_count"]) if info["file_row_count"] is not None
+                     else "hidden (format_version 4 does not reveal this without the "
+                          "passphrase)")
+        rows.append(("Files", files_text))
+        # Unlike Files (visible from row roles alone, no passphrase needed, format_version
+        # 1/2 only - see Luggage.inspect()), the actual secret count requires an
+        # authenticated session:
         # shown only when info["secret_count"] was set by a caller that already has one -
         # the interactive `info` command (always authenticated) or `cl info --check` (the
         # one bare-CLI case that asks for a passphrase).
@@ -794,9 +803,13 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
         if "params_error" in info:
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
-            # OK (green) if this is the best format/KDF this cryptoluggage version supports,
-            # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key pass`, not a claim that the current choice is unsafe.
-            best_format_version = LuggageParams.current_format_version
+            # OK (green) if this is as good as an actual, reachable upgrade would get it,
+            # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key pass`, not
+            # a claim that the current choice is unsafe. Deliberately NOT
+            # LuggageParams.current_format_version directly - see
+            # _ACHIEVABLE_FORMAT_UPGRADE_TARGET's own comment.
+            best_format_version = _ACHIEVABLE_FORMAT_UPGRADE_TARGET.get(
+                info["format_version"], info["format_version"])
             format_style = (_BOX_OK_STYLE if info["format_version"] == best_format_version
                             else _BOX_WARN_STYLE)
             rows.append(("Format version", _format_version_label(info["format_version"]),
@@ -828,6 +841,19 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                     # Luggage.public_keyslot_counts) - inferred, unauthenticated.
                     rows.append(("Keyslots (public)",
                                  _format_keyslot_counts(info["keyslot_counts_public"])))
+                # Only known to a caller with an open session, same as Keyslots/secret count
+                # above - never in a bare `cl info`. The master key is always a freshly
+                # generated CSPRNG value (secrets.token_bytes), wrapped by one or more
+                # keyslots, never derived from the passphrase itself - so its length/entropy
+                # is always the full key size, regardless of how weak or strong the
+                # passphrase is (unlike format_version 1, which has no independent master key
+                # at all: its key comes directly from the passphrase via the KDF, with no
+                # separate "Master key" fact to show).
+                if info.get("master_key_length_bytes") is not None:
+                    key_bits = info["master_key_length_bytes"] * 8
+                    rows.append(("Master key", f"{info['master_key_length_bytes']} bytes "
+                                               f"({key_bits} bits of CSPRNG entropy - "
+                                               f"independent of your passphrase)"))
             else:
                 rows.append(("Luggage ID", "N/A (format v1)"))
             # Rollback check is shown for every format_version, not just >= 2, so its absence
@@ -913,6 +939,7 @@ def _print_open_luggage_box(luggage, check_updates: bool = False,
     info = cryptoluggage.Luggage.inspect(luggage.path)
     if info.get("format_version", 0) >= 2:
         info["rollback_check"] = luggage.rollback_check_at_open
+        info["master_key_length_bytes"] = len(luggage._raw_master_key_bytes())
     info["secret_count"] = len(luggage.secrets)
     info["keyslot_counts"] = _keyslot_counts(luggage)
     print_luggage_info(info, check_updates=check_updates, include_system=include_system)
@@ -1427,6 +1454,18 @@ def _run_with_spinner(fn, label):
     return result["value"]
 
 
+# format_version -> the best format_version an ACTUAL upgrade path can reach from it today
+# (1 -> 4, via `key pass`/`luggage upgrade` - format_version 2 was removed entirely on
+# 2026-10-10, see ROADMAP.md). A format_version not present here (4) has no further upgrade
+# target, so it maps to itself - "already as good as it gets". Used by every "is this
+# Luggage fully upgraded" display/nudge so none of them compare against
+# LuggageParams.current_format_version directly - that constant says what a brand-new
+# Luggage gets, never what an EXISTING one could actually be moved to (today the two happen
+# to coincide, since 4 is both, but keeping this indirection means a future format_version 5
+# would not instantly make every format_version 4 Luggage look "not upgraded" either).
+_ACHIEVABLE_FORMAT_UPGRADE_TARGET = {1: 4}
+
+
 def print_upgrade_recommendation_if_needed(luggage):
     """After opening/creating a Luggage, print a brief, sober-colored recommendation to
     upgrade if it is not yet on the strongest format_version/kdf this cryptoluggage version
@@ -1441,7 +1480,11 @@ def print_upgrade_recommendation_if_needed(luggage):
     slow" - particularly relevant on a memory-constrained device where the default 2 GiB
     memory cost could be a lot more than that.
     """
-    best_format_version = LuggageParams.current_format_version
+    # Deliberately NOT LuggageParams.current_format_version directly - see
+    # _ACHIEVABLE_FORMAT_UPGRADE_TARGET's own comment. For format_version 1 this now
+    # correctly recommends the real, reachable target (4, via `key pass`/`luggage upgrade`).
+    best_format_version = _ACHIEVABLE_FORMAT_UPGRADE_TARGET.get(
+        luggage.params.format_version, luggage.params.format_version)
     if luggage.params.format_version >= best_format_version and luggage.params.kdf == "argon2id":
         return
     benchmark_seconds = _run_with_spinner(
@@ -1492,6 +1535,30 @@ def _render_v4_secret(secret: "model.Secret") -> str:
             attachment_desc = ", ".join(f"{a.name!r} ({a.type})" for a in identity.attachments)
             lines.append(f"  Attachments (names/types only - see ROADMAP.md): {attachment_desc}")
     return "\n".join(lines)
+
+
+def _v4_wrap_flat_secret(name: str, value: str) -> "model.Secret":
+    """The flat name/value -> structured model.Secret mapping used for CSV import/export (and
+    the format_version 1/2 -> 4 upgrade path) to carry a plain string over with zero
+    information loss: one Identity, one field named "value" holding the original string,
+    type_or_site set to the secret's own name (so it round-trips back to the same name on
+    export - unlike `test/test_hardening.py`'s `_v4_secret()` test helper, which hardcodes
+    type_or_site="test" for test brevity and is not meant to be this canonical shape)."""
+    return model.Secret(type_or_site=name, identities=[model.Identity(fields={"value": value})])
+
+
+def _v4_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
+    """Inverse of _v4_wrap_flat_secret: returns the flat string value if secret is EXACTLY in
+    that shape (type_or_site == name, exactly one Identity, exactly one field named "value",
+    no attachments) - None if it has grown beyond what two CSV columns can represent without
+    silently dropping data (more identities/fields/attachments, or a type_or_site that no
+    longer matches the secret's own name)."""
+    if secret.type_or_site != name or len(secret.identities) != 1:
+        return None
+    identity = secret.identities[0]
+    if identity.attachments or list(identity.fields.keys()) != ["value"]:
+        return None
+    return identity.fields["value"]
 
 
 class Main:
@@ -1654,13 +1721,14 @@ class Main:
         """Import a CSV of secrets into the luggage.
         The CSV must have at least two columns. The first column must contain keys
         and the second column must contain their values.
+
+        format_version 4 only: each row becomes a structured `model.Secret` in the same
+        flat shape `_v4_wrap_flat_secret`/`_v4_unwrap_flat_secret` use everywhere else this
+        mapping is needed (one Identity, one field named "value") - the straightforward,
+        lossless shape for migrating a plain name/value secret. A v4 secret created this way
+        can later be given more identities/fields/attachments via `secret set` - this import
+        path just covers the common "flat secret" case CSV can actually represent.
         """
-        if self.luggage.params.format_version == 4:
-            print("`secret import` (CSV) is not yet supported for format_version 4 (a "
-                  "secret is a structured type_or_site + Identity/field object, not a single "
-                  "string a CSV column can hold - see ROADMAP.md). Use `secret set` instead. "
-                  "Nothing was imported.")
-            return False
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
 
@@ -1679,8 +1747,9 @@ class Main:
                     f"About to overwrite {existing_secret_count} elements. Type {existing_secret_count} to confirm: "):
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
                 return False
+        is_v4 = self.luggage.params.format_version == 4
         for name, value in rows:
-            self.luggage.secrets[name] = value
+            self.luggage.secrets[name] = _v4_wrap_flat_secret(name, value) if is_v4 else value
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False):
@@ -1689,23 +1758,42 @@ class Main:
         will contain their values.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           csv_path. Pass true/--force to allow overwriting.
+
+        format_version 4 only: a secret in the simple "flat" shape `isecrets`/`secret set`'s
+        single-identity-single-"value"-field convention produces round-trips as name/value,
+        same as format_version 1/2. A secret that has grown beyond that shape (more than one
+        Identity, more than one field, any attachment, or a type_or_site that no longer
+        matches its own name) cannot be flattened into two CSV columns without silently
+        dropping data - those are skipped with a warning naming each one, never exported
+        partially/incorrectly.
         """
-        if self.luggage.params.format_version == 4:
-            print("`secret export` (CSV) is not yet supported for format_version 4 (a "
-                  "secret is a structured type_or_site + Identity/field object, not a single "
-                  "string a CSV column can hold - see ROADMAP.md). Use `secret cat` to view "
-                  "secrets one at a time instead. Nothing was exported.")
-            return False
         csv_path = os.path.expanduser(csv_path)
         if not parse_bool_flag(force) and os.path.exists(csv_path):
             print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
                   f"(--force on the command line) to overwrite. Nothing was exported.")
             return False
+        is_v4 = self.luggage.params.format_version == 4
+        skipped = []
+        rows_to_write = []
+        for name, value in sorted(self.luggage.secrets.items()):
+            if not is_v4:
+                rows_to_write.append((name, value))
+                continue
+            flat_value = _v4_unwrap_flat_secret(name, value)
+            if flat_value is None:
+                skipped.append(name)
+            else:
+                rows_to_write.append((name, flat_value))
         fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
-            for name, value in sorted(self.luggage.secrets.items()):
+            for name, value in rows_to_write:
                 writer.writerow([name, value])
+        if skipped:
+            print(f"Warning: {len(skipped)} secret(s) skipped (not in the simple flat shape "
+                  f"isecrets/secret set's \"value\" field convention uses - CSV can only hold "
+                  f"a flat name/value pair, not multiple identities/fields/attachments): "
+                  f"{', '.join(skipped)}.")
 
     @autofire.method("srm", "rmsecret", category="secrets", surfaces="shell")
     def delete_secret(self, secret_key):
@@ -1891,7 +1979,11 @@ class Main:
         """
         if not self._reauth_guard():
             return False
-        best_format_version = LuggageParams.current_format_version
+        # upgrade_format()'s only remaining target is 4 (format_version 2 was removed
+        # 2026-10-10 - see ROADMAP.md) - pinned explicitly here (not derived from
+        # LuggageParams.current_format_version) so this stays correct even if that constant
+        # ever changes again for an unrelated reason.
+        best_format_version = 4
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
             confirm_text = (f"I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION "
@@ -1900,10 +1992,10 @@ class Main:
                 f"This Luggage is at format_version {self.luggage.params.format_version}; "
                 f"changing its passphrase will also upgrade it to format_version "
                 f"{_format_version_label(best_format_version)} - a structural, one-way "
-                "change (see 'Security model' in the README: AES-256-GCM, an authenticated "
-                "manifest, JSON instead of pickle for secrets/files - there is no downgrade "
-                "path back). A full backup is taken first regardless. Type exactly the "
-                f"following to proceed:\n{confirm_text}\n> ")
+                "change (see ROADMAP.md: random node ids reshuffled on every write, decoy "
+                "writes, an ML-DSA-87 identity, a structured secret model - there is no "
+                "downgrade path back). A full backup is taken first regardless. Type exactly "
+                f"the following to proceed:\n{confirm_text}\n> ")
             if typed != confirm_text:
                 print("Typed text did not match. Passphrase unchanged.")
                 return False
@@ -1924,7 +2016,10 @@ class Main:
             if needs_format_upgrade:
                 # Re-derives from new_passphrase (already the Luggage's current passphrase,
                 # set just above) rather than asking for it a second time - see docstring.
-                self.luggage.upgrade_format(new_passphrase)
+                # new_format_version passed explicitly (even though it happens to match
+                # upgrade_format()'s own default right now) so this never silently drifts
+                # out of sync with best_format_version above again.
+                self.luggage.upgrade_format(new_passphrase, new_format_version=best_format_version)
                 print(f"Passphrase changed and format upgraded to format_version "
                       f"{self.luggage.params.format_version} successfully.")
             else:
@@ -1942,9 +2037,10 @@ class Main:
     def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place.
 
-        Currently: format_version 1 -> 2, keeping the same passphrase. Takes a backup first.
-        This also gives the Luggage a random master key wrapped under an initial passphrase
-        keyslot (that is simply what format_version 2 is), so `key list`/`key add password` work on it
+        format_version 1 -> 4 (the only remaining target - format_version 2 was removed
+        2026-10-10, see ROADMAP.md), keeping the same passphrase. Takes a backup first. This
+        also gives the Luggage a random master key wrapped under an initial passphrase
+        keyslot and an ML-DSA-87 identity, so `key list`/`key add password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
         this cryptoluggage version's current strongest (Argon2id by default) regardless of what
         this Luggage used before - same reasoning as `key pass`. kdf="pbkdf2" is deprecated and
@@ -2008,6 +2104,7 @@ class Main:
         info = cryptoluggage.Luggage.inspect(self.luggage.path)
         if info.get("format_version", 0) >= 2:
             info["rollback_check"] = self.luggage.rollback_check_at_open
+            info["master_key_length_bytes"] = len(self.luggage._raw_master_key_bytes())
         info["secret_count"] = len(self.luggage.secrets)
         info["keyslot_counts"] = _keyslot_counts(self.luggage)
         print_luggage_info(info, check_updates=not quiet, include_system=include_system)
@@ -2136,8 +2233,8 @@ class Main:
         A keyslot is one independent way in: a passphrase today, a FIDO2 hardware security
         key, or the TPM in a later version. They all wrap the same master key, so any one of
         them opens the Luggage on its own, and adding or removing one never re-encrypts its
-        contents. Every format_version 2 Luggage has keyslots; a format_version 1 one has
-        none at all (run `luggage upgrade` to move it to format_version 2).
+        contents. Every format_version 4 Luggage has keyslots; a format_version 1 one has
+        none at all (run `luggage upgrade` to move it to format_version 4).
 
         Each slot's type and device fingerprint are decrypted with the master key here - they
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
@@ -2761,47 +2858,40 @@ class Main:
             return False
 
         preamble = (
-            "This seals your Luggage's master key inside this one physical TPM chip. A "
-            "random per-user secret is also required, stored locally outside this Luggage "
-            "file (never backed up with it) - losing it, or moving this Luggage to another "
-            "machine, disables THIS keyslot only; your passphrase (and any other keyslot) is "
-            "unaffected. While this keyslot exists, anyone who can run commands as your user "
-            "on this machine can open the Luggage without typing anything - a locked screen "
-            "is what stands between them and it.")
+            "Seals the master key inside this TPM chip, plus a local per-user secret kept "
+            "outside the Luggage (never backed up with it). Losing that secret, or moving "
+            "the Luggage to another machine, disables ONLY this keyslot - your passphrase "
+            "and any other keyslot keep working.\n\n"
+            "Anyone who can run commands as you on this machine can open the Luggage this "
+            "way, no typing needed - your screen lock is the only barrier.")
         level_texts = {
             "none": (
-                "No PCR binding: keeps working across all updates, permanently, and stops "
-                "only if the TPM itself is cleared.",
-                "I TRUST THIS MACHINE PERMANENTLY"),
+                "No PCR binding - keeps working across every update, forever, until the TPM "
+                "is cleared.",
+                "PERMANENT"),
             "session": (
-                "No PCR binding, but the local secret is kept in the runtime directory "
-                "(tmpfs), not in your home directory: this slot stops working at the next "
-                "reboot, by design.",
-                "I TRUST THIS MACHINE UNTIL REBOOT"),
+                "No PCR binding; the secret lives in tmpfs, not your home dir - stops working "
+                "at the next reboot, by design.",
+                "REBOOT"),
             "machine": (
-                "WILL stop unsealing after a BIOS/UEFI firmware update, after a change to "
-                "firmware settings (boot order, Secure Boot on/off, CPU/memory options), or "
-                "after adding/removing hardware whose option ROM the firmware runs. It does "
-                "NOT lapse on kernel, bootloader or OS updates.",
-                "I TRUST THIS MACHINE ONLY"),
+                "Lapses on a firmware/UEFI update, a firmware-setting change (boot order, "
+                "Secure Boot on/off, CPU/memory options), or added/removed option-ROM "
+                "hardware. Survives kernel, bootloader, and OS updates.",
+                "MACHINE"),
             "os": (
-                "WILL stop unsealing after a shim/GRUB/systemd-boot update, a Secure Boot "
-                "certificate/revocation-list (dbx) update, a Machine Owner Key change, or "
-                "toggling Secure Boot. Whether a plain kernel update also lapses it depends on "
-                "your boot chain: with GRUB (Debian/Ubuntu default) a kernel update alone does "
-                "NOT; with a unified kernel image or EFI-stub kernel started directly by the "
-                "firmware, every kernel update DOES.",
-                "I TRUST THIS OS ONLY"),
+                "Lapses on a shim/GRUB/systemd-boot update, a Secure Boot cert/dbx update, an "
+                "MOK change, or toggling Secure Boot. A plain kernel update: survives with "
+                "GRUB (Debian/Ubuntu default), lapses with a unified/EFI-stub kernel booted "
+                "directly by firmware.",
+                "OS"),
         }
         level_key = "session" if (session and bind == "none") else bind
         level_text, confirm_text = level_texts[level_key]
         message = preamble + "\n\n" + level_text
         if session and level_key != "session":
-            message += (
-                "\n\nsession=true: the local secret goes to the runtime directory (tmpfs), so "
-                "this slot stops working at the next reboot by design, and is not stored in "
-                "your home directory.")
-        print(message)
+            message += ("\n\nsession=true: the secret also lives in tmpfs, not your home "
+                       "dir - stops working at the next reboot too.")
+        _print_message_box(message)
         typed = prompt_toolkit.prompt(
             f"Type exactly the following to proceed:\n{confirm_text}\n> ")
         if typed != confirm_text:
@@ -2862,7 +2952,8 @@ class Main:
 
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, file: str):
-        """Sign a file's contents with this Luggage's master secret.
+        """Sign a file's contents with this Luggage's ML-DSA-87 identity (format_version 4
+        only - luggage_id itself is the verification public key).
 
         The message is the file's bytes. Stateless - see README. Prints the resulting record
         as JSON; save it yourself if you want to keep it (e.g. `sign data.bin` at the prompt).
@@ -2870,14 +2961,19 @@ class Main:
         Luggage info boxes and the passphrase prompt go to stderr), so
         `cl sign <luggage_path> <file> > record.json` saves exactly the record.
 
-        `sign verify` and `sign info` are subcommands: a file literally named `verify` or
-        `info` is reached as `./verify`.
+        `sign verify` is a subcommand: a file literally named `verify` is reached as `./verify`.
         :param file: path of the file to sign.
+        :return: False (and a message) if this Luggage is not format_version 4; True on
+          success.
         """
         message = self._read_file_bytes(file)
         if message is None:
             return False
-        record = self.luggage.sign(message)
+        try:
+            record = self.luggage.sign_identity(message)
+        except InvalidLuggageParamsError as ex:
+            print(str(ex))
+            return False
         print(json.dumps(record, indent=2))
         return True
 
@@ -2906,66 +3002,12 @@ class Main:
             return None
         return record
 
-    @autofire.method("sign-verify", category="signing", surfaces="shell", hidden=True)
-    def verify_signature_data(self, file: str, signature: str):
-        """Verify a file against a signature record produced by `sign`.
-        :param file: path of the file that was signed (its contents are the message).
-        :param signature: path to the record's JSON file.
-        :return: True for a valid signature; False for an invalid one or unreadable input
-          (the one-shot command line exits non-zero).
-        """
-        message = self._read_file_bytes(file)
-        record = self._read_record(signature)
-        if message is None or record is None:
-            return False
-        if self.luggage.verify_signature(message, record):
-            print("Valid signature.")
-            return True
-        print("INVALID signature.")
-        return False
-
-    @autofire.method("sign-info", category="signing", surfaces="shell", hidden=True)
-    def sign_info(self):
-        """Show the signing state of this Luggage: what this machine has recorded about its
-        signing operations (a counter used only to keep nonces from ever repeating).
-
-        No key material is ever printed."""
-        from cryptoluggage.luggage import _signing_state_path_for
-        params = self.luggage.params
-        rows = [("Luggage ID", _format_luggage_id_display(params.luggage_id)
-                              if params.luggage_id else "none (format_version 1)"),
-                ("Format version", str(params.format_version)),
-                ("Record format", "cryptoluggage-signature-v1")]
-        state = None
-        state_path = None
-        if params.luggage_id:
-            state_path = _signing_state_path_for(params.luggage_id)
-            try:
-                with open(state_path, "r") as f:
-                    state = json.load(f)
-            except (OSError, ValueError):
-                state = None
-        if params.luggage_id is None:
-            rows.append(("Local signing state", "none - format_version 1 keeps no local state"))
-        elif not isinstance(state, dict) or "operation_counter" not in state:
-            rows.append(("Local signing state", "none yet on this machine"))
-        else:
-            rows.append(("Signing operations on this machine", str(state["operation_counter"])
-                         + "  (also counts the automatic rollback-detector records)"))
-            try:
-                mtime = datetime.datetime.fromtimestamp(
-                    os.path.getmtime(state_path), datetime.timezone.utc)
-                rows.append(("Last signing operation", mtime.isoformat(timespec="seconds")))
-            except OSError:
-                pass
-        _print_box([("Signing info", rows)])
-
     @autofire.method("sign-export-identity", category="signing", surfaces="shell", hidden=True)
     def export_identity(self, output_file: str):
         """Export this Luggage's ML-DSA-87 identity public key (the hex value of its own
         luggage_id) to output_file, plain text, no passphrase re-check needed (this session
         is already open). This is what provisions a separate, low-trust verifier process/
-        device - see `sign verify-identity`'s --public-key-file.
+        device - see `sign verify`'s --public-key-file.
 
         :param output_file: path to write the raw hex public key to.
         :return: False (and a message) if this Luggage is not format_version 4 (no ML-DSA-87
@@ -2983,7 +3025,7 @@ class Main:
         print(f"Identity public key written to {output_file!r}.")
         return True
 
-    @autofire.method("sign-verify-identity", category="signing", surfaces="shell", hidden=True)
+    @autofire.method("sign-verify", category="signing", surfaces="shell", hidden=True)
     def verify_identity(self, file: str, signature: str, luggage_path: str = None,
                         public_key: str = None, public_key_file: str = None):
         """Verify an identity signature (from Luggage.sign_identity()) using only a public
@@ -3086,7 +3128,8 @@ class Main:
         if resolution.kind == "error":
             raise cli_groups.GroupError(resolution.message)
         if resolution.kind == "section":
-            _print_help(surface="shell", words=[resolution.group.name], fire=self.fire)
+            _print_help(surface="shell", words=[resolution.group.name], fire=self.fire,
+                       via_help=False)
             return None
         name, args = resolution.command, resolution.args
         cmd = next((c for c in self.fire.commands(surface="shell") if name in c.names), None)
@@ -3095,7 +3138,7 @@ class Main:
         if any(a in cli_groups.HELP_FLAGS for a in args):
             words = ([resolution.group.name] + list(resolution.sub.path)
                      if resolution.kind == "command" else [name])
-            _print_help(surface="shell", words=words, fire=self.fire)
+            _print_help(surface="shell", words=words, fire=self.fire, via_help=False)
             return None
         if name in _TRAILING_TOKENS_REJOIN and len(args) > 1 and not any(
                 a.startswith("--") for a in args):
@@ -3724,7 +3767,8 @@ def _sub_command(sub: "cli_groups.Sub", fire: autofire.AutoFire, surface: str):
     return _find_command(fire, name, surface)
 
 
-def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: str) -> tuple:
+def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: str,
+                   via_help: bool = True) -> tuple:
     rows = []
     for sub in group.subs:
         if (surface == "shell" and not sub.shell) or (surface == "cli" and not sub.cli):
@@ -3759,7 +3803,13 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
             summary += f" (= {', '.join(extra)})"
         rows.append((label, summary))
     prefix = "cl " if surface == "cli" else ""
-    title = f"Syntax: {prefix}help {group.name} <subcommand>"
+    # Only state "cl help <group> <subcommand>" when this screen was actually reached via the
+    # `help` command - reached instead via a bare group name or a trailing `-h` (this screen
+    # is shared by all three, see _print_group_section's docstring), the syntax that matches
+    # how the user actually got here is "<group> <subcommand> -h", not "help ...": showing
+    # "help" they never typed, for a path they didn't take, was confusing (found live).
+    title = (f"Syntax: {prefix}help {group.name} <subcommand>" if via_help else
+            f"Syntax: {prefix}{group.name} <subcommand> -h")
     return (title, rows, "Subcommands:")
 
 
@@ -3779,12 +3829,14 @@ def _top_level_shortcuts(fire: autofire.AutoFire, surface: str) -> list:
 
 
 def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
-                         surface: str) -> None:
-    """One group's own screen (`cl help key`, `key` alone, `help key`, ...): a single box,
+                         surface: str, via_help: bool = True) -> None:
+    """One group's own screen (`cl help key`, `key` alone, `key -h`, ...): a single box,
     self-contained - its title already states the syntax for getting more detail on any one
-    of its rows (`Syntax: cl help key <subcommand>`), and every row is copy-paste-ready to
-    actually run (see _group_section) - so nothing is printed outside the box."""
-    _print_box([_group_section(group, fire, surface)])
+    of its rows (`Syntax: cl help key <subcommand>`, or `Syntax: cl key <subcommand> -h` when
+    reached via a bare group name/`-h` rather than the `help` command itself - see
+    _group_section), and every row is copy-paste-ready to actually run - so nothing is
+    printed outside the box."""
+    _print_box([_group_section(group, fire, surface, via_help=via_help)])
     print(flush=True)
 
 
@@ -3819,11 +3871,15 @@ def _top_level_group_equivalent(name: str) -> "str | None":
 
 
 def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoFire = None,
-                invocation_parsers: dict = None) -> None:
+                invocation_parsers: dict = None, via_help: bool = True) -> None:
     """Help for both surfaces. No words: the group overview (verbose: expanded). One group
     name: that group's section. `<group> <subcommand>` or a top-level command name: one
     command's card. Raises autofire.UnknownCommandError / cli_groups.GroupError for a word
-    that names nothing."""
+    that names nothing.
+
+    :param via_help: whether this call came from the user actually typing `help`/`-h` on
+      `help` itself, as opposed to a bare group name or a trailing `-h` after some other
+      command - only affects a group section's own title wording (see _group_section)."""
     words = list(words)
     fire = fire if fire is not None else cli_fire
     prefix = "cl " if surface == "cli" else ""
@@ -3844,11 +3900,11 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
     if first in cli_groups.GROUP_BY_NAME:
         group = cli_groups.GROUP_BY_NAME[first]
         if len(words) == 1:
-            _print_group_section(group, fire, surface)
+            _print_group_section(group, fire, surface, via_help=via_help)
             return
         resolution = cli_groups.resolve(words, surface)
         if resolution.kind == "section":
-            _print_group_section(group, fire, surface)
+            _print_group_section(group, fire, surface, via_help=via_help)
             return
         if resolution.kind == "error":
             raise cli_groups.GroupError(resolution.message)
@@ -3932,10 +3988,6 @@ def _open_luggage_resource_boxes_to_stderr(luggage_path):
         luggage.close()
 
 
-def _exit_code_from_bool(rv: bool) -> int:
-    return 0 if rv else 1
-
-
 def _exit_code_lenient(rv) -> int:
     """A one-shot command's exit code from its Main method's return value: False is a failure
     (1), None (the method just finished) and True are success."""
@@ -3981,7 +4033,7 @@ _CLI_WRAPPED_METHODS = (
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",
     "list_keyslots", "change_password", "add_key", "remove_key",
-    "sign_data", "verify_signature_data", "sign_info",
+    "sign_data",
 )
 
 
@@ -4065,17 +4117,6 @@ def _build_invocation_parser():
             "speedup too. A rough nudge, not a certified score: it ignores dictionary "
             "attacks, and is not accurate for a weaker kdf or cost setting."))
     create_parser.add_argument("luggage_path")
-    create_parser.add_argument(
-        "--format-version", type=int, default=None, dest="format_version", metavar="N",
-        help="Create the new Luggage at this on-disk format_version instead of the default "
-             "(the current strongest format this cryptoluggage version supports, "
-             "format_version 2). format_version 4 is a structural privacy redesign (random "
-             "node ids reshuffled on every write, decoy writes, a structured Secret/Identity/"
-             "Attachment model instead of a plain string per secret - see ROADMAP.md's "
-             "\"PQ identity signing + structural privacy redesign\" section) that `cl` "
-             "otherwise has no way to reach at all - pass --format-version 4 to explicitly "
-             "opt in. Only 2 (the default) or 4 are accepted here; format_version 1 can no "
-             "longer be created for a brand-new Luggage.")
     info_parser = invocation_subparsers.add_parser(
         "info",
         description="Show information about a Luggage (or this machine) without opening it.")
@@ -4102,32 +4143,32 @@ def _build_invocation_parser():
              "only case where cl info touches the network at all.")
 
     sign_export_identity_parser = invocation_subparsers.add_parser(
-        "sign-export-identity",
+        "sign-export-identity", prog="cl sign export-identity",
         description="Export a format_version 4 Luggage's ML-DSA-87 identity public key to "
                     "a file. No passphrase needed - reads only the plaintext params row, "
                     "like `cl info`.")
     sign_export_identity_parser.add_argument("luggage_path")
     sign_export_identity_parser.add_argument("output_file")
 
-    sign_verify_identity_parser = invocation_subparsers.add_parser(
-        "sign-verify-identity",
+    sign_verify_parser = invocation_subparsers.add_parser(
+        "sign-verify", prog="cl sign verify",
         description="Verify an identity signature (from Luggage.sign_identity()) using "
                     "only a public key - no passphrase, no Luggage file needed at all for "
                     "--public-key/--public-key-file.")
-    sign_verify_identity_parser.add_argument("file")
-    sign_verify_identity_parser.add_argument("signature")
-    sign_verify_identity_parser.add_argument(
+    sign_verify_parser.add_argument("file")
+    sign_verify_parser.add_argument("signature")
+    sign_verify_parser.add_argument(
         "--luggage-path", default=None, dest="luggage_path",
         help="Read the public key from another Luggage's plaintext params (no passphrase).")
-    sign_verify_identity_parser.add_argument(
+    sign_verify_parser.add_argument(
         "--public-key", default=None, dest="public_key",
         help="A bare 5184-hex-char ML-DSA-87 public key string.")
-    sign_verify_identity_parser.add_argument(
+    sign_verify_parser.add_argument(
         "--public-key-file", default=None, dest="public_key_file",
         help="Path to a file holding that same bare hex string (see sign export-identity).")
 
     tpm_install_parser = invocation_subparsers.add_parser(
-        "tpm-install",
+        "tpm-install", prog="cl tpm install",
         description="Install cryptoluggage-tpmd, the TPM access-broker system service "
                     "(see 'TPM keyslot' in the README). Generates and, unless --print-only, "
                     "runs a root-privileged install script after an explicit typed "
@@ -4137,11 +4178,11 @@ def _build_invocation_parser():
         help="Print the install script and do nothing else - for manual review/adaptation, "
              "or on a non-Debian/non-systemd system (which this refuses to auto-run on).")
     tpm_status_parser = invocation_subparsers.add_parser(
-        "tpm-info",
+        "tpm-info", prog="cl tpm info",
         description="Report the TPM access route this machine currently has. Read-only, no "
                     "root.")
     tpm_uninstall_parser = invocation_subparsers.add_parser(
-        "tpm-uninstall",
+        "tpm-uninstall", prog="cl tpm uninstall",
         description="Remove cryptoluggage-tpmd. Touches no users, groups, or enrolled "
                     "keyslots - they simply stop working until reinstalled.")
     tpm_uninstall_parser.add_argument(
@@ -4150,7 +4191,7 @@ def _build_invocation_parser():
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
         "sign-export-identity": sign_export_identity_parser,
-        "sign-verify-identity": sign_verify_identity_parser,
+        "sign-verify": sign_verify_parser,
         "tpm-install": tpm_install_parser, "tpm-info": tpm_status_parser,
         "tpm-uninstall": tpm_uninstall_parser,
     }
@@ -4168,9 +4209,9 @@ def _command_words(tokens) -> list:
     return [tokens[0]]
 
 
-def _run_help_or_exit(words, verbose: bool) -> None:
+def _run_help_or_exit(words, verbose: bool, via_help: bool = True) -> None:
     try:
-        _print_help("cli", words, verbose=verbose)
+        _print_help("cli", words, verbose=verbose, via_help=via_help)
     except (autofire.UnknownCommandError, cli_groups.GroupError) as ex:
         _print_message_box(f"{ex} Run `cl help` to see the command groups.")
         sys.exit(1)
@@ -4189,7 +4230,7 @@ def __main__():
 
     resolution = cli_groups.resolve(argv, "cli")
     if resolution.kind == "section":
-        _run_help_or_exit([resolution.group.name], verbose=False)
+        _run_help_or_exit([resolution.group.name], verbose=False, via_help=False)
     if resolution.kind == "error":
         _print_cli_welcome(resolution.message)
         sys.exit(2)
@@ -4208,7 +4249,7 @@ def __main__():
             _run_help_or_exit(words, verbose=False)     # help for `help` itself
         _run_help_or_exit(topic, verbose=any(a in cli_groups.VERBOSE_FLAGS for a in args))
     if any(a in cli_groups.HELP_FLAGS for a in args):
-        _run_help_or_exit(words, verbose=False)
+        _run_help_or_exit(words, verbose=False, via_help=False)
     if resolution.kind == "command" and resolution.sub.command == "util-info" and any(
             not a.startswith("-") for a in args):
         _print_message_box("`util info` takes no luggage path; use `luggage info <path>`.")
@@ -4220,7 +4261,7 @@ def __main__():
     # only. For a command whose stdout is a document (`cl sign ... > record.json`) the
     # banner goes to stderr, like the boxes its resource prints (see
     # _open_luggage_resource_boxes_to_stderr).
-    banner_printed = name not in ("info", "sign-export-identity", "sign-verify-identity")
+    banner_printed = name not in ("info", "sign-export-identity", "sign-verify")
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
@@ -4254,18 +4295,6 @@ def __main__():
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)
-        # --format-version is None (the default, unchanged behavior) unless the user
-        # explicitly opted in. Validated here, BEFORE ever prompting for a passphrase, same
-        # reasoning as the existence check above - a mistake this cheap to catch shouldn't
-        # cost a wasted, sensitive-input round trip. 1 is refused by create_new() itself with
-        # its own clear message; anything else outside {2, 4} has no clear path at all (see
-        # LuggageParams.supported_format_versions), so it is refused here instead of letting
-        # create_new() pre-create an empty file before its own validation gets a chance to run.
-        if options.format_version is not None and options.format_version not in (2, 4):
-            print(f"--format-version must be 2 (the default) or 4 (got "
-                  f"{options.format_version}). format_version 1 can no longer be created for "
-                  f"a brand-new Luggage, and no other value is supported.")
-            sys.exit(-1)
         # Refuses to create anything until the passphrase is fully set up: typed, shown the
         # strength bar, then re-typed and matched - create_new() below is the only thing that
         # actually touches disk, and it is reached only past all of that.
@@ -4275,21 +4304,12 @@ def __main__():
         try:
             if passphrase == confirmed_passphrase:
                 try:
-                    # options.format_version is None unless --format-version was passed
-                    # explicitly, and None here means exactly the same thing to create_new()
-                    # as never passing the keyword at all: its own default
-                    # (LuggageParams.current_format_version) is already the strongest format
-                    # this cryptoluggage version supports - see ROADMAP.md's backward-
-                    # compatibility strategy. That guarantee is about a file created today
-                    # always staying readable in the future (permanent read/write support for
-                    # every format_version ever shipped, gated only by
-                    # supported_format_versions), never about create_new's own default
-                    # staying pinned to whatever the newest format was when it first shipped.
-                    # format_version 4 is reachable ONLY through this explicit flag - never the
-                    # bare default - so a plain `cl create path` stays byte-for-byte unchanged.
+                    # No --format-version flag any more (removed 2026-10-10 along with
+                    # format_version 2 - see ROADMAP.md): create_new()'s own default
+                    # (LuggageParams.current_format_version, 4) is the only thing `cl create`
+                    # can produce.
                     luggage = cryptoluggage.Luggage.create_new(
-                        path=create_path, passphrase=passphrase,
-                        format_version=options.format_version)
+                        path=create_path, passphrase=passphrase)
                 except FileExistsError as ex:
                     # Still possible (TOCTOU): something created the file between the check
                     # above and this call. Same message either way.
@@ -4326,6 +4346,7 @@ def __main__():
                     info["rollback_check"] = luggage.check_rollback_detector()
                     info["secret_count"] = len(luggage.secrets)
                     info["keyslot_counts"] = _keyslot_counts(luggage)
+                    info["master_key_length_bytes"] = len(luggage._raw_master_key_bytes())
                 finally:
                     luggage.close()
             except cryptoluggage.BadPasswordOrCorruptedException:
@@ -4356,10 +4377,10 @@ def __main__():
             sys.exit(-1)
         print(f"Identity public key written to {options.output_file!r}.")
         sys.exit(0)
-    elif options.command == "sign-verify-identity":
+    elif options.command == "sign-verify":
         # Deliberately NOT dispatched through the normal open-session machinery (unlike
-        # every other `sign` subcommand): no passphrase prompt, no Luggage file required at
-        # all for --public-key/--public-key-file - see _read_identity_public_key_hex.
+        # `sign`): no passphrase prompt, no Luggage file required at all for
+        # --public-key/--public-key-file - see _read_identity_public_key_hex.
         message = Main._read_file_bytes(options.file)
         record = Main._read_record(options.signature)
         if message is None or record is None:
@@ -4422,9 +4443,15 @@ def __main__():
 
 
 def _dispatch_prompt_line(main: Main, commands: list) -> None:
-    """One prompt line (already split): dispatch it and turn the dispatch-layer errors into
-    the prompt's message boxes. Anything else a command raises propagates, exactly as it did
-    when this body lived inline in the loop."""
+    """One prompt line (already split): dispatch it and turn errors into the prompt's message
+    boxes, so one bad command (a typo'd path, a library bug, anything) never takes down the
+    whole interactive session - the user would otherwise have to re-open the Luggage (and
+    re-type the passphrase) just to recover from one mistake. `KeyboardInterrupt`/`SystemExit`
+    (`exit`/`quit`) are BaseException subclasses, not Exception, so the broad catch-all below
+    never intercepts them - exiting still works exactly as before. `EOFError` IS an Exception
+    subclass (unlike those two) and genuinely needs its own explicit re-raise, see below -
+    a command that prompts for more input of its own can hit EOF on that nested read, and the
+    prompt loop one level up already has its own dedicated handler for exactly that."""
     # The words the messages below name: the group and subcommand for a grouped line (`key
     # install`), the group a `help <group> ...` line asked about, or the bare first word.
     name = " ".join(_command_words(commands))
@@ -4448,6 +4475,26 @@ def _dispatch_prompt_line(main: Main, commands: list) -> None:
             f"Invalid parameters for command {name!r}: {ex}\nType 'help {name}' to see usage.")
     except SecretNotFoundError as ex:
         _print_message_box(f"Secret {ex.secret_name!r} not found.")
+    except EOFError:
+        # A command that itself prompts for more input (key pass's old/new passphrase,
+        # a typed confirmation, etc.) can hit EOF on that NESTED read - e.g. scripted/piped
+        # stdin running out mid-command. EOFError is an Exception subclass, so the broad
+        # catch-all below would otherwise swallow it into an error box - but the outer
+        # prompt loop (one level up) already has its own dedicated `except (KeyboardInterrupt,
+        # EOFError): main.exit_luggage()` handler specifically for this, and every existing
+        # test/caller already depends on an EOF propagating all the way there, not being
+        # treated as an ordinary command failure. Re-raise, unhandled, on purpose.
+        raise
+    except Exception as ex:
+        # Catch-all, deliberately last and deliberately broad: anything NOT already handled
+        # above by its own specific type (a missing file, a value out of range deep inside
+        # the library, a genuine bug) still leaves the session usable instead of crashing the
+        # whole `cl` process. CRYPTOLUGGAGE_DEBUG=1 also prints the full traceback, for
+        # developers/agents diagnosing a real problem - off by default so an ordinary user
+        # just sees one clean line, not a wall of Python internals.
+        _print_message_box(f"Command {name!r} failed: {type(ex).__name__}: {ex}")
+        if os.environ.get("CRYPTOLUGGAGE_DEBUG") == "1":
+            traceback.print_exc()
 
 
 if __name__ == '__main__':

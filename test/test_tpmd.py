@@ -436,7 +436,7 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
         path = _tmp_path()
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                    format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as lug:
+                                    format_version=4, kdf="pbkdf2", allow_pbkdf2=True) as lug:
                 main = Main(luggage=lug)
                 for line, confirm in (("tpm install", units.INSTALL_CONFIRM_TEXT),
                                       ("tpm uninstall", "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE")):
@@ -674,7 +674,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             if os.path.exists(path):
@@ -808,7 +808,7 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
             with lug:
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
             lug.close()
@@ -902,7 +902,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             try:
@@ -936,9 +936,9 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
 
     def test_add_tpm_levels_enroll_the_right_factor_with_the_existing_confirmations(self):
         cases = (
-            ("machine", "I TRUST THIS MACHINE ONLY", "machine", "persistent"),
-            ("os", "I TRUST THIS OS ONLY", "os", "persistent"),
-            ("session", "I TRUST THIS MACHINE UNTIL REBOOT", "none", "session"),
+            ("machine", "MACHINE", "machine", "persistent"),
+            ("os", "OS", "os", "persistent"),
+            ("session", "REBOOT", "none", "session"),
         )
         for mode, confirm, binding, scope in cases:
             with self._lug() as (password, path, lug):
@@ -953,18 +953,24 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
                 self.assertEqual((slots[0]["pcr_binding"], slots[0]["auth_scope"]),
                                  (binding, scope), msg=mode)
                 self.assertIn(confirm, mocks[0].call_args.args[0])
+                # The preamble is printed in a word-wrapped box (_print_message_box), so a
+                # multi-word phrase can straddle a line break (and the box's own border
+                # characters) - strip the box drawing and normalize whitespace first rather
+                # than asserting on the exact wrapped substring.
+                normalized_out = " ".join(out.translate(
+                    {ord(c): " " for c in "╭╮╰╯│─"}).split())
                 if scope == "session":
-                    self.assertIn("stops working at the next reboot", out)
+                    self.assertIn("stops working at the next reboot", normalized_out)
                     # the old persistent unbound level is NOT what `session` creates
                     self.assertNotEqual(slots[0]["auth_scope"], "persistent")
                 else:
-                    self.assertNotIn("stops working at the next reboot", out)
+                    self.assertNotIn("stops working at the next reboot", normalized_out)
 
     def test_add_tpm_bad_mode_enrolls_nothing_and_never_touches_the_tpm(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend") as backend:
-                out, mocks = self._run(main, "key add tpm frobnicate", prompt="I TRUST THIS MACHINE")
+                out, mocks = self._run(main, "key add tpm frobnicate", prompt="MACHINE")
                 backend.assert_not_called()
             self.assertIn("Unknown TPM scope", out)
             self.assertEqual(self._tpm_slots(lug), [])
@@ -972,7 +978,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def test_add_tpm_same_level_twice_says_already_enrolled(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            self._run(main, "key add tpm machine", prompt="I TRUST THIS MACHINE ONLY")
+            self._run(main, "key add tpm machine", prompt="MACHINE")
             out, mocks = self._run(main, "key add tpm machine", prompt="x")
             self.assertIn("already enrolled", out)
             self.assertEqual(len(self._tpm_slots(lug)), 1)
@@ -1000,7 +1006,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
                                      return_value=DaemonBackend(fake.path)):
-                out, _ = self._run(main, "key add tpm machine", prompt="I TRUST THIS MACHINE ONLY")
+                out, _ = self._run(main, "key add tpm machine", prompt="MACHINE")
             self.assertIn("cryptoluggage-tpmd refused: internal (Internal error.)", out)
             self.assertEqual(self._tpm_slots(lug), [])
             self.assertEqual(fake.connections, 1)
@@ -1702,6 +1708,8 @@ class TestUnitsHardening(unittest.TestCase):
         self.assertEqual(
             [l for l in service.splitlines() if l.startswith("Environment=")],
             ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30",
+             "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST=60",
+             "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S=5.0",
              f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
 
     def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):
@@ -1872,7 +1880,7 @@ class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             if os.path.exists(path):

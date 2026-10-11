@@ -134,21 +134,24 @@ GROUPS = (
             "Report which TPM access route this machine has (read-only).",
             usage_shell="", usage_cli="", machine_level=True),
     )),
+    # Clean setup (2026-10-10, owner's request - "let's keep just the sign, verify and
+    # export-identity porcelain only"): just these three, all backed by the ML-DSA-87
+    # identity (format_version 4 only) - the symmetric sign()/verify_signature() primitive
+    # and `sign info` are no longer CLI-exposed (see ROADMAP.md).
     Group("sign", "data signing and verification", (
-        Sub((), "sign", "Sign a file's contents.", top_level=("sign",)),
-        Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
-        Sub(("info",), "sign-info", "Signing state of this luggage."),
-        Sub(("export-identity",), "sign-export-identity",
-            "Export a format_version 4 Luggage's ML-DSA-87 identity public key to a file "
-            "(no passphrase needed).",
-            usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
-        Sub(("verify-identity",), "sign-verify-identity",
+        Sub((), "sign", "Sign a file's contents with this Luggage's ML-DSA-87 identity.",
+            top_level=("sign",)),
+        Sub(("verify",), "sign-verify",
             "Verify an identity signature using only a public key - no passphrase, no "
             "Luggage file needed.",
             usage_shell="<file> <signature> [--luggage-path PATH] [--public-key HEX] "
                        "[--public-key-file FILE]",
             usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
                       "--public-key HEX | --public-key-file FILE)"),
+        Sub(("export-identity",), "sign-export-identity",
+            "Export a format_version 4 Luggage's ML-DSA-87 identity public key to a file "
+            "(no passphrase needed).",
+            usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
     )),
     Group("util", "system utilities", (
         Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),

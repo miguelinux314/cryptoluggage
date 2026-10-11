@@ -5,6 +5,29 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### Removed: format_version 2 entirely; `upgrade_format()` now targets format_version 4
+- format_version 2 (the symmetric-manifest predecessor to format_version 4's structural-privacy
+  redesign) is deleted outright, not just deprecated: it can no longer be **created** (already
+  true once `current_format_version` moved to 4) **or opened** at all
+  (`LuggageParams.supported_format_versions` is now `(1, 4)`, was `(1, 2, 4)`). It never shipped
+  in a real release, so this is a code-removal, not a migration. The `--format-version` CLI flag
+  is gone with it (nothing left to choose between). `Luggage.upgrade_format()`/`cl luggage
+  upgrade` is repointed from its old 1 -> 2 target to **1 -> 4** - the only remaining upgrade,
+  converting every plain-string secret into a flat `model.Secret` (one identity, one field named
+  `value`) along the way. An **existing** format_version 1 or format_version 2 file is otherwise
+  unaffected by this change - only format_version 2 can no longer be *opened* at all; nothing
+  about format_version 1 changes.
+- Several real bugs, pre-existing or newly introduced, surfaced by this removal and by actually
+  exercising format_version 4 at realistic scale for the first time: a decoy-cycling bug that
+  could tear apart an orphaned multi-node chain (`LuggageIntegrityError` on a later `check()`);
+  automatic compaction was never wired into ordinary secret/file writes, only into a passphrase
+  change; `Luggage.clone_to()`/`backup` hardcoded format_version 2 as its clone target; `Luggage.
+  inspect()`'s `file_row_count` used a non-negative-id heuristic that is meaningless for
+  format_version 4's fully-random node ids (now reports `None` for format_version 4 instead of a
+  misleading number); a downgraded-params bricking check only looked at format_version 2's old
+  keyslot location, missing format_version 4's. See ROADMAP.md's "format_version 2 removed
+  entirely" entry for the full list and fixes.
+
 ### Removed: keyslot labels; new: DEVICE column, recovery gets its own type
 - The human-typed key label (added earlier this cycle) is gone: `key rename` no longer exists, the guided `key
   add` no longer asks for one, and `key list` drops its LABEL column. In its place, every keyslot now always
@@ -129,6 +152,30 @@ version bump: a few of these are breaking behavior changes, called out below.
   filesystems). Any pre-existing local-state file for a Luggage created before this change becomes unreachable
   under its new filename - harmless (matches this project's existing "missing local state is never an error"
   design).
+
+### Breaking (format_version 4 default) + removed: symmetric signing CLI ("clean setup")
+- `LuggageParams.current_format_version` is now `4` (was `2`) - a bare `cl create`/`Luggage.create_new()`
+  with no `format_version` argument creates a format_version 4 Luggage. Pass `--format-version 2`/
+  `format_version=2` explicitly for the previous, far more widely-exercised format. Does not affect any
+  already-existing file.
+- `cl sign`/`cl sign verify` now always use the ML-DSA-87 identity primitive (`sign_identity()`/
+  `verify_identity_signature()`), format_version 4 only - refuse cleanly (no crash) on format_version 1/2.
+  `cl sign verify` absorbs `cl sign verify-identity`'s own options (`--luggage-path`/`--public-key`/
+  `--public-key-file`, no passphrase needed) under the shorter name; `verify-identity` is gone.
+  `cl sign info` is gone outright (no replacement). The symmetric `Luggage.sign()`/`verify_signature()`
+  primitive itself is unchanged and still used internally by format_version 2's rollback detector, but is
+  no longer reachable from `cl` at all.
+- The local rollback detector now also uses the identity primitive for format_version 4: verifying a
+  stored record needs only the public `luggage_id`, never the master secret (format_version 2's rollback
+  detector is unchanged, still symmetric).
+- `cl info`'s detailed Luggage info box gains a "Master key" row (format_version >= 2 only, needs an open
+  session): the master key's length and entropy in bits - always the full key size, since it's a
+  CSPRNG-random value wrapped by keyslots, never derived from the passphrase itself.
+- Several CLI help screens previously said "Syntax: cl help <group> <subcommand>" even when reached via a
+  bare group name or a trailing `-h` (never through the `help` command) - now says "Syntax: cl <group>
+  <subcommand> -h" for those two paths instead. Also fixed a related, independently-found bug: a
+  hand-written argparse subcommand's own usage/error lines showed its internal registry name (e.g.
+  `cl sign-export-identity`) instead of the name the user actually types (`cl sign export-identity`).
 
 ### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
 - The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a

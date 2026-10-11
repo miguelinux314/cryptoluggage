@@ -52,8 +52,15 @@ FRAME_READ_DEADLINE_S = 2.0
 DISPATCH_DEADLINE_S = 45.0
 SEND_DEADLINE_S = 1.0
 ACCEPT_POLL_S = 1.0
-TOKEN_BUCKET_BURST = 12
-TOKEN_BUCKET_REFILL_PER_S = 1.0
+# Raised 5x (2026-10-10, found live: a legitimate bulk migration - many separate `cl`
+# invocations in a row, each opening the Luggage and therefore each trying the TPM factor
+# once - exhausted the original 12-burst/1-per-s bucket almost immediately) - still a real
+# per-uid cap against a hostile local caller wasting CPU/TPM time (see ROADMAP.md), just
+# sized for realistic legitimate traffic instead of only a handful of requests per minute.
+# Tunable via env var, same convention as IDLE_TIMEOUT_S above, so a future adjustment
+# doesn't need a source edit + daemon reinstall.
+TOKEN_BUCKET_BURST = int(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST", "60"))
+TOKEN_BUCKET_REFILL_PER_S = float(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S", "5.0"))
 IN_FLIGHT_CAP_PER_UID = 2
 # "wedged driver" guard: if a job's own subprocess timeout (20s unseal/30s seal, inside
 # tpm_ops.py) somehow fails to actually return within its deadline plus this much more, exit

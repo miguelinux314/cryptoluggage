@@ -323,7 +323,6 @@ class Fido2Factor(AEADKeyslotFactor):
         self._enrollment_uv = None       # the uv flag observed on the candidate wrap() used
         self._last_unwrap_uv = {}        # slot_id -> uv flag observed for the winning candidate
         self.last_error = None
-        self.aaguid_hex = None
         self.product_name = None
 
     # --- device / client plumbing ------------------------------------------------------
@@ -382,7 +381,6 @@ class Fido2Factor(AEADKeyslotFactor):
             raise KeyslotError(f"Could not talk to this FIDO2 device: {ex}") from ex
         self._client_obj = client
         self._info_obj = client.info
-        self.aaguid_hex = str(self._info_obj.aaguid)
         return client
 
     def info(self):

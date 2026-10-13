@@ -5,6 +5,33 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+> **Naming note (2026-10-13):** the structural-privacy/PQ-identity redesign described throughout this section was
+> numbered `format_version` **4** from when it first shipped until today, when it was renumbered to **2** for
+> continuity, reusing the number freed up when the ORIGINAL `format_version` 2 (the older, unrelated
+> symmetric-manifest/envelope-keyslot design described in the entry just below) was removed entirely. Every
+> `format_version 4` mention below this note, in entries dated before today, refers to the SAME current format -
+> it is simply under its old number; these entries are left as written rather than silently edited, matching this
+> project's own convention for its historical narrative (see `ROADMAP.md`/`skills/luggage/SKILL.md` for the same
+> note). `LuggageParams.current_format_version` and `.supported_format_versions` are `2` and `(1, 2)` as of today,
+> not `4`/`(1, 4)`.
+
+### New: `generation` exposed as a plaintext, advisory field on the params row (2026-10-13)
+- `cl info` (and `Luggage.inspect()`'s `info["generation"]`) now shows the central index's generation counter
+  directly, without a passphrase, as a `Generation (advisory)` row. This came out of re-examining the rollback
+  detector: its real verification (`_check_and_update_rollback_detector`) is asymmetrically signed, so checking a
+  *signature* never needs the passphrase, but the generation number being compared always did, since it only ever
+  came from the encrypted central index - the asymmetric signing therefore bought no actual passphrase-less
+  verification for the rollback check itself. `LuggageParams.generation` fixes that for external, best-effort
+  observation: a plaintext mirror of the index's generation, synced on every `CentralIndex.write()` via the new
+  `_sync_generation_to_params_row`.
+- **Deliberately not authoritative**: this field is forgeable by anyone with file-write access (no master key
+  needed), and the real rollback check never reads it - it always re-derives generation from the authenticated
+  central index. This is an accepted, not accidental, limitation: a bare in-file counter can never prove the whole
+  file wasn't restored from an older, validly-signed-at-the-time backup (that needs an independent reference held
+  elsewhere); it only lets an external observer who kept their own earlier reading of this field notice a decrease
+  since then. No new privacy regression either - the local rollback-detector record already stores generation in
+  cleartext via its own plain `json.dump`.
+
 ### Removed: format_version 2 entirely; `upgrade_format()` now targets format_version 4
 - format_version 2 (the symmetric-manifest predecessor to format_version 4's structural-privacy
   redesign) is deleted outright, not just deprecated: it can no longer be **created** (already

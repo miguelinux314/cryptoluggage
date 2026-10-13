@@ -136,7 +136,7 @@ GROUPS = (
     )),
     # Clean setup (2026-10-10, owner's request - "let's keep just the sign, verify and
     # export-identity porcelain only"): just these three, all backed by the ML-DSA-87
-    # identity (format_version 4 only) - the symmetric sign()/verify_signature() primitive
+    # identity (format_version 2 only) - the symmetric sign()/verify_signature() primitive
     # and `sign info` are no longer CLI-exposed (see ROADMAP.md).
     Group("sign", "data signing and verification", (
         Sub((), "sign", "Sign a file's contents with this Luggage's ML-DSA-87 identity.",
@@ -149,7 +149,7 @@ GROUPS = (
             usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
                       "--public-key HEX | --public-key-file FILE)"),
         Sub(("export-identity",), "sign-export-identity",
-            "Export a format_version 4 Luggage's ML-DSA-87 identity public key to a file "
+            "Export a format_version 2 Luggage's ML-DSA-87 identity public key to a file "
             "(no passphrase needed).",
             usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
     )),

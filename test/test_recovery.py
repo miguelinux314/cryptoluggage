@@ -145,7 +145,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "vault.lug")
         Luggage._create_new_for_tests(path=self.path, passphrase=bytearray(self.PASSWORD.encode()),
-                           format_version=4, kdf="pbkdf2", allow_pbkdf2=True).close()
+                           format_version=2, kdf="pbkdf2", allow_pbkdf2=True).close()
         self.pdf = os.path.join(self.dir, "sheet.pdf")
 
     @contextlib.contextmanager

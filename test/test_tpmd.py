@@ -436,7 +436,7 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
         path = _tmp_path()
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                    format_version=4, kdf="pbkdf2", allow_pbkdf2=True) as lug:
+                                    format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as lug:
                 main = Main(luggage=lug)
                 for line, confirm in (("tpm install", units.INSTALL_CONFIRM_TEXT),
                                       ("tpm uninstall", "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE")):
@@ -674,7 +674,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             if os.path.exists(path):
@@ -698,40 +698,40 @@ class TestLuggageIntegration(FakeTpmTestCase):
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
 
     @contextlib.contextmanager
-    def _v4_lug(self):
-        """format_version 4 equivalent of _v2_lug - TPM wrap()/unwrap() never reference
+    def _v2_lug(self):
+        """format_version 2 equivalent of _v2_lug - TPM wrap()/unwrap() never reference
         format_version at all (see KeyslotFactor/_keyslot_wrap_aad), so this is the same
-        fake-backend fixture against a format_version 4 Luggage instead of 2."""
+        fake-backend fixture against a format_version 2 Luggage instead of 2."""
         password = _random_password()
         path = _tmp_path()
         try:
             lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=4)
+                                     format_version=2)
             yield password, path, lug
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_open_via_tpm_only_format_version_4(self):
-        """TPM/FIDO2 open support used to be passphrase-only for format_version 4 (a known,
-        explicitly scoped gap) - _open()'s v2/v4 branches are now unified past the
+    def test_open_via_tpm_only_format_version_2(self):
+        """TPM/FIDO2 open support used to be passphrase-only for format_version 2 (a known,
+        explicitly scoped gap) - _open()'s v2/v2 branches are now unified past the
         "where do the slots live on disk" split, so the exact same trial-unlock machinery
-        applies. Mirrors test_open_via_tpm_only exactly, just against a v4 Luggage."""
-        with self._v4_lug() as (password, path, lug):
+        applies. Mirrors test_open_via_tpm_only exactly, just against a v2 Luggage."""
+        with self._v2_lug() as (password, path, lug):
             with lug:
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
             with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
-                self.assertEqual(reopened.params.format_version, 4)
+                self.assertEqual(reopened.params.format_version, 2)
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
 
-    def test_multiple_bind_levels_coexist_format_version_4(self):
+    def test_multiple_bind_levels_coexist_format_version_2(self):
         """Originally failed (not a bug in TPM/FIDO2 open support, but a real, pre-existing
         gap it exposed): an initial passphrase slot plus one TPM-sealed slot is 2949 bytes
         (fits the 4032-byte MAX_BLOCK_SIZE keyslots row); a second TPM slot pushed it to
-        4931 bytes, over the limit, since format_version 4's keyslots row was a single,
+        4931 bytes, over the limit, since format_version 2's keyslots row was a single,
         unchained block. Now chains (see _pack_keyslots_row_chain/_read_keyslots_row_chain)
         - this is the exact scenario that motivated adding that."""
-        with self._v4_lug() as (password, path, lug):
+        with self._v2_lug() as (password, path, lug):
             with lug:
                 slot_none = lug.enroll_keyslot(Tpm2Factor(bind="none"))
                 slot_machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
@@ -743,8 +743,8 @@ class TestLuggageIntegration(FakeTpmTestCase):
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
                 self.assertEqual(len(reopened.list_keyslots()), 4)
 
-    def test_revoke_forgets_local_auth_secret_format_version_4(self):
-        with self._v4_lug() as (password, path, lug):
+    def test_revoke_forgets_local_auth_secret_format_version_2(self):
+        with self._v2_lug() as (password, path, lug):
             with lug:
                 slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"))
                 self.assertIsNotNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
@@ -808,7 +808,7 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             with lug:
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
             lug.close()
@@ -902,7 +902,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             try:
@@ -1880,7 +1880,7 @@ class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
         path = _tmp_path()
         try:
             lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
-                                     format_version=4, kdf="pbkdf2", allow_pbkdf2=True)
+                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
             if os.path.exists(path):

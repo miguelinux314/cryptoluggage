@@ -627,7 +627,7 @@ def _print_message_box(text: str, style: str = None) -> None:
 # _format_version_label() itself, not baked into these constants.
 _FORMAT_VERSION_SINCE_VERSION = {
     1: "0.0.1",
-    4: "4.0.0",
+    2: "4.0.0",
 }
 
 
@@ -671,8 +671,8 @@ def _format_keyslot_counts(counts: dict) -> str:
 
 def _format_luggage_id_display(luggage_id: str) -> str:
     """Human-facing display for a luggage_id in a table row: the raw value for a
-    format_version 1/2 uuid (32 hex chars - short enough to print directly), or a short
-    SHA-256 fingerprint for a format_version 4 ML-DSA-87 public key (5184 hex chars - not
+    format_version 1 uuid (32 hex chars - short enough to print directly), or a short
+    SHA-256 fingerprint for a format_version 2 ML-DSA-87 public key (5184 hex chars - not
     reasonable to print raw in a table box, the same convention SSH/TLS use for long public
     keys). `--json` output always keeps the full raw value (see print_luggage_info) - this
     helper is for the table box only."""
@@ -690,7 +690,7 @@ def _read_identity_public_key_hex(luggage_path: str = None, public_key: str = No
     shell session's own identity, used only when none of the three explicit sources is
     given - the hand-written, no-session CLI command never has one). Raises ValueError with
     a user-facing message on a bad combination, an unreadable source, or a key that isn't a
-    format_version 4 ML-DSA-87 identity (not the 32-char uuid of format_version 1/2, or
+    format_version 2 ML-DSA-87 identity (not the 32-char uuid of format_version 1, or
     absent entirely).
 
     No passphrase, no open Luggage, and no .lug file at all required for --public-key/
@@ -784,12 +784,12 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     if "error" in info:
         rows.append(("Error", info["error"]))
     else:
-        # format_version 4's file_row_count is None (Luggage.inspect() cannot tell files,
+        # format_version 2's file_row_count is None (Luggage.inspect() cannot tell files,
         # decoys and everything else apart without the master key, by design) - show that
-        # honestly rather than printing "None" or a bogus count. format_version 1/2's own
+        # honestly rather than printing "None" or a bogus count. format_version 1's own
         # row ids ARE visible pre-passphrase, so Files is unconditional for them.
         files_text = (str(info["file_row_count"]) if info["file_row_count"] is not None
-                     else "hidden (format_version 4 does not reveal this without the "
+                     else "hidden (format_version 2 does not reveal this without the "
                           "passphrase)")
         rows.append(("Files", files_text))
         # Unlike Files (visible from row roles alone, no passphrase needed, format_version
@@ -894,6 +894,13 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                         ]))
                     else:
                         rows.append(("Rollback check", "not present", _BOX_WARN_STYLE))
+                # Advisory, uncolored - never the authoritative value a real rollback check
+                # uses (that's always the encrypted index's own generation, which needs the
+                # master key - see LuggageParams.generation's own docstring). Shown so an
+                # external, passphrase-less observer can compare it against their OWN prior
+                # reading of this same field, taken themselves at some earlier point.
+                if info.get("generation") is not None:
+                    rows.append(("Generation (advisory)", str(info["generation"])))
 
     # Lead with identity/trust at a glance (owner's request) - Name, Files, Luggage ID,
     # SHA-256, Format version and Rollback check if present (they won't be if the file
@@ -1455,15 +1462,17 @@ def _run_with_spinner(fn, label):
 
 
 # format_version -> the best format_version an ACTUAL upgrade path can reach from it today
-# (1 -> 4, via `key pass`/`luggage upgrade` - format_version 2 was removed entirely on
-# 2026-10-10, see ROADMAP.md). A format_version not present here (4) has no further upgrade
-# target, so it maps to itself - "already as good as it gets". Used by every "is this
-# Luggage fully upgraded" display/nudge so none of them compare against
-# LuggageParams.current_format_version directly - that constant says what a brand-new
-# Luggage gets, never what an EXISTING one could actually be moved to (today the two happen
-# to coincide, since 4 is both, but keeping this indirection means a future format_version 5
-# would not instantly make every format_version 4 Luggage look "not upgraded" either).
-_ACHIEVABLE_FORMAT_UPGRADE_TARGET = {1: 4}
+# (1 -> 2, via `key pass`/`luggage upgrade` - the original format_version 2 was removed
+# entirely on 2026-10-10, and this redesign (format_version 4 at the time) was renumbered to
+# 2 on 2026-10-13 for numbering continuity, see ROADMAP.md). A format_version not present
+# here (2) has no further upgrade target, so it maps to itself - "already as good as it
+# gets". Used by every "is this Luggage fully upgraded" display/nudge so none of them
+# compare against LuggageParams.current_format_version directly - that constant says what a
+# brand-new Luggage gets, never what an EXISTING one could actually be moved to (today the
+# two happen to coincide, since 2 is both, but keeping this indirection means a future
+# format_version 3 would not instantly make every format_version 2 Luggage look "not
+# upgraded" either).
+_ACHIEVABLE_FORMAT_UPGRADE_TARGET = {1: 2}
 
 
 def print_upgrade_recommendation_if_needed(luggage):
@@ -1482,7 +1491,7 @@ def print_upgrade_recommendation_if_needed(luggage):
     """
     # Deliberately NOT LuggageParams.current_format_version directly - see
     # _ACHIEVABLE_FORMAT_UPGRADE_TARGET's own comment. For format_version 1 this now
-    # correctly recommends the real, reachable target (4, via `key pass`/`luggage upgrade`).
+    # correctly recommends the real, reachable target (2, via `key pass`/`luggage upgrade`).
     best_format_version = _ACHIEVABLE_FORMAT_UPGRADE_TARGET.get(
         luggage.params.format_version, luggage.params.format_version)
     if luggage.params.format_version >= best_format_version and luggage.params.kdf == "argon2id":
@@ -1509,18 +1518,18 @@ class SecretNotFoundError(Exception):
         self.secret_name = secret_name
 
 
-def _render_v4_secret(secret: "model.Secret") -> str:
-    """Render a structured format_version 4 secret (model.Secret: a type_or_site string plus
+def _render_v2_secret(secret: "model.Secret") -> str:
+    """Render a structured format_version 2 secret (model.Secret: a type_or_site string plus
     zero-or-more Identity objects, each holding open-ended typed fields and zero-or-more named
     Attachments - see ROADMAP.md's structural privacy redesign, Change D) as readable plain
     text for `secret cat`/`secret qr`'s refusal message/etc.
 
     Nothing is redacted: the caller explicitly asked to see THIS secret, exactly like
-    format_version 1/2's plain `print(luggage.secrets[name])` - unlike model.Secret.__repr__,
+    format_version 1's plain `print(luggage.secrets[name])` - unlike model.Secret.__repr__,
     which redacts field values so an uncaught exception/log line never leaks one by accident.
 
     Attachments are listed by name/type only, never their content: attachment content access
-    from the CLI is deferred for format_version 4 (see ROADMAP.md) - nothing here reads one.
+    from the CLI is deferred for format_version 2 (see ROADMAP.md) - nothing here reads one.
     """
     lines = [f"Type/site: {secret.type_or_site}"]
     if not secret.identities:
@@ -1537,18 +1546,18 @@ def _render_v4_secret(secret: "model.Secret") -> str:
     return "\n".join(lines)
 
 
-def _v4_wrap_flat_secret(name: str, value: str) -> "model.Secret":
+def _v2_wrap_flat_secret(name: str, value: str) -> "model.Secret":
     """The flat name/value -> structured model.Secret mapping used for CSV import/export (and
-    the format_version 1/2 -> 4 upgrade path) to carry a plain string over with zero
+    the format_version 1 -> 2 upgrade path) to carry a plain string over with zero
     information loss: one Identity, one field named "value" holding the original string,
     type_or_site set to the secret's own name (so it round-trips back to the same name on
-    export - unlike `test/test_hardening.py`'s `_v4_secret()` test helper, which hardcodes
+    export - unlike `test/test_hardening.py`'s `_v2_secret()` test helper, which hardcodes
     type_or_site="test" for test brevity and is not meant to be this canonical shape)."""
     return model.Secret(type_or_site=name, identities=[model.Identity(fields={"value": value})])
 
 
-def _v4_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
-    """Inverse of _v4_wrap_flat_secret: returns the flat string value if secret is EXACTLY in
+def _v2_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
+    """Inverse of _v2_wrap_flat_secret: returns the flat string value if secret is EXACTLY in
     that shape (type_or_site == name, exactly one Identity, exactly one field named "value",
     no attachments) - None if it has grown beyond what two CSV columns can represent without
     silently dropping data (more identities/fields/attachments, or a type_or_site that no
@@ -1578,8 +1587,8 @@ class Main:
         secret_name = self.parse_secret_name_or_index(param=secret_key)
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
-        if self.luggage.params.format_version == 4:
-            print(_render_v4_secret(self.luggage.secrets[secret_name]))
+        if self.luggage.params.format_version == 2:
+            print(_render_v2_secret(self.luggage.secrets[secret_name]))
             return
         print(self.luggage.secrets[secret_name])
 
@@ -1588,8 +1597,8 @@ class Main:
         """Show the contents of a secret and display a QR for all '<prefix> <pass>' lines.
         By default, prefix is 'pass:'. Spaces between the prefix and the pass, and all spaces after the pass
         are automatically ignored."""
-        if self.luggage.params.format_version == 4:
-            print("`secret qr` is not yet supported for format_version 4 (a secret is a "
+        if self.luggage.params.format_version == 2:
+            print("`secret qr` is not yet supported for format_version 2 (a secret is a "
                   "structured type_or_site + Identity/field object, not a single string to "
                   "scan 'prefix: value' lines out of - see ROADMAP.md). Use `secret cat` to "
                   "view the secret instead. Nothing was shown.")
@@ -1626,8 +1635,8 @@ class Main:
             secret_name = self.parse_secret_name_or_index(param=secret_key)
         except SecretNotFoundError as ex:
             secret_name = secret_key
-        if self.luggage.params.format_version == 4:
-            return self._write_secret_v4(secret_name)
+        if self.luggage.params.format_version == 2:
+            return self._write_secret_v2(secret_name)
         try:
             self.luggage.secrets[secret_name] = prompt_toolkit.prompt(
                 f"Editing secret '{secret_name}'. ESC,Enter to save. Ctrl+C to cancel.\n\n",
@@ -1637,8 +1646,8 @@ class Main:
             print(f"Aborting editing of secret '{secret_name}'")
             pass
 
-    def _write_secret_v4(self, secret_name: str) -> bool:
-        """format_version 4's `secret set` flow: a secret here is a structured model.Secret
+    def _write_secret_v2(self, secret_name: str) -> bool:
+        """format_version 2's `secret set` flow: a secret here is a structured model.Secret
         (type_or_site + zero-or-more Identity objects, each with open-ended typed fields and
         zero-or-more Attachments - Change D), not a single string a text editor can round-trip,
         so this asks for the shape directly instead of reusing write_secret's free-text prompt.
@@ -1657,7 +1666,7 @@ class Main:
         existing = self.luggage.secrets.get(secret_name)
         if existing is not None and any(identity.attachments for identity in existing.identities):
             print(f"Secret {secret_name!r} has one or more attachments; editing it via "
-                  f"`secret set` is not yet supported for format_version 4 (this flow would "
+                  f"`secret set` is not yet supported for format_version 2 (this flow would "
                   f"silently drop them - see ROADMAP.md). Nothing was changed.")
             return False
         if existing is not None:
@@ -1722,10 +1731,10 @@ class Main:
         The CSV must have at least two columns. The first column must contain keys
         and the second column must contain their values.
 
-        format_version 4 only: each row becomes a structured `model.Secret` in the same
-        flat shape `_v4_wrap_flat_secret`/`_v4_unwrap_flat_secret` use everywhere else this
+        format_version 2 only: each row becomes a structured `model.Secret` in the same
+        flat shape `_v2_wrap_flat_secret`/`_v2_unwrap_flat_secret` use everywhere else this
         mapping is needed (one Identity, one field named "value") - the straightforward,
-        lossless shape for migrating a plain name/value secret. A v4 secret created this way
+        lossless shape for migrating a plain name/value secret. A v2 secret created this way
         can later be given more identities/fields/attachments via `secret set` - this import
         path just covers the common "flat secret" case CSV can actually represent.
         """
@@ -1747,9 +1756,9 @@ class Main:
                     f"About to overwrite {existing_secret_count} elements. Type {existing_secret_count} to confirm: "):
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
                 return False
-        is_v4 = self.luggage.params.format_version == 4
+        is_v2 = self.luggage.params.format_version == 2
         for name, value in rows:
-            self.luggage.secrets[name] = _v4_wrap_flat_secret(name, value) if is_v4 else value
+            self.luggage.secrets[name] = _v2_wrap_flat_secret(name, value) if is_v2 else value
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False):
@@ -1759,9 +1768,9 @@ class Main:
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           csv_path. Pass true/--force to allow overwriting.
 
-        format_version 4 only: a secret in the simple "flat" shape `isecrets`/`secret set`'s
+        format_version 2 only: a secret in the simple "flat" shape `isecrets`/`secret set`'s
         single-identity-single-"value"-field convention produces round-trips as name/value,
-        same as format_version 1/2. A secret that has grown beyond that shape (more than one
+        same as format_version 1. A secret that has grown beyond that shape (more than one
         Identity, more than one field, any attachment, or a type_or_site that no longer
         matches its own name) cannot be flattened into two CSV columns without silently
         dropping data - those are skipped with a warning naming each one, never exported
@@ -1772,14 +1781,14 @@ class Main:
             print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
                   f"(--force on the command line) to overwrite. Nothing was exported.")
             return False
-        is_v4 = self.luggage.params.format_version == 4
+        is_v2 = self.luggage.params.format_version == 2
         skipped = []
         rows_to_write = []
         for name, value in sorted(self.luggage.secrets.items()):
-            if not is_v4:
+            if not is_v2:
                 rows_to_write.append((name, value))
                 continue
-            flat_value = _v4_unwrap_flat_secret(name, value)
+            flat_value = _v2_unwrap_flat_secret(name, value)
             if flat_value is None:
                 skipped.append(name)
             else:
@@ -1805,7 +1814,7 @@ class Main:
         """Show how many secrets this Luggage holds and the total size of their values.
 
         Only counts and sizes are shown, never names or values."""
-        if self.luggage.params.format_version == 4:
+        if self.luggage.params.format_version == 2:
             # Values are model.Secret instances here, not plain strings - sized via their own
             # JSON serialization (the same bytes write_to_db would persist), still without
             # ever touching field VALUES for anything other than their encoded length.
@@ -1918,14 +1927,14 @@ class Main:
         files = list(root.get_descendents(get_files=True, get_dirs=False))
         dirs = [d for d in root.get_descendents(get_files=False, get_dirs=True) if d is not root]
         stored_bytes = 0
-        if self.luggage.params.format_version == 4:
+        if self.luggage.params.format_version == 2:
             # node.token_id is a logical item id here (resolved through the central index),
             # never a direct token_store row id - see model.File/Attachment's own docstrings
             # and ROADMAP.md's structural privacy redesign. Summed via each file's own node
-            # chain (JumboFile, if it needed more than one block) instead of the v1/v2 query
+            # chain (JumboFile, if it needed more than one block) instead of the v1 query
             # below, which would silently match nothing (and so always report 0 bytes) here.
             for node in files:
-                stored_bytes += self._v4_file_stored_bytes(node.token_id)
+                stored_bytes += self._v2_file_stored_bytes(node.token_id)
         else:
             cursor = self.luggage.db_conn.cursor()
             for node in files:
@@ -1938,21 +1947,21 @@ class Main:
             ("Stored size (encrypted)", f"{_format_size_human(stored_bytes)} ({stored_bytes} bytes)"),
         ])])
 
-    def _v4_file_stored_bytes(self, item_id: str) -> int:
-        """format_version 4 only: total on-disk (encrypted, block-padded) bytes for a file
+    def _v2_file_stored_bytes(self, item_id: str) -> int:
+        """format_version 2 only: total on-disk (encrypted, block-padded) bytes for a file
         content item, for `file info`'s size total. item_id is a logical item id (see
         model.File's token_id/model.Attachment's item_id) resolved through the central
         index to a physical node id, then walked as a chain (JumboFile, for a file that
         needed more than one MAX_BLOCK_SIZE block) summing each real row's stored length -
         never the item_id used directly as a token_store row id, which would not exist."""
         cursor = self.luggage.db_conn.cursor()
-        index = CentralIndex.read(cursor, self.luggage.master_aead, format_version=4)
+        index = CentralIndex.read(cursor, self.luggage.master_aead, format_version=2)
         item = index.items.get(item_id)
         if item is None:
             return 0
         total = 0
         for node_id, _ in _walk_node_chain(cursor, self.luggage.master_aead, item["node_id"],
-                                           format_version=4):
+                                           format_version=2):
             row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
                                  (node_id,)).fetchone()
             total += int(row[0]) if row and row[0] is not None else 0
@@ -1979,11 +1988,12 @@ class Main:
         """
         if not self._reauth_guard():
             return False
-        # upgrade_format()'s only remaining target is 4 (format_version 2 was removed
-        # 2026-10-10 - see ROADMAP.md) - pinned explicitly here (not derived from
+        # upgrade_format()'s only remaining target is 2 (the original format_version 2 was
+        # removed 2026-10-10, and this redesign renumbered from 4 to 2 on 2026-10-13 - see
+        # ROADMAP.md) - pinned explicitly here (not derived from
         # LuggageParams.current_format_version) so this stays correct even if that constant
         # ever changes again for an unrelated reason.
-        best_format_version = 4
+        best_format_version = 2
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
             confirm_text = (f"I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION "
@@ -2037,8 +2047,9 @@ class Main:
     def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place.
 
-        format_version 1 -> 4 (the only remaining target - format_version 2 was removed
-        2026-10-10, see ROADMAP.md), keeping the same passphrase. Takes a backup first. This
+        format_version 1 -> 2 (the only remaining target - the original format_version 2 was
+        removed entirely 2026-10-10 and this redesign renumbered from 4 to 2 on 2026-10-13,
+        see ROADMAP.md), keeping the same passphrase. Takes a backup first. This
         also gives the Luggage a random master key wrapped under an initial passphrase
         keyslot and an ML-DSA-87 identity, so `key list`/`key add password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
@@ -2233,8 +2244,8 @@ class Main:
         A keyslot is one independent way in: a passphrase today, a FIDO2 hardware security
         key, or the TPM in a later version. They all wrap the same master key, so any one of
         them opens the Luggage on its own, and adding or removing one never re-encrypts its
-        contents. Every format_version 4 Luggage has keyslots; a format_version 1 one has
-        none at all (run `luggage upgrade` to move it to format_version 4).
+        contents. Every format_version 2 Luggage has keyslots; a format_version 1 one has
+        none at all (run `luggage upgrade` to move it to format_version 2).
 
         Each slot's type and device fingerprint are decrypted with the master key here - they
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
@@ -2952,7 +2963,7 @@ class Main:
 
     @autofire.method("sign", category="signing", surfaces="shell")
     def sign_data(self, file: str):
-        """Sign a file's contents with this Luggage's ML-DSA-87 identity (format_version 4
+        """Sign a file's contents with this Luggage's ML-DSA-87 identity (format_version 2
         only - luggage_id itself is the verification public key).
 
         The message is the file's bytes. Stateless - see README. Prints the resulting record
@@ -2963,7 +2974,7 @@ class Main:
 
         `sign verify` is a subcommand: a file literally named `verify` is reached as `./verify`.
         :param file: path of the file to sign.
-        :return: False (and a message) if this Luggage is not format_version 4; True on
+        :return: False (and a message) if this Luggage is not format_version 2; True on
           success.
         """
         message = self._read_file_bytes(file)
@@ -3010,11 +3021,11 @@ class Main:
         device - see `sign verify`'s --public-key-file.
 
         :param output_file: path to write the raw hex public key to.
-        :return: False (and a message) if this Luggage is not format_version 4 (no ML-DSA-87
+        :return: False (and a message) if this Luggage is not format_version 2 (no ML-DSA-87
           identity to export); True on success.
         """
         if not self.luggage.params.luggage_id_is_identity_key:
-            print("This Luggage has no ML-DSA-87 identity to export (not format_version 4).")
+            print("This Luggage has no ML-DSA-87 identity to export (not format_version 2).")
             return False
         try:
             with open(os.path.expanduser(output_file), "w") as f:
@@ -4144,7 +4155,7 @@ def _build_invocation_parser():
 
     sign_export_identity_parser = invocation_subparsers.add_parser(
         "sign-export-identity", prog="cl sign export-identity",
-        description="Export a format_version 4 Luggage's ML-DSA-87 identity public key to "
+        description="Export a format_version 2 Luggage's ML-DSA-87 identity public key to "
                     "a file. No passphrase needed - reads only the plaintext params row, "
                     "like `cl info`.")
     sign_export_identity_parser.add_argument("luggage_path")
@@ -4306,7 +4317,7 @@ def __main__():
                 try:
                     # No --format-version flag any more (removed 2026-10-10 along with
                     # format_version 2 - see ROADMAP.md): create_new()'s own default
-                    # (LuggageParams.current_format_version, 4) is the only thing `cl create`
+                    # (LuggageParams.current_format_version, 2) is the only thing `cl create`
                     # can produce.
                     luggage = cryptoluggage.Luggage.create_new(
                         path=create_path, passphrase=passphrase)
@@ -4367,7 +4378,7 @@ def __main__():
         luggage_id = info.get("luggage_id")
         if not luggage_id or len(luggage_id) != 5184:
             print(f"{options.luggage_path!r} has no ML-DSA-87 identity to export (not "
-                 f"format_version 4, or this Luggage predates luggage_id).")
+                 f"format_version 2, or this Luggage predates luggage_id).")
             sys.exit(-1)
         try:
             with open(os.path.expanduser(options.output_file), "w") as f:

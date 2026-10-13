@@ -252,7 +252,7 @@ def _runtime_dir_base(create: bool):
 
 def _auth_secret_path(luggage_id: str, session: bool, create: bool):
     # luggage_id is hashed to a fixed-length token before it ever reaches a filename (see
-    # _luggage_id_filename_token) - a format_version 4 luggage_id (an ML-DSA-87 public key,
+    # _luggage_id_filename_token) - a format_version 2 luggage_id (an ML-DSA-87 public key,
     # 5184 hex chars) would otherwise overflow a filename on every common filesystem.
     if session:
         base = _runtime_dir_base(create=create)

@@ -11,7 +11,7 @@ import sortedcontainers
 class Attachment:
     """A file attached to an Identity (e.g. an SSH/PGP private key), addressed via a stable,
     randomly-generated logical item id - resolved through the Luggage's central index, never
-    a raw node/block coordinate. format_version 4 only (see ROADMAP.md's structural privacy
+    a raw node/block coordinate. format_version 2 only (see ROADMAP.md's structural privacy
     redesign, C.4): relocating the underlying node during a decoy-shuffle only ever needs the
     index updated, never this object. Nameless at the storage layer - name/type are carried
     here, not by the block itself, so the block's own content never reveals what it is.
@@ -40,7 +40,7 @@ class Identity:
     """One account/identity within a Secret - several accounts for the same site/type are
     independent Identities, each with its own open-ended typed key:value pairs (username,
     password, an OTP seed, recovery tokens, ...) and zero-or-more attached files. format_version
-    4 only.
+    2 only.
     """
 
     def __init__(self, fields: dict = None, attachments: list = None):
@@ -68,12 +68,12 @@ class Identity:
 
 
 class Secret:
-    """Secret stored in the Luggage (format_version 4 only - see ROADMAP.md's structural
+    """Secret stored in the Luggage (format_version 2 only - see ROADMAP.md's structural
     privacy redesign, Change D). Groups by type/site (e.g. a website, an email account, an SSH
     key) - zero or more independent Identities (several accounts for the same site), each
     holding its own fields/attachments.
 
-    Not the same shape as format_version 1/2's secrets: those store a plain Python string per
+    Not the same shape as format_version 1's secrets: those store a plain Python string per
     name (luggage.secrets[name] = "some string"), unrelated to this class.
     """
 

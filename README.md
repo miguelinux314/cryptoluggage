@@ -9,23 +9,28 @@ concrete gap this implies.
 
 ## What's new in v4.0.0
 
-A security-hardening pass, now built around **format version 4** (AES-256-GCM, authenticated central
+A security-hardening pass, now built around **format version 2** (AES-256-GCM, authenticated central
 index, JSON instead of pickle, `cl luggage upgrade`, random node ids reshuffled on every write, decoy
-writes, a structured secret model, an ML-DSA-87 identity), Argon2id (now the default for new Luggages,
-alongside format version 4), a local rollback-detector warning, envelope encryption with keyslots as part
-of format version 4 (a random master key wrapped under one or more independent ways in - `key
-list`/`key add password`/`key remove`), a FIDO2 hardware security key as an additional keyslot (`key
-add fido` - touch-only by default, see "Hardware key (FIDO2)" below), commands organised in groups
-(`secret`, `file`, `luggage`, `key`, `tpm`, `sign`, `util` - see "Command reference" below), new `luggage
-check`/`luggage backup`/`luggage info`/`key pass`/`luggage upgrade` commands, boxed/sectioned help on
-every command and surface, and a few breaking changes (`open` on a missing path now raises instead of
-creating one; `--legacy` requires the sandboxed Docker tool; `create_new` on an existing path raises
-instead of exiting; the Python floor is raised to 3.10, and `fido2>=2.0,<3` is now a plain, non-optional
-dependency). **An earlier, intermediate format version 2 existed during development of this hardening
-pass but never shipped in a release - it has since been removed outright: it can no longer be created or
-opened at all.** Format version 4 is the only format besides the original format version 1, which stays
-fully supported forever (opening, re-keying, and upgrading in place to format version 4). Full details in
-[`CHANGELOG.md`](CHANGELOG.md); rationale for these design choices is in "Security model" below.
+writes, a structured secret model, an ML-DSA-87 identity - this redesign was numbered format version 4
+from when it first shipped until 2026-10-13, when it was renumbered to 2 for continuity once the number
+was freed up, see the note just below), Argon2id (now the default for new Luggages, alongside this format
+version 2), a local rollback-detector warning, envelope encryption with keyslots as part of format
+version 2 (a random master key wrapped under one or more independent ways in - `key list`/`key add
+password`/`key remove`), a FIDO2 hardware security key as an additional keyslot (`key add fido` -
+touch-only by default, see "Hardware key (FIDO2)" below), commands organised in groups (`secret`, `file`,
+`luggage`, `key`, `tpm`, `sign`, `util` - see "Command reference" below), new `luggage check`/`luggage
+backup`/`luggage info`/`key pass`/`luggage upgrade` commands, boxed/sectioned help on every command and
+surface, and a few breaking changes (`open` on a missing path now raises instead of creating one;
+`--legacy` requires the sandboxed Docker tool; `create_new` on an existing path raises instead of exiting;
+the Python floor is raised to 3.10, and `fido2>=2.0,<3` is now a plain, non-optional dependency).
+**An earlier, different, intermediate format version 2 (the ORIGINAL format version 2 - a now-removed
+symmetric-manifest/envelope-keyslot design, unrelated to today's format version 2 described above despite
+the shared number) existed during development of this hardening pass but never shipped in a release - it
+has since been removed outright: it can no longer be created or opened at all; its number was later reused
+by the renumbering mentioned above.** Format version 2 (today's, formerly numbered 4) is the only format
+besides the original format version 1, which stays fully supported forever (opening, re-keying, and
+upgrading in place to format version 2). Full details in [`CHANGELOG.md`](CHANGELOG.md); rationale for
+these design choices is in "Security model" below.
 
 ## Installation
 
@@ -73,7 +78,7 @@ Confirm passphrase:
 ```
 
 `cl create`, and the Python API's `Luggage.create_new()`, both always use the latest format
-version and strongest KDF this cryptoluggage version supports (currently format_version 4,
+version and strongest KDF this cryptoluggage version supports (currently format_version 2,
 `argon2id`) - there is nothing an already-existing file needs to stay compatible with, so a
 brand-new one may as well start at the best this version can do. cryptoluggage's backward-
 compatibility guarantee is that a file created today always stays readable in the future (every
@@ -101,7 +106,7 @@ Note: `cl open` on a path that does not exist will raise an error rather than cr
 Luggage there (use `cl create` to create one). This also protects against accidentally creating
 an empty Luggage from a typo'd path.
 
-For a format version 4 Luggage, `cl open` may occasionally show a rollback warning instead of
+For a format version 2 Luggage, `cl open` may occasionally show a rollback warning instead of
 opening directly - see "Rollback detector" under "Security model" below for what this means and
 how to proceed.
 
@@ -135,7 +140,7 @@ and a SHA-256 fingerprint of the whole file - useful for comparing copies withou
 either one) plus its plaintext parameters entry (salt, KDF choice, format version) and the raw
 structure of its storage, never anything encrypted: format version, KDF (and its Argon2id
 settings, if used), how many files are stored (not their names, sizes, or contents), how much space
-compaction would reclaim, and the Luggage's `luggage_id` (format version 4 only). Safe to run on any
+compaction would reclaim, and the Luggage's `luggage_id` (format version 2 only). Safe to run on any
 file, including ones you're not sure are even a Luggage, or an untrusted/corrupted one - it
 never unpickles anything, even to recognize a pre-3.1.0 legacy file (that's inferred only from
 the parameters not parsing as JSON).
@@ -170,6 +175,7 @@ cl info test.lug
 │               SHA-256 : e7c5e9738dac26280863b0546ef51c0cba84d4d76301707f362717c8d74bd4fa │
 │        Format version : 2 (cryptoluggage >= v4.0.0)                                      │
 │        Rollback check : present (unverified: run with --check)                           │
+│  Generation (advisory) : 0                                                              │
 │                  Size : 12288 bytes (12.0 KiB)                                           │
 │     Reclaimable space : 0 bytes (0 B, 0.0%)                                              │
 │                   KDF : pbkdf2                                                           │
@@ -177,7 +183,11 @@ cl info test.lug
 ```
 
 The box leads with Name, Files, Luggage ID, SHA-256, Format version, and Rollback check - identity and
-trust at a glance - before the more routine Size/Reclaimable space/Secrets/KDF details. **Reclaimable
+trust at a glance - before the more routine Size/Reclaimable space/Secrets/KDF details. **Generation
+(advisory)** (format version 2 only) shows right after Rollback check: a plaintext, forgeable mirror of the
+central index's generation counter, needing no passphrase - uncolored, since nothing security-relevant ever
+trusts it (see "Rollback detector" below for what it is actually for and why it is never the value the real
+rollback check compares). **Reclaimable
 space** is how much smaller the file would get if compacted (see "Reclaim unused space" below); it needs
 no passphrase either, coming from SQLite's free-page bookkeeping rather than anything encrypted. **Secrets** (the secret count) only
 appears once the session is authenticated - `cl info --check`, or the interactive shell's `info` command -
@@ -186,7 +196,7 @@ Luggage; a bare, unauthenticated `cl info <path>` never shows it.
 
 Each box uses rounded corners, a centered title, and right-aligned labels, all in the project's
 established orange accent - except **Format version** (colored green, "OK", when it's already the best
-this cryptoluggage version supports - currently format_version 4 - or amber, "WARN", otherwise, a nudge
+this cryptoluggage version supports - currently format_version 2 - or amber, "WARN", otherwise, a nudge
 towards `cl luggage upgrade`, not a claim that format_version 1 is unsafe) and **Rollback check** (blue,
 green, amber, or red depending on state - see below). **KDF** is colorless - `cl create`/`key pass`/
 `luggage upgrade` all default to the best KDF (currently `argon2id`) alongside the best format_version, so
@@ -196,10 +206,10 @@ a separate KDF color would just repeat the same nudge a second time.
 silently omitted for format_version 1 (which predates both): **Luggage ID** shows `N/A (format v1)` since
 format_version 1 never had one to begin with, and **Rollback check** shows
 `N/A (format v1) (>= v4.0.0)` - format_version 1 has no manifest/generation counter to compare against in
-the first place, and `(>= v4.0.0)` notes the release that introduced the mechanism for format_version 4
+the first place, and `(>= v4.0.0)` notes the release that introduced the mechanism for format_version 2
 Luggages.
 
-For format_version 4, **Rollback check** shows one of three terse, color-coded words once a verified
+For format_version 2, **Rollback check** shows one of three terse, color-coded words once a verified
 comparison against this machine's local record is available (interactive `info`, the box `cl open`/
 `cl create` auto-display once a session starts, or `cl info --check`):
 
@@ -224,7 +234,7 @@ knowable, not validity: `present (unverified: run with --check)` - only "present
 (informational, a nudge that real verification is one flag away, not a judgment either way), the rest of
 the text left uncolored - or amber `not present`, the same word `--check` would also use for "no record",
 since it means the same thing either way. Presence needs no passphrase, just a local file-existence check;
-pass `--check` (format_version 4 only, and the one `cl info` option that does ask for a passphrase) to
+pass `--check` (format_version 2 only, and the one `cl info` option that does ask for a passphrase) to
 upgrade "present" into an actual verified `valid`/`invalid` result.
 
 Omit the path (`cl info`) to see only the System info box plus a usage reminder. Pass `--json` (only
@@ -582,29 +592,29 @@ Example (Luggage still at format_version 1):
 ```
 ◐ Luggage ◑ key pass
 This Luggage is at format_version 1; changing its passphrase will also upgrade it to format_version
-4 (cryptoluggage >= v4.0.0) - a structural, one-way change (see 'Security model' in the README:
+2 (cryptoluggage >= v4.0.0) - a structural, one-way change (see 'Security model' in the README:
 random node ids reshuffled on every write, decoy writes, an ML-DSA-87 identity, a structured secret
 model - there is no downgrade path back). A full backup is taken first regardless. Type exactly the
 following to proceed:
-I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 4
-> I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 4
+I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
+> I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
 New passphrase: 
 Repeat new passphrase: 
 Backed up the current luggage to test.lug.bak before re-keying.
-Passphrase changed and format upgraded to format_version 4 successfully.
+Passphrase changed and format upgraded to format_version 2 successfully.
 ```
 
 ### Keyslots: more than one way into a Luggage
 
-Every **format version 4** Luggage uses **envelope encryption**: its contents are encrypted under a random
+Every **format version 2** Luggage uses **envelope encryption**: its contents are encrypted under a random
 key of its own, and that key is stored wrapped inside one or more *keyslots*. A keyslot is one independent
 way in - a passphrase today; a hardware security key or the TPM in a later version. Any single keyslot
 unlocks the whole Luggage on its own, and they are all equal: there is no "primary" passphrase that the
 others depend on.
 
-This is not a separate setting you turn on: it is simply part of what format version 4 *is*, alongside
+This is not a separate setting you turn on: it is simply part of what format version 2 *is*, alongside
 AES-256-GCM and the authenticated central index. Every Luggage created by cryptoluggage 4.0.0 or later has it
-(format version 4 is the default for new Luggages); a format version 1 Luggage has no keyslots at all, and
+(format version 2 is the default for new Luggages); a format version 1 Luggage has no keyslots at all, and
 `luggage upgrade` is what gives it some.
 
 The practical consequences are worth knowing even if you only ever use one passphrase:
@@ -657,7 +667,7 @@ extracted.
 A format version 1 Luggage (anything created before 4.0.0 - a brand-new one can no longer be created at
 format_version 1 at all, see "Create and open" above) derives its key straight from its passphrase and
 therefore has no keyslots at all. `luggage upgrade` (or `cl luggage upgrade <luggage_path>`) gives it some,
-as part of the one operation that moves it to format version 4: it takes a backup, generates the random
+as part of the one operation that moves it to format version 2: it takes a backup, generates the random
 master key, re-encrypts every entry under it and writes the initial passphrase keyslot, all in a single
 transaction - an interruption partway through leaves the original untouched. Your passphrase doesn't
 change. This is never automatic: an existing Luggage keeps working exactly as it is, forever, unless you
@@ -871,8 +881,8 @@ created with `cl create` ever triggers this (it's already on the strongest setti
 ### Check and back up an open Luggage
 
 - `check` (`luggage check`): decrypts and validates every entry in the Luggage, without modifying anything, and reports the
-  **rollback check** (format version 4 only: valid / not present / INVALID, as it stood when the session opened; INVALID makes
-  the check fail). The Luggage keeps no signature chain of its own, so there is no chain to verify. On a format version 4
+  **rollback check** (format version 2 only: valid / not present / INVALID, as it stood when the session opened; INVALID makes
+  the check fail). The Luggage keeps no signature chain of its own, so there is no chain to verify. On a format version 2
   Luggage this also verifies the authenticated central index, so a row having been deleted, injected, or swapped by
   someone with write access to the file (but not the passphrase) is detected here too. Format version 1 has no
   such index, so this is a best-effort check on those files - every row that exists is decrypted and validated,
@@ -890,7 +900,7 @@ Example:
 
 ```
 ◐ Luggage ◑ check
-Check OK: format_version 4, 4 entries decrypted successfully; manifest verified.
+Check OK: format_version 2, 4 entries decrypted successfully; manifest verified.
 Rollback check: valid (generation 12).
 ◐ Luggage ◑ backup ~/backups/test.lug
 New password for the backup:
@@ -905,7 +915,7 @@ itself - SQLite keeps those pages on a free list and reuses them later. A Luggag
 churn can therefore stay much larger than the data actually in it. **Compaction** rewrites the file without
 that dead space.
 
-Most of the time you don't have to think about it: for format version 4, cryptoluggage compacts
+Most of the time you don't have to think about it: for format version 2, cryptoluggage compacts
 **automatically**, after a mutating operation, once *both* of these are true - at least 25 mutating
 operations have happened since the last compaction, **and** at least 10% of the file is reclaimable. The
 first is a cooldown (a whole-file rewrite shouldn't happen after every single `sset`); the second decides
@@ -940,8 +950,8 @@ turned into an error by it.
 
 `sign <file>` authenticates the **contents of `<file>`** (any bytes) using this Luggage's ML-DSA-87
 (FIPS 204, post-quantum) identity - `luggage_id` itself is the verification public key - and prints the
-result as a small JSON record (`cl sign <luggage_path> <file>` on the command line). **format_version 4
-only**: a format_version 1/2 Luggage has no such identity and this refuses with a clear message. This is a
+result as a small JSON record (`cl sign <luggage_path> <file>` on the command line). **format_version 2
+only**: a format_version 1 Luggage has no such identity and this refuses with a clear message. This is a
 stateless primitive: the Luggage never remembers anything about it, and has no opinion on ordering - you
 decide whether and where to save the record; embed whatever predecessor reference you want directly in the
 next file/message you sign if you need a tamper-evident sequence.
@@ -1048,38 +1058,42 @@ data, in one of two on-disk formats (see "Luggage structure" below for how the f
   derivation itself producing 32 bytes). The HMAC covers only the token's own bytes: it detects any
   tampering with that specific piece of data before decryption is attempted, but does not by itself detect
   a valid, correctly-encrypted piece of data being moved, swapped, or rolled back to an older version - see
-  format version 4 below for that.
+  format version 2 below for that.
 
-- **Format version 4** (the current default): AES-256-GCM, with each piece of encrypted data additionally
-  authenticated against its own identity within the Luggage (which entry it is, and what kind of entry) so
-  that swapping two entries, or moving one to a different slot, is detected as tampering even though each
-  piece of data is individually valid. An additional authenticated central index tracks which entries
-  currently exist, so deleting or injecting an entry is detected too. It also stores your secrets and
+- **Format version 2** (the current default; numbered 4 from when this redesign first shipped until
+  2026-10-13, when it was renumbered to 2 for continuity - the ORIGINAL format version 2, a different, now-
+  removed design, is described a few paragraphs down): AES-256-GCM, with each piece of encrypted data
+  additionally authenticated against its own identity within the Luggage (which entry it is, and what kind
+  of entry) so that swapping two entries, or moving one to a different slot, is detected as tampering even
+  though each piece of data is individually valid. An additional authenticated central index tracks which
+  entries currently exist, so deleting or injecting an entry is detected too. It also stores your secrets and
   encrypted file system tree as JSON instead of pickle - see the `-2`/`-3` notes below for why that matters
-  even though decryption is already authenticated. On top of that, format version 4 is a structural-privacy
+  even though decryption is already authenticated. On top of that, format version 2 is a structural-privacy
   redesign: every entry's physical location is a random id that is reshuffled on every write, every write
   also relocates a handful of decoy entries so real and decoy writes look identical from outside, secrets
   are a structured model (a type/site, one or more identities, typed fields, optional attached files) rather
   than a single string, and the Luggage's own id is an ML-DSA-87 (post-quantum) public key that can be used
   to verify a signature independently of the passphrase (see "Sign arbitrary data" below). Both `cl create`
-  and `Luggage.create_new()` default to format version 4 (the latest this cryptoluggage version supports);
+  and `Luggage.create_new()` default to format version 2 (the latest this cryptoluggage version supports);
   **creating a brand-new format_version=1 Luggage is no longer supported at all** - `Luggage.create_new(...,
   format_version=1)` always raises `InvalidLuggageParamsError`, no override. An existing format_version 1
-  Luggage still opens, re-keys, and upgrades normally - only creating a new one is refused. (An intermediate
-  format version 2 existed during this redesign's development but never shipped in a release - it has
-  since been removed outright and can no longer be created or opened at all.)
+  Luggage still opens, re-keys, and upgrades normally - only creating a new one is refused. (An earlier,
+  different, intermediate format version 2 - the ORIGINAL format version 2, unrelated to today's despite the
+  shared number - existed during this redesign's development but never shipped in a release; it has since
+  been removed outright and can no longer be created or opened at all, which is what freed up the number "2"
+  for today's redesign to be renumbered into.)
 
-  An existing format version 1 Luggage can be upgraded to format version 4 in place, keeping the same
+  An existing format version 1 Luggage can be upgraded to format version 2 in place, keeping the same
   passphrase, with `cl luggage upgrade` (or `Luggage.upgrade_format(passphrase, kdf=...)` from the Python API);
   `cl key pass` also triggers this as part of changing the passphrase, with its own typed confirmation (see
   above). Either way, this takes a `.bak` backup first, then re-encrypts every entry under the new format
   inside a single transaction - a crash or interrupt partway through leaves the original format version 1
   file completely untouched, never a half-upgraded one. Format changes only ever happen through an explicit,
   confirmed action like these - never silently, and never as a side effect of `open` or any read. There is
-  currently no downgrade path from format version 4 back to 1. A Luggage created with cryptoluggage < 3.1.0
-  (see the `-1` notes below) reaches format version 4 via two separate steps -
+  currently no downgrade path from format version 2 back to 1. A Luggage created with cryptoluggage < 3.1.0
+  (see the `-1` notes below) reaches format version 2 via two separate steps -
   `docker/legacy-migrate/migrate-legacy.sh` first (sandboxed, version 0 → 1), then `cl luggage upgrade` or
-  `cl key pass` (version 1 → 4) - kept as (at least) two steps deliberately, so the sandboxed migration stays
+  `cl key pass` (version 1 → 2) - kept as (at least) two steps deliberately, so the sandboxed migration stays
   small and focused on the one thing it needs to do safely.
 
 Both formats share:
@@ -1120,7 +1134,7 @@ which format version you use:
 - Random IVs/nonces are used for each encryption operation to ensure that identical plaintexts
 produce different ciphertexts.
 
-- **Envelope encryption** (part of format version 4, and therefore of every Luggage created by cryptoluggage
+- **Envelope encryption** (part of format version 2, and therefore of every Luggage created by cryptoluggage
 >= 4.0.0): the key your data is actually encrypted under is a randomly generated one, independent of
 your passphrase, and the passphrase-derived key only *wraps* it. See "Envelope encryption and keyslots"
 below.
@@ -1138,7 +1152,7 @@ repeating it.
 
 - **Atomic re-key** (v4.0.0): `change_passphrase` runs inside a single transaction, and `cl key pass` takes a
   backup first, so a crash or interrupt partway through can never leave a Luggage half re-keyed.
-  `luggage upgrade` reuses the same guarantee - see "Format version 4" above.
+  `luggage upgrade` reuses the same guarantee - see "Format version 2" above.
 - **`open` on a missing path now raises instead of creating one** (v4.0.0): a typo'd path used to silently
   create a new, empty Luggage rather than fail loudly. `Luggage(path)` now raises `FileNotFoundError`; only
   `create_new` creates.
@@ -1156,9 +1170,10 @@ repeating it.
   "Luggage structure" below.
 - **The `format_version` field, added ahead of what needed it** (v4.0.0): introduced first as a no-op field
   (absent = version 1), specifically so it could be bound into the next authenticated format's
-  authentication tag before that format itself shipped (first format version 2, since removed; today
-  format version 4) - otherwise an attacker could flip a file's version back to 1 to skip its integrity
-  checks (a downgrade attack). See "Security model" above for what format version 4 actually adds.
+  authentication tag before that format itself shipped (first the ORIGINAL format version 2, since removed;
+  today format version 2, renumbered from 4 on 2026-10-13) - otherwise an attacker could flip a file's
+  version back to 1 to skip its integrity checks (a downgrade attack). See "Security model" above for what
+  format version 2 actually adds.
 - **Argon2id, opt-in becoming the default** (v4.0.0): the
   memory-hard defaults (2 GiB / 1 iteration / 4 lanes) follow RFC 9106's "memory not constrained"
   recommendation rather than OWASP's server-sized numbers, since cryptoluggage is a single local interactive
@@ -1166,12 +1181,12 @@ repeating it.
   creating a brand-new Luggage with it is refused outright (no override) - it only remains reachable via
   `upgrade_format`'s own escape hatch, for preserving an *existing* pbkdf2 Luggage's kdf across a format
   upgrade. See "Both formats share" above.
-- **JSON instead of pickle for secrets/tree, format version 4 only** (v4.0.0): format version 4's AES-256-GCM already
+- **JSON instead of pickle for secrets/tree, format version 2 only** (v4.0.0): format version 2's AES-256-GCM already
   authenticates the ciphertext, but "knows the key" and "gets code execution in the reading process" are
   different capability tiers - an attacker who recovers your passphrase out-of-band and plants a tampered
   file back for you to reopen would otherwise still get pickle-based code execution. See the `-2`/`-3`
   entries under "Luggage structure" below.
-- **`cl luggage upgrade`** (v4.0.0): an explicit, user-initiated v1→v4 migration rather than an automatic
+- **`cl luggage upgrade`** (v4.0.0): an explicit, user-initiated v1→v2 migration rather than an automatic
   one, so nothing changes a Luggage's on-disk format as a side effect of merely opening it. Re-derives key
   material fresh from the passphrase you pass in, rather than trusting the already-open session, so a wrong
   passphrase fails cleanly before any write happens.
@@ -1233,13 +1248,15 @@ every other enrolled keyslot working, which is the point.
 
 Design notes worth stating explicitly:
 
-- **It is part of format version 4, not a separate switch.** An earlier iteration of this work made the
+- **It is part of format version 2, not a separate switch.** An earlier iteration of this work made the
   envelope an independent, separately-versioned axis (its own `envelope_version` parameters field, and a
   standalone command to turn it on). That was folded into the format itself before that format had ever
-  shipped in a release - first attempted as format version 2 (which itself never shipped and has since
-  been removed outright), then carried over to format version 4 - there was no existing file anywhere that
-  depended on either meaning "no envelope", so nothing stopped redefining what the format means while it
-  was still unreleased. The result is one fewer concept to reason about: **format version 4 = AES-256-GCM +
+  shipped in a release - first attempted as the ORIGINAL format version 2 (which itself never shipped and
+  has since been removed outright), then carried over to what was at the time called format version 4
+  (renumbered to 2 on 2026-10-13, reusing the number the original format version 2's removal freed up) -
+  there was no existing file anywhere that depended on either meaning "no envelope", so nothing stopped
+  redefining what the format means while it was still unreleased. The result is one fewer concept to reason
+  about: **format version 2 (today's) = AES-256-GCM +
   authenticated central index + envelope/keyslots, always**, and format version 1 has none of it, forever.
   The wrap that binds a keyslot to
   its Luggage still deliberately does *not* include the format version, so a future format upgrade can never
@@ -1257,7 +1274,7 @@ Design notes worth stating explicitly:
   silently break a legitimate way in. That is detected at the next open.
 - **Nothing happens to an existing Luggage without being asked.** A format version 1 Luggage keeps deriving
   its key from its passphrase for as long as you leave it alone; `luggage upgrade` is the explicit, one-way
-  move to format version 4, which is also what gives it keyslots - one operation, not two. A brand-new
+  move to format version 2, which is also what gives it keyslots - one operation, not two. A brand-new
   format_version=1 Luggage can no longer be created at all (see "Both formats share" above) - only an
   existing one keeps working this way.
 
@@ -1282,18 +1299,27 @@ Two related, best-effort mitigations - neither is a hard guarantee:
   control - inside the `cryptography` library's own KDF implementation, for instance - nor memory the OS had
   already paged to disk before the scrub ran.
 
-### Rollback detector (format version 4)
+### Rollback detector (format version 2)
 
-Format version 4's authenticated central index proves internal consistency - it detects
+Format version 2's authenticated central index proves internal consistency - it detects
 individual rows being deleted, injected, or swapped - but it cannot by itself detect the *entire* `.lug` file
 being replaced with an older, complete, validly-encrypted backup: that backup was genuinely valid when it was
 made, it's just stale, and nothing inside the file records that a newer version of it ever existed.
 
-To mitigate this, opening (or re-keying) a format version 4 Luggage also checks and updates a small local
+To mitigate this, opening (or re-keying) a format version 2 Luggage also checks and updates a small local
 record - the rollback detector - outside the `.lug` file itself: a single signed snapshot of this Luggage's
-own public info (same shape `cl info` reports - name, format version, kdf, size, `luggage_id`), plus the one
-field `cl info` itself never shows: the index's **generation**, the field this whole mechanism exists to
-compare.
+own public info (same shape `cl info` reports - name, format version, kdf, size, `luggage_id`), plus the
+central index's **generation** counter, the field this whole mechanism exists to compare.
+
+`cl info` also shows this same `generation` value directly, as a `Generation (advisory)` row, read straight
+from the plaintext params row (no passphrase needed) - but it is a convenience mirror only, **never the value
+actually compared by the rollback check above**: that comparison always re-derives generation from the
+authenticated central index (which needs the master key), never from this plaintext copy. The plaintext copy
+is forgeable by anyone with write access to the file (no passphrase needed) precisely because nothing
+security-relevant trusts it; it exists only so an external observer who keeps their own earlier reading of
+this field can notice a decrease since then, without opening the Luggage. It cannot, by itself, catch "the
+whole file was restored from an older but validly-signed backup" the way the real, passphrase-gated check
+above can - see `ROADMAP.md`'s dated entry on this field for the full reasoning.
 
 (An earlier design chained a growing sequence of these records together, like a git commit log. It was
 dropped: nothing ever re-verified more than the last two entries anyway, so the chaining wasn't adding any
@@ -1314,7 +1340,7 @@ section for the full reasoning.)
   transparently replaced, it never blocks a legitimate `key pass` (the identity itself is HKDF-derived from
   the master key, which a passphrase change doesn't touch - only its wrapping keyslot is rewrapped). The
   library also has an older, symmetric signing primitive (`sign()`/`verify_signature()`, still usable
-  directly - see "Sign arbitrary data" below) that this mechanism used before format version 4's identity
+  directly - see "Sign arbitrary data" below) that this mechanism used before format version 2's identity
   existed; it is no longer used internally for this.
 - On open, if the Luggage's current generation is *behind* the generation recorded in a still-verifying local
   record, `cl open` shows the current vs. previously-seen generation and asks you to type an exact
@@ -1370,15 +1396,18 @@ The `id` field is an integer that identifies the contents of the `token` field, 
 contains the secret data.
 
 **The fixed id scheme below (`-5` through `-1`, non-negative ids for file content) is format version 1's
-own, used unchanged since cryptoluggage's first release.** An intermediate format version 2 reused this
-same scheme with extra authenticated entries, but format version 2 never shipped in a release and has
-since been removed outright - it no longer exists anywhere in the codebase. **Format version 4 (the
-current default) uses an entirely different scheme instead, described in its own subsection right after
-this one** - only three ids are fixed (`-1`, `0`, `1`), and every other entry (secrets, the file tree, each
-file's content, and a number of meaningless decoy entries indistinguishable from real ones without the
-master key) lives at a random id that is reassigned on every write, specifically so the row count and id
-pattern alone never reveal how much is actually stored. Read this section for format version 1; skip to
-"Format version 4's structure" below for the current default.
+own, used unchanged since cryptoluggage's first release.** An earlier, intermediate format version 2 - the
+ORIGINAL format version 2, a different, now-removed design, unrelated to today's format version 2 despite
+the shared number - reused this same scheme with extra authenticated entries, but it never shipped in a
+release and has since been removed outright - it no longer exists anywhere in the codebase. **Format
+version 2 (today's redesign - numbered 4 from when it first shipped until 2026-10-13, when it was
+renumbered to 2 to reuse the number the original format version 2's removal had freed up) uses an entirely
+different scheme instead, described in its own subsection right after this one** - only three ids are fixed
+(`-1`, `0`, `1`), and every other entry (secrets, the file tree, each file's content, and a number of
+meaningless decoy entries indistinguishable from real ones without the master key) lives at a random id
+that is reassigned on every write, specifically so the row count and id pattern alone never reveal how much
+is actually stored. Read this section for format version 1; skip to "Format version 2's structure" below
+for the current default.
 
 IDs `-3`, `-2` and `-1` are always present (format version 1 only):
 
@@ -1408,11 +1437,11 @@ IDs `-3`, `-2` and `-1` are always present (format version 1 only):
     * Versions prior to 3.1.0 used a salt length of 16 bytes, which was deemed safe enough by OWASP. The salt length
       is not automatically updated when opening an older Luggage.
     * A Luggage with no `format_version` in this entry (every Luggage predating this field) is treated as
-      format version 1. Format version 1 never has a `luggage_id` at all - see the format version 4
+      format version 1. Format version 1 never has a `luggage_id` at all - see the format version 2
       subsection below for what that field is today and why format version 1 lacks it.
-    * Format version 1 never has keyslots (the `-5`/`-4` entries format version 2 used to add - removed
-      along with format version 2 itself - never applied to format version 1, and format version 4 keeps
-      its own keyslots and index at different, fixed ids - see below).
+    * Format version 1 never has keyslots (the `-5`/`-4` entries the ORIGINAL format version 2 used to add -
+      removed along with that design itself - never applied to format version 1, and today's format version
+      2 keeps its own keyslots and index at different, fixed ids - see below).
 
 * `-2`: The Luggage's secret texts. Each secret has a unique name associated with it, and arbitrary UTF-8 contents.
   The `token` field contains an encrypted representation of all secrets, structured as a dictionary indexed by name.
@@ -1428,8 +1457,8 @@ IDs `-3`, `-2` and `-1` are always present (format version 1 only):
           without knowing the passphrase or encryption key.
         * From version 3.1.0 onwards, even if the passphrase is compromised, arbitrary code execution is made more
           difficult by using a custom restricted unpickler.
-      Format version 4 stores secrets as JSON instead, at a random (not fixed) id - see its own subsection
-      below for why and where.
+      Format version 2 (today's) stores secrets as JSON instead, at a random (not fixed) id - see its own
+      subsection below for why and where.
 
 * `-3`: The Luggage's secret file system structure. A tree of Dirs and leaf Files is stored here,
   representing the files and directories in the Luggage. Each File and Directory has a name, and Files have arbitrary
@@ -1437,17 +1466,18 @@ IDs `-3`, `-2` and `-1` are always present (format version 1 only):
   actual contents of each File are stored in separate DB entries (those with positive IDs).
   Encryption of this structure is performed using the master cryptographic key. Each time the structure is altered,
   a new random IV is generated for encryption. Like the secrets dict above, format version 1 stores this tree as
-  pickle (integrity-checked before decoding, further restricted via the same unpickler); format version 4 stores
-  it as JSON instead, at a random id - see below.
+  pickle (integrity-checked before decoding, further restricted via the same unpickler); format version 2
+  (today's) stores it as JSON instead, at a random id - see below.
 
-### Format version 4's structure
+### Format version 2's structure
 
-Format version 4 uses the same `token_store(id, token)` table, but only three ids are ever fixed - everything
-else lives at a random id, reassigned on every write, specifically so the row count, id values, and which
-rows changed between two snapshots never reveal how much is actually stored or what was just touched:
+Format version 2 (today's redesign, numbered 4 until the 2026-10-13 renumbering) uses the same
+`token_store(id, token)` table, but only three ids are ever fixed - everything else lives at a random id,
+reassigned on every write, specifically so the row count, id values, and which rows changed between two
+snapshots never reveal how much is actually stored or what was just touched:
 
 * `-1`: the same cryptographic-parameters entry described above (plaintext, needed before decryption can
-  even begin) - the one thing format version 4 keeps at a fixed id for the same unavoidable reason format
+  even begin) - the one thing format version 2 keeps at a fixed id for the same unavoidable reason format
   version 1 does. Its `luggage_id` is not a random uuid here: it is the hex-encoded raw public half of an
   ML-DSA-87 (FIPS 204, post-quantum) keypair (5184 hex characters), HKDF-derived from the master key and
   never stored. This lets a *separate*, low-trust process verify something this Luggage signed

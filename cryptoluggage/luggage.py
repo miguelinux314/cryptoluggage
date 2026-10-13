@@ -2221,8 +2221,6 @@ class EncryptedFS(model.Dir):
             new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
             target_dir.children[new_file.name] = new_file
             self._replace_root_dumps(cursor=file_cursor, commit=owns_transaction)
-            if owns_transaction:
-                self.luggage._maybe_auto_compact()
         except Exception:
             # Found live (the exact bulk-import incident that prompted this): a failed
             # format_version 4 write (e.g. the central index outgrowing one block) could
@@ -2237,6 +2235,14 @@ class EncryptedFS(model.Dir):
                 self.luggage.db_conn.rollback()
             target_dir.children.pop(target_name, None)
             raise
+        # Right AFTER (never inside) the try/except above - see _maybe_auto_compact's own
+        # docstring: a failure here must never be mistaken for a failure of the write itself,
+        # which has already committed by this point (found live by a security review,
+        # 2026-10-11 - this call used to sit inside the try, so an exception escaping
+        # compaction would wrongly roll back an already-committed write and desync the
+        # in-memory tree from disk until the next close/reopen).
+        if owns_transaction:
+            self.luggage._maybe_auto_compact()
 
     def get_target_dir_and_name(self, target_path, source_file_or_path, create=True):
         """
@@ -2676,8 +2682,6 @@ class EncryptedFS(model.Dir):
 
             del parent.children[name]
             self._replace_root_dumps(cursor, commit=True)
-            if self.luggage.params.format_version == 4:
-                self.luggage._maybe_auto_compact()
         except Exception:
             # Same reasoning as insert_disk_file's own try/except: a failed format_version 4
             # delete/write can leave partial, uncommitted statements on the shared
@@ -2689,6 +2693,10 @@ class EncryptedFS(model.Dir):
             parent.children[name] = target
             target.parent = parent
             raise
+        # Right AFTER (never inside) the try/except above - see insert_disk_file's identical
+        # fix and _maybe_auto_compact's own docstring (2026-10-11, found by a security review).
+        if self.luggage.params.format_version == 4:
+            self.luggage._maybe_auto_compact()
 
     def __contains__(self, virtual_path):
         """

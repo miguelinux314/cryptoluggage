@@ -118,8 +118,8 @@ GROUPS = (
         Sub(("add",), "key-add",
             "Add a key: password, tpm <mode>, fido, or recovery - step by step if type/mode "
             "are left out.",
-            usage_shell="[<type>] [<mode>] [--output PATH]",
-            usage_cli="[--type TYPE] [--mode MODE] [--output PATH]"),
+            usage_shell="[<type>] [<mode>] [--output PATH] [--no-auth]",
+            usage_cli="[--type TYPE] [--mode MODE] [--output PATH] [--no-auth]"),
         Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE),
         Sub(("pass",), "key-pass", "Change the passphrase."),
     )),

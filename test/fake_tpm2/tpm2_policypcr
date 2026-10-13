@@ -7,7 +7,7 @@ import _common
 
 
 def main():
-    opts = _common.parse_args(sys.argv[1:], ["-S", "-l"])
+    opts = _common.parse_args(sys.argv[1:], ["-S", "-l", "-L"])
     if not opts["-S"] or not opts["-l"]:
         _common.die("Missing -S/-l")
     session = _common.read_json(opts["-S"])
@@ -18,6 +18,11 @@ def main():
     digest = _common.hmac_sha256(digest, b"policypcr", opts["-l"].encode(), bank_value)
     session["digest"] = digest.hex()
     _common.write_json(opts["-S"], session)
+    if opts["-L"]:
+        # 2026-10-13, POLICY_PCR_ONLY: PolicyPCR is the last (and only) policy step, so -L
+        # here is what writes out the final digest - mirrors tpm2_policyauthvalue's own -L.
+        with open(opts["-L"], "w") as f:
+            f.write(digest.hex())
 
 
 if __name__ == "__main__":

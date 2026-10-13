@@ -8,16 +8,22 @@ import _common
 
 def main():
     opts = _common.parse_args(sys.argv[1:], ["-C", "-g", "-u", "-r", "-i", "-p", "-L", "-a"])
-    for flag in ("-C", "-g", "-u", "-r", "-i", "-p", "-a"):
+    for flag in ("-C", "-g", "-u", "-r", "-i", "-a"):
         if not opts[flag]:
             _common.die(f"Missing {flag}")
     primary = _common.read_json(opts["-C"])
     primary_key = bytes.fromhex(primary["primary_key"])
 
-    kind, _session, auth_path = _common.read_auth_spec(opts["-p"])
-    if kind != "file":
-        _common.die("tpm2_create only accepts a plain file: auth spec.")
-    auth_value = _common.read_auth_value(auth_path)
+    if opts["-p"] is None:
+        # 2026-10-13, the POLICY_PCR_ONLY "no extra key" opt-in: -p omitted entirely means no
+        # auth value at all (real tpm2_create's own default when -p is not given) - matches a
+        # real chip's behavior for an object meant to be authorized by policy alone.
+        auth_value = b""
+    else:
+        kind, _session, auth_path = _common.read_auth_spec(opts["-p"])
+        if kind != "file":
+            _common.die("tpm2_create only accepts a plain file: auth spec.")
+        auth_value = _common.read_auth_value(auth_path)
     # Real TPM2 semantics (TPM2_Create -> AdjustAuthSize): the authValue may be no larger than
     # the digest size of the object's nameAlg - 32 bytes for sha256. A 64-character hex string
     # written verbatim as the auth (twice that) is refused by every real chip; modeled here so

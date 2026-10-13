@@ -41,6 +41,18 @@ OBJECT_ATTRIBUTES_PCR = "fixedtpm|fixedparent|noda"
 
 POLICY_UNBOUND = []
 POLICY_PCR = ["pcr", "authvalue"]
+# PCR-only, no auth value at all (2026-10-13, owner's explicit design decision - "if you are
+# booting this PCR you are good to go, ideally with no extra key"): the object carries no
+# password of any kind (nothing is even written to it at seal time) - satisfying PolicyPCR
+# alone unseals it. This is a deliberate, explicit opt-in (never the default - see
+# validate_request's require_auth handling), NOT a relaxation of POLICY_PCR's own object
+# shape: an attacker who can reach the TPM while it happens to be in the right boot state can
+# unseal with nothing else, by design - see ROADMAP.md's "PCR-only TPM keyslots" entry for the
+# full threat-model discussion (this trades the "also needs a locally-held secret" property
+# for "no secret to lose/sync/leak at all", which the owner judged correctly fits a
+# single-user personal machine, where that secondary secret wasn't actually buying a second
+# factor against anyone who already has your own level of access anyway).
+POLICY_PCR_ONLY = ["pcr"]
 
 PCR_MACHINE = "sha256:0,1,2,3"
 PCR_OS = "sha256:4,7"
@@ -131,14 +143,29 @@ def validate_request(msg: dict) -> None:
                 raise ProtocolError("Invalid or missing pcrs selection for profile=pcr.")
         elif "pcrs" in msg:
             raise ProtocolError("pcrs is only valid for profile=pcr.")
-        _validate_auth_secret_field(msg.get("auth_secret"))
+        require_auth = msg.get("require_auth", True)
+        if not isinstance(require_auth, bool):
+            raise ProtocolError("require_auth must be a boolean.")
+        if not require_auth and profile != "pcr":
+            # "unbound" with no auth value would leave NOTHING gating the object at all - PCR
+            # is the one remaining gate that justifies dropping the auth value; see
+            # POLICY_PCR_ONLY's own comment.
+            raise ProtocolError("require_auth=False is only valid for profile=pcr.")
+        if require_auth:
+            _validate_auth_secret_field(msg.get("auth_secret"))
+        elif "auth_secret" in msg:
+            raise ProtocolError("auth_secret must not be sent when require_auth=False.")
         _validate_plaintext_field(msg.get("plaintext"))
     elif op == "unseal":
-        _validate_auth_secret_field(msg.get("auth_secret"))
         container = msg.get("container")
         if not isinstance(container, dict):
             raise ProtocolError("Missing/invalid container.")
         validate_container(container)
+        if container_requires_auth(container):
+            _validate_auth_secret_field(msg.get("auth_secret"))
+        elif "auth_secret" in msg:
+            raise ProtocolError(
+                "auth_secret must not be sent to unseal a POLICY_PCR_ONLY container.")
 
 
 def _validate_auth_secret_field(value) -> None:
@@ -202,13 +229,16 @@ def validate_container(container: dict) -> None:
         if "pcrs" in container:
             raise ProtocolError("Unbound object must not carry a pcrs selection.")
     elif obj_attrs == OBJECT_ATTRIBUTES_PCR:
-        if policy != POLICY_PCR:
+        if policy not in (POLICY_PCR, POLICY_PCR_ONLY):
             raise ProtocolError(
-                "PCR-bound object must carry policy == ['pcr', 'authvalue'] - this is the "
-                "single most important structural check in this module: an object with "
-                "OBJECT_ATTRIBUTES_PCR (userwithauth cleared) but no PolicyAuthValue step "
-                "would let anyone who satisfies the PCR policy alone unseal it, with no auth "
-                "secret required at all (see ROADMAP.md's auth-value-gating fix).")
+                "PCR-bound object must carry policy == ['pcr', 'authvalue'] or (explicit "
+                "opt-in only, see POLICY_PCR_ONLY) == ['pcr'] - this is the single most "
+                "important structural check in this module: an object with "
+                "OBJECT_ATTRIBUTES_PCR (userwithauth cleared) and a policy that is neither of "
+                "these two frozen shapes could let anyone who satisfies the PCR policy alone "
+                "unseal it with no further gate at all, by accident rather than the explicit, "
+                "documented choice POLICY_PCR_ONLY represents (see ROADMAP.md's auth-value-"
+                "gating fix and its 'PCR-only TPM keyslots' entry).")
         pcrs = container.get("pcrs")
         if not isinstance(pcrs, str) or pcrs not in ALLOWED_PCRS:
             raise ProtocolError("PCR-bound object has an invalid/missing pcrs selection.")
@@ -221,3 +251,10 @@ def validate_container(container: dict) -> None:
 
 def is_pcr_bound(container: dict) -> bool:
     return container.get("object", {}).get("attributes") == OBJECT_ATTRIBUTES_PCR
+
+
+def container_requires_auth(container: dict) -> bool:
+    """False only for a POLICY_PCR_ONLY container (the explicit "no extra key" opt-in) -
+    every other known shape (unbound, or PCR + authvalue) requires an auth_secret. Call only
+    after validate_container has already accepted this container."""
+    return container.get("policy") != POLICY_PCR_ONLY

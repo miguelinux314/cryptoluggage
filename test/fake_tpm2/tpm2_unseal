@@ -15,7 +15,9 @@ def main():
     attrs = set(obj["attributes"].split("|"))
 
     kind, session_path, auth_path = _common.read_auth_spec(opts["-p"])
-    auth_value = _common.read_auth_value(auth_path)
+    # auth_path is None only for a bare "session:<ctx>" spec (2026-10-13, POLICY_PCR_ONLY's
+    # "no extra key" opt-in - see _common.read_auth_spec) - the "file" kind always has one.
+    auth_value = _common.read_auth_value(auth_path) if auth_path is not None else b""
     auth_hash = _common.hmac_sha256(primary_key, b"auth", auth_value)
 
     if kind == "session":
@@ -26,8 +28,12 @@ def main():
         if session["digest"] != obj["policy_digest"]:
             _common.die("TPM_RC_POLICY_FAIL: policy digest mismatch (wrong/incomplete policy "
                         "command sequence, or PCR state changed since sealing).")
-        if not hmac_compare(auth_hash, bytes.fromhex(obj["auth_hash"])):
-            _common.die("TPM_RC_AUTH_FAIL: wrong auth secret for PolicyAuthValue.")
+        if auth_path is not None:
+            if not hmac_compare(auth_hash, bytes.fromhex(obj["auth_hash"])):
+                _common.die("TPM_RC_AUTH_FAIL: wrong auth secret for PolicyAuthValue.")
+        # else: no PolicyAuthValue step was part of this policy at all (POLICY_PCR_ONLY) - the
+        # policy digest match above is the entire authorization, exactly like a real chip: a
+        # policy session's own digest check is independent of PolicyAuthValue's.
     else:
         if "userwithauth" not in attrs:
             _common.die("TPM_RC_AUTH_TYPE: this object requires a policy session; no direct "

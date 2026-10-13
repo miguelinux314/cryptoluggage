@@ -1512,6 +1512,35 @@ def print_upgrade_recommendation_if_needed(luggage):
     print()
 
 
+def print_tpm_os_incompatibility_warning_if_needed(luggage):
+    """After a successful open, a compact, informational-only nudge for every enrolled TPM
+    keyslot bound to the OS PCR bank that can no longer be unsealed right now (see
+    Luggage._check_tpm_os_compatibility) - almost always a kernel/bootloader/Secure Boot change
+    since enrollment. Never blocks anything: the Luggage already opened successfully through a
+    different keyslot/factor, this is purely "you may want to re-enroll this one". Framed with
+    a thin `<>` divider above and below, matching the owner's own requested shape, rather than
+    the boxed style used for the System/Luggage info boxes - this is deliberately NOT another
+    box, since it is an aside about something separate from the Luggage that was just opened.
+    """
+    slot_ids = getattr(luggage, "tpm_os_incompatible_slot_ids", None)
+    if not slot_ids:
+        return
+    divider = prompt_toolkit.formatted_text.FormattedText([(_BOX_WARN_STYLE, "<>")])
+    for slot_id in slot_ids:
+        print_formatted_text(divider, file=sys.stdout)
+        print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
+            (_BOX_WARN_STYLE, "⚠ "),
+            (_BOX_LABEL_STYLE, f"Key {slot_id} is not compatible with the current OS "
+                                "(re-enroll: "),
+            (_BOX_ACCENT_STYLE, "key remove"),
+            (_BOX_LABEL_STYLE, ", then "),
+            (_BOX_ACCENT_STYLE, "key add tpm os"),
+            (_BOX_LABEL_STYLE, ")."),
+        ]), file=sys.stdout)
+        print_formatted_text(divider, file=sys.stdout)
+    print()
+
+
 class SecretNotFoundError(Exception):
     def __init__(self, secret_name):
         super().__init__(f"Secret '{secret_name}' not found.")
@@ -1568,6 +1597,117 @@ def _v2_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
     if identity.attachments or list(identity.fields.keys()) != ["value"]:
         return None
     return identity.fields["value"]
+
+
+# --- Richer CSV shape (2026-10-13): one row per (secret, identity), losslessly covering every
+# identities/fields/attachments combination the legacy flat two-column shape above cannot -
+# detected on import by its exact header row; a plain, headerless two-column file is still the
+# legacy flat shape, read exactly as `import_secret_csv` always has. Attachment CONTENT never
+# goes in the CSV itself (it's binary/arbitrary-size); each attachment is written to its own
+# file under a caller-chosen directory, with only the filename referenced from attachments_json.
+_RICH_CSV_HEADER = ["secret_name", "type_or_site", "identity_index", "fields_json",
+                    "attachments_json"]
+# The explicit "I don't want attachment content exported at all" sentinel (owner's own
+# suggestion) - metadata (name/type) still appears in attachments_json, "file" is null.
+_DISCARD_ATTACHMENTS_SENTINEL = "/dev/null"
+
+
+def _safe_attachment_filename(counter: int, secret_name: str, identity_index: int,
+                              attachment_name: str) -> str:
+    """A filesystem-safe, collision-free filename for one attachment's exported content -
+    the counter alone already guarantees uniqueness; the rest is just for human readability
+    when browsing the attachments_dir directly."""
+    readable = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{secret_name}_{identity_index}_{attachment_name}")
+    return f"{counter:04d}_{readable[:80]}"
+
+
+def _export_rich_csv_rows(luggage, attachments_dir: "str | None"):
+    """Build every row for the rich CSV shape, writing attachment content to attachments_dir
+    as a side effect (unless attachments_dir is the discard sentinel). Raises ValueError (the
+    caller turns this into a clean refusal) if any secret has an attachment and
+    attachments_dir was not given at all - unlike the discard sentinel, a bare omission is
+    never silently treated as "discard"."""
+    discard = attachments_dir == _DISCARD_ATTACHMENTS_SENTINEL
+    if attachments_dir and not discard:
+        os.makedirs(attachments_dir, mode=0o700, exist_ok=True)
+    rows = []
+    attachment_counter = 0
+    for name, secret in sorted(luggage.secrets.items()):
+        if not secret.identities:
+            rows.append([name, secret.type_or_site, "", "{}", "[]"])
+            continue
+        for identity_index, identity in enumerate(secret.identities):
+            attachments_out = []
+            for attachment in identity.attachments:
+                if not attachments_dir:
+                    raise ValueError(
+                        f"Secret {name!r} (identity {identity_index}) has an attachment "
+                        f"({attachment.name!r}) - pass attachments_dir (a directory to save "
+                        f"attachment files into, or {_DISCARD_ATTACHMENTS_SENTINEL!r} to "
+                        f"explicitly discard attachment content) to export it.")
+                if discard:
+                    attachments_out.append(
+                        {"name": attachment.name, "type": attachment.type, "file": None})
+                    continue
+                attachment_counter += 1
+                filename = _safe_attachment_filename(
+                    attachment_counter, name, identity_index, attachment.name)
+                content = luggage.get_secret_attachment(name, identity_index, attachment.name)
+                out_path = os.path.join(attachments_dir, filename)
+                fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(content)
+                attachments_out.append(
+                    {"name": attachment.name, "type": attachment.type, "file": filename})
+            rows.append([name, secret.type_or_site, str(identity_index),
+                        json.dumps(identity.fields), json.dumps(attachments_out)])
+    return rows
+
+
+def _import_rich_csv_rows(luggage, raw_rows: list, attachments_dir: "str | None"):
+    """Inverse of _export_rich_csv_rows: raw_rows excludes the header. Groups rows by
+    secret_name (in file order, which is also identity_index order by construction - never
+    re-sorted, so an edited-by-hand file's row order is trusted) and builds one model.Secret
+    per group. Returns (secrets_by_name, pending_attachments) - pending_attachments is a list
+    of (secret_name, identity_index, name, type, filename) to attach AFTER every secret is
+    inserted (set_secret_attachment needs the secret to already exist)."""
+    secrets_by_name = {}
+    order = []
+    pending_attachments = []
+    for row_number, row in enumerate(raw_rows, start=2):  # +1 header, +1 1-indexed
+        if len(row) != 5:
+            print(f"Warning: skipping malformed row {row_number} (expected 5 columns, got "
+                 f"{len(row)}).")
+            continue
+        name, type_or_site, identity_index_str, fields_json, attachments_json = row
+        try:
+            fields = json.loads(fields_json)
+            attachments = json.loads(attachments_json)
+        except json.JSONDecodeError as ex:
+            print(f"Warning: skipping row {row_number} (malformed JSON: {ex}).")
+            continue
+        if name not in secrets_by_name:
+            secrets_by_name[name] = model.Secret(type_or_site=type_or_site, identities=[])
+            order.append(name)
+        secret = secrets_by_name[name]
+        if identity_index_str == "":
+            continue  # a secret with zero identities - nothing to add
+        identity_index = len(secret.identities)
+        secret.identities.append(model.Identity(fields=fields))
+        for attachment in attachments:
+            filename = attachment.get("file")
+            if filename is None:
+                print(f"Warning: attachment {attachment.get('name')!r} on {name!r} (row "
+                     f"{row_number}) has no file (discarded at export time) - skipped.")
+                continue
+            if not attachments_dir:
+                print(f"Warning: attachment {attachment.get('name')!r} on {name!r} (row "
+                     f"{row_number}) needs attachments_dir - skipped.")
+                continue
+            pending_attachments.append(
+                (name, identity_index, attachment.get("name"), attachment.get("type"),
+                 os.path.join(attachments_dir, filename)))
+    return [secrets_by_name[name] for name in order], order, pending_attachments
 
 
 class Main:
@@ -1726,20 +1866,45 @@ class Main:
                 print(f"No secrets found matching filter {filter!r}.")
 
     @autofire.method("isecrets", "is", category="secrets", surfaces="shell")
-    def import_secret_csv(self, csv_path):
+    def import_secret_csv(self, csv_path, attachments_dir=None):
         """Import a CSV of secrets into the luggage.
-        The CSV must have at least two columns. The first column must contain keys
-        and the second column must contain their values.
 
-        format_version 2 only: each row becomes a structured `model.Secret` in the same
-        flat shape `_v2_wrap_flat_secret`/`_v2_unwrap_flat_secret` use everywhere else this
-        mapping is needed (one Identity, one field named "value") - the straightforward,
-        lossless shape for migrating a plain name/value secret. A v2 secret created this way
-        can later be given more identities/fields/attachments via `secret set` - this import
-        path just covers the common "flat secret" case CSV can actually represent.
+        Two shapes are recognized, by the first row alone:
+        - The legacy flat shape (no header, at least two columns: name, value) - each row
+          becomes a structured `model.Secret` in the same flat shape `_v2_wrap_flat_secret`/
+          `_v2_unwrap_flat_secret` use everywhere else this mapping is needed (one Identity,
+          one field named "value"). Works for format_version 1 and 2 alike.
+        - The richer shape `esecrets` now produces for format_version 2 (header row exactly
+          `secret_name,type_or_site,identity_index,fields_json,attachments_json`) - one row
+          per (secret, identity), losslessly covering multiple identities/fields/attachments.
+          format_version 2 only.
+
+        :param attachments_dir: only meaningful for the richer shape: the directory
+          `esecrets attachments_dir=...` saved attachment files into (ignored for the flat
+          shape, and for any attachment whose "file" was null - discarded at export time).
         """
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
+
+        is_v2 = self.luggage.params.format_version == 2
+        if is_v2 and raw_rows and raw_rows[0] == _RICH_CSV_HEADER:
+            secrets_to_add, names, pending_attachments = _import_rich_csv_rows(
+                self.luggage, raw_rows[1:], attachments_dir)
+            existing_secret_count = sum(1 for n in names if n in self.luggage.secrets)
+            if existing_secret_count:
+                if str(existing_secret_count) != prompt_toolkit.prompt(
+                        f"About to overwrite {existing_secret_count} elements. Type "
+                        f"{existing_secret_count} to confirm: "):
+                    print("Typed text did not match. (Nothing was inserted nor overwriten)")
+                    return False
+            for name, secret in zip(names, secrets_to_add):
+                self.luggage.secrets[name] = secret
+            for secret_name, identity_index, att_name, att_type, file_path in pending_attachments:
+                with open(file_path, "rb") as f:
+                    content = f.read()
+                self.luggage.set_secret_attachment(
+                    secret_name, identity_index, att_name, att_type, content)
+            return True
 
         rows = []
         for row_number, row in enumerate(raw_rows, start=1):
@@ -1756,25 +1921,29 @@ class Main:
                     f"About to overwrite {existing_secret_count} elements. Type {existing_secret_count} to confirm: "):
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
                 return False
-        is_v2 = self.luggage.params.format_version == 2
         for name, value in rows:
             self.luggage.secrets[name] = _v2_wrap_flat_secret(name, value) if is_v2 else value
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
-    def export_secret_csv(self, csv_path, force=False):
-        """Export all secrets into a unencrypted CSV file.
-        The CSV will have two columns. The first column will contain keys and the second column
-        will contain their values.
+    def export_secret_csv(self, csv_path, force=False, attachments_dir=None):
+        """Export all secrets into an unencrypted CSV file.
+
+        format_version 1: unchanged - two columns, name and value.
+
+        format_version 2: a richer shape (2026-10-13) - one row per (secret, identity), with
+        a header row `secret_name,type_or_site,identity_index,fields_json,attachments_json`,
+        losslessly covering every identities/fields/attachments combination (no more "skipped,
+        too rich to flatten" case - everything exports now). Attachment CONTENT is never
+        embedded in the CSV; each attachment's bytes are written to their own file under
+        attachments_dir, referenced by filename from attachments_json.
+
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           csv_path. Pass true/--force to allow overwriting.
-
-        format_version 2 only: a secret in the simple "flat" shape `isecrets`/`secret set`'s
-        single-identity-single-"value"-field convention produces round-trips as name/value,
-        same as format_version 1. A secret that has grown beyond that shape (more than one
-        Identity, more than one field, any attachment, or a type_or_site that no longer
-        matches its own name) cannot be flattened into two CSV columns without silently
-        dropping data - those are skipped with a warning naming each one, never exported
-        partially/incorrectly.
+        :param attachments_dir: format_version 2 only. Where to save attachment files - a
+          directory (created if missing, 0700) or the literal string "/dev/null" to
+          explicitly discard attachment CONTENT (metadata - name/type - still appears in the
+          CSV either way). Required (raises) if any secret actually has an attachment;
+          ignored if none do.
         """
         csv_path = os.path.expanduser(csv_path)
         if not parse_bool_flag(force) and os.path.exists(csv_path):
@@ -1782,27 +1951,24 @@ class Main:
                   f"(--force on the command line) to overwrite. Nothing was exported.")
             return False
         is_v2 = self.luggage.params.format_version == 2
-        skipped = []
-        rows_to_write = []
-        for name, value in sorted(self.luggage.secrets.items()):
-            if not is_v2:
-                rows_to_write.append((name, value))
-                continue
-            flat_value = _v2_unwrap_flat_secret(name, value)
-            if flat_value is None:
-                skipped.append(name)
-            else:
-                rows_to_write.append((name, flat_value))
+        if is_v2:
+            try:
+                rows_to_write = _export_rich_csv_rows(self.luggage, attachments_dir)
+            except ValueError as ex:
+                print(f"{ex} Nothing was exported.")
+                return False
+            fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", newline="") as secrets_file:
+                writer = csv.writer(secrets_file)
+                writer.writerow(_RICH_CSV_HEADER)
+                writer.writerows(rows_to_write)
+            return True
+        rows_to_write = list(sorted(self.luggage.secrets.items()))
         fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
             for name, value in rows_to_write:
                 writer.writerow([name, value])
-        if skipped:
-            print(f"Warning: {len(skipped)} secret(s) skipped (not in the simple flat shape "
-                  f"isecrets/secret set's \"value\" field convention uses - CSV can only hold "
-                  f"a flat name/value pair, not multiple identities/fields/attachments): "
-                  f"{', '.join(skipped)}.")
 
     @autofire.method("srm", "rmsecret", category="secrets", surfaces="shell")
     def delete_secret(self, secret_key):
@@ -2337,7 +2503,8 @@ class Main:
         return None
 
     @autofire.method("key-add", category="keyslots", surfaces="shell", hidden=True)
-    def add_key(self, type: str = None, mode: str = None, output: str = None) -> bool:
+    def add_key(self, type: str = None, mode: str = None, output: str = None,
+               no_auth: bool = False) -> bool:
         """Add a key: a password (a passphrase you type), this machine's tpm, a fido hardware
         security key, or a printable recovery code.
 
@@ -2350,6 +2517,11 @@ class Main:
         :param mode: only for type "tpm": "machine", "os" or "session" (asked for when not
           given; ignored for every other type).
         :param output: only for type "recovery": where to write the PDF (ignored otherwise).
+        :param no_auth: only for type "tpm", mode "machine"/"os" (2026-10-13, "no extra key"
+          opt-in): seals with PCR alone, no local auth-secret file at all - booting into the
+          right PCR state is the only gate, nothing to lose/sync/leak. Refused for mode
+          "session" (there is nothing that actually expires at reboot under PCR alone - see
+          Tpm2Factor's own docstring) and ignored for every non-tpm type.
         :return: True if a key was enrolled; False if aborted.
         """
         # NB: `type` here is this parameter; the builtin type() is not used in this method.
@@ -2386,7 +2558,14 @@ class Main:
             print(f"Unknown TPM scope {mode!r}. Choose one of: machine, os, session. No "
                   "keyslot was enrolled.")
             return False
-        return self.add_tpm(**{mode: True})
+        if no_auth and mode == "session":
+            print("no_auth cannot be combined with mode=session: 'session' only means "
+                  "anything because the local auth secret (tmpfs) is what expires at "
+                  "reboot - a PCR-only slot has nothing that actually expires then. Choose "
+                  "machine or os for a no_auth key, or drop no_auth for a real session key. "
+                  "No keyslot was enrolled.")
+            return False
+        return self.add_tpm(no_auth=no_auth, **{mode: True})
 
     def add_keyslot(self) -> bool:
         """Enroll an additional passphrase that can also unlock this Luggage.
@@ -2769,7 +2948,8 @@ class Main:
               f"Luggage on its own.")
         return True
 
-    def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False) -> bool:
+    def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False,
+               no_auth: bool = False) -> bool:
         """Enroll this machine's TPM as an additional way to unlock this Luggage.
 
         Not a command of its own - `key add tpm <mode>` (or the guided `key add`) is the
@@ -2796,6 +2976,8 @@ class Main:
         :param machine: PCR-bound to the firmware level (PCR 0-3).
         :param os: PCR-bound to the boot chain (PCR 4,7).
         :param session: unbound but ephemeral (tmpfs secret, gone at the next reboot).
+        :param no_auth: machine/os only (2026-10-13, "no extra key" opt-in) - PCR match alone
+          is the only gate, no local auth-secret file at all. Refused for session.
         :return: True if enrolled; False if aborted (including zero or several levels chosen,
           which enrolls nothing).
         """
@@ -2811,11 +2993,13 @@ class Main:
                   + " No keyslot was enrolled.")
             return False
         level = chosen[0]
+        require_auth = not parse_bool_flag(no_auth)
         if level == "session":
-            return self.trust_machine(bind="none", session=True)
-        return self.trust_machine(bind=level, session=False)
+            return self.trust_machine(bind="none", session=True, require_auth=True)
+        return self.trust_machine(bind=level, session=False, require_auth=require_auth)
 
-    def trust_machine(self, bind: str = "none", session: bool = False) -> bool:
+    def trust_machine(self, bind: str = "none", session: bool = False,
+                      require_auth: bool = True) -> bool:
         """Enroll this machine's TPM (the level-agnostic implementation behind `key add tpm`,
         which only ever asks for machine, os or session).
 
@@ -2825,6 +3009,11 @@ class Main:
         :param session: if true, the local auth secret is stored in the runtime directory
           (tmpfs) instead of the home directory, so this slot stops working at the next reboot
           by design, and is never written under your home directory.
+        :param require_auth: False only for bind="machine"/"os" with session=False
+          (2026-10-13, "no extra key" opt-in) - PCR match alone is the only gate; no local
+          auth-secret file is written at all. Refused for bind="none" (nothing would gate it)
+          and for session=True (nothing actually expires at reboot under PCR alone - see
+          Tpm2Factor's own docstring).
         :return: True if enrolled; False if aborted.
         """
         from cryptoluggage.tpm_keyslot import Tpm2Factor, select_backend, BIND_LEVELS
@@ -2838,6 +3027,11 @@ class Main:
             print(f"bind must be one of {sorted(BIND_LEVELS)}, got {bind!r}.")
             return False
         session = parse_bool_flag(session)
+        require_auth = parse_bool_flag(require_auth)
+        if not require_auth and (bind == "none" or session):
+            print("require_auth=False is only valid for bind='machine' or bind='os' with "
+                  "session=False. No keyslot was enrolled.")
+            return False
 
         backend = select_backend()
         if backend is None:
@@ -2861,20 +3055,34 @@ class Main:
                   f"{hello.get('detail', '(no detail)')}")
             return False
 
-        factor = Tpm2Factor(bind=bind, session=session, backend=backend)
+        factor = Tpm2Factor(bind=bind, session=session, backend=backend,
+                           require_auth=require_auth)
         existing = factor.find_matching_slot(self.luggage)
         if existing is not None:
-            print(f"This exact TPM configuration (bind={bind!r}, session={session}) is "
-                  f"already enrolled as keyslot {existing}. Nothing to do.")
+            print(f"This exact TPM configuration (bind={bind!r}, session={session}, "
+                  f"require_auth={require_auth}) is already enrolled as keyslot {existing}. "
+                  f"Nothing to do.")
             return False
 
-        preamble = (
-            "Seals the master key inside this TPM chip, plus a local per-user secret kept "
-            "outside the Luggage (never backed up with it). Losing that secret, or moving "
-            "the Luggage to another machine, disables ONLY this keyslot - your passphrase "
-            "and any other keyslot keep working.\n\n"
-            "Anyone who can run commands as you on this machine can open the Luggage this "
-            "way, no typing needed - your screen lock is the only barrier.")
+        if require_auth:
+            preamble = (
+                "Seals the master key inside this TPM chip, plus a local per-user secret kept "
+                "outside the Luggage (never backed up with it). Losing that secret, or moving "
+                "the Luggage to another machine, disables ONLY this keyslot - your passphrase "
+                "and any other keyslot keep working.\n\n"
+                "Anyone who can run commands as you on this machine can open the Luggage this "
+                "way, no typing needed - your screen lock is the only barrier.")
+        else:
+            preamble = (
+                "Seals the master key inside this TPM chip - no local secret file at all, "
+                "anywhere: booting into the right PCR state is the ONLY thing that opens "
+                "this keyslot. There is nothing to lose, sync, or leak, but also nothing to "
+                "revoke short of removing this keyslot from the Luggage itself (key remove) "
+                "or changing the PCR state that gates it.\n\n"
+                "Anyone (or anything) that can reach this TPM while the machine is in this "
+                "exact boot state can open the Luggage this way, no typing and no secondary "
+                "secret needed at all - your screen lock and whoever can query the TPM are "
+                "the only barriers.")
         level_texts = {
             "none": (
                 "No PCR binding - keeps working across every update, forever, until the TPM "
@@ -2914,8 +3122,9 @@ class Main:
         except KeyslotError as ex:
             print(f"{ex}")
             return False
-        print(f"Enrolled TPM keyslot {slot_id} (bind={bind}, session={session}). It can now "
-              f"open this Luggage on its own.")
+        no_auth_suffix = "" if require_auth else ", no local secret file at all"
+        print(f"Enrolled TPM keyslot {slot_id} (bind={bind}, session={session}"
+              f"{no_auth_suffix}). It can now open this Luggage on its own.")
         return True
 
     @autofire.method("tpm-install", category="keyslots", surfaces="shell", hidden=True)
@@ -4431,6 +4640,7 @@ def __main__():
     main._print_session_info(quiet=False, include_system=not banner_printed)
     print()
     print_upgrade_recommendation_if_needed(luggage)
+    print_tpm_os_incompatibility_warning_if_needed(luggage)
     while True:
         try:
             prompt = "Luggage"

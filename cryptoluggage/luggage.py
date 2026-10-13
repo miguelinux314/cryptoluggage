@@ -311,7 +311,7 @@ class KeyslotError(Exception):
 
 # Domain-separation constants for the two independently-encrypted fields of a keyslot. They
 # are hashed into fixed-length AAD blocks (never raw-concatenated with variable-length values -
-# see _signature_aad for the same reasoning).
+# see _identity_signature_payload for the same reasoning).
 _KEYSLOT_WRAP_DOMAIN = b"cryptoluggage-keyslot-wrap-v1"
 _KEYSLOT_LABEL_DOMAIN = b"cryptoluggage-keyslot-label-v1"
 
@@ -1065,29 +1065,6 @@ def _write_local_state_atomic(path: str, data: dict) -> None:
         raise
 
 
-# --- General-purpose signing primitive ------------------------------------------------------
-#
-# A stateless primitive: authenticate arbitrary caller-supplied bytes using a key derived
-# from the master secret. No opinion on ordering/chaining - a caller that wants a sequence of
-# tamper-evident, order-preserving records embeds its own predecessor reference inside the
-# `message` it signs (see the rollback detector below for an example); this used to be a
-# built-in prev_signature/prev_record_hash feature here, removed because its only internal
-# caller never actually used it (the rollback detector's anti-rollback property comes entirely
-# from a plain generation counter - see there), and baking rollback-detector-shaped chaining
-# into a primitive meant for signing arbitrary data in general didn't read clean. Symmetric (a
-# keyed MAC via AES-256-GCM, reusing LuggageAEAD rather than adding a separate HMAC code path)
-# - not a non-repudiable signature: verifying a record requires the same master secret that
-# produced it. For format_version >= 2 Luggages (which have a luggage_id, item 16), this DOES
-# persist a small amount of local, per-device nonce-safety state (device id + operation
-# counter - see _next_local_signing_nonce) so the shipped AEAD nonce never repeats even across
-# a very large number of signatures. format_version 1 (no luggage_id to key that local state
-# by) keeps the original random-nonce construction, unchanged. Used directly by callers
-# (`cl sign`/`cl sign verify`) AND internally by the rollback detector below.
-
-_SIGNATURE_VERSION = "cryptoluggage-signature-v1"
-_SIGNATURE_KEY_INFO = b"cryptoluggage-signature-v1"
-
-
 def _luggage_id_filename_token(luggage_id: str) -> str:
     """Fixed-length (64 hex char), filesystem-safe token derived from luggage_id, for use
     in a LOCAL STATE FILENAME only - never the raw value, regardless of its length/
@@ -1096,9 +1073,10 @@ def _luggage_id_filename_token(luggage_id: str) -> str:
     WOULD overflow a filename on every common filesystem (NAME_MAX is 255 bytes on ext4/
     most Linux filesystems) - sha256 keeps every local-state filename the same short length
     no matter how large a future identity key gets, and keeps the path-traversal safety
-    argument length-independent. Do NOT use this for an AAD builder (_keyslot_wrap_aad,
-    _keyslot_label_aad, _signature_aad, fido2_keyslot.py's _kek_salt/_derive_kek) - those
-    already hash luggage_id themselves for their own (different) reasons.
+    argument length-independent. Do NOT use this for an AAD/payload builder
+    (_keyslot_wrap_aad, _keyslot_label_aad, _identity_signature_payload, fido2_keyslot.py's
+    _kek_salt/_derive_kek) - those already hash luggage_id themselves for their own
+    (different) reasons.
 
     Consequence accepted, not fixed: any already-existing local-state file for a Luggage
     created before this landed becomes unreachable under this new hashed filename -
@@ -1106,11 +1084,6 @@ def _luggage_id_filename_token(luggage_id: str) -> str:
     an error, just a fresh baseline" design (same as the rollback detector's own handling
     of a missing record)."""
     return hashlib.sha256((luggage_id or "").encode("utf-8")).hexdigest()
-
-
-def _signing_state_path_for(luggage_id: str) -> str:
-    return os.path.join(
-        _local_state_dir(), f"signing-state-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 # --- Rollback detector (item 16, format_version >= 2 only) ------------------------------------
@@ -1169,70 +1142,39 @@ def _rollback_detector_info(format_version: int, kdf: str, luggage_id: str, name
     }
 
 
-def _next_local_signing_nonce(luggage_id: str) -> bytes:
-    """Reserve and durably persist the next nonce for THIS local device/installation's
-    signing operations under luggage_id, then return it - see ROADMAP.md's nonce-safety
-    item. The nonce is device_id (8 random bytes, generated once per local installation and
-    persisted forever) || operation_counter (4 bytes, strictly monotonic per device, never
-    reset). Two different devices occupy disjoint slices of the 96-bit nonce space by
-    construction - neither needs to coordinate with or trust the other, since they can't
-    communicate anyway, and the signing key they share is identical (both derived from the
-    same master secret).
-
-    Persisted (and durable - fsync'd, via _write_local_state_atomic) *before* this returns, so a
-    crash between reserving this value and actually using it to sign only wastes that one
-    counter value (a harmless gap), never reuses one on the next attempt.
-
-    Known residual limitation, not solved here (documented, same standard as the rollback
-    detector's own limitations): restoring the local machine itself from an OS-level snapshot
-    could revert this file to a stale value - a much narrower, rarer scenario than the
-    file-level backup/restore case _check_and_update_rollback_detector explicitly patches for
-    core content encryption.
-    """
-    path = _signing_state_path_for(luggage_id)
-    device_id = None
-    counter = 0
-    if os.path.exists(path):
-        try:
-            with open(path, "r") as f:
-                state = json.load(f)
-            candidate_device_id = bytes.fromhex(state["device_id"])
-            if len(candidate_device_id) == 8:
-                device_id = candidate_device_id
-                counter = int(state.get("operation_counter", 0))
-        except (json.JSONDecodeError, KeyError, ValueError, OSError):
-            device_id = None
-    if device_id is None:
-        device_id = secrets.token_bytes(8)
-        counter = 0
-
-    counter += 1
-    _write_local_state_atomic(path, {
-        "luggage_id": luggage_id,
-        "device_id": device_id.hex(),
-        "operation_counter": counter,
-    })
-    return device_id + counter.to_bytes(4, "big")
-
-
-def _derive_signature_key(raw_master_key: bytes) -> bytes:
-    """HKDF-expand a domain-separated signing key from the raw master key, independent of
-    whichever cipher format_version uses downstream - its own distinct info string so it can
-    never collide with any other purpose's key derived the same way."""
-    return HKDF(algorithm=hashes.SHA256(), length=LuggageAEAD.key_length_bytes, salt=None,
-                info=_SIGNATURE_KEY_INFO, backend=default_backend()).derive(raw_master_key)
-
-
 # --- PQ identity signing (format_version 2 only, Change A) -------------------------------------
 #
-# A sibling of _derive_signature_key immediately above: same input (the raw master key), same
-# technique (HKDF-SHA256, no salt), its own fixed info string so it can never collide with the
-# signature key, the content-encryption master key itself, or any future sibling derived the
-# same way. One-way: recovering raw_master_key (or any sibling derived key) from this seed is as
-# hard as inverting HKDF - compromising the ML-DSA-87 identity private key never exposes the
-# symmetric signature key or the master key, and vice versa. The identity private key is NEVER
-# stored on disk - always recomputed here, on demand, from _raw_master_key_bytes(), exactly like
-# _derive_signature_key's own output is never cached.
+# Design/convention note - "two derived keys, one job each" (2026-10-13, owner's explicit
+# decision): a format_version 2 Luggage derives exactly TWO working keys from its one random
+# master secret, via HKDF-SHA256 (no salt), each with its own fixed info string so neither can
+# ever collide with the other or with the master key itself:
+#   1. The master key itself (self.master_aead.key / _raw_master_key_bytes()) - CONFIDENTIALITY
+#      only. Used to encrypt every content row (secrets, tree, file content, the central index,
+#      keyslot private_info). Never used to produce anything verifiable by a third party.
+#   2. The ML-DSA-87 identity seed (_derive_identity_seed, immediately below) - INTEGRITY/
+#      AUTHENTICITY only. Used ONLY to sign (sign_identity()/the rollback detector) - never to
+#      encrypt or decrypt a single byte of Luggage content. Its public half IS this Luggage's
+#      luggage_id, so anyone can verify a signature without ever touching key 1 or the
+#      passphrase at all.
+# This is a deliberate split, not an accident of implementation: mixing "the key that decrypts
+# your secrets" and "the key that proves something was signed by you" into one role is exactly
+# the kind of key-reuse cryptographic hygiene warns against (a bug or side-channel in one
+# capability's use of the key could leak information useful against the other). An earlier
+# design had a THIRD derived key here - a symmetric signing key (_derive_signature_key,
+# removed 2026-10-13) backing a separate sign()/verify_signature() primitive (a keyed MAC: any
+# party who could verify a record could equally have forged it, since verifying needed the
+# same master secret that produced it) - that key is gone now: its only real capability
+# (authenticate something tied to this Luggage) is strictly subsumed by the asymmetric
+# identity above, which does the same job AND verifies without the passphrase, so keeping a
+# second, strictly-weaker signing key around bought nothing. format_version 1 has neither
+# concept (no luggage_id, no envelope) and therefore no signing capability at all - this was
+# always true for format_version 1 even before this cleanup, which only removed the
+# format-version-agnostic symmetric primitive format_version 1 Luggages used to also reach.
+#
+# One-way: recovering raw_master_key (or the identity seed) from the other is as hard as
+# inverting HKDF - compromising the ML-DSA-87 identity private key never exposes the master
+# key, and vice versa. The identity private key is NEVER stored on disk - always recomputed
+# here, on demand, from _raw_master_key_bytes().
 
 _IDENTITY_SEED_INFO = b"cryptoluggage-pq-identity-mldsa87-v1"
 _IDENTITY_SIGNATURE_VERSION = "cryptoluggage-identity-signature-v1"
@@ -1240,8 +1182,8 @@ _IDENTITY_SIGNATURE_VERSION = "cryptoluggage-identity-signature-v1"
 
 def _derive_identity_seed(raw_master_key: bytes) -> bytes:
     """HKDF-expand a 32-byte ML-DSA-87 seed from the raw master key - see the module comment
-    above. mldsa.MLDSA87PrivateKey.from_seed_bytes takes exactly a 32-byte seed, the same
-    length HKDF already produces for _derive_signature_key."""
+    above ("two derived keys, one job each"). mldsa.MLDSA87PrivateKey.from_seed_bytes takes
+    exactly a 32-byte seed, the same length HKDF produces here."""
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
                 info=_IDENTITY_SEED_INFO, backend=default_backend()).derive(raw_master_key)
 
@@ -1254,11 +1196,11 @@ def _identity_private_key(raw_master_key: bytes) -> "mldsa.MLDSA87PrivateKey":
 
 def _identity_signature_payload(version: str, luggage_id: str, timestamp: str,
                                 message: bytes) -> bytes:
-    """Build the signed payload for one identity-signature record - mirrors _signature_aad's
-    canonicalization-safety shape (fixed-length hashed fields only, no chain field, see Change
-    E): sha256(version) || sha256(luggage_id) || sha256(timestamp) || sha256(message). Each
-    variable-length field is hashed to a fixed 32 bytes before concatenation - never
-    raw-concatenate variable-length strings, which opens a canonicalization-ambiguity hole."""
+    """Build the signed payload for one identity-signature record: sha256(version) ||
+    sha256(luggage_id) || sha256(timestamp) || sha256(message). Each variable-length field is
+    hashed to a fixed 32 bytes before concatenation - never raw-concatenate variable-length
+    strings, which opens a canonicalization-ambiguity hole (e.g. a naive concatenation of
+    "ab"+"c" colliding with "a"+"bc")."""
     return (hashlib.sha256(version.encode("utf-8")).digest()
             + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
             + hashlib.sha256(timestamp.encode("utf-8")).digest()
@@ -1305,17 +1247,6 @@ def _canonical_record_bytes(record: dict) -> bytes:
     signs/verifies (see _check_and_update_rollback_detector/_read_rollback_detector) - never
     sent through the AEAD cipher itself."""
     return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def _signature_aad(luggage_id, timestamp: str, message: bytes) -> bytes:
-    """Build the AEAD associated data for one signature record. Each variable-length field
-    is hashed to a fixed 32 bytes before concatenation - never raw-concatenate
-    variable-length strings, which opens a canonicalization-ambiguity hole (e.g.
-    HMAC(k,"ab"+"c") colliding with HMAC(k,"a"+"bc") under naive concatenation)."""
-    return (hashlib.sha256(_SIGNATURE_KEY_INFO).digest()
-            + hashlib.sha256((luggage_id or "").encode("utf-8")).digest()
-            + hashlib.sha256(timestamp.encode("utf-8")).digest()
-            + hashlib.sha256(message).digest())
 
 
 def _tree_to_jsonable(node):
@@ -3698,6 +3629,102 @@ class Luggage:
             from cryptoluggage.tpm_keyslot import forget_local_auth_secret
             forget_local_auth_secret(self.params.luggage_id, slot_id)
 
+    def _cleanup_expired_session_tpm_keyslots(self) -> list:
+        """Automatic, best-effort: permanently remove any of THIS Luggage's own session-scoped
+        TPM keyslots that were enrolled on THIS machine but have expired since (a different
+        boot than the one that created them). A session-scoped TPM auth secret lives only in
+        tmpfs (tpm_keyslot.write_local_auth_secret) - once the boot that created it is gone, the
+        secret is gone forever and the keyslot can never be unsealed again on this or any other
+        machine: it is permanently dead weight, not "temporarily unavailable", so removing it
+        (rather than leaving it to clutter `key list` forever) is safe to do unconditionally.
+
+        Never touches a session-scoped TPM keyslot enrolled on a DIFFERENT machine, even if it
+        is equally unreachable here: a synced .lug file may carry another machine's still-
+        perfectly-valid session keyslot (it only expires on ITS OWN next reboot), and mistaking
+        "I don't recognize this one" for "this one is expired" would destroy it. The device_id
+        recorded in the slot's own label (Tpm2Factor.device_id(), f"tpm:{hostname}") is what
+        tells the two cases apart.
+
+        Never removes the last remaining keyslot (revoke_keyslot's own guard - left alone, not
+        an error, if that's the only thing blocking removal). Never raises.
+
+        :return: the slot_ids actually removed (possibly empty).
+        """
+        if not self.envelope_active:
+            return []
+        try:
+            import platform as _platform
+            from cryptoluggage.tpm_keyslot import Tpm2Factor, _current_boot_id_hash
+        except ImportError:
+            return []
+        current_boot = _current_boot_id_hash()
+        if current_boot is None:
+            return []
+        this_device_id = f"tpm:{_platform.node()}"
+        try:
+            listed = self.list_keyslots()
+        except KeyslotError:
+            return []
+        removed = []
+        for entry in listed:
+            if (entry.get("type") != Tpm2Factor.slot_type
+                    or entry.get("auth_scope") != "session"
+                    or entry.get("device_id") != this_device_id):
+                continue
+            creation_boot_hash = entry.get("creation_boot_hash")
+            if creation_boot_hash is None or creation_boot_hash == current_boot:
+                continue
+            slot_id = entry.get("slot_id")
+            try:
+                self.revoke_keyslot(slot_id)
+            except KeyslotError:
+                continue  # the last remaining keyslot, or already gone - leave it alone
+            removed.append(slot_id)
+        return removed
+
+    def _check_tpm_os_compatibility(self) -> list:
+        """Automatic, read-only, best-effort: for every enrolled TPM keyslot bound to the OS
+        PCR bank (bind="os") that still has a local auth secret on this machine, verify it can
+        actually be unsealed RIGHT NOW, and return the slot_ids of any that cannot - almost
+        always because a kernel/bootloader update (or a Secure Boot state change) moved the
+        measured PCR values since enrollment (see Tpm2Factor.unwrap). A slot with no local auth
+        secret here is skipped, not reported: that just means it was enrolled on a different
+        machine, which says nothing about OS compatibility on THIS one.
+
+        This performs a real (but harmless, read-only - it only ever unseals, never writes)
+        extra TPM broker round-trip per OS-bound slot that has a local secret here, on top of
+        whatever factor actually ended up opening the Luggage. Never raises; returns [] if
+        there is nothing to check (format_version 1, no envelope, no such slot).
+        """
+        if not self.envelope_active:
+            return []
+        try:
+            from cryptoluggage.tpm_keyslot import Tpm2Factor, read_local_auth_secret
+        except ImportError:
+            return []
+        try:
+            raw_slots = self._v2_read_keyslots()
+            listed_by_id = {entry.get("slot_id"): entry for entry in self.list_keyslots()}
+        except KeyslotError:
+            return []
+        incompatible = []
+        for slot in raw_slots:
+            slot_id = slot.get("slot_id")
+            entry = listed_by_id.get(slot_id)
+            if (entry is None or entry.get("type") != Tpm2Factor.slot_type
+                    or entry.get("pcr_binding") != "os"):
+                continue
+            if read_local_auth_secret(self.params.luggage_id, slot_id) is None:
+                continue
+            try:
+                wrapped = base64.b64decode(slot["wrapped_key"], validate=True)
+            except (KeyError, TypeError, ValueError, binascii.Error):
+                continue
+            factor = Tpm2Factor()
+            factor.unwrap(wrapped, self.params.luggage_id, slot_id, slot.get("params", {}))
+            incompatible.extend(factor.os_incompatible_slot_ids)
+        return incompatible
+
     def _rewrap_keyslot_for_new_passphrase(self, new_passphrase: "Passphrase",
                                            params: "LuggageParams") -> None:
         """change_passphrase for an envelope Luggage: rewrap one keyslot under the new
@@ -4027,6 +4054,20 @@ class Luggage:
                 PossibleRollbackDetected) as ex:
             self.close()
             raise ex
+
+        # Automatic TPM keyslot hygiene, right after a fully successful open - never run if the
+        # caller disabled TPM for this open at all (try_tpm=False, or CRYPTOLUGGAGE_NO_TPM=1):
+        # honoring that consistently matters more than catching every stale/incompatible slot
+        # on every single open. Both are best-effort and never raise - see their own docstrings.
+        self.tpm_session_keyslots_cleaned = []
+        self.tpm_os_incompatible_slot_ids = []
+        if (self.params.format_version == 2 and try_tpm
+                and os.environ.get("CRYPTOLUGGAGE_NO_TPM") != "1"):
+            # Cleanup first (removes dead session slots), then the compatibility check (on
+            # whatever is left) - so a slot just cleaned up never also gets reported as
+            # "incompatible": it is gone, not degraded.
+            self.tpm_session_keyslots_cleaned = self._cleanup_expired_session_tpm_keyslots()
+            self.tpm_os_incompatible_slot_ids = self._check_tpm_os_compatibility()
 
         # If opened in legacy mode, immediately save to upgrade to the new format
         if legacy:
@@ -4567,6 +4608,94 @@ class Luggage:
         index.items.pop(item_id, None)
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=2)
+
+    @staticmethod
+    def _resolve_identity_index(secret: "model.Secret", identity) -> int:
+        """Resolve an identity selector to a concrete index into secret.identities.
+
+        :param identity: an int index (negative indices work as usual), OR a str matched
+          against each identity's reserved "user" field (Identity.fields["user"] - the
+          identity's own name/label within this secret, by convention - see model.py). A str
+          match must be exact and unique; ambiguous or absent matches raise, they never guess.
+        :raises KeyError: name not found, or ambiguous (matches more than one identity).
+        :raises IndexError: int index out of range.
+        """
+        if isinstance(identity, str):
+            matches = [i for i, ident in enumerate(secret.identities)
+                      if ident.fields.get("user") == identity]
+            if not matches:
+                raise KeyError(f"No identity with user={identity!r} on this secret.")
+            if len(matches) > 1:
+                raise KeyError(
+                    f"{len(matches)} identities have user={identity!r} on this secret - "
+                    f"ambiguous, use a positional index instead.")
+            return matches[0]
+        index = identity
+        if not (-len(secret.identities) <= index < len(secret.identities)):
+            raise IndexError(f"This secret has no identity at index {index}.")
+        return index % len(secret.identities)
+
+    def set_secret_attachment(self, secret_name: str, identity, name: str, type: str,
+                              data: bytes) -> None:
+        """Add (or replace, by attachment name) an attached file on one identity of an
+        EXISTING secret - the concrete, working mechanism behind model.Attachment, which by
+        itself is only a data-model pointer (see its docstring). format_version 2 only.
+
+        Writes data as a fresh logical item (Luggage._v2_write_file_content - the same
+        mechanism user-visible files use, transparently chained if data is too big for one
+        block) and commits the updated secret as a single, whole replacement, exactly like
+        any other `luggage.secrets[name] = ...` write. Replacing an existing attachment of the
+        same name allocates a NEW item_id for the new content; the old one is left to the
+        normal orphan sweep (SecretsDict._cleanup_orphaned_attachments, already wired into
+        every secret write) rather than deleted here directly - this method never mutates the
+        Secret/Identity objects already in self.secrets in place (it builds a fresh copy and
+        reassigns), specifically so that sweep still sees the correct OLD attachment list to
+        compare against, not an already-mutated one.
+
+        :param identity: see _resolve_identity_index - an int index or a "user" field value.
+        :raises KeyError: secret_name not found, or identity selector ambiguous/not found.
+        :raises IndexError: identity index out of range.
+        """
+        secret = self.secrets[secret_name]
+        index = self._resolve_identity_index(secret, identity)
+        item_id = self._v2_write_file_content(bytes(data))
+        new_identities = list(secret.identities)
+        old_identity = new_identities[index]
+        new_attachments = [a for a in old_identity.attachments if a.name != name]
+        new_attachments.append(model.Attachment(name=name, type=type, item_id=item_id))
+        new_identities[index] = model.Identity(
+            fields=dict(old_identity.fields), attachments=new_attachments)
+        self.secrets[secret_name] = model.Secret(
+            type_or_site=secret.type_or_site, identities=new_identities)
+
+    def get_secret_attachment(self, secret_name: str, identity, name: str) -> bytes:
+        """Inverse of set_secret_attachment: read one attachment's content back.
+        :raises KeyError: secret/identity/attachment name not found.
+        """
+        secret = self.secrets[secret_name]
+        index = self._resolve_identity_index(secret, identity)
+        for attachment in secret.identities[index].attachments:
+            if attachment.name == name:
+                return self._v2_read_file_content(attachment.item_id)
+        raise KeyError(f"No attachment named {name!r} on this identity.")
+
+    def remove_secret_attachment(self, secret_name: str, identity, name: str) -> None:
+        """Remove one attachment (by name) from one identity of an existing secret. The
+        underlying content is reclaimed by the normal orphan sweep on this same write (see
+        set_secret_attachment's docstring on why this never mutates in place).
+        :raises KeyError: secret/identity/attachment name not found.
+        """
+        secret = self.secrets[secret_name]
+        index = self._resolve_identity_index(secret, identity)
+        old_identity = secret.identities[index]
+        if not any(a.name == name for a in old_identity.attachments):
+            raise KeyError(f"No attachment named {name!r} on this identity.")
+        new_identities = list(secret.identities)
+        new_identities[index] = model.Identity(
+            fields=dict(old_identity.fields),
+            attachments=[a for a in old_identity.attachments if a.name != name])
+        self.secrets[secret_name] = model.Secret(
+            type_or_site=secret.type_or_site, identities=new_identities)
 
     def _v2_read_keyslots(self) -> list:
         """format_version 2 only: read and parse the padded keyslots row (id=0) - the v2
@@ -5451,94 +5580,24 @@ class Luggage:
 
     def _raw_master_key_bytes(self) -> bytes:
         """Return this Luggage's raw master key bytes, independent of which cipher
-        (Fernet/AEAD) format_version wraps it in. Used by format-version-agnostic features
-        (the signing primitive's signing_key, which the rollback detector also signs its
-        records with) to derive their own domain-separated sub-keys via HKDF, regardless of
-        format_version."""
+        (Fernet/AEAD) format_version wraps it in. Used to derive the ML-DSA-87 identity seed
+        (_derive_identity_seed) that sign_identity()/the rollback detector sign with, via HKDF,
+        regardless of format_version."""
         if self.master_aead is not None:
             return self.master_aead.key
         return self.master_fernet.raw_key
 
-    def sign(self, message: "Passphrase", timestamp: str = None) -> dict:
-        """Authenticate arbitrary bytes using a key derived from this Luggage's master
-        secret. Stateless: this Luggage keeps no record of past calls and has no opinion on
-        ordering - a caller that wants a chain of tamper-evident records embeds its own
-        predecessor reference (e.g. a previous record's hash) directly in `message` before
-        calling sign() again; this primitive does not do that bookkeeping itself (it used to,
-        via a prev_signature parameter - removed: its only internal caller, the rollback
-        detector, never actually used it, since its own anti-rollback property comes entirely
-        from a plain generation counter, not from hash-chaining - see
-        _check_and_update_rollback_detector). (format_version >= 2 only: a small amount of
-        local, per-device state - a device id and an operation counter, see
-        _next_local_signing_nonce - IS persisted, purely for nonce-safety, not for chaining;
-        format_version 1 has none.)
-
-        This is a symmetric authentication primitive (a keyed MAC via AES-256-GCM, reusing
-        LuggageAEAD), not a non-repudiable signature: anyone who can verify a record (i.e.
-        has this Luggage's passphrase) could equally have forged it. Works for
-        format_version 1 and 2 Luggages alike.
-
-        :param message: the bytes (or str, encoded as UTF-8) to authenticate.
-        :param timestamp: ISO-8601 string to embed and authenticate. Defaults to the current
-          UTC time if not given.
-        :return: a JSON-serializable dict: {"version", "luggage_id", "timestamp",
-          "message_hash", "tag"}. "message_hash" is informational/display only - re-derived
-          independently by verify_signature, not trusted from the record itself.
-        """
-        message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
-        if timestamp is None:
-            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-        aad = _signature_aad(self.params.luggage_id, timestamp, message)
-        signature_key = _derive_signature_key(self._raw_master_key_bytes())
-        # format_version >= 2 (has a luggage_id): a local, per-device nonce, never repeating
-        # and never randomly generated (see _next_local_signing_nonce). format_version 1 (no
-        # luggage_id to key that local state by) keeps the original random-nonce construction.
-        nonce = (_next_local_signing_nonce(self.params.luggage_id)
-                if self.params.luggage_id is not None else None)
-        tag = LuggageAEAD(key=signature_key).encrypt_binary(b"", aad=aad, nonce=nonce)
-
-        return {
-            "version": _SIGNATURE_VERSION,
-            "luggage_id": self.params.luggage_id,
-            "timestamp": timestamp,
-            "message_hash": hashlib.sha256(message).hexdigest(),
-            "tag": tag.hex(),
-        }
-
-    def verify_signature(self, message: "Passphrase", record: dict) -> bool:
-        """Verify a record produced by sign(). Returns True/False (rather than raising) -
-        unlike decrypt_row, this isn't on this Luggage's own critical open-time path, and
-        callers checking a signature typically want a plain boolean.
-
-        Only the fields independently re-derived here (from message and this Luggage's own
-        master secret/luggage_id) participate in the decision - record's own "message_hash"
-        text field is never trusted as a verification input, only its "timestamp" (itself
-        part of what was authenticated - a tampered timestamp simply fails to verify) and
-        "tag".
-
-        :param message: the same bytes (or str) originally passed to sign().
-        :param record: the record returned by sign().
-        """
-        try:
-            message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
-            aad = _signature_aad(self.params.luggage_id, record["timestamp"], message)
-            signature_key = _derive_signature_key(self._raw_master_key_bytes())
-            LuggageAEAD(key=signature_key).decrypt_binary(bytes.fromhex(record["tag"]), aad=aad)
-            return True
-        except Exception:
-            return False
-
     def sign_identity(self, message: "Passphrase", timestamp: str = None) -> dict:
         """Asymmetrically sign using this Luggage's ML-DSA-87 identity (public key ==
-        self.params.luggage_id, format_version 2 only). Unlike sign() (a symmetric MAC -
-        verifying requires this Luggage's passphrase), a record from this method is
-        independently verifiable by anyone holding only the public key - see the
-        module-level verify_identity_signature(), which needs no passphrase, no open
-        Luggage, and no .lug file at all.
+        self.params.luggage_id, format_version 2 only) - cryptoluggage's only signing
+        primitive (an earlier symmetric MAC, sign()/verify_signature(), was removed on
+        2026-10-13: see "Two derived keys, one job each" in README.md for why signing is
+        asymmetric-only now). A record from this method is independently verifiable by
+        anyone holding only the public key - see the module-level
+        verify_identity_signature(), which needs no passphrase, no open Luggage, and no
+        .lug file at all.
 
-        No chaining (same simplification as sign(), see Change E/_signature_aad): embed any
-        predecessor reference you need directly in `message` itself.
+        No chaining: embed any predecessor reference you need directly in `message` itself.
 
         :param message: the bytes (or str, encoded as UTF-8) to sign.
         :param timestamp: ISO-8601 string to embed and authenticate. Defaults to the current
@@ -5549,7 +5608,8 @@ class Luggage:
           format break and no change to old verifiers (they would simply ignore a key they
           don't recognize).
         :raises InvalidLuggageParamsError: if self.params.luggage_id_is_identity_key is
-          False (format_version 1, no ML-DSA-87 identity).
+          False (format_version 1, no ML-DSA-87 identity - format_version 1 has no signing
+          capability at all now that the symmetric primitive is gone).
         """
         if not self.params.luggage_id_is_identity_key:
             raise InvalidLuggageParamsError(
@@ -5557,7 +5617,8 @@ class Luggage:
                 "an ML-DSA-87 public key) - this Luggage's luggage_id is "
                 f"{'absent' if self.params.luggage_id is None else 'a plain identity string'} "
                 "(format_version "
-                f"{self.params.format_version}). Use sign()/verify_signature() instead.")
+                f"{self.params.format_version}). format_version 1 has no signing capability "
+                "at all - upgrade_format() to format_version 2 to get one.")
         message = message.encode("utf-8") if isinstance(message, str) else bytes(message)
         if timestamp is None:
             timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()

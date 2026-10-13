@@ -166,14 +166,32 @@ class TestProtocol(unittest.TestCase):
         container["pcrs"] = protocol.PCR_MACHINE
         protocol.validate_container(container)
 
-    def test_validate_container_rejects_pcr_bound_without_authvalue(self):
-        """The single most important regression test in this file (ROADMAP.md): a PCR-bound
-        object (userwithauth cleared) whose declared policy omits "authvalue" would, on a real
-        TPM, let anyone who merely satisfies the PCR policy unseal it - no auth secret gate at
-        all. This must be rejected structurally, before any subprocess is ever spawned."""
+    def test_validate_container_accepts_well_formed_pcr_only(self):
+        """2026-10-13, owner's explicit "no extra key" opt-in: policy == ["pcr"] (no
+        "authvalue") is now a deliberately VALID, separate shape (POLICY_PCR_ONLY) - PCR
+        match alone is the only gate, by design, never by accident. See
+        test_validate_container_rejects_pcr_bound_with_an_unrecognized_policy below for the
+        regression this used to guard against, now phrased against shapes that are still
+        genuinely wrong."""
         container = self._valid_unbound_container()
         container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
-        container["policy"] = ["pcr"]  # authvalue OMITTED - the exact bug being guarded against
+        container["policy"] = ["pcr"]
+        container["pcrs"] = protocol.PCR_MACHINE
+        protocol.validate_container(container)
+        self.assertFalse(protocol.container_requires_auth(container))
+
+    def test_validate_container_rejects_pcr_bound_with_an_unrecognized_policy(self):
+        """The single most important regression test in this file (ROADMAP.md): a PCR-bound
+        object (userwithauth cleared) must carry EXACTLY one of the two frozen policy shapes
+        (['pcr','authvalue'] or the explicit ['pcr']-only opt-in) - anything else (here: an
+        empty policy, which on a real TPM would mean no policy was ever satisfied, and
+        whatever made it to this object's creation call is suspect) must be rejected
+        structurally, before any subprocess is ever spawned. This is what would, on a real
+        TPM, let anyone who merely satisfies the PCR policy unseal it with no gate at all, if
+        it were accepted by accident rather than as POLICY_PCR_ONLY's own explicit shape."""
+        container = self._valid_unbound_container()
+        container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
+        container["policy"] = []  # neither frozen shape - the exact bug being guarded against
         container["pcrs"] = protocol.PCR_MACHINE
         with self.assertRaises(protocol.ProtocolError):
             protocol.validate_container(container)

@@ -198,12 +198,17 @@ def _handle_seal(request: dict) -> dict:
     if request.get("profile") == "unbound":
         container = tpm_ops.seal_unbound(request["auth_secret"], plaintext)
     else:
-        container = tpm_ops.seal_pcr(request["pcrs"], request["auth_secret"], plaintext)
+        # require_auth defaults to True (validate_request's own default) - validate_request
+        # has already enforced that auth_secret is present iff require_auth, and refused
+        # require_auth=False outright for profile=unbound, so seal_pcr's own auth_secret_hex
+        # ternary here is reachable only in the already-validated combinations.
+        auth_secret = request["auth_secret"] if request.get("require_auth", True) else None
+        container = tpm_ops.seal_pcr(request["pcrs"], auth_secret, plaintext)
     return {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": True, "container": container}
 
 
 def _handle_unseal(request: dict) -> dict:
-    plaintext = tpm_ops.unseal(request["container"], request["auth_secret"])
+    plaintext = tpm_ops.unseal(request["container"], request.get("auth_secret"))
     return {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": True,
             "plaintext": base64.b64encode(plaintext).decode("ascii")}
 

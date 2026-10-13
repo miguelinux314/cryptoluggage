@@ -15,6 +15,16 @@ class Attachment:
     redesign, C.4): relocating the underlying node during a decoy-shuffle only ever needs the
     index updated, never this object. Nameless at the storage layer - name/type are carried
     here, not by the block itself, so the block's own content never reveals what it is.
+
+    Content is never embedded here (it's binary, arbitrary size) - use
+    Luggage.set_secret_attachment()/get_secret_attachment()/remove_secret_attachment() to
+    actually write/read/remove it; this class is only the pointer (name/type/item_id).
+
+    Reserved `type` values (convention only, 2026-10-13 - never validated/enforced, any string
+    works): "ssh_private_key"/"ssh_public_key"/"ssh_certificate" (an OpenSSH cert),
+    "gpg_private_key"/"gpg_public_key". Key material belongs here, as an attachment, rather
+    than as an Identity field (see Identity's own docstring) specifically because it's binary
+    and can be arbitrarily large.
     """
 
     def __init__(self, name: str, type: str, item_id: str):
@@ -41,6 +51,19 @@ class Identity:
     independent Identities, each with its own open-ended typed key:value pairs (username,
     password, an OTP seed, recovery tokens, ...) and zero-or-more attached files. format_version
     2 only.
+
+    Reserved `fields` keys (convention only, 2026-10-13 - `fields` stays a fully open-ended
+    dict, nothing here is validated or enforced, any key/value works):
+    - "user": this identity's own name/label within the secret - the selector a caller uses
+      to pick one identity out of several (see Luggage._resolve_identity_index), e.g.
+      distinguishing a personal and a work account on the same site. Not necessarily a login
+      username in the traditional sense, though it often is one.
+    - "pass": the identity's main secret value (password, API key, token - whatever "the one
+      thing you type to log in" means for this site/type).
+    - "otp": a TOTP/HOTP seed (base32) - generation itself is unchanged stdlib
+      (hmac/hashlib/base64.b32decode), only where the seed is stored is new.
+    For SSH/GPG key material, see Attachment's own docstring instead - it belongs there
+    (binary, arbitrary size), not as a field here.
     """
 
     def __init__(self, fields: dict = None, attachments: list = None):

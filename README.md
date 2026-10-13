@@ -843,6 +843,17 @@ enrolls nothing:
 command line or prompt; the library's `Tpm2Factor(bind="none")` still can, and slots already enrolled that way
 keep working.) `help key add` explains exactly what each level does and does not survive.
 
+**`--no-auth` (2026-10-13), `machine`/`os` only: "no extra key" opt-in.** `key add tpm machine --no-auth` /
+`key add tpm os --no-auth` drops the local auth-secret file entirely - booting into the right PCR state is the
+*only* gate, nothing to lose, sync, or leak. This is a genuine security-model tradeoff, not a strict upgrade:
+normally a TPM keyslot needs *both* the right PCR state *and* a secret that lives only on this one machine; with
+`--no-auth`, anyone or anything that can reach the TPM while the machine is in that exact boot state opens the
+Luggage, no secondary secret required at all. It's the right choice if your threat model is "trust this
+machine's boot state, full stop" (the same model `systemd-cryptenroll`'s TPM2 disk auto-unlock uses) rather than
+"the TPM is a second factor alongside something only I know." Refused for `session` - PCR state is normally
+identical across an ordinary reboot, so a PCR-only slot would never actually expire at reboot the way `session`
+is supposed to.
+
 Once enrolled, `cl open <luggage_path>` tries the TPM automatically, before ever prompting for a
 passphrase; `--no-tpm` (or `CRYPTOLUGGAGE_NO_TPM=1`) skips that and goes straight to the prompt.
 
@@ -850,9 +861,25 @@ passphrase; `--no-tpm` (or `CRYPTOLUGGAGE_NO_TPM=1`) skips that and goes straigh
 as your user on this machine can open the Luggage without typing anything - a locked screen is
 what stands between them and it. The keyslot also depends on a local, per-user secret stored
 outside the Luggage file (`~/.local/state/cryptoluggage/`, never backed up with it, never
-synced): losing that file, or moving the Luggage to another machine, disables *this* keyslot
-only - your passphrase (and any other keyslot) is unaffected. As always, keep at least one
-keyslot you cannot lose: a passphrase you remember.
+synced) - **unless enrolled with `--no-auth` above, which has no such file at all.** Losing that
+file, or moving the Luggage to another machine, disables *this* keyslot only - your passphrase
+(and any other keyslot) is unaffected. As always, keep at least one keyslot you cannot lose: a
+passphrase you remember.
+
+**Automatic hygiene, on every open (2026-10-13), nothing to configure:**
+- A `session` keyslot that was enrolled on THIS machine but has expired (a reboot happened since) is
+  automatically revoked - it could never unseal again anyway (its secret lived only in tmpfs), so there's no
+  reason to leave it cluttering `key list`. A `session` keyslot enrolled on a *different* machine (a synced
+  `.lug` file) is never touched - it may still be perfectly valid there.
+- An `os`-bound keyslot that can no longer be unsealed (almost always a kernel/bootloader/Secure Boot change
+  since enrollment) shows a compact nudge right before the prompt:
+  ```
+  <>
+  ⚠ Key 9f2c...1a is not compatible with the current OS (re-enroll: key remove, then key add tpm os).
+  <>
+  ```
+  Purely informational - the Luggage already opened successfully some other way; this just flags that one slot
+  needs re-enrolling.
 
 ### Information about the open Luggage
 
@@ -1004,14 +1031,35 @@ Example:
 Valid signature.
 ```
 
+### Two derived keys, one job each
+
+A format_version 2 Luggage derives exactly **two** working keys from its one random master secret, via HKDF,
+each with its own fixed domain-separation string so neither can ever collide with the other:
+
+1. **The master key itself** - confidentiality only. Encrypts every content row (secrets, the file tree, file
+   content, the central index, keyslot `private_info`). Never produces anything a third party could verify.
+2. **The ML-DSA-87 identity seed** - integrity/authenticity only. Used *only* to sign (`sign_identity()`, and
+   internally the rollback detector) - never to encrypt or decrypt a single byte of Luggage content. Its public
+   half *is* `luggage_id`, so anyone can verify a signature without ever touching key 1 or your passphrase.
+
+This split is deliberate: mixing "the key that decrypts your secrets" with "the key that proves something was
+signed by you" into fewer keys than necessary is exactly the kind of avoidable key-reuse good cryptographic
+hygiene warns against - a bug or side-channel in one capability's use of a key could otherwise leak information
+useful against the other. An earlier design had a **third** derived key here - a symmetric signing key backing
+a separate `sign()`/`verify_signature()` primitive (a keyed MAC: whoever could verify a record could equally
+have forged it, since verifying needed the same master secret that produced it). That third key was removed on
+2026-10-13: its only real capability - authenticate something tied to this Luggage - was strictly subsumed by
+the asymmetric identity above, which does the same job *and* verifies without the passphrase, so keeping a
+second, strictly weaker signing key around bought nothing. format_version 1 has neither concept (no `luggage_id`,
+no envelope) and therefore no signing capability at all - unaffected either way, since it never had one.
+
 ### Export all secrets to an unencrypted CSV file
 
 You can export all secrets stored within an open Luggage to an unencrypted CSV file using the 
-`esecrets <output_csv_path>` command from the Luggage prompt. This command 
-will create a headerless, properly-quoted CSV file (via Python's `csv` module) at `<output_csv_path>`
-containing all secrets, with two columns (secret name and content), written with `0600` permissions.
-`esecrets` refuses to overwrite an existing file at `<output_csv_path>` unless you pass `true` as a second
-argument (`esecrets <output_csv_path> true`).
+`esecrets <output_csv_path>` command from the Luggage prompt. **format_version 1**: this creates a headerless,
+properly-quoted CSV file (via Python's `csv` module) at `<output_csv_path>` containing all secrets, with two
+columns (secret name and content), written with `0600` permissions. `esecrets` refuses to overwrite an existing
+file at `<output_csv_path>` unless you pass `true` as a second argument (`esecrets <output_csv_path> true`).
 
 You can later import this CSV file into the same or another Luggage using the `isecrets <input_csv_path>` command.
 
@@ -1030,6 +1078,21 @@ pass: Ncgihyqa8BCwVchCP)eZGy)Byhd#ONH!"
 5555-4444-6666"
 "my dark secret","I don't want anyone else to know about this..."
 ```
+
+**format_version 2 (2026-10-13): a richer shape, not the flat two-column one above.** Since a v2 secret can hold
+several identities, each with several typed fields and zero-or-more attached files, `esecrets` writes one row
+per (secret, identity) instead, with a header row:
+```
+secret_name,type_or_site,identity_index,fields_json,attachments_json
+```
+`fields_json` is that identity's fields as a JSON object; `attachments_json` lists any attached files
+(`name`/`type`/`file`) - attachment CONTENT is never embedded in the CSV itself. If any secret actually has an
+attachment, pass `--attachments-dir <dir>` (`esecrets <path> <dir>` at the prompt as a third argument) to say
+where to save those files - `esecrets` refuses (nothing partially exported) if one exists and you didn't; pass
+`/dev/null` as the directory to explicitly discard attachment content while still recording its name/type in the
+CSV. `isecrets` recognizes this shape by its header row alone, and reads attachment files back from its own
+`--attachments-dir` - a plain, headerless two-column file (the format_version 1 shape above) is still read
+exactly as it always was, so an old export/script keeps working unchanged.
 
 ### Export all files from the Luggage to disk
 
@@ -1338,10 +1401,11 @@ section for the full reasoning.)
   `luggage_id`, never the master secret. It rotates automatically the moment you change the passphrase
   (`key pass`/`luggage upgrade`) - a record signed under the old identity simply stops validating and is
   transparently replaced, it never blocks a legitimate `key pass` (the identity itself is HKDF-derived from
-  the master key, which a passphrase change doesn't touch - only its wrapping keyslot is rewrapped). The
-  library also has an older, symmetric signing primitive (`sign()`/`verify_signature()`, still usable
-  directly - see "Sign arbitrary data" below) that this mechanism used before format version 2's identity
-  existed; it is no longer used internally for this.
+  the master key, which a passphrase change doesn't touch - only its wrapping keyslot is rewrapped). An
+  earlier, now-removed symmetric signing primitive (`sign()`/`verify_signature()`, a keyed MAC needing the
+  passphrase to verify) used to back this mechanism before format version 2's identity existed, and was also
+  separately callable in its own right; both uses were retired on 2026-10-13 in favor of the asymmetric
+  identity alone - see "Two derived keys, one job each" below for why.
 - On open, if the Luggage's current generation is *behind* the generation recorded in a still-verifying local
   record, `cl open` shows the current vs. previously-seen generation and asks you to type an exact
   confirmation sentence to proceed anyway - the same pattern used elsewhere for other explicit, deliberate

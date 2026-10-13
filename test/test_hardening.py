@@ -94,8 +94,6 @@ from cryptoluggage.luggage import (
     _keyslot_label_aad,
     _local_state_dir,
     _rollback_detector_path_for,
-    _signing_state_path_for,
-    _next_local_signing_nonce,
     BlockSpec,
     _pack_node_blocks,
     _unpack_node_blocks,
@@ -124,6 +122,7 @@ from cryptoluggage.luggage import (
 from cryptoluggage.tpm_keyslot import _auth_secret_path
 from cryptoluggage.__main__ import (
     Main,
+    _RICH_CSV_HEADER,
     parse_bool_flag,
     zero_bytearray,
     print_luggage_info,
@@ -1520,6 +1519,207 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    # --- set_secret_attachment/get_secret_attachment/remove_secret_attachment (the actual
+    # public API behind model.Attachment - the tests above only exercise the data model and
+    # the lower-level _v2_write_file_content/_v2_read_file_content primitives directly) -----
+
+    def test_set_get_secret_attachment_round_trips_by_index(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        key_bytes = b"-----BEGIN KEY-----\nabc\n-----END KEY-----"
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(type_or_site="example.com", identities=[
+                    model.Identity(fields={"username": "alice"})])
+                l.set_secret_attachment("example", 0, "id_rsa", "ssh_private_key", key_bytes)
+                self.assertEqual(
+                    l.get_secret_attachment("example", 0, "id_rsa"), key_bytes)
+            with Luggage(path=path, passphrase=password) as l:
+                # Survives a close/reopen cycle too, not just the same session.
+                self.assertEqual(
+                    l.get_secret_attachment("example", 0, "id_rsa"), key_bytes)
+                attachments = l.secrets["example"].identities[0].attachments
+                self.assertEqual(len(attachments), 1)
+                self.assertEqual(attachments[0].name, "id_rsa")
+                self.assertEqual(attachments[0].type, "ssh_private_key")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_set_secret_attachment_resolves_identity_by_user_field(self):
+        """The reserved "user" field (2026-10-13 convention) names an identity, so
+        set_secret_attachment/get_secret_attachment can address it by that name instead of a
+        positional index."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(type_or_site="example.com", identities=[
+                    model.Identity(fields={"user": "alice", "pass": "p4ss"}),
+                    model.Identity(fields={"user": "bob", "pass": "b0b"})])
+                l.set_secret_attachment("example", "bob", "id_rsa", "ssh_private_key", b"bob-key")
+                self.assertEqual(l.get_secret_attachment("example", "bob", "id_rsa"), b"bob-key")
+                # Never attached to the wrong identity.
+                self.assertEqual(l.secrets["example"].identities[0].attachments, [])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_identity_selector_errors_are_clear_not_silent(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(identities=[
+                    model.Identity(fields={"user": "alice"}),
+                    model.Identity(fields={"user": "alice"}),  # duplicate "user" - ambiguous
+                    model.Identity(fields={}),
+                ])
+                with self.assertRaises(KeyError):  # ambiguous
+                    l.set_secret_attachment("example", "alice", "k", "t", b"x")
+                with self.assertRaises(KeyError):  # no such user
+                    l.set_secret_attachment("example", "carol", "k", "t", b"x")
+                with self.assertRaises(IndexError):  # out of range
+                    l.set_secret_attachment("example", 99, "k", "t", b"x")
+                with self.assertRaises(KeyError):  # no such attachment name
+                    l.get_secret_attachment("example", 2, "does-not-exist")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_set_secret_attachment_replacing_by_name_orphans_the_old_content(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(identities=[model.Identity()])
+                l.set_secret_attachment("example", 0, "id_rsa", "ssh_private_key", b"v1")
+                old_item_id = l.secrets["example"].identities[0].attachments[0].item_id
+
+                l.set_secret_attachment("example", 0, "id_rsa", "ssh_private_key", b"v2")
+                new_item_id = l.secrets["example"].identities[0].attachments[0].item_id
+
+                self.assertNotEqual(old_item_id, new_item_id)
+                self.assertEqual(l.get_secret_attachment("example", 0, "id_rsa"), b"v2")
+                index = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
+                self.assertNotIn(old_item_id, index.items)
+                self.assertIn(new_item_id, index.items)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_remove_secret_attachment_orphans_content_and_is_idempotently_absent(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(identities=[model.Identity()])
+                l.set_secret_attachment("example", 0, "id_rsa", "ssh_private_key", b"v1")
+                item_id = l.secrets["example"].identities[0].attachments[0].item_id
+
+                l.remove_secret_attachment("example", 0, "id_rsa")
+
+                self.assertEqual(l.secrets["example"].identities[0].attachments, [])
+                index = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
+                self.assertNotIn(item_id, index.items)
+                with self.assertRaises(KeyError):
+                    l.remove_secret_attachment("example", 0, "id_rsa")
+                with self.assertRaises(KeyError):
+                    l.get_secret_attachment("example", 0, "id_rsa")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_add_remove_secrets_with_and_without_attachments(self):
+        """Owner-requested lifecycle coverage: adding/removing secrets both with and without
+        attached files, interleaved, leaves the central index exactly as expected at every
+        step - no attachment surviving the deletion of its owning secret, and a plain
+        attachment-free secret never disturbed by a sibling's attachment lifecycle."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                # Add one secret with no attachment, one with.
+                l.secrets["plain"] = model.Secret(identities=[
+                    model.Identity(fields={"user": "alice", "pass": "p4ss"})])
+                l.secrets["withfile"] = model.Secret(identities=[model.Identity()])
+                l.set_secret_attachment("withfile", 0, "id_rsa", "ssh_private_key", b"key-1")
+                attached_item_id = l.secrets["withfile"].identities[0].attachments[0].item_id
+
+                index = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
+                self.assertIn(attached_item_id, index.items)
+
+                # Remove the attachment-free secret - must not affect the other at all.
+                del l.secrets["plain"]
+                self.assertEqual(
+                    l.get_secret_attachment("withfile", 0, "id_rsa"), b"key-1")
+
+                # Remove the secret that OWNS the attachment - the attachment must be
+                # orphaned, never left dangling as still "real".
+                del l.secrets["withfile"]
+                index_after = CentralIndex.read(
+                    l.db_conn.cursor(), l.master_aead, format_version=2)
+                self.assertNotIn(attached_item_id, index_after.items)
+
+                # Add a fresh secret with its own attachment afterward - the lifecycle
+                # continues cleanly, no leftover state from the deleted ones.
+                l.secrets["fresh"] = model.Secret(identities=[model.Identity()])
+                l.set_secret_attachment("fresh", 0, "cert", "ssh_certificate", b"cert-bytes")
+                self.assertEqual(
+                    l.get_secret_attachment("fresh", 0, "cert"), b"cert-bytes")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_attachment_survives_its_own_node_being_relocated(self):
+        """The whole point of addressing an attachment by a stable logical item_id (C.4)
+        rather than a raw node/block coordinate: when the physical node backing that item_id
+        gets relocated (as every write - real or decoy - does, see
+        test_write_relocates_the_real_node_and_updates_the_index), the attachment must still
+        resolve correctly through the central index, with no update needed to the Secret/
+        Attachment object itself (its item_id never changes - only where that item_id
+        currently lives does)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["example"] = model.Secret(identities=[model.Identity()])
+                l.set_secret_attachment("example", 0, "id_rsa", "ssh_private_key", b"stable-key")
+                item_id = l.secrets["example"].identities[0].attachments[0].item_id
+
+                index_before = CentralIndex.read(
+                    l.db_conn.cursor(), l.master_aead, format_version=2)
+                node_before = index_before.items[item_id]["node_id"]
+
+                # Force this exact item_id's physical node to relocate, WITHOUT touching the
+                # Secret/Attachment object at all (same item_id, same logical identity) - the
+                # same low-level mechanism an unrelated decoy-shuffle would also trigger.
+                cursor = l.db_conn.cursor()
+                index = CentralIndex.read(cursor, l.master_aead, format_version=2)
+                Luggage._v2_write_item_with_decoys(
+                    cursor, l.master_aead, index, item_id, BLOCK_CONTENT_TYPE_FILE,
+                    b"stable-key", decoy_count=l.v2_decoy_count)
+                l.db_conn.commit()
+
+                index_after = CentralIndex.read(
+                    l.db_conn.cursor(), l.master_aead, format_version=2)
+                node_after = index_after.items[item_id]["node_id"]
+                self.assertNotEqual(node_before, node_after, "the relocation itself didn't move")
+
+                # item_id, and therefore the Secret's own Attachment pointer, is untouched -
+                # resolution through the public API must still work, transparently.
+                self.assertEqual(l.secrets["example"].identities[0].attachments[0].item_id,
+                                 item_id)
+                self.assertEqual(
+                    l.get_secret_attachment("example", 0, "id_rsa"), b"stable-key")
+            with Luggage(path=path, passphrase=password) as l:
+                # And again after a full close/reopen, for good measure.
+                self.assertEqual(
+                    l.get_secret_attachment("example", 0, "id_rsa"), b"stable-key")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_public_keyslot_counts_reports_correctly_for_format_version_2(self):
         """public_keyslot_counts/tpm_keyslots_present/fido2_keyslots_present each used to
         look only at keyslots_id (-5, format_version 1's location), silently finding
@@ -1741,10 +1941,9 @@ class TestV2PQIdentitySigning(unittest.TestCase):
         # A different master key must produce a different seed (not a constant/ignored
         # input).
         self.assertNotEqual(seed_a, _derive_identity_seed(secrets.token_bytes(32)))
-        # Domain separation from the existing symmetric signature key and from the master
-        # key itself: the identity seed must not equal either (same raw_master_key input).
-        from cryptoluggage.luggage import _derive_signature_key
-        self.assertNotEqual(seed_a, _derive_signature_key(raw_master_key))
+        # Domain separation from the master key itself ("two derived keys, one job each" -
+        # see luggage.py's module comment above _derive_identity_seed): the identity seed
+        # must not equal the raw master key it was derived from.
         self.assertNotEqual(seed_a, raw_master_key)
 
     def test_identity_private_key_recomputation_is_deterministic(self):
@@ -1959,34 +2158,17 @@ class TestV2PQIdentitySigning(unittest.TestCase):
         try:
             luggage_id = luggage.params.luggage_id
             self.assertEqual(len(luggage_id), 5184)
-            for path_fn in (_signing_state_path_for, _rollback_detector_path_for):
-                built_path = path_fn(luggage_id)
-                basename = os.path.basename(built_path)
-                self.assertLessEqual(len(basename.encode("utf-8")), 255)
-                # The raw luggage_id must never appear verbatim in the filename.
-                self.assertNotIn(luggage_id, basename)
+            built_path = _rollback_detector_path_for(luggage_id)
+            basename = os.path.basename(built_path)
+            self.assertLessEqual(len(basename.encode("utf-8")), 255)
+            # The raw luggage_id must never appear verbatim in the filename.
+            self.assertNotIn(luggage_id, basename)
             for session in (True, False):
                 auth_path = _auth_secret_path(luggage_id, session=session, create=False)
                 if auth_path is not None:
                     basename = os.path.basename(auth_path)
                     self.assertLessEqual(len(basename.encode("utf-8")), 255)
                     self.assertNotIn(luggage_id, basename)
-        finally:
-            luggage.close()
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_signing_state_actually_usable_end_to_end_for_v2(self):
-        """Not just a path-length smoke test: the symmetric sign()/_next_local_signing_nonce
-        machinery (which keys its local state file by luggage_id) must still actually work
-        for a format_version 2 Luggage with its long luggage_id."""
-        luggage, path, password = self._v2_lug()
-        try:
-            record = luggage.sign(b"symmetric sign still works on v2")
-            self.assertTrue(luggage.verify_signature(
-                b"symmetric sign still works on v2", record))
-            state_path = _signing_state_path_for(luggage.params.luggage_id)
-            self.assertTrue(os.path.exists(state_path))
         finally:
             luggage.close()
             if os.path.exists(path):
@@ -6155,371 +6337,6 @@ class TestRollbackDetector(unittest.TestCase):
                 os.remove(path)
 
 
-class TestSigningPrimitive(unittest.TestCase):
-    """General-purpose signing primitive (ROADMAP.md, 'General-purpose signing primitive'
-    section): Luggage.sign()/verify_signature() - the symmetric MAC, still used internally
-    by format_version 2's rollback detector, but no longer CLI-exposed as of the 2026-10-10
-    "clean setup" (see ROADMAP.md): `cl sign`/`cl sign verify` now always use the ML-DSA-87
-    identity primitive (sign_identity()/verify_identity_signature(), format_version 2 only) -
-    see TestV2PQIdentitySigning for that CLI surface's own coverage. Tests 1-9 below exercise
-    sign()/verify_signature() directly at the library level, which is unaffected."""
-
-    # --- 1. Basic round trip -----------------------------------------------------------------
-
-    def test_sign_verify_round_trip_and_tamper_detection(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record = l.sign("hello world")
-                self.assertTrue(l.verify_signature("hello world", record))
-
-                # Different message must fail.
-                self.assertFalse(l.verify_signature("goodbye world", record))
-
-                # Tampered tag must fail.
-                tampered = dict(record)
-                tag = bytearray(bytes.fromhex(tampered["tag"]))
-                tag[-1] ^= 0xFF
-                tampered["tag"] = bytes(tag).hex()
-                self.assertFalse(l.verify_signature("hello world", tampered))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 2. Two independent records never affect each other ----------------------------------
-
-    def test_independent_records_do_not_cross_verify(self):
-        """sign()/verify_signature() have no chaining/ordering concept any more - two records
-        from the same Luggage are completely independent; a record only ever verifies
-        against the exact message it was produced for."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record_a = l.sign("message A")
-                record_b = l.sign("message B")
-
-                self.assertTrue(l.verify_signature("message A", record_a))
-                self.assertTrue(l.verify_signature("message B", record_b))
-                self.assertFalse(l.verify_signature("message A", record_b))
-                self.assertFalse(l.verify_signature("message B", record_a))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 3. Random-nonce non-determinism -------------------------------------------------------
-
-    def test_signing_same_message_twice_yields_different_but_valid_tags(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record1 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
-                record2 = l.sign("repeat me", timestamp="2024-01-01T00:00:00+00:00")
-
-                self.assertNotEqual(record1["tag"], record2["tag"])
-                self.assertTrue(l.verify_signature("repeat me", record1))
-                self.assertTrue(l.verify_signature("repeat me", record2))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 4. Cross-luggage rejection -----------------------------------------------------------
-
-    def test_record_does_not_verify_against_different_luggage(self):
-        password1 = _random_password()
-        password2 = _random_password()
-        path1 = _tmp_lug_path()
-        path2 = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path1, passphrase=password1, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1, \
-                    Luggage._create_new_for_tests(path=path2, passphrase=password2, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l2:
-                record = l1.sign("shared message")
-                self.assertTrue(l1.verify_signature("shared message", record))
-                self.assertFalse(l2.verify_signature("shared message", record))
-        finally:
-            if os.path.exists(path1):
-                os.remove(path1)
-            if os.path.exists(path2):
-                os.remove(path2)
-
-    # --- 5. format_version 1 support ------------------------------------------------------------
-
-    def test_signing_works_on_format_version_1(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                self.assertIsNone(l.params.luggage_id)
-
-                record_a = l.sign("v1 message A")
-                self.assertIsNone(record_a["luggage_id"])
-                self.assertTrue(l.verify_signature("v1 message A", record_a))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 6. format_version 2 support ------------------------------------------------------------
-
-    def test_signing_works_on_format_version_4_and_includes_luggage_id(self):
-        """The symmetric sign()/verify_signature() primitive still works on a
-        format_version 2 Luggage too (format-agnostic - see its own docstring) even though
-        `cl sign`/`cl sign verify` no longer reach it (see the class docstring)."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                self.assertIsNotNone(l.params.luggage_id)
-                self.assertRegex(l.params.luggage_id, r"^[0-9a-f]{5184}$")
-
-                record = l.sign("v2 message")
-                self.assertEqual(record["luggage_id"], l.params.luggage_id)
-                self.assertTrue(l.verify_signature("v2 message", record))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 7. message as str vs bytes --------------------------------------------------------------
-
-    def test_message_str_and_utf8_bytes_are_equivalent(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                message_str = "café étude"  # non-ASCII, to exercise UTF-8 encoding
-                record = l.sign(message_str)
-                # sign()/verify_signature() both do
-                # `message.encode("utf-8") if isinstance(message, str) else bytes(message)`,
-                # so the UTF-8-encoded bytes form of the same string is treated identically.
-                self.assertTrue(l.verify_signature(message_str.encode("utf-8"), record))
-                self.assertTrue(l.verify_signature(message_str, record))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 8. Tampered timestamp fails verification -----------------------------------------------
-
-    def test_tampered_timestamp_fails_verification(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record = l.sign("time sensitive message")
-                tampered = dict(record)
-                tampered["timestamp"] = "1999-01-01T00:00:00+00:00"
-                self.assertFalse(l.verify_signature("time sensitive message", tampered))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 9. message_hash is display-only, not a verification input -------------------------------
-
-    def test_tampered_message_hash_field_does_not_affect_verification_decision(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record = l.sign("authentic message")
-                tampered = dict(record)
-                tampered["message_hash"] = "0" * 64  # obviously wrong, but not consulted
-
-                # Verification still succeeds because the caller supplies the real message
-                # directly; message_hash is never itself an input to the decision.
-                self.assertTrue(l.verify_signature("authentic message", tampered))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 10. CLI: sign <file> / sign verify -----------------------------------------------------
-
-    @staticmethod
-    def _write_temp_file(contents: bytes, suffix=".bin"):
-        fd, file_path = tempfile.mkstemp(suffix=suffix)
-        with os.fdopen(fd, "wb") as f:
-            f.write(contents)
-        return file_path
-
-    def test_cli_sign_data_refuses_cleanly_for_non_v2(self):
-        """`cl sign` (main.sign_data) now always signs with the ML-DSA-87 identity
-        (sign_identity(), format_version 2 only - see the class docstring) - a
-        format_version 1 Luggage has no such identity, so it must refuse with a clear
-        message instead of crashing, same as sign_identity() itself does."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        file_path = self._write_temp_file(b"message")
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                main = Main(luggage=l)
-                with unittest.mock.patch("builtins.print") as mock_print:
-                    self.assertFalse(main.sign_data(file_path))
-                self.assertIn("requires a format_version 2 Luggage", str(mock_print.call_args_list[0]))
-        finally:
-            for f in (path, file_path):
-                if os.path.exists(f):
-                    os.remove(f)
-
-    def test_cli_sign_data_unreadable_file_fails_cleanly(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                main = Main(luggage=l)
-                with unittest.mock.patch("builtins.print") as mock_print:
-                    self.assertFalse(main.sign_data("/nonexistent/file.bin"))
-                self.assertIn("Cannot read", str(mock_print.call_args_list[0]))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-
-class TestCounterBasedNonces(unittest.TestCase):
-    """Signing's local per-device nonce (device_id || operation_counter, see
-    _next_local_signing_nonce) and LuggageAEAD.encrypt_binary's explicit nonce parameter.
-
-    The core-content-encryption counter-based nonce mechanism this class used to test
-    (format_version 2's manifest-backed nonce_counter) was removed entirely along with
-    format_version 2 on 2026-10-10 (see ROADMAP.md) - format_version 2 never had one to
-    begin with (every node write uses a fresh random AEAD nonce). The frozen
-    test/fixtures/v2_pre_nonce_fix.lug fixture this class used to open is now permanently
-    unopenable by this library for the same reason, and its own test was removed with it.
-
-    Every v2 Luggage created/opened here uses a fresh, isolated CRYPTOLUGGAGE_ANCHOR_DIR
-    (see setUp/tearDown), following the same pattern as TestRollbackDetector above, so
-    nothing here touches the developer's real per-user state directory.
-    """
-
-    def setUp(self):
-        self._anchor_tmp_dir = tempfile.mkdtemp()
-        self._old_anchor_env = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
-        os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._anchor_tmp_dir
-
-    def tearDown(self):
-        if self._old_anchor_env is None:
-            os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
-        else:
-            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = self._old_anchor_env
-        shutil.rmtree(self._anchor_tmp_dir, ignore_errors=True)
-
-    # --- Signing: same Luggage shares a device-id prefix, counter increments ------------------
-
-    def test_signing_same_luggage_shares_device_id_prefix_and_increments_counter(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                record1 = l.sign("m1")
-                record2 = l.sign("m2")
-                record3 = l.sign("m3")
-
-                def _nonce(record):
-                    return bytes.fromhex(record["tag"])[:12]
-
-                n1, n2, n3 = _nonce(record1), _nonce(record2), _nonce(record3)
-                self.assertEqual(n1[:8], n2[:8])
-                self.assertEqual(n2[:8], n3[:8])
-
-                c1 = int.from_bytes(n1[8:12], "big")
-                c2 = int.from_bytes(n2[8:12], "big")
-                c3 = int.from_bytes(n3[8:12], "big")
-                self.assertLess(c1, c2)
-                self.assertLess(c2, c3)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- 8. Signing: independent local devices get different ids, never collide --------------
-
-    def test_signing_independent_devices_get_disjoint_nonce_prefixes(self):
-        luggage_id = uuid.uuid4().hex
-        device_a_dir = tempfile.mkdtemp()
-        device_b_dir = tempfile.mkdtemp()
-        old_anchor_dir = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR")
-        try:
-            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = device_a_dir
-            nonce_a1 = _next_local_signing_nonce(luggage_id)
-            nonce_a2 = _next_local_signing_nonce(luggage_id)
-
-            os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = device_b_dir
-            nonce_b1 = _next_local_signing_nonce(luggage_id)
-            nonce_b2 = _next_local_signing_nonce(luggage_id)
-
-            device_id_a = nonce_a1[:8]
-            device_id_b = nonce_b1[:8]
-
-            # Same device (a) -> same device-id prefix, across two reservations.
-            self.assertEqual(nonce_a2[:8], device_id_a)
-            # Same device (b) -> same device-id prefix, across two reservations.
-            self.assertEqual(nonce_b2[:8], device_id_b)
-            # Different (independently created) devices -> different device-id prefixes.
-            self.assertNotEqual(device_id_a, device_id_b)
-
-            # And, as a direct consequence, no nonce collides across devices.
-            self.assertEqual(
-                len({nonce_a1, nonce_a2, nonce_b1, nonce_b2}), 4)
-        finally:
-            if old_anchor_dir is None:
-                os.environ.pop("CRYPTOLUGGAGE_ANCHOR_DIR", None)
-            else:
-                os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = old_anchor_dir
-            shutil.rmtree(device_a_dir, ignore_errors=True)
-            shutil.rmtree(device_b_dir, ignore_errors=True)
-
-    # --- 9. Signing on format_version 1 still uses the old random-nonce construction ---------
-
-    def test_signing_on_format_version_1_still_uses_random_nonce_unaffected(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                self.assertIsNone(l.params.luggage_id)
-
-                record1 = l.sign("m1", timestamp="2024-01-01T00:00:00+00:00")
-                record2 = l.sign("m1", timestamp="2024-01-01T00:00:00+00:00")
-
-                def _nonce(record):
-                    return bytes.fromhex(record["tag"])[:12]
-
-                n1, n2 = _nonce(record1), _nonce(record2)
-                # A random nonce for identical (message, timestamp) inputs: the two must
-                # differ, and in particular must NOT share a common 8-byte "device-id"
-                # prefix the way format_version >= 2's deterministic construction would (a
-                # collision here would be astronomically unlikely for a genuinely random
-                # nonce, but is exactly what would happen if this had been accidentally
-                # switched to the local per-device counter construction, since sign() would
-                # then be reusing this same process's device-id for both calls).
-                self.assertNotEqual(n1, n2)
-                self.assertNotEqual(n1[:8], n2[:8])
-
-                # No local per-device signing-state file should ever be created for a
-                # format_version 1 Luggage (it has no luggage_id to key one by).
-                self.assertEqual(
-                    [f for f in os.listdir(self._anchor_tmp_dir) if f.startswith("signing-state-")],
-                    [])
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_encrypt_binary_explicit_nonce_vs_random_default(self):
-        aead = LuggageAEAD(key=os.urandom(LuggageAEAD.key_length_bytes))
-        explicit_nonce = os.urandom(LuggageAEAD.nonce_length_bytes)
-
-        token = aead.encrypt_binary(b"some data", aad=b"some aad", nonce=explicit_nonce)
-        self.assertEqual(token[:LuggageAEAD.nonce_length_bytes], explicit_nonce)
-        self.assertEqual(
-            aead.decrypt_binary(token, aad=b"some aad"), b"some data")
-
-        # nonce=None (the default, and omitting it entirely) must still generate a random
-        # nonce, exactly as before this parameter existed.
-        token_random_1 = aead.encrypt_binary(b"some data", aad=b"some aad", nonce=None)
-        token_random_2 = aead.encrypt_binary(b"some data", aad=b"some aad")
-        self.assertNotEqual(
-            token_random_1[:LuggageAEAD.nonce_length_bytes],
-            token_random_2[:LuggageAEAD.nonce_length_bytes])
-        self.assertNotEqual(
-            token_random_1[:LuggageAEAD.nonce_length_bytes], explicit_nonce)
-
-
 class TestLuggageInfo(unittest.TestCase):
     """New item: `Luggage.inspect(path)` (classmethod, no passphrase) + `cl info` CLI command.
 
@@ -10154,31 +9971,38 @@ class TestCommandGroups(unittest.TestCase):
                     os.remove(csv_path)
 
     def test_secret_export_csv_for_format_version_4_round_trips_flat_secrets(self):
+        """format_version 2 export now always uses the richer per-identity-row shape
+        (2026-10-13) - a flat secret just happens to produce one row with a single "value"
+        field, not the old bare two-column row."""
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["flat"] = _v2_wrap_flat_secret("flat", "a value")
             csv_path = path + ".csv"
             try:
                 self._run(main, f"secret export {csv_path}")
                 with open(csv_path, "r") as f:
-                    self.assertEqual(list(csv.reader(f)), [["flat", "a value"]])
+                    rows = list(csv.reader(f))
+                self.assertEqual(rows[0], _RICH_CSV_HEADER)
+                self.assertEqual(rows[1], ["flat", "flat", "0", '{"value": "a value"}', "[]"])
             finally:
                 if os.path.exists(csv_path):
                     os.remove(csv_path)
 
-    def test_secret_export_csv_for_format_version_4_skips_non_flat_secrets_with_a_warning(self):
+    def test_secret_export_csv_for_format_version_4_no_longer_skips_non_flat_secrets(self):
         """A secret that doesn't match the flat shape (here: _v2_secret()'s test helper,
-        which hardcodes type_or_site="test", never the secret's own name) cannot be
-        represented as a two-column CSV row without silently dropping data - it must be
-        skipped with an explicit warning naming it, never exported wrong or crashed on."""
+        which hardcodes type_or_site="test", never the secret's own name) used to be skipped
+        with a warning, since it couldn't be represented as a two-column CSV row without
+        silently dropping data. The richer per-identity-row shape (2026-10-13) has no such
+        limitation - it exports correctly now, no warning, nothing skipped."""
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["k"] = _v2_secret("v")
             csv_path = path + ".csv"
             try:
                 export_text = self._run(main, f"secret export {csv_path}")
-                self.assertIn("skipped", export_text)
-                self.assertIn("k", export_text)
+                self.assertNotIn("skipped", export_text)
                 with open(csv_path, "r") as f:
-                    self.assertEqual(list(csv.reader(f)), [])
+                    rows = list(csv.reader(f))
+                self.assertEqual(rows[0], _RICH_CSV_HEADER)
+                self.assertEqual(rows[1][0], "k")
             finally:
                 if os.path.exists(csv_path):
                     os.remove(csv_path)
@@ -10367,9 +10191,11 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug() as (main, l, password, path):
             with self._recording("trust_machine") as calls:
                 for line, expected in (
-                        ("key add tpm machine", dict(bind="machine", session=False)),
-                        ("key add tpm os", dict(bind="os", session=False)),
-                        ("key add tpm session", dict(bind="none", session=True))):
+                        ("key add tpm machine",
+                         dict(bind="machine", session=False, require_auth=True)),
+                        ("key add tpm os", dict(bind="os", session=False, require_auth=True)),
+                        ("key add tpm session",
+                         dict(bind="none", session=True, require_auth=True))):
                     del calls[:]
                     self._run(main, line)
                     self.assertEqual(calls, [expected], msg=line)
@@ -10410,8 +10236,9 @@ class TestCommandGroups(unittest.TestCase):
                     self.assertEqual(calls[0], expected)
 
     def test_guided_add_tpm_asks_for_the_scope(self):
-        for scope_answer, expected in (("1", {"machine": True}), ("os", {"os": True}),
-                                       ("3", {"session": True})):
+        for scope_answer, expected in (("1", {"machine": True, "no_auth": False}),
+                                       ("os", {"os": True, "no_auth": False}),
+                                       ("3", {"session": True, "no_auth": False})):
             with self._lug() as (main, l, password, path):
                 with self._recording("add_tpm", params=("machine", "os", "session")) as calls:
                     with self._answers("tpm", scope_answer) as prompt:
@@ -10783,7 +10610,8 @@ class TestCommandGroups(unittest.TestCase):
                     code, out = self._cl_run(
                         ["key", "add", path, "--type", "tpm", "--mode", mode], [password])
                     self.assertEqual(code, 0, msg=mode)
-                    self.assertEqual(calls, [{"bind": expected[0], "session": expected[1]}])
+                    self.assertEqual(calls, [{"bind": expected[0], "session": expected[1],
+                                              "require_auth": True}])
         finally:
             if os.path.exists(path):
                 os.remove(path)

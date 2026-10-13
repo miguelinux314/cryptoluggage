@@ -15,6 +15,55 @@ version bump: a few of these are breaking behavior changes, called out below.
 > note). `LuggageParams.current_format_version` and `.supported_format_versions` are `2` and `(1, 2)` as of today,
 > not `4`/`(1, 4)`.
 
+### New: attachment content read/write, reserved field-name conventions, richer CSV export/import (2026-10-13)
+- `Luggage.set_secret_attachment`/`get_secret_attachment`/`remove_secret_attachment` (Python API, no CLI editing
+  flow yet) finally give `model.Attachment` a working content path - until now it was data-model-only (structurally
+  round-trippable, orphan-cleanup-aware, but with no code anywhere that actually wrote or read bytes). Identity
+  selection accepts a positional index or a string matched against the new reserved `Identity.fields["user"]`
+  convention.
+- Reserved `Identity.fields` keys, documented (never enforced - `fields` stays fully open-ended): `"user"` (the
+  identity's own name/label), `"pass"` (its main secret value), `"otp"` (a TOTP/HOTP seed). Reserved
+  `Attachment.type` values for SSH/GPG key material (an attachment, not a field - binary, arbitrary size):
+  `"ssh_private_key"`/`"ssh_public_key"`/`"ssh_certificate"`/`"gpg_private_key"`/`"gpg_public_key"`.
+- `esecrets`/`isecrets`: format_version 2 now exports/imports a richer CSV shape by default (one row per
+  secret/identity, header `secret_name,type_or_site,identity_index,fields_json,attachments_json`) that losslessly
+  covers every identities/fields/attachments combination - the old "secret skipped, too rich to flatten" warning
+  is gone. A new `attachments_dir` argument saves/reads attachment files alongside the CSV
+  (`attachments_dir="/dev/null"` explicitly discards attachment content while keeping its metadata). A plain,
+  headerless two-column file (the legacy flat shape) is still read exactly as before, detected by the header row
+  alone - old exports/scripts keep working. format_version 1 unaffected (always the plain two-column shape).
+
+### Removed: the symmetric signing primitive (`sign()`/`verify_signature()`); "two derived keys, one job each" (2026-10-13)
+- `Luggage.sign()`/`verify_signature()`, their HKDF-derived signing key, AAD builder, and local per-device nonce
+  state (and therefore the `signing-state-<hash>.json` local-state file - nothing creates it any more) are deleted
+  from the library entirely, along with the two test classes that exercised them. This had already been removed
+  from the CLI surface on 2026-10-10; this finishes the job at the library level, where it remained reachable only
+  via direct Python API calls and tests.
+- `sign_identity()`/`verify_identity_signature()` (the ML-DSA-87 identity primitive) is now cryptoluggage's only
+  signing capability. format_version 1 Luggages have no signing capability at all as a result - they never had
+  `luggage_id` either, so this removes a prior inconsistency rather than creating a new gap.
+- Design rationale, now the project's standing convention for any future per-purpose key: a format_version 2
+  Luggage derives exactly two working keys from its one master secret - the master key (confidentiality only) and
+  the ML-DSA-87 identity seed (integrity/authenticity only, public half == `luggage_id`) - never mixing the two.
+  The removed symmetric key was a third, strictly weaker key doing a job the identity already did better.
+
+### New: TPM keyslot hygiene - automatic session cleanup, OS-incompatibility detection, "no extra key" opt-in (2026-10-13)
+- Every successful open now automatically revokes any of this Luggage's own session-scoped TPM keyslots that were
+  enrolled on this machine but have expired (a different boot than the one that created them) - a session-scoped
+  auth secret lives only in tmpfs, so once its creating boot is gone the keyslot can never unseal again; leaving
+  it enrolled was pure clutter. Never touches a session keyslot enrolled on a different machine.
+- Every successful open also proactively checks every enrolled `os`-bound TPM keyslot that still has a local auth
+  secret here, and shows a compact, informational `<>`-framed nudge ("Key \<id\> is not compatible with the current
+  OS") for any that can no longer be unsealed - almost always a kernel/bootloader/Secure Boot change since
+  enrollment. Never blocks the already-successful open.
+- New opt-in: `key add tpm machine|os --no-auth` seals with PCR match alone as the only gate - no local
+  auth-secret file at all, nothing to lose/sync/leak. Refused for `session` (PCR state is normally identical
+  across an ordinary reboot, so a PCR-only slot would not actually expire at reboot the way a real session slot
+  must - enforced, not just discouraged). This is a deliberate single-factor tradeoff for a single-user machine's
+  threat model, not a default - the existing PCR+auth-secret behavior is unchanged unless `--no-auth` is passed.
+  Protocol-level: `protocol.py`'s `POLICY_PCR_ONLY` is now an explicitly-accepted container shape alongside
+  `POLICY_PCR`, with a new `require_auth` wire field.
+
 ### New: `generation` exposed as a plaintext, advisory field on the params row (2026-10-13)
 - `cl info` (and `Luggage.inspect()`'s `info["generation"]`) now shows the central index's generation counter
   directly, without a passphrase, as a `Generation (advisory)` row. This came out of re-examining the rollback

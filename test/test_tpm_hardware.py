@@ -12,7 +12,7 @@ checked here (needs a reboot or firmware change, so still by hand): that a "mach
 keyslot stops opening after a PCR change, and that parameter encryption really encrypts.
 
 Auth secrets and anchors go to a throwaway directory, so this never touches your real
-per-user state or any of your luggages.
+per-user config directory or any of your luggages.
 """
 
 import atexit

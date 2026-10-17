@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Same isolation as test_hardening.py's own module-level setup: format_version 2 opens the
-# rollback detector, which writes to a real per-user state directory unless this is set -
+# rollback detector, which writes to a real per-user config directory unless this is set -
 # set independently here too, since pytest may collect/run this file without importing
 # test_hardening.py first.
 _MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-fido2-anchors-")

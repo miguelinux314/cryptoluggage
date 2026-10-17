@@ -50,10 +50,11 @@ import platformdirs
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Item 16 (rollback detector) reads/writes real files under the OS's per-user state directory
-# via platformdirs UNLESS CRYPTOLUGGAGE_ANCHOR_DIR is set. Every test in this module that
-# creates/opens a format_version=2 Luggage would otherwise leak local-state files into the
-# developer's actual local state directory. Set this once, at import time, for the whole
+# Item 16 (rollback detector) reads/writes real files under the OS's per-user config directory
+# ($XDG_CONFIG_HOME/cryptoluggage, moved from $XDG_STATE_HOME on 2026-10-17) via platformdirs
+# UNLESS CRYPTOLUGGAGE_ANCHOR_DIR is set. Every test in this module that creates/opens a
+# format_version=2 Luggage would otherwise leak local-state files into the developer's actual
+# local config directory. Set this once, at import time, for the whole
 # suite - before any test class (including ones that predate item 16 and know nothing about
 # this) gets a chance to create a v2 Luggage. Individual tests (see TestRollbackDetector) may
 # still temporarily override this further for their own per-test isolation; they restore this
@@ -5743,9 +5744,10 @@ class TestRollbackDetector(unittest.TestCase):
     generation higher than what's here now.
 
     Every test here uses a fresh CRYPTOLUGGAGE_ANCHOR_DIR (see setUp/tearDown) so nothing
-    touches the real per-user state directory (platformdirs.user_state_dir(...)) - see
-    test_anchor_dir_env_var_actually_redirects_away_from_real_state_dir below for an explicit
-    check that the override takes effect.
+    touches the real per-user config directory (platformdirs.user_config_dir(...) -
+    $XDG_CONFIG_HOME/cryptoluggage, moved from $XDG_STATE_HOME on 2026-10-17, owner's explicit
+    choice) - see test_anchor_dir_env_var_actually_redirects_away_from_real_state_dir below for
+    an explicit check that the override takes effect.
     """
 
     def setUp(self):
@@ -5765,8 +5767,8 @@ class TestRollbackDetector(unittest.TestCase):
     def test_anchor_dir_env_var_actually_redirects_away_from_real_state_dir(self):
         """Confirm the CRYPTOLUGGAGE_ANCHOR_DIR override genuinely takes effect: local-state
         files for a v2 Luggage created/opened during this test land under this test's temp
-        dir, not under the real platformdirs.user_state_dir(...) path."""
-        real_state_dir = platformdirs.user_state_dir("cryptoluggage", appauthor=False, roaming=False)
+        dir, not under the real platformdirs.user_config_dir(...) path."""
+        real_state_dir = platformdirs.user_config_dir("cryptoluggage", appauthor=False, roaming=False)
         self.assertNotEqual(os.path.realpath(real_state_dir), os.path.realpath(self._anchor_tmp_dir))
 
         real_state_dir_files_before = (

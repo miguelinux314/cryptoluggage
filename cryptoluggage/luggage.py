@@ -1028,14 +1028,18 @@ class LuggageParams:
 
 # --- Local, per-machine state (rollback detector + signing nonces) ---------------------------
 #
-# Local (NOT roaming/synced) per-user state directory: a roamed/synced file here could itself
-# be rolled back by the same class of attacker (one with write access to synced storage but
-# not the passphrase) the rollback detector below defends against.
+# Local (NOT roaming) per-user state directory: a roamed file here could itself be rolled back
+# by the same class of attacker (one with write access to synced storage but not the
+# passphrase) the rollback detector below defends against. XDG_CONFIG_HOME (2026-10-17, owner's
+# explicit choice, moved from XDG_STATE_HOME/user_state_dir) - the owner is aware this directory
+# is commonly backed up/synced by config-sync tools where XDG_STATE_HOME typically is not, and
+# wants it there anyway; nothing above still assumes it is unreachable to a sync-capable
+# attacker, only that it is never written by cryptoluggage itself over a network/roaming path.
 
 def _local_state_dir() -> str:
     """Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
     non-default location) don't read/write the real per-user state directory."""
-    path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_state_dir(
+    path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_config_dir(
         "cryptoluggage", appauthor=False, roaming=False)
     os.makedirs(path, exist_ok=True)
     return path

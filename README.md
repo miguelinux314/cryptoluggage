@@ -860,11 +860,11 @@ passphrase; `--no-tpm` (or `CRYPTOLUGGAGE_NO_TPM=1`) skips that and goes straigh
 **The lockout warning, stated plainly.** While a TPM keyslot exists, anyone who can run commands
 as your user on this machine can open the Luggage without typing anything - a locked screen is
 what stands between them and it. The keyslot also depends on a local, per-user secret stored
-outside the Luggage file (`~/.local/state/cryptoluggage/`, never backed up with it, never
-synced) - **unless enrolled with `--no-auth` above, which has no such file at all.** Losing that
-file, or moving the Luggage to another machine, disables *this* keyslot only - your passphrase
-(and any other keyslot) is unaffected. As always, keep at least one keyslot you cannot lose: a
-passphrase you remember.
+outside the Luggage file (`$XDG_CONFIG_HOME/cryptoluggage/`, typically `~/.config/cryptoluggage/`
+- never stored inside the Luggage file itself) - **unless enrolled with `--no-auth` above, which
+has no such file at all.** Losing that file, or moving the Luggage to another machine, disables
+*this* keyslot only - your passphrase (and any other keyslot) is unaffected. As always, keep at
+least one keyslot you cannot lose: a passphrase you remember.
 
 **Automatic hygiene, on every open (2026-10-13), nothing to configure:**
 - A `session` keyslot that was enrolled on THIS machine but has expired (a reboot happened since) is
@@ -1389,11 +1389,15 @@ dropped: nothing ever re-verified more than the last two entries anyway, so the 
 tamper-evidence a single always-fresh record doesn't already give on its own - see ROADMAP.md's Interface
 section for the full reasoning.)
 
-- Stored under your OS's local (not roaming/synced) per-user state directory, via
-  [`platformdirs`](https://pypi.org/project/platformdirs/) - e.g. `$XDG_STATE_HOME` on Linux, `~/Library/Application
-  Support` on MacOS, `%LOCALAPPDATA%` on Windows. *Local*, not roaming, matters: a roamed/synced record could
-  itself be rolled back by the same kind of attacker (one with write access to synced storage, but not your
-  passphrase) this is meant to catch.
+- Stored under your OS's local (not roaming) per-user config directory, via
+  [`platformdirs`](https://pypi.org/project/platformdirs/)'s `user_config_dir` - `$XDG_CONFIG_HOME` on Linux
+  (typically `~/.config`), `~/Library/Application Support` on MacOS, `%LOCALAPPDATA%` on Windows (macOS/Windows
+  use the same directory platformdirs' `user_state_dir` would too - only Linux's XDG split makes this a real
+  choice; moved here from `$XDG_STATE_HOME` on 2026-10-17, the owner's explicit preference). *Local*, not
+  roaming, matters: a roamed/synced record could itself be rolled back by the same kind of attacker (one with
+  write access to synced storage, but not your passphrase) this is meant to catch - note that unlike
+  `XDG_STATE_HOME`, a `$XDG_CONFIG_HOME`-based path is commonly included in config-sync/dotfile-backup setups,
+  so that assumption now rests more on how you've set yours up than it used to.
 - Keyed by `luggage_id` (see the `-1` entry above), not by file path, since a path alone isn't a stable
   identity across renames, syncing, or moving the file between machines.
 - Signed with the Luggage's ML-DSA-87 identity - *producing* the record still needs the passphrase (to

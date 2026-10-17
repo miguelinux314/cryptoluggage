@@ -37,8 +37,9 @@ os.environ.setdefault("CRYPTOLUGGAGE_ANCHOR_DIR", _MODULE_ANCHOR_DIR)
 from cryptoluggage import Luggage, LuggageParams
 from cryptoluggage.luggage import BadPasswordOrCorruptedException, KeyslotError, PassphraseFactor
 from cryptoluggage.fido2_keyslot import (
-    Fido2Factor, Fido2Interaction, Fido2NoCredentialError, FIDO2_RP_ID, FIDO2_USER_ID,
-    _derive_kek, _derive_device_id, _classify_uv_capability)
+    Fido2Factor, Fido2Interaction, Fido2NoCredentialError, Fido2NotAvailableError,
+    FIDO2_RP_ID, FIDO2_USER_ID, _derive_kek, _derive_device_id, _classify_uv_capability,
+    _require_fido2)
 from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction, _v2_wrap_flat_secret
 
 from fake_fido2 import FakeCtap2Device
@@ -862,6 +863,52 @@ class TestFido2KeyslotReview(unittest.TestCase):
             self.assertTrue(Luggage.fido2_keyslots_present(path))
         self.assertFalse(Luggage.fido2_keyslots_present(path + ".missing"))
         self.assertFalse(Luggage.fido2_keyslots_present(__file__))  # not a sqlite file
+
+    # --- graceful degradation when the `fido2` package itself is missing (2026-10-17,
+    # portable/zero-install distribution study - "if not [embeddable], make the code detect
+    # the missing part and act accordingly") - confirms the existing lazy-import design
+    # (fido2_keyslot.py never imports `fido2` at module level - see _require_fido2's own
+    # docstring) actually degrades cleanly end to end, not just by inspection. -----------------
+
+    def test_require_fido2_raises_typed_error_not_raw_import_error(self):
+        """Simulates the package being absent (as a portable build that deliberately excludes
+        it would leave it) via sys.modules, rather than actually uninstalling it - `import
+        fido2` then raises ImportError exactly as it would for a real missing package."""
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            with self.assertRaises(Fido2NotAvailableError) as caught:
+                _require_fido2()
+        self.assertIn("pip install", str(caught.exception))
+        self.assertNotIn("Traceback", str(caught.exception))
+
+    def test_cl_open_falls_through_to_passphrase_when_fido2_package_missing(self):
+        """End-to-end: a Luggage with a REAL enrolled FIDO2 keyslot (so `cl open`'s own
+        presence gate passes and it genuinely attempts FIDO2), opened through
+        _try_fido2_open (the exact function `cl open` calls) while `fido2` is simulated
+        missing - must return None (fall through to the ordinary passphrase prompt), not
+        raise or crash. force_fido2 is NOT set here; that path is covered separately below."""
+        password, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, FakeCtap2Device())
+        self.assertTrue(Luggage.fido2_keyslots_present(path))  # gate 1 passes
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            result = _try_fido2_open(path, legacy=False, no_fido2=False, force_fido2=False)
+        self.assertIsNone(result)
+        # And the ordinary passphrase path still works perfectly afterward - fido2 being
+        # unavailable never touched the Luggage itself.
+        with Luggage(path=path, passphrase=password, try_fido2=False) as reopened:
+            self.assertIsNotNone(reopened.params.luggage_id)
+
+    def test_cl_open_force_fido2_reports_missing_package_clearly(self):
+        """With --fido2 (force_fido2=True) an explicit ask deserves a clear message and a
+        failing exit, not a silent fallback - mirrors the existing KeyslotError branch right
+        below it in _try_fido2_open."""
+        password, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, FakeCtap2Device())
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            with self.assertRaises(SystemExit) as caught:
+                _try_fido2_open(path, legacy=False, no_fido2=False, force_fido2=True)
+        self.assertEqual(caught.exception.code, -1)
 
     def test_list_keyslots_slot_id_cannot_be_shadowed_by_label(self):
         _, path, luggage = self._create_luggage()

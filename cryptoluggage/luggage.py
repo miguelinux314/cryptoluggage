@@ -1092,18 +1092,33 @@ def _luggage_id_filename_token(luggage_id: str) -> str:
 # detect the WHOLE .lug file being replaced with an older, complete, validly-encrypted backup
 # (that backup was genuinely valid when it was made - just stale). The rollback detector is a
 # small, local, best-effort mitigation for that specific gap: sign a small "cl info"-shaped
-# snapshot of this Luggage's own state (via the general-purpose primitive above), including
-# the manifest generation, and compare the recorded generation against the current one on
-# every open.
+# snapshot of this Luggage's own state (via the ML-DSA-87 identity signing primitive below -
+# sign_identity()/verify_identity_signature(), NOT a symmetric key), including the manifest
+# generation, and compare the recorded generation against the current one on every open. The
+# signed generation is what makes the comparison meaningful: the record's signature only
+# proves the bytes are authentic and unmodified since they were written; it is the generation
+# NUMBER inside those bytes, compared against the Luggage's current generation, that actually
+# answers "is what's open right now the same branch of history as what this record saw" -
+# the signature alone, without that comparison, would detect tampering but not a rollback.
 #
 # A single record, kept only as the latest - not a growing chain. An earlier design chained
 # records together (prev_record_hash linking each one to its predecessor), but nothing ever
 # re-verified more than the last link anyway (only entries[-1]/entries[-2] were ever read
 # back), so the chain wasn't buying any tamper-evidence a single fresh record doesn't already
-# give: this Luggage's signing primitive is a symmetric MAC ("anyone who can verify can
-# forge" - see its own docstring), so chaining adds nothing against an attacker who has the
-# passphrase, and a single record's own tag already fully detects tampering by anyone who
-# doesn't.
+# give. This reasoning predates the switch to asymmetric identity signing (2026-10-13) and
+# still holds, for a different reason than it used to: the OLD symmetric MAC made "anyone who
+# can verify can forge" true by construction (verifying needed the same shared secret that
+# produced it); today's ML-DSA-87 signature makes verification itself public-key-only - a
+# genuine improvement (e.g. a future external verifier could check a record's authenticity
+# without ever touching the passphrase) - but it does NOT stop an attacker who already holds
+# the passphrase from forging a fresh "clean" record, because the identity's PRIVATE key is
+# deterministically derived from the same raw master key the passphrase unlocks
+# (_derive_identity_seed) - whoever can open the Luggage can always re-derive it and sign
+# anything. So chaining still adds nothing against that specific attacker (a human with the
+# passphrase intentionally hiding a rollback from their own future opens - an unusual threat
+# to begin with), while a single record's signature already fully detects tampering by the
+# actual attacker this defends against: one with write access to synced/backed-up storage but
+# not the passphrase (see the module comment above _local_state_dir).
 #
 # Deliberately permissive about a MISSING or unverifiable record (this machine has never
 # opened this Luggage before, local state was cleared, or the passphrase changed since - all
@@ -1123,23 +1138,84 @@ def _rollback_detector_path_for(luggage_id: str) -> str:
         _local_state_dir(), f"rollback-detector-{_luggage_id_filename_token(luggage_id)}.json")
 
 
-def _rollback_detector_info(format_version: int, kdf: str, luggage_id: str, name: str,
-                            file_size_bytes: int, generation: int) -> dict:
-    """The message signed for the rollback detector's local record - the same shape/fields
-    `cl info` reports (readable by a human inspecting the raw local state file directly),
-    plus "generation" - the one field `cl info` itself never shows (reading it needs the
-    passphrase, which `cl info` deliberately never asks for by default) but the whole reason
-    this record exists. Keys typed alphabetically here for readability; the actual ordering
-    guarantee that matters is sort_keys=True wherever this becomes signing bytes (see
+def _file_sha256(path: str) -> str:
+    """Hex SHA-256 of path's whole-file bytes, read in chunks. Shared by Luggage.inspect()
+    (the "sha256" row `cl info` shows) and the rollback detector's local record (see
+    _rollback_detector_info/_check_and_update_rollback_detector) so both always mean exactly
+    the same thing by "this file's hash" - a record's "lug_hash" is directly comparable
+    against a later inspect()'s own "sha256" without either side needing to know how the
+    other computed it."""
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _rollback_detector_info(path: str, luggage_id: str, lug_hash: str, generation: int) -> dict:
+    """The message signed for the rollback detector's local record (simplified 2026-10-17,
+    owner's explicit request, to exactly these four fields):
+      - "path": this Luggage's path at the time it was signed - purely for a human reading
+        the raw local-state file directly; never compared against anything (a Luggage
+        legitimately moving/renaming on disk is not a rollback).
+      - "luggage_id": this Luggage's public identity (also the key the record is signed
+        under - see _check_and_update_rollback_detector).
+      - "lug_hash": the whole-file SHA-256 (_file_sha256) this machine saw at the moment it
+        safely opened this Luggage - the same value Luggage.inspect()'s "sha256" row shows.
+        Comparing a LATER inspect() call's "sha256" against this needs no passphrase at all:
+        if they match, the file is byte-for-byte identical to what was last safely seen, so
+        there is nothing to find either way (a real rollback always changes the file's
+        bytes) - that's the password-less "green"/"blue" signal (see
+        Luggage.inspect()'s "rollback_quick_status"). It is deliberately NOT, by itself, proof of
+        anything cryptographically - matching bytes just means nothing happened, and
+        differing bytes is the ordinary, expected result of ANY legitimate write, not a
+        rollback signal either. Telling an ordinary write apart from an actual rollback
+        still needs "generation" below, which needs the master key.
+      - "generation": the encrypted central index's generation counter at that same moment -
+        the one field this whole record exists for; comparing it is check_rollback_detector's
+        job, and always needs the passphrase (see LuggageParams.generation's own docstring
+        for why the file's own plaintext mirror of this field is not a substitute).
+    Keys typed alphabetically here for readability; the actual ordering guarantee that
+    matters is sort_keys=True wherever this becomes signing bytes (see
     _canonical_record_bytes), not remembering to type them in order."""
-    return {
-        "file_size_bytes": file_size_bytes,
-        "format_version": format_version,
-        "generation": generation,
-        "kdf": kdf,
-        "luggage_id": luggage_id,
-        "name": name,
-    }
+    return {"generation": generation, "lug_hash": lug_hash, "luggage_id": luggage_id,
+           "path": path}
+
+
+def _read_rollback_record_unauthenticated(luggage_id: str) -> "tuple[bool, dict | None]":
+    """Password-less counterpart to Luggage._read_rollback_detector: reads this machine's
+    local rollback record for luggage_id (if any) and verifies its signature using ONLY the
+    public luggage_id - no master key, no open Luggage, nothing beyond luggage_id itself
+    (itself unauthenticated plaintext, but validated against LuggageParams.luggage_id_pattern
+    before it can ever reach here - see _rollback_detector_path_for). Shared by
+    Luggage._read_rollback_detector (which adds its own authenticated "generation" on top)
+    and Luggage.inspect()'s "rollback_quick_status" field (which stays entirely passphrase-free).
+
+    :return: (verified, stored_info) - stored_info is the record's "info" dict (see
+      _rollback_detector_info) if, and only if, its signature verifies; None otherwise
+      (missing, corrupted, or signed under a different/stale key - all treated identically,
+      see the module-level comment above _rollback_detector_path_for for why that's
+      deliberate rather than an oversight)."""
+    path = _rollback_detector_path_for(luggage_id)
+    stored_info, record = None, None
+    if os.path.exists(path):
+        try:
+            with open(path, "r") as f:
+                loaded = json.load(f)
+            candidate_info, candidate_record = loaded["info"], loaded["record"]
+            if isinstance(candidate_info, dict) and isinstance(candidate_record, dict):
+                stored_info, record = candidate_info, candidate_record
+        except (json.JSONDecodeError, KeyError, TypeError, OSError):
+            stored_info, record = None, None
+
+    verified = False
+    if stored_info is not None:
+        try:
+            verified = verify_identity_signature(
+                luggage_id, _canonical_record_bytes(stored_info), record)
+        except (KeyError, TypeError):
+            verified = False
+    return verified, (stored_info if verified else None)
 
 
 # --- PQ identity signing (format_version 2 only, Change A) -------------------------------------
@@ -3827,31 +3903,14 @@ class Luggage:
           "info" dict (see _rollback_detector_info) if, and only if, its signature verifies;
           None otherwise (missing, corrupted, or signed under a different/stale key - all
           treated identically, see the module-level comment above _rollback_detector_path_for
-          for why that's deliberate rather than an oversight).
+          for why that's deliberate rather than an oversight). The read-and-verify part is
+          the same password-less primitive Luggage.inspect()'s "rollback_quick_status" uses (see
+          _read_rollback_record_unauthenticated) - this method only adds the authenticated
+          "current_generation", which needs the master key.
         """
-        path = _rollback_detector_path_for(self.params.luggage_id)
         current_generation = self._v2_current_generation()
-
-        stored_info, record = None, None
-        if os.path.exists(path):
-            try:
-                with open(path, "r") as f:
-                    loaded = json.load(f)
-                candidate_info, candidate_record = loaded["info"], loaded["record"]
-                if isinstance(candidate_info, dict) and isinstance(candidate_record, dict):
-                    stored_info, record = candidate_info, candidate_record
-            except (json.JSONDecodeError, KeyError, TypeError, OSError):
-                stored_info, record = None, None
-
-        verified = False
-        if stored_info is not None:
-            try:
-                verified = verify_identity_signature(
-                    self.params.luggage_id, _canonical_record_bytes(stored_info), record)
-            except (KeyError, TypeError):
-                verified = False
-
-        return verified, (stored_info if verified else None), current_generation
+        verified, stored_info = _read_rollback_record_unauthenticated(self.params.luggage_id)
+        return verified, stored_info, current_generation
 
     def _v2_current_generation(self) -> int:
         """format_version 2 only: the central index's own generation counter, read fresh
@@ -3886,7 +3945,7 @@ class Luggage:
                "current_generation": current_generation,
                "recorded_generation": recorded_generation}
 
-    def _check_and_update_rollback_detector(self, accept_rollback: bool = False) -> None:
+    def _check_rollback_detector_at_open(self, accept_rollback: bool = False) -> None:
         """format_version 2 only - the only remaining format with a luggage_id at all now
         that the original format_version 2 has been removed (format_version 1 never has
         one, so the luggage_id-is-None guard right below is what actually gates this to
@@ -3894,15 +3953,21 @@ class Luggage:
         create_new time). See PossibleRollbackDetected for exactly what this does and does
         not guarantee.
 
+        Only the READ-and-compare half of what used to be one method (still named
+        _check_and_update_rollback_detector - see there): this raises (or not) but never
+        writes the refreshed local record itself - see _finalize_rollback_detector_record
+        for why that write is deliberately deferred to the very end of __init__.
+
         :param accept_rollback: if a rollback is detected and this is True, do not raise -
-          instead treat the current (lower) generation as the new locally-trusted baseline
-          and rewrite the local record to match. Only pass True once a human (or an
+          the caller (currently only __init__, right after this returns) is responsible for
+          then calling _finalize_rollback_detector_record() to make the current (lower)
+          generation the new locally-trusted baseline. Only pass True once a human (or an
           equivalently informed caller) has explicitly confirmed the rollback is intentional.
         :raises PossibleRollbackDetected: if the current generation is behind the generation
           recorded in a still-verifying local record, and accept_rollback is False.
 
         Also sets self.rollback_check_at_open to the same shape check_rollback_detector()
-        returns, snapshotted before the local record below is (re)written.
+        returns.
         """
         # NOTE on granularity: this runs at __init__ time (and right after a re-key), not on
         # every individual write - it records the generation seen when the Luggage was
@@ -3919,10 +3984,11 @@ class Luggage:
         recorded_generation = stored_info["generation"] if verified else None
         rollback_detected = (recorded_generation is not None
                              and current_generation < recorded_generation)
-        # Captured BEFORE the local record is (re)written below, so a caller reporting this
+        # Captured here, BEFORE anything else this open might still do (TPM session-keyslot
+        # cleanup, etc. - see _finalize_rollback_detector_record), so a caller reporting this
         # right after open (the interactive shell's auto-display/`info` command) shows what
-        # was actually found - "not present"/"invalid" - rather than the self-healed "valid"
-        # state the record is about to be rewritten to regardless of outcome.
+        # was actually found - "not present"/"invalid" - rather than whatever the local
+        # record is eventually rewritten to.
         self.rollback_check_at_open = {
             "rollback_detected": rollback_detected,
             "current_generation": current_generation,
@@ -3941,16 +4007,58 @@ class Luggage:
                 and not accept_rollback):
             raise PossibleRollbackDetected(self.path, current_generation, recorded_generation)
 
+    def _finalize_rollback_detector_record(self) -> None:
+        """Write/refresh this machine's local rollback-detector record for this Luggage,
+        against the file's state at the moment this is called - called TWICE in the normal
+        lifecycle of one open (2026-10-17, both found live by the owner, same underlying
+        theme: sign against the file's FINAL state, not an intermediate one):
+
+        1. Once at the very end of __init__ (after every open-time self-heal write, like TPM
+           session-keyslot cleanup - signing right after the rollback check, instead, showed
+           "blue" immediately on an ordinary, rollback-free open, because __init__ still ran
+           writes after that point that changed the file before __init__ even returned).
+        2. Once again in close() (guarded by _rollback_detector_record_may_finalize - see
+           __init__), against whatever the SESSION itself wrote (a secret, a file...) between
+           open and close. Without this second call, any session that writes anything leaves
+           `rollback_quick_status` stuck on "blue" until the NEXT open re-signs it - correct
+           (the file genuinely changed), but needlessly surprising, since closing right after
+           a write is exactly the moment this machine itself last legitimately touched the
+           file, and so is also the right moment to make that the new trusted baseline.
+
+        Calling this redundantly (session opened, nothing written, both calls fire) is
+        harmless - the second call just re-signs the same bytes again.
+
+        No-op if this open never ran the rollback check in the first place (format_version 1,
+        no luggage_id yet, or update_rollback_detector=False) - gated on
+        self.rollback_check_at_open, which only _check_rollback_detector_at_open sets.
+        """
+        if self.params.luggage_id is None or self.rollback_check_at_open is None:
+            return
+        current_generation = self._v2_current_generation()
         new_info = _rollback_detector_info(
-            format_version=self.params.format_version, kdf=self.params.kdf,
-            luggage_id=self.params.luggage_id, name=os.path.basename(self.path),
-            file_size_bytes=os.path.getsize(self.path), generation=current_generation)
-        # Signed with the Luggage's ML-DSA-87 identity, not the symmetric primitive - see
+            path=self.path, luggage_id=self.params.luggage_id,
+            lug_hash=_file_sha256(self.path), generation=current_generation)
+        # Signed with the Luggage's ML-DSA-87 identity, not a symmetric primitive - see
         # _read_rollback_detector's own docstring for why (verifying needs only the public
         # luggage_id, never the master secret).
         new_record = self.sign_identity(_canonical_record_bytes(new_info))
         _write_local_state_atomic(_rollback_detector_path_for(self.params.luggage_id),
                                   {"info": new_info, "record": new_record})
+
+    def _check_and_update_rollback_detector(self, accept_rollback: bool = False) -> None:
+        """Convenience combination of _check_rollback_detector_at_open and
+        _finalize_rollback_detector_record, back-to-back - correct for any caller other than
+        __init__ itself (e.g. upgrade_format, right after assigning a brand-new luggage_id),
+        where nothing else is going to touch the file afterward in the same operation, so
+        there is no intermediate state for the signed record to go stale against. See
+        _finalize_rollback_detector_record's own docstring for why __init__ specifically
+        calls the two halves separately instead, with other work in between.
+
+        :param accept_rollback: see _check_rollback_detector_at_open.
+        :raises PossibleRollbackDetected: see _check_rollback_detector_at_open.
+        """
+        self._check_rollback_detector_at_open(accept_rollback=accept_rollback)
+        self._finalize_rollback_detector_record()
 
     def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
                 accept_rollback: bool = False, update_rollback_detector: bool = True,
@@ -4013,11 +4121,19 @@ class Luggage:
                 "not be needed again for it.", DeprecationWarning, stacklevel=2)
 
         self.path = path
-        # Populated by _check_and_update_rollback_detector (format_version >= 2,
+        # Populated by _check_rollback_detector_at_open (format_version >= 2,
         # update_rollback_detector=True only) with the check as observed at open time, before
         # any self-heal write - see its docstring. None otherwise (format_version 1, no
         # luggage_id yet, or update_rollback_detector=False).
         self.rollback_check_at_open = None
+        # Guards close()'s own call to _finalize_rollback_detector_record (see there) - stays
+        # False (so close() never finalizes anything) unless the rollback check above is
+        # reached AND returns without raising PossibleRollbackDetected. Without this guard, a
+        # DETECTED-BUT-NOT-YET-CONFIRMED rollback would get silently "healed" the moment
+        # close() runs in the except handler right below that raise, overwriting the local
+        # record's trusted baseline to the lower, unconfirmed generation - defeating the
+        # entire point of requiring a typed confirmation first.
+        self._rollback_detector_record_may_finalize = False
         if not os.path.exists(self.path):
             raise FileNotFoundError(
                 f"Luggage file {self.path} does not exist. Use Luggage.create_new() to create one.")
@@ -4044,16 +4160,23 @@ class Luggage:
             _ = self.secrets
             _ = self.encrypted_fs
             # format_version 2's own disk-tampering integrity check and rollback detector
-            # (see _v2_verify_index_matches_disk/_check_and_update_rollback_detector).
-            # format_version 1 never had either, unchanged.
+            # (see _v2_verify_index_matches_disk/_check_rollback_detector_at_open). Only the
+            # read-and-raise half runs here - the local record itself is (re)signed once, at
+            # the very end of __init__, by _finalize_rollback_detector_record (see its own
+            # docstring for why: other self-heal writes below, like TPM session-keyslot
+            # cleanup, can still change the file after this point). format_version 1 never
+            # had either check, unchanged.
             if self.params.format_version == 2:
                 self._v2_verify_index_matches_disk()
                 if update_rollback_detector:
-                    self._check_and_update_rollback_detector(accept_rollback=accept_rollback)
+                    self._check_rollback_detector_at_open(accept_rollback=accept_rollback)
         except (BadPasswordOrCorruptedException, LuggageIntegrityError,
                 PossibleRollbackDetected) as ex:
             self.close()
             raise ex
+        # Reached only if the block above (including the rollback check, if it ran) did NOT
+        # raise - see this flag's own comment above, and _finalize_rollback_detector_record.
+        self._rollback_detector_record_may_finalize = True
 
         # Automatic TPM keyslot hygiene, right after a fully successful open - never run if the
         # caller disabled TPM for this open at all (try_tpm=False, or CRYPTOLUGGAGE_NO_TPM=1):
@@ -4074,6 +4197,13 @@ class Luggage:
             self._save_params(self.params, self.db_conn, db_cursor=None)
             print("The Luggage has been updated to use the non-legacy format. "
                   "You won't need to use the --legacy option again for this Luggage.")
+
+        # Last thing __init__ does, deliberately - see _finalize_rollback_detector_record's
+        # own docstring: the signed record must capture the file exactly as THIS open leaves
+        # it, after every self-heal write above, or it goes stale (showing "blue") the
+        # instant this open finishes even when nothing was actually wrong. No-op unless the
+        # check above actually ran (format_version 2, update_rollback_detector=True).
+        self._finalize_rollback_detector_record()
 
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
@@ -5333,27 +5463,33 @@ class Luggage:
           "argon2_memory_cost_kib"/"argon2_time_cost"/"argon2_parallelism", plus (format_version
           >= 2 only) "luggage_id" (may be None on a v2 file predating item 16),
           "rollback_record_present" - whether THIS machine has any local rollback-detector
-          record for this luggage_id at all (False if luggage_id is None). Needs no
-          passphrase (just a local file-existence check - see _rollback_detector_path_for)
-          and says nothing about whether that record still verifies, or what it would report;
-          see Luggage.check_rollback_detector() for that - and "generation", a PLAINTEXT,
-          best-effort mirror of the encrypted central index's own generation counter (see
-          LuggageParams.generation's own docstring for exactly what this does and does not
-          guarantee: useful for an external, passphrase-less observer comparing against
-          their OWN prior reading of this same field, never a substitute for the
-          authoritative value the real rollback check uses).
+          record for this luggage_id at all (False if luggage_id is None); "generation", a
+          PLAINTEXT, best-effort mirror of the encrypted central index's own generation
+          counter (see LuggageParams.generation's own docstring for exactly what this does
+          and does not guarantee: useful for an external, passphrase-less observer comparing
+          against their OWN prior reading of this same field, never a substitute for the
+          authoritative value the real rollback check uses); and "rollback_quick_status" -
+          "green", "blue", or "unknown" (None if luggage_id is None). This is a password-less
+          SIGNAL, not the authoritative rollback check (that's always
+          Luggage.check_rollback_detector(), which needs the master key): it verifies the
+          local record's signature (public luggage_id only, same as check_rollback_detector)
+          and then compares the record's "lug_hash" against THIS call's own "sha256" above -
+          "green" means they match (the file is byte-for-byte identical to what this machine
+          last safely saw - nothing has changed, so there is nothing to find either way, no
+          passphrase needed to be confident of that); "blue" means they differ (the file HAS
+          changed since then - the ordinary result of any legitimate write, but also what an
+          actual rollback would show; this status alone cannot tell them apart, which is
+          exactly what check_rollback_detector()/`--check` is for); "unknown" means there is
+          no verifiable local record to compare against at all (new machine, cleared local
+          state, or a passphrase change since - same permissive framing
+          check_rollback_detector() uses, never a verdict on the Luggage itself).
         :raises FileNotFoundError: if path does not exist.
         """
         if not os.path.exists(path):
             raise FileNotFoundError(f"Luggage file {path} does not exist.")
 
-        hasher = hashlib.sha256()
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                hasher.update(chunk)
-
         info = {"name": os.path.basename(path), "file_size_bytes": os.path.getsize(path),
-               "sha256": hasher.hexdigest()}
+               "sha256": _file_sha256(path)}
         conn = sqlite3.connect(path)
         try:
             cursor = conn.cursor()
@@ -5417,6 +5553,19 @@ class Luggage:
                 # what this does and does not guarantee (never the authoritative value a
                 # real rollback check uses, which always needs the master key instead).
                 info["generation"] = params.generation
+                # Password-less green/blue/unknown signal - see this method's own docstring
+                # for exactly what each means. Reuses the "sha256" already computed above -
+                # never hashes the file twice.
+                info["rollback_quick_status"] = None
+                if params.luggage_id is not None:
+                    verified, stored_info = _read_rollback_record_unauthenticated(
+                        params.luggage_id)
+                    if verified:
+                        info["rollback_quick_status"] = (
+                            "green" if stored_info.get("lug_hash") == info["sha256"]
+                            else "blue")
+                    else:
+                        info["rollback_quick_status"] = "unknown"
             return info
         finally:
             conn.close()
@@ -5832,6 +5981,35 @@ class Luggage:
             db_conn.commit()
 
     def close(self):
+        # Re-sign the rollback-detector record one more time here, against whatever this
+        # session leaves behind - not just once at __init__ time. Found live (2026-10-17,
+        # owner): without this, a session that writes ANYTHING (a secret, a file...) leaves
+        # the password-less quick signal (Luggage.inspect()'s "rollback_quick_status") stuck
+        # on "blue" until the NEXT open re-signs it - correct, but surprising, since nothing
+        # is actually wrong: closing right after a write is exactly the moment this machine
+        # itself last legitimately touched the file, so it is also the right moment to make
+        # that the new trusted baseline. Guarded by _rollback_detector_record_may_finalize
+        # (see __init__) so this can NEVER run on the way out of a raised
+        # PossibleRollbackDetected that the caller has not yet confirmed - see that flag's
+        # own comment for exactly what it would otherwise silently undo. Must run before
+        # db_conn is closed/nulled below (_finalize_rollback_detector_record needs it to read
+        # the current generation) - _finalize_rollback_detector_record's own guard already
+        # no-ops for everything else (format_version 1, update_rollback_detector=False, ...).
+        if (getattr(self, "db_conn", None) is not None
+                and getattr(self, "_rollback_detector_record_may_finalize", False)):
+            # Best-effort, like every other self-heal step in this file (_maybe_auto_compact,
+            # TPM hygiene) - close() must never raise, including when called late from
+            # __del__ (found live via pytest's unraisable-exception reporting: a Luggage
+            # left open without an explicit close()/`with`, whose underlying file was then
+            # deleted by its own test's cleanup, raised FileNotFoundError here once GC
+            # finally got around to closing it - nothing left to protect at that point
+            # anyway, not a real bug in normal use).
+            try:
+                self._finalize_rollback_detector_record()
+            except Exception as ex:
+                warnings.warn(f"Refreshing the local rollback-detector record for {self.path} "
+                              f"failed and was skipped ({type(ex).__name__}: {ex}). The "
+                              f"Luggage itself is unaffected.", stacklevel=2)
         if hasattr(self, "db_conn"):
             self.db_conn and self.db_conn.close()
         self.db_conn, self.master_fernet, self.master_aead = None, None, None

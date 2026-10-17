@@ -123,6 +123,7 @@ SupplementaryGroups={device_group}
 Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30
 Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST=60
 Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S=5.0
+Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4
 Environment=CRYPTOLUGGAGE_RUNTIME_DIR={runtime_dir}
 RuntimeDirectory={runtime_dir_name}
 RuntimeDirectoryMode=0700

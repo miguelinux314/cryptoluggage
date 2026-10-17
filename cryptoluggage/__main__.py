@@ -4,6 +4,7 @@
 """
 
 import argparse
+import collections
 import contextlib
 import csv
 import math
@@ -18,6 +19,7 @@ import platformdirs
 import prompt_toolkit
 import prompt_toolkit.auto_suggest
 from prompt_toolkit import print_formatted_text
+from prompt_toolkit.completion import WordCompleter
 import qrcode
 import re
 import secrets
@@ -419,8 +421,8 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     (label, value, value_style) to override _BOX_VALUE_STYLE for the whole value (e.g. OK/WARN
     coloring); value itself may instead be a list of (style, text) fragments (prompt_toolkit's
     own convention; row[2], if given, is then ignored) when only PART of the value needs its
-    own color, e.g. Rollback check's "present (unverified: run with --check)" -
-    "present"/"unverified" styled, the rest left at _BOX_VALUE_STYLE. Multiple sections share
+    own color, e.g. Rollback check's "unverified (run --check)" - just "unverified" styled,
+    the rest left at _BOX_VALUE_STYLE. Multiple sections share
     one box, each with its own centered title, separated from each other by one blank line
     inside the box; labels are right-aligned so every row's ":" lines up; there is no line
     separating a section's title from its rows.
@@ -683,15 +685,15 @@ def _format_luggage_id_display(luggage_id: str) -> str:
 
 
 def _read_identity_public_key_hex(luggage_path: str = None, public_key: str = None,
-                                  public_key_file: str = None,
-                                  default_luggage_id: str = None) -> str:
-    """Resolve a bare ML-DSA-87 public-key hex string (5184 hex chars) from one of
-    --luggage-path/--public-key/--public-key-file, or default_luggage_id (an already-open
-    shell session's own identity, used only when none of the three explicit sources is
-    given - the hand-written, no-session CLI command never has one). Raises ValueError with
-    a user-facing message on a bad combination, an unreadable source, or a key that isn't a
-    format_version 2 ML-DSA-87 identity (not the 32-char uuid of format_version 1, or
-    absent entirely).
+                                  public_key_file: str = None) -> str:
+    """Resolve a bare ML-DSA-87 public-key hex string (5184 hex chars) from exactly one of
+    --luggage-path/--public-key/--public-key-file. CLI-only (`cl sign verify`'s hand-written
+    argparse command, the external-verifier use case with no Luggage of its own open at
+    all) - the shell's own `sign verify` (Main.verify_identity) always uses this session's
+    own identity instead and never reaches here; it has no override flags (owner's
+    request: "each luggage uses its own"). Raises ValueError with a user-facing message on
+    a bad combination, an unreadable source, or a key that isn't a format_version 2
+    ML-DSA-87 identity (not the 32-char uuid of format_version 1, or absent entirely).
 
     No passphrase, no open Luggage, and no .lug file at all required for --public-key/
     --public-key-file; --luggage-path reads only the plaintext params row via
@@ -704,11 +706,8 @@ def _read_identity_public_key_hex(luggage_path: str = None, public_key: str = No
             f"Only one of --luggage-path, --public-key, or --public-key-file is accepted "
             f"(got: {', '.join(given)}).")
     if not given:
-        if default_luggage_id:
-            luggage_id = default_luggage_id
-        else:
-            raise ValueError(
-                "One of --luggage-path, --public-key, or --public-key-file is required.")
+        raise ValueError(
+            "One of --luggage-path, --public-key, or --public-key-file is required.")
     elif luggage_path:
         try:
             info = cryptoluggage.Luggage.inspect(os.path.expanduser(luggage_path))
@@ -784,10 +783,13 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     if "error" in info:
         rows.append(("Error", info["error"]))
     else:
-        # format_version 2's file_row_count is None (Luggage.inspect() cannot tell files,
-        # decoys and everything else apart without the master key, by design) - show that
-        # honestly rather than printing "None" or a bogus count. format_version 1's own
-        # row ids ARE visible pre-passphrase, so Files is unconditional for them.
+        # format_version 2's file_row_count is None from Luggage.inspect() alone (it cannot
+        # tell files, decoys and everything else apart without the master key, by design) -
+        # show that honestly rather than printing "None" or a bogus count. An
+        # already-authenticated caller (an open session, `cl info --check`) overrides it
+        # with the real count instead (see _authenticated_file_count) before this is ever
+        # called. format_version 1's own row ids ARE visible pre-passphrase, so Files is
+        # unconditional for them.
         files_text = (str(info["file_row_count"]) if info["file_row_count"] is not None
                      else "hidden (format_version 2 does not reveal this without the "
                           "passphrase)")
@@ -852,26 +854,32 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                 if info.get("master_key_length_bytes") is not None:
                     key_bits = info["master_key_length_bytes"] * 8
                     rows.append(("Master key", f"{info['master_key_length_bytes']} bytes "
-                                               f"({key_bits} bits of CSPRNG entropy - "
-                                               f"independent of your passphrase)"))
+                                               f"({key_bits} bits of CSPRNG entropy)"))
             else:
                 rows.append(("Luggage ID", "N/A (format v1)"))
             # Rollback check is shown for every format_version, not just >= 2, so its absence
             # for v1 (which has no manifest/generation counter to check against - see
             # ROADMAP.md's rollback-detector item) reads as an explicit "not applicable", not
-            # as a row that silently vanished. Three terse states once a verified comparison
-            # is available (rollback_check - set from Luggage.rollback_check_at_open right
-            # after a normal open/auto-display, or from a fresh check_rollback_detector() call
-            # for `cl info --check`'s read-only path): amber "not present" (no local record to
+            # as a row that silently vanished. Once an AUTHENTICATED comparison is available
+            # (rollback_check - set from Luggage.rollback_check_at_open right after a normal
+            # open/auto-display, or from a fresh check_rollback_detector() call for
+            # `cl info --check`'s read-only path): amber "not present" (no local record to
             # compare against at all - new machine, cleared local state, or a legitimate
             # passphrase change since - an ordinary, human-explainable situation, not a
             # verdict on the Luggage itself), red "invalid" (an ACTUAL detected rollback - see
             # PossibleRollbackDetected), or green "valid" (a verified, un-rolled-back record).
-            # Without a verified comparison at all (bare `cl info`, no --check, no passphrase
-            # asked), only presence is knowable: "present (unverified: run with --check)",
-            # with just "present"/"unverified" in blue (informational, a nudge that real
-            # verification is one flag away - not a judgment) and the rest left uncolored - or
-            # amber "not present", same word/meaning as the verified-absent case above.
+            #
+            # Without that (bare `cl info`, no --check, no passphrase asked), a PASSWORD-LESS
+            # signal is still available - Luggage.inspect()'s "rollback_quick_status" (2026-
+            # 10-17): internally "green" (the file's current bytes are IDENTICAL to what this
+            # machine last safely saw) or "blue" (the file HAS changed since then - an
+            # ordinary write looks the same as an actual rollback here; only --check, which
+            # compares the real encrypted generation counter, can tell them apart) - shown as
+            # "valid"/"unverified" (same words as the authenticated case below, since this is
+            # the same question, just answered with a weaker, password-less guarantee).
+            # "unknown" with a record file present means the record exists but failed to
+            # verify (corrupted, or signed under a stale/different key) - also "unverified",
+            # amber instead of blue; "not present" (no record file at all) is its own case.
             if info["format_version"] < 2:
                 rows.append(("Rollback check", "N/A (format v1) (>= v4.0.0)"))
             else:
@@ -884,13 +892,18 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                     else:
                         rows.append(("Rollback check", "valid", _BOX_OK_STYLE))
                 else:
-                    present = bool(info.get("rollback_record_present"))
-                    if present:
+                    quick_status = info.get("rollback_quick_status")
+                    if quick_status == "green":
+                        rows.append(("Rollback check", "valid", _BOX_OK_STYLE))
+                    elif quick_status == "blue":
                         rows.append(("Rollback check", [
-                            (_BOX_INFO_STYLE, "present"),
-                            (_BOX_VALUE_STYLE, " ("),
                             (_BOX_INFO_STYLE, "unverified"),
-                            (_BOX_VALUE_STYLE, ": run with --check)"),
+                            (_BOX_VALUE_STYLE, " (run --check)"),
+                        ]))
+                    elif info.get("rollback_record_present"):
+                        rows.append(("Rollback check", [
+                            (_BOX_WARN_STYLE, "unverified"),
+                            (_BOX_VALUE_STYLE, " (run --check)"),
                         ]))
                     else:
                         rows.append(("Rollback check", "not present", _BOX_WARN_STYLE))
@@ -947,10 +960,21 @@ def _print_open_luggage_box(luggage, check_updates: bool = False,
     if info.get("format_version", 0) >= 2:
         info["rollback_check"] = luggage.rollback_check_at_open
         info["master_key_length_bytes"] = len(luggage._raw_master_key_bytes())
+        info["file_row_count"] = _authenticated_file_count(luggage)
     info["secret_count"] = len(luggage.secrets)
     info["keyslot_counts"] = _keyslot_counts(luggage)
     print_luggage_info(info, check_updates=check_updates, include_system=include_system)
     print(flush=True)
+
+
+def _authenticated_file_count(luggage) -> int:
+    """How many real files this already-unlocked Luggage's encrypted filesystem holds -
+    unlike Luggage.inspect()'s own file_row_count (which is always None for format_version
+    2, since it has no master key to tell files, decoys and everything else apart), this is
+    only ever called once a passphrase has already authenticated the session, so the real
+    count is both knowable and safe to show."""
+    return sum(1 for _ in luggage.encrypted_fs.root.get_descendents(
+        get_files=True, get_dirs=False))
 
 
 MIN_RECOMMENDED_PASSPHRASE_LENGTH = 12
@@ -1218,6 +1242,61 @@ def _ask_line(prompt_text: str) -> str:
         return prompt_toolkit.prompt(prompt_text) or ""
     except EOFError:
         return ""
+
+
+def _ask_username(suggestions: list) -> str:
+    """Username prompt with Tab-cycling through aliases already used elsewhere in this
+    Luggage, and a bare Enter reusing the most-used one - same default-fallback convention
+    as the "Type or site" prompt above (shown bracketed in the prompt text, substituted in
+    code on a blank answer, rather than relying on prompt_toolkit's own buffer-prefill, which
+    a scripted/piped answer does not go through the same way a real terminal does). Still
+    freely retypable for a brand-new one. No completer/default at all if suggestions is
+    empty (a fresh Luggage) - plain prompt, nothing to degrade."""
+    default = suggestions[0] if suggestions else ""
+    completer = WordCompleter(suggestions, ignore_case=True, sentence=True) if suggestions else None
+    try:
+        answer = prompt_toolkit.prompt(
+            f"Username{f' [{default}]' if default else ''}: ",
+            completer=completer, complete_while_typing=False) or ""
+    except EOFError:
+        answer = ""
+    return answer.strip() or default
+
+
+def _ask_new_password() -> str:
+    """Password prompt for a brand-new identity: a blank answer generates and prints back a
+    random 64-char password (the common case - a fresh, random credential), a typed answer
+    is used verbatim. Never masked, by design (shown in full on screen either way, same as
+    every other secret value this CLI ever prints)."""
+    typed = _ask_line("Password [Enter to generate a random 64-char password]: ")
+    if typed:
+        return typed
+    password = _generate_password(length=64, alphabet_type="safe")
+    print(f"Generated password: {password}")
+    return password
+
+
+def _generate_password(length: int = 32, alphabet_type: str = "full") -> str:
+    """Core of passgen: build and return a random password string (CSPRNG via secrets.choice).
+
+    alphabet_type: 'full' (80 chars, every common password-field symbol), 'alpha' (62 chars,
+    letters+digits only), or 'safe' (66 chars, letters+digits+"-_.~" - punctuation that stays
+    part of one double-click-selectable "word" in most terminal emulators' default settings,
+    unlike 'full's brackets/parens/quotes - see ROADMAP.md).
+
+    :raises ValueError: if alphabet_type is not one of the above.
+    """
+    alphabet_type = alphabet_type.strip().lower()
+    if alphabet_type == "full":
+        alphabet = r"!@#$%^&*()-_=+[]{}" + string.ascii_letters + string.digits
+    elif alphabet_type == "alpha":
+        alphabet = string.ascii_letters + string.digits
+    elif alphabet_type == "safe":
+        alphabet = string.ascii_letters + string.digits + "-_.~"
+    else:
+        raise ValueError(f"Unrecognized password type {alphabet_type!r}. Supported types are "
+                         f"'full', 'alpha' and 'safe'.")
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
 _UNLOCKED_TEXT = "*click*"
@@ -1568,7 +1647,13 @@ def _render_v2_secret(secret: "model.Secret") -> str:
         if not identity.fields:
             lines.append("  (no fields)")
         for field_name, field_value in identity.fields.items():
-            lines.append(f"  {field_name}: {field_value}")
+            value_lines = str(field_value).split("\n")
+            lines.append(f"  {field_name}: {value_lines[0]}")
+            # Continuation lines of a multi-line value are indented deeper than the field
+            # itself, so they read as part of that field's value, not as sibling fields/
+            # identities (e.g. a multi-line "notes" value used to print visually unindented,
+            # looking like a second identity had started).
+            lines.extend(f"    {cont}" for cont in value_lines[1:])
         if identity.attachments:
             attachment_desc = ", ".join(f"{a.name!r} ({a.type})" for a in identity.attachments)
             lines.append(f"  Attachments (names/types only - see ROADMAP.md): {attachment_desc}")
@@ -1786,16 +1871,62 @@ class Main:
             print(f"Aborting editing of secret '{secret_name}'")
             pass
 
+    def _suggest_usernames(self) -> list:
+        """Every "user"/"username" field value already used across this (already-decrypted,
+        in-memory) Luggage's existing secrets, most-frequent first, ties broken by first-seen
+        order. No persisted state anywhere - reflects only what's already open. [] on a fresh
+        Luggage with no such fields yet."""
+        counts = collections.Counter()
+        order = []
+        for secret in self.luggage.secrets.values():
+            for identity in secret.identities:
+                name = identity.fields.get("user") or identity.fields.get("username")
+                if name:
+                    if name not in counts:
+                        order.append(name)
+                    counts[name] += 1
+        order.sort(key=lambda name: -counts[name])
+        return order
+
+    def _prompt_advanced_identities(self, start_index: int) -> list:
+        """The general-purpose identity/field editor: a loop of "field name" / "field value"
+        pairs (blank field name stops the current identity's fields), then a yes/no to add
+        another identity, repeated until declined. start_index only affects the printed
+        "Identity N:" numbering, so it continues naturally after any identity already added
+        by the simple default flow in _write_secret_v2."""
+        identities = []
+        while True:
+            fields = {}
+            print(f"Identity {start_index + len(identities) + 1}: enter fields (blank field "
+                  f"name to stop).")
+            while True:
+                field_name = _ask_line("  Field name: ").strip()
+                if not field_name:
+                    break
+                fields[field_name] = _ask_line(f"  Value for {field_name!r}: ")
+            if fields:
+                identities.append(model.Identity(fields=fields))
+            elif not identities:
+                print("No fields entered for this identity.")
+            if _ask_line("Add another identity? [y/N]: ").strip().lower() not in ("y", "yes"):
+                break
+        return identities
+
     def _write_secret_v2(self, secret_name: str) -> bool:
         """format_version 2's `secret set` flow: a secret here is a structured model.Secret
         (type_or_site + zero-or-more Identity objects, each with open-ended typed fields and
         zero-or-more Attachments - Change D), not a single string a text editor can round-trip,
         so this asks for the shape directly instead of reusing write_secret's free-text prompt.
 
-        Builds (or entirely replaces) the named secret: a type_or_site line, then one or more
-        Identities, each a loop of "field name" / "field value" pairs (blank name stops the
-        current identity's fields) followed by a yes/no to add another identity. At least one
-        identity with at least one field is required, or nothing is saved.
+        Creating a BRAND-NEW secret takes the simple default path: type/site, then one
+        identity built from exactly two prompts (username - suggested from aliases already
+        used elsewhere in this Luggage, Tab-cyclable, still freely retypable; password - blank
+        generates a random 64-char one), then one optional "Add anything else?" escape hatch
+        into the full field/identity editor (_prompt_advanced_identities) for anything beyond
+        that (OTP seeds, more identities, unusual field names).
+
+        Editing an EXISTING secret always uses the full field/identity editor directly (no
+        "simple" shortcut there - the editor fully replaces the secret's contents).
 
         Editing an EXISTING secret that has one or more attachments is refused outright:
         attachment handling is not yet implemented for this flow (see ROADMAP.md), and
@@ -1820,21 +1951,16 @@ class Main:
         ).strip()
         if not type_or_site:
             type_or_site = default_type_or_site
-        identities = []
-        while True:
-            fields = {}
-            print(f"Identity {len(identities) + 1}: enter fields (blank field name to stop).")
-            while True:
-                field_name = _ask_line("  Field name: ").strip()
-                if not field_name:
-                    break
-                fields[field_name] = _ask_line(f"  Value for {field_name!r}: ")
-            if fields:
-                identities.append(model.Identity(fields=fields))
-            elif not identities:
-                print("No fields entered for this identity.")
-            if _ask_line("Add another identity? [y/N]: ").strip().lower() not in ("y", "yes"):
-                break
+        if existing is None:
+            identities = [model.Identity(fields={
+                "user": _ask_username(self._suggest_usernames()),
+                "pass": _ask_new_password(),
+            })]
+            if _ask_line("Add anything else (another field, identity, OTP seed)? [N]: "
+                         ).strip().lower() in ("y", "yes"):
+                identities += self._prompt_advanced_identities(start_index=len(identities))
+        else:
+            identities = self._prompt_advanced_identities(start_index=0)
         if not identities:
             print(f"Aborting: secret {secret_name!r} needs at least one identity with at "
                   f"least one field. Nothing was saved.")
@@ -1866,7 +1992,7 @@ class Main:
                 print(f"No secrets found matching filter {filter!r}.")
 
     @autofire.method("isecrets", "is", category="secrets", surfaces="shell")
-    def import_secret_csv(self, csv_path, attachments_dir=None):
+    def import_secret_csv(self, csv_path, attachments_dir=None, replace=False):
         """Import a CSV of secrets into the luggage.
 
         Two shapes are recognized, by the first row alone:
@@ -1882,7 +2008,13 @@ class Main:
         :param attachments_dir: only meaningful for the richer shape: the directory
           `esecrets attachments_dir=...` saved attachment files into (ignored for the flat
           shape, and for any attachment whose "file" was null - discarded at export time).
+        :param replace: if not truthy (the default), importing a secret name that already
+          exists in this luggage asks for a typed confirmation of how many would be
+          overwritten (unchanged behavior). Pass `true` (`--replace` on the command line) to
+          skip that prompt and overwrite them outright - meant for re-importing a CSV you
+          already reviewed (e.g. after reshaping it) without retyping the count every time.
         """
+        replace = parse_bool_flag(replace)
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
 
@@ -1891,7 +2023,7 @@ class Main:
             secrets_to_add, names, pending_attachments = _import_rich_csv_rows(
                 self.luggage, raw_rows[1:], attachments_dir)
             existing_secret_count = sum(1 for n in names if n in self.luggage.secrets)
-            if existing_secret_count:
+            if existing_secret_count and not replace:
                 if str(existing_secret_count) != prompt_toolkit.prompt(
                         f"About to overwrite {existing_secret_count} elements. Type "
                         f"{existing_secret_count} to confirm: "):
@@ -1916,7 +2048,7 @@ class Main:
 
         secret_dict = dict(rows)
         existing_secret_count = sum(1 for n in secret_dict.keys() if n in self.luggage.secrets)
-        if existing_secret_count:
+        if existing_secret_count and not replace:
             if str(existing_secret_count) != prompt_toolkit.prompt(
                     f"About to overwrite {existing_secret_count} elements. Type {existing_secret_count} to confirm: "):
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
@@ -2282,6 +2414,7 @@ class Main:
         if info.get("format_version", 0) >= 2:
             info["rollback_check"] = self.luggage.rollback_check_at_open
             info["master_key_length_bytes"] = len(self.luggage._raw_master_key_bytes())
+            info["file_row_count"] = _authenticated_file_count(self.luggage)
         info["secret_count"] = len(self.luggage.secrets)
         info["keyslot_counts"] = _keyslot_counts(self.luggage)
         print_luggage_info(info, check_updates=not quiet, include_system=include_system)
@@ -3246,35 +3379,31 @@ class Main:
         return True
 
     @autofire.method("sign-verify", category="signing", surfaces="shell", hidden=True)
-    def verify_identity(self, file: str, signature: str, luggage_path: str = None,
-                        public_key: str = None, public_key_file: str = None):
-        """Verify an identity signature (from Luggage.sign_identity()) using only a public
-        key - no passphrase needed for the key lookup itself. If none of --luggage-path/
-        --public-key/--public-key-file is given, defaults to this session's own open
-        Luggage's identity public key (self.luggage.params.luggage_id).
+    def verify_identity(self, file: str, signature: str):
+        """Verify an identity signature (from Luggage.sign_identity()) against THIS
+        session's own open Luggage identity (self.luggage.params.luggage_id) - no
+        passphrase needed for the key lookup itself (this session is already open).
+
+        Unlike the one-shot CLI form (`cl sign verify`, meant for a separate, low-trust
+        verifier process with no Luggage of its own), there is no --luggage-path/
+        --public-key/--public-key-file override here: a session already has exactly one
+        identity, so there is nothing to choose between.
 
         :param file: path of the file that was signed (its contents are the message).
         :param signature: path to the identity-signature record's JSON file.
-        :param luggage_path: read the public key from another Luggage's plaintext params
-          (Luggage.inspect() - no passphrase).
-        :param public_key: a bare 5184-hex-char ML-DSA-87 public key string.
-        :param public_key_file: path to a file holding that same bare hex string (see
-          `sign export-identity`).
-        :return: True for a valid signature; False for an invalid one or unreadable input.
+        :return: True for a valid signature; False for an invalid one, unreadable input, or
+          a Luggage with no ML-DSA-87 identity at all (not format_version 2).
         """
         message = self._read_file_bytes(file)
         record = self._read_record(signature)
         if message is None or record is None:
             return False
-        try:
-            public_key_hex = _read_identity_public_key_hex(
-                luggage_path=luggage_path, public_key=public_key,
-                public_key_file=public_key_file,
-                default_luggage_id=self.luggage.params.luggage_id)
-        except ValueError as ex:
-            print(str(ex))
+        luggage_id = self.luggage.params.luggage_id
+        if not luggage_id or len(luggage_id) != 5184:
+            print("This Luggage has no ML-DSA-87 identity to verify against (not "
+                  "format_version 2).")
             return False
-        if cryptoluggage.verify_identity_signature(public_key_hex, message, record):
+        if cryptoluggage.verify_identity_signature(luggage_id, message, record):
             print("Valid signature.")
             return True
         print("INVALID signature.")
@@ -3287,17 +3416,16 @@ class Main:
         :param alphabet_type: Password alphabet, i.e., the characters allowed in it. Can be one of:
         'full' (all printable characters normally accepted by password fields
             - 80 characters, or about 6.32 bits of entropy),
-        'alpha' (only letters and digits - 62 characters, or about 5.95 bits of entropy).
+        'alpha' (only letters and digits - 62 characters, or about 5.95 bits of entropy),
+        'safe' (letters, digits, and "-_.~" - 66 characters, about 6.04 bits of entropy; stays
+            selectable as one double-click-able "word" in most terminal emulators' default
+            settings, unlike 'full's brackets/parens/quotes - see ROADMAP.md).
         """
-        alphabet_type = alphabet_type.strip().lower()
-        if alphabet_type == "full":
-            alphabet = r"!@#$%^&*()-_=+[]{}" + string.ascii_letters + string.digits
-        elif alphabet_type == "alpha":
-            alphabet = string.ascii_letters + string.digits
-        else:
-            print(f"Unrecognized password type {alphabet_type!r}. Supported types are 'full' and 'alpha'.")
+        try:
+            password = _generate_password(length=length, alphabet_type=alphabet_type)
+        except ValueError as ex:
+            print(str(ex))
             return False
-        password = ''.join(secrets.choice(alphabet) for _ in range(length))
         print(f"pass: {password}")
 
     @autofire.method("quit", "exit", category="util", surfaces="shell")
@@ -4291,7 +4419,8 @@ def _cli_passgen(length=32, alphabet_type="full"):
 
     :param length: number of characters in the generated password.
     :param alphabet_type: 'full' (all printable characters normally accepted by password
-      fields) or 'alpha' (only letters and digits).
+      fields), 'alpha' (only letters and digits), or 'safe' (letters, digits and "-_.~" -
+      double-click-selectable in most terminals, see `cl passgen -h`).
     """
     return Main.generate_password(None, length=length, alphabet_type=alphabet_type)
 
@@ -4337,6 +4466,12 @@ def _build_invocation_parser():
             "speedup too. A rough nudge, not a certified score: it ignores dictionary "
             "attacks, and is not accurate for a weaker kdf or cost setting."))
     create_parser.add_argument("luggage_path")
+    create_parser.add_argument(
+        "--exit-after-create", action="store_true", default=False, dest="exit_after_create",
+        help="Exit cleanly (code 0) right after the Luggage is created and its passphrase "
+             "validated, instead of entering the interactive prompt - for invoking `cl "
+             "create` as a sub-step from another script/installer that wants the human to "
+             "see the same creation/keyslot experience, then get control back.")
     info_parser = invocation_subparsers.add_parser(
         "info",
         description="Show information about a Luggage (or this machine) without opening it.")
@@ -4500,12 +4635,16 @@ def __main__():
 
     invocation_parser, _ = _build_invocation_parser()
     options = invocation_parser.parse_args([name, *args])
+    # Only ever set True by the "create" branch below (--exit-after-create) - every other
+    # command keeps entering the interactive prompt exactly as before.
+    exit_after_create = False
     if options.command == "open":
         luggage = _open_luggage_or_exit(
             options.luggage_path, legacy=options.legacy, no_fido2=options.no_fido2,
             force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index,
             no_tpm=options.no_tpm)
     elif options.command == "create":
+        exit_after_create = options.exit_after_create
         # Check existence BEFORE ever prompting for a passphrase: create_new() itself would
         # catch this too (its own O_EXCL open), but only after the user has already typed and
         # confirmed one for nothing - a wasted, sensitive-input round trip for a mistake this
@@ -4567,6 +4706,7 @@ def __main__():
                     info["secret_count"] = len(luggage.secrets)
                     info["keyslot_counts"] = _keyslot_counts(luggage)
                     info["master_key_length_bytes"] = len(luggage._raw_master_key_bytes())
+                    info["file_row_count"] = _authenticated_file_count(luggage)
                 finally:
                     luggage.close()
             except cryptoluggage.BadPasswordOrCorruptedException:
@@ -4641,6 +4781,12 @@ def __main__():
     print()
     print_upgrade_recommendation_if_needed(luggage)
     print_tpm_os_incompatibility_warning_if_needed(luggage)
+    if exit_after_create:
+        # --exit-after-create: the human has seen the exact same creation/keyslot
+        # experience as any other `cl create` - a caller driving this as a sub-step (e.g.
+        # another tool's install wizard) can now resume, instead of this process sitting on
+        # the interactive prompt waiting for more input it was never going to send.
+        main.exit_luggage()
     while True:
         try:
             prompt = "Luggage"

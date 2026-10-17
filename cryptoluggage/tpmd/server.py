@@ -61,7 +61,12 @@ ACCEPT_POLL_S = 1.0
 # doesn't need a source edit + daemon reinstall.
 TOKEN_BUCKET_BURST = int(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST", "60"))
 TOKEN_BUCKET_REFILL_PER_S = float(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S", "5.0"))
-IN_FLIGHT_CAP_PER_UID = 2
+# Raised 2x (2026-10-15, found live: a legitimate caller with several Luggages/processes open
+# at once hit "Too many in-flight requests for this uid" - this bounds CONCURRENCY, not rate
+# (unlike the token bucket above), but 2 was too tight for that ordinary case. Tunable via env
+# var for the same reason as the token bucket: a future adjustment doesn't need a source edit +
+# daemon reinstall.
+IN_FLIGHT_CAP_PER_UID = int(os.environ.get("CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID", "4"))
 # "wedged driver" guard: if a job's own subprocess timeout (20s unseal/30s seal, inside
 # tpm_ops.py) somehow fails to actually return within its deadline plus this much more, exit
 # the whole daemon rather than let one stuck worker silently wedge every future request. Not

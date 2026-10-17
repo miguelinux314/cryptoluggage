@@ -144,8 +144,12 @@ GROUPS = (
         Sub(("verify",), "sign-verify",
             "Verify an identity signature using only a public key - no passphrase, no "
             "Luggage file needed.",
-            usage_shell="<file> <signature> [--luggage-path PATH] [--public-key HEX] "
-                       "[--public-key-file FILE]",
+            # Shell: this session already has exactly one identity to verify against
+            # (self.luggage.params.luggage_id) - no override flags, no choice to make (owner's
+            # request: "each luggage uses its own and peace"). The CLI one-shot form has no
+            # open session at all, so it keeps its three flags - that's the real external-
+            # verifier use case (a separate, low-trust process with no Luggage of its own).
+            usage_shell="<file> <signature>",
             usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
                       "--public-key HEX | --public-key-file FILE)"),
         Sub(("export-identity",), "sign-export-identity",

@@ -584,8 +584,8 @@ class TestServer(unittest.TestCase):
     def test_malformed_requests_do_not_leak_the_in_flight_rate_limit_slot(self):
         """Regression test for a bug caught in review: an early return from _reader_thread
         (bad_request/unsupported_version) used to skip rate_limiter.leave(uid), permanently
-        consuming one of this uid's IN_FLIGHT_CAP_PER_UID=2 slots per malformed request - a
-        self-inflicted lockout after just two bad frames, all from the same test-process uid."""
+        consuming one of this uid's IN_FLIGHT_CAP_PER_UID slots per malformed request - a
+        self-inflicted lockout after just a few bad frames, all from the same test-process uid."""
         for _ in range(server.IN_FLIGHT_CAP_PER_UID + 2):
             resp = self._call({"v": 1, "op": "not_a_real_op"})
             self.assertEqual(resp["error"], "bad_request")
@@ -1728,6 +1728,7 @@ class TestUnitsHardening(unittest.TestCase):
             ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30",
              "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST=60",
              "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S=5.0",
+             "Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4",
              f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
 
     def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):

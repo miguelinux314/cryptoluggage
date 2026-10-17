@@ -94,6 +94,7 @@ from cryptoluggage.luggage import (
     _keyslot_label_aad,
     _local_state_dir,
     _rollback_detector_path_for,
+    _file_sha256,
     BlockSpec,
     _pack_node_blocks,
     _unpack_node_blocks,
@@ -2314,10 +2315,9 @@ class TestV2PQIdentitySigning(unittest.TestCase):
                 with open(record_path, "w") as f:
                     json.dump(record, f)
 
-                # Defaults to this session's own identity when no source is given.
+                # Always verifies against this session's own identity - no override flags
+                # in the shell (owner's request: "each luggage uses its own and peace").
                 self.assertTrue(main.verify_identity(message_path, record_path))
-                self.assertTrue(main.verify_identity(
-                    message_path, record_path, public_key_file=out_path))
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
         finally:
@@ -2386,7 +2386,8 @@ class TestV2PQIdentitySigning(unittest.TestCase):
         self.assertEqual(_format_luggage_id_display(uuid_id), uuid_id)
         self.assertIsNone(_format_luggage_id_display(None))
 
-    # --- _read_identity_public_key_hex helper (used by both CLI and shell dispatch) -------------
+    # --- _read_identity_public_key_hex helper (CLI's `sign verify` hand-written command only -
+    # the shell's own `sign verify` always uses its own open session's identity, no flags) ------
 
     def test_read_identity_public_key_hex_resolution(self):
         luggage, path, password = self._v2_lug()
@@ -2403,8 +2404,6 @@ class TestV2PQIdentitySigning(unittest.TestCase):
                 _read_identity_public_key_hex()
             with self.assertRaises(ValueError):
                 _read_identity_public_key_hex(luggage_path=path, public_key=luggage_id)
-            self.assertEqual(
-                _read_identity_public_key_hex(default_luggage_id=luggage_id), luggage_id)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -6227,6 +6226,14 @@ class TestRollbackDetector(unittest.TestCase):
             # Read-only: the rollback is still there on a normal open (never silently healed).
             with self.assertRaises(PossibleRollbackDetected):
                 Luggage(path=path, passphrase=password)
+            # And the failed open's own close() (called from __init__'s except handler) must
+            # NOT have silently re-signed the local record against the rolled-back file -
+            # see _rollback_detector_record_may_finalize's own comment in __init__/close() for
+            # exactly the silent-heal-without-confirmation bug this guards against. Confirmed
+            # by re-running the exact same read-only check again: identical result.
+            with Luggage(path=path, passphrase=password, update_rollback_detector=False) as l:
+                result_after_failed_open = l.check_rollback_detector()
+            self.assertEqual(result_after_failed_open, result)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -6441,6 +6448,167 @@ class TestLuggageInfo(unittest.TestCase):
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass  # format_version 1 (default) - no "rollback_record_present" key at all
             self.assertNotIn("rollback_record_present", Luggage.inspect(path))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    # --- rollback_quick_status: the password-less green/blue/unknown signal (2026-10-17) -----
+
+    def test_rollback_detector_record_signs_exactly_four_fields(self):
+        """The local record's signed payload is simplified to exactly path/luggage_id/
+        lug_hash/generation (owner's explicit request) - nothing else."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                luggage_id = l.params.luggage_id
+            with open(_rollback_detector_path_for(luggage_id)) as f:
+                stored_info = json.load(f)["info"]
+            self.assertEqual(set(stored_info.keys()), {"path", "luggage_id", "lug_hash",
+                                                        "generation"})
+            self.assertEqual(stored_info["path"], path)
+            self.assertEqual(stored_info["luggage_id"], luggage_id)
+            self.assertEqual(stored_info["lug_hash"], _file_sha256(path))
+            self.assertEqual(stored_info["generation"], 0)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_rollback_quick_status_green_when_unchanged(self):
+        """Luggage.inspect()'s "rollback_quick_status" needs no passphrase at all: right
+        after create+close, the file's current hash still matches what was just signed, so
+        it reports "green" - a real, password-less confirmation nothing has changed, not
+        just "a record happens to exist"."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "green")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_rollback_quick_status_blue_after_an_external_file_change(self):
+        """Follow-up fix (2026-10-17): close() now also re-signs the record against
+        whatever the session itself just wrote (see
+        test_inspect_rollback_quick_status_green_right_after_a_session_that_writes), so
+        "blue" no longer shows up after an ORDINARY write-then-close - only when the file
+        changes OUTSIDE of a clean Luggage close, which is exactly the scenario the rollback
+        detector exists to flag (a different process overwriting the file - simulated here
+        by restoring an older, validly-signed-at-the-time snapshot over the current one)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        backup_fd, backup_path = tempfile.mkstemp(suffix=".lug")
+        os.close(backup_fd)
+        os.remove(backup_path)
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "green")
+            shutil.copyfile(path, backup_path)  # a valid snapshot of this CURRENT, green state
+
+            with Luggage(path=path, passphrase=password, try_tpm=False, try_fido2=False) as l:
+                l.secrets["k"] = _v2_wrap_flat_secret("k", "v")
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "green")
+
+            # Something restores the OLDER snapshot over the current file, without going
+            # through a clean Luggage open+close - stand-in for an external process/rollback.
+            shutil.copyfile(backup_path, path)
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "blue")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+
+    def test_inspect_rollback_quick_status_unknown_with_no_local_record(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                luggage_id = l.params.luggage_id
+            os.remove(_rollback_detector_path_for(luggage_id))
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "unknown")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_rollback_quick_status_unknown_when_record_is_corrupted(self):
+        """A record file that exists but no longer verifies (tampered, or signed under a
+        different key) must report "unknown" - exactly like a missing one - never "green"
+        or "blue" from unverified data."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                luggage_id = l.params.luggage_id
+            detector_path = _rollback_detector_path_for(luggage_id)
+            with open(detector_path) as f:
+                loaded = json.load(f)
+            loaded["info"]["lug_hash"] = "0" * 64  # tamper - signature no longer verifies
+            with open(detector_path, "w") as f:
+                json.dump(loaded, f)
+            info = Luggage.inspect(path)
+            self.assertEqual(info["rollback_quick_status"], "unknown")
+            self.assertTrue(info["rollback_record_present"])  # the file itself still exists
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_rollback_quick_status_green_right_after_a_session_that_writes(self):
+        """Follow-up fix (2026-10-17, found live by the owner): a session that WRITES
+        something (unlike the earlier green/blue tests above, which write nothing) must not
+        be stuck showing "blue" until the NEXT open re-signs the record - close() itself now
+        also finalizes the record, against whatever this session just wrote, so closing
+        right after a write is immediately "green" again, with no extra reopen needed."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            with Luggage(path=path, passphrase=password, try_tpm=False, try_fido2=False) as l:
+                l.secrets["k"] = _v2_wrap_flat_secret("k", "v")
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "green")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rollback_record_reflects_writes_made_by_tpm_hygiene_during_the_same_open(self):
+        """Regression (2026-10-17, found live by the owner): a best-effort self-heal write
+        that happens AFTER the rollback check but still during the SAME open (TPM session-
+        keyslot cleanup, in particular - see Luggage.__init__) must not make the freshly
+        signed record stale the instant that open finishes. Simulated here by monkeypatching
+        the TPM-cleanup hook to also write a secret, standing in for any such write. Before
+        the fix (finalizing the record right after the check, instead of at the very end of
+        __init__), this ordinary, rollback-free open would leave rollback_quick_status
+        showing "blue" immediately afterward."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+
+            def fake_cleanup(self):
+                self.secrets["mutated-by-hygiene"] = _v2_wrap_flat_secret("mutated-by-hygiene", "x")
+                return []
+
+            with unittest.mock.patch.object(
+                    Luggage, "_cleanup_expired_session_tpm_keyslots", fake_cleanup):
+                with Luggage(path=path, passphrase=password, try_tpm=True, try_fido2=False) as l:
+                    pass
+            self.assertEqual(Luggage.inspect(path)["rollback_quick_status"], "green")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_inspect_rollback_quick_status_none_for_format_version_1(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            self.assertNotIn("rollback_quick_status", Luggage.inspect(path))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -6850,9 +7018,8 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
 
     def test_print_box_row_value_as_mixed_style_fragment_list(self):
         """A row's value may be a list of (style, text) fragments instead of a plain string,
-        for mixed styling within one row's value (e.g. Rollback check's "present (unverified:
-        run with --check)", with only "present"/"unverified" colored) - row[2] is ignored in
-        this case."""
+        for mixed styling within one row's value (e.g. Rollback check's "valid (run
+        --check)", with only "valid" colored) - row[2] is ignored in this case."""
         captured = {}
 
         def fake_print_formatted_text(formatted_text, file=None):
@@ -7200,30 +7367,53 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_rollback_check_row_present_is_info_colored(self):
-        """Without --check, presence alone (rollback_record_present) is shown with only
-        "present"/"unverified" in blue/info-style and the rest of the text uncolored - a
-        nudge to actually verify, not a judgment either way (only an actual --check
-        comparison gets full-row OK/WARN/ERROR coloring, see below). Value is a list of
-        (style, text) fragments (see _print_box) rather than a single string, so mixed
-        styling within the one row is possible."""
+    def test_print_luggage_info_rollback_check_row_green_when_hash_unchanged(self):
+        """Without --check (so no passphrase, no "rollback_check" key at all), a freshly
+        created-and-closed Luggage's internal "green" quick status is shown as a bare
+        "valid" (2026-10-17, owner's request - same word the authenticated case below uses;
+        no "(run --check)" suffix, since there is nothing to double-check when it's already
+        valid - that nudge only makes sense for the "unverified" states below)."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)  # no --check: no "rollback_check" key
+            self.assertEqual(info["rollback_quick_status"], "green")
+            rows = self._luggage_info_rows(info)
+            rows_by_label = {row[0]: row for row in rows}
+            self.assertEqual(rows_by_label["Rollback check"],
+                            ("Rollback check", "valid", _BOX_OK_STYLE))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_rollback_check_row_blue_when_hash_changed(self):
+        """The internal "blue" quick status (the file's current bytes no longer match the
+        locally-signed record - the ordinary, expected result of the file changing outside
+        of a clean Luggage open+close; close() itself re-signs the record against whatever
+        that session wrote, see TestLuggageInfo's own green/blue tests) is shown as
+        "unverified" (2026-10-17, owner's request), not a color name. This test is only
+        about the DISPLAY of that state, not about reproducing it from scratch - see
+        test_inspect_rollback_quick_status_blue_after_an_external_file_change for the real
+        end-to-end scenario. Not by itself a rollback signal - that is exactly why it is
+        informational (blue-colored), not alarming (red/amber), and nudges toward --check
+        rather than claiming anything is wrong."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            info = Luggage.inspect(path)
+            info["rollback_quick_status"] = "blue"  # simulate the file having since changed
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             label, value = rows_by_label["Rollback check"]
-            self.assertEqual(label, "Rollback check")
             self.assertIsInstance(value, list)
             plain_text = "".join(text for _, text in value)
-            self.assertEqual(plain_text, "present (unverified: run with --check)")
+            self.assertEqual(plain_text, "unverified (run --check)")
             styled_words = {text for style, text in value if style == _BOX_INFO_STYLE}
-            self.assertEqual(styled_words, {"present", "unverified"})
-            unstyled_words = {text for style, text in value if style != _BOX_INFO_STYLE}
-            self.assertEqual(unstyled_words, {" (", ": run with --check)"})
+            self.assertEqual(styled_words, {"unverified"})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -7235,11 +7425,38 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
             info = Luggage.inspect(path)
-            info["rollback_record_present"] = False  # simulate a wiped/new-machine state
+            # simulate a wiped/new-machine state: no record at all, so no quick status either
+            info["rollback_record_present"] = False
+            info["rollback_quick_status"] = None
             rows = self._luggage_info_rows(info)
             rows_by_label = {row[0]: row for row in rows}
             self.assertEqual(rows_by_label["Rollback check"],
                             ("Rollback check", "not present", _BOX_WARN_STYLE))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_print_luggage_info_rollback_check_row_present_but_unverifiable(self):
+        """A record FILE exists but its signature does not verify (corrupted, or signed
+        under a stale/different key) - distinct from "not present" (no file at all): still
+        shown as "unverified" (amber here, not a judgment on the Luggage itself - just a
+        different color than the blue "unverified" an ordinary file change gets)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
+                pass
+            info = Luggage.inspect(path)
+            info["rollback_record_present"] = True
+            info["rollback_quick_status"] = None  # verification failed
+            rows = self._luggage_info_rows(info)
+            rows_by_label = {row[0]: row for row in rows}
+            label, value = rows_by_label["Rollback check"]
+            self.assertIsInstance(value, list)
+            plain_text = "".join(text for _, text in value)
+            self.assertEqual(plain_text, "unverified (run --check)")
+            styled_words = {text for style, text in value if style == _BOX_WARN_STYLE}
+            self.assertEqual(styled_words, {"unverified"})
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -7398,12 +7615,13 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 pass
-            # create_new's own internal open already writes a local record, so this machine
-            # has one - default view says "present", not a verdict about it.
+            # create_new's own internal open already writes a local record, and nothing has
+            # touched the file since - the password-less quick signal (2026-10-17) genuinely
+            # confirms this: "valid", not just "present".
             result = self._run_cli_info([path, "-q"])
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("Rollback check", result.stdout)
-            self.assertIn("present", result.stdout)
+            self.assertIn("valid", result.stdout)
             self.assertNotIn("no rollback detected", result.stdout)
             self.assertNotIn("POSSIBLE ROLLBACK", result.stdout)
         finally:
@@ -7625,6 +7843,73 @@ class TestCliCreateDefaults(unittest.TestCase):
             # A brand-new v2 Luggage's own internal open (create_new's) already writes a
             # local rollback-detector record.
             self.assertTrue(info["rollback_record_present"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_create_exit_after_create_never_enters_the_interactive_prompt(self):
+        """--exit-after-create (2026-10-17, relayed via a peer session on the owner's
+        behalf for "michelle"'s install assistant, which wants to invoke `cl create` as a
+        sub-step and get control back right after the human finishes it) must exit cleanly
+        with code 0 right after creation/validation - WITHOUT ever reaching the interactive
+        prompt loop. Proven directly, not just inferred from a clean exit code (which an
+        ordinary EOF on stdin would also eventually produce): the two passphrase lines are
+        written WITHOUT ever closing stdin - if this process were waiting on the
+        interactive prompt for more input, it would just sit there (no EOF) and the wait()
+        below would time out; exiting on its own proves --exit-after-create's own code path
+        ran, not an EOF fallback."""
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "cryptoluggage", "create", path, "--exit-after-create"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True)
+        try:
+            proc.stdin.write(f"{password}\n{password}\n")
+            proc.stdin.flush()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                self.fail("cl create --exit-after-create did not exit on its own within "
+                         "30s - it must have entered the interactive prompt instead")
+            out = proc.stdout.read()
+            self.assertEqual(proc.returncode, 0, msg=out)
+            self.assertIn("Bye", out)
+            info = Luggage.inspect(path)
+            self.assertEqual(info["format_version"], LuggageParams.current_format_version)
+            self.assertTrue(info["rollback_record_present"])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdin.close()
+            proc.stdout.close()
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_cli_create_without_exit_after_create_still_defaults_to_false(self):
+        """Confirms the new flag is opt-in: `cl create -h` must mention it, and omitting it
+        keeps the exact previous behavior (argparse's own default=False)."""
+        result = subprocess.run(
+            [sys.executable, "-m", "cryptoluggage", "create", "-h"],
+            text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("--exit-after-create", result.stdout)
+
+    def test_cli_open_has_no_exit_after_create_flag(self):
+        """--exit-after-create is create-only (the owner's request was specifically about
+        creating a new Luggage) - `cl open` must not accept it."""
+        password = _random_cli_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2):
+                pass
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "open", path, "--exit-after-create"],
+                input=f"{password}\n", text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unrecognized arguments", result.stdout + result.stderr)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -9887,13 +10172,13 @@ class TestCommandGroups(unittest.TestCase):
                         os.remove(p)
 
     def test_structured_secret_set_cat_ls_round_trip_for_format_version_2(self):
-        """`secret set` builds a structured model.Secret (type_or_site + one or more
-        Identities, each a loop of field name/value pairs) from plain line prompts;
-        `secret cat`/`secret ls` render it readably, with nothing redacted (the user
-        explicitly asked to see this one secret - same as format_version 1's plain
+        """`secret set`, creating a brand-new secret, builds one structured model.Secret
+        (type_or_site + one Identity with "user"/"pass" fields) from the simple default
+        3-prompt flow; `secret cat`/`secret ls` render it readably, with nothing redacted
+        (the user explicitly asked to see this one secret - same as format_version 1's plain
         `print(value)`); the result survives a reopen."""
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["example.com", "username", "alice", "password", "s3cr3t", "", "n"])
+            answers = iter(["example.com", "alice", "s3cr3t", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set mysecret")
@@ -9901,12 +10186,11 @@ class TestCommandGroups(unittest.TestCase):
             saved = l.secrets["mysecret"]
             self.assertIsInstance(saved, model.Secret)
             self.assertEqual(saved.type_or_site, "example.com")
-            self.assertEqual(saved.identities[0].fields, {"username": "alice",
-                                                           "password": "s3cr3t"})
+            self.assertEqual(saved.identities[0].fields, {"user": "alice", "pass": "s3cr3t"})
             cat_text = self._run(main, "secret cat mysecret")
             self.assertIn("example.com", cat_text)
-            self.assertIn("username: alice", cat_text)
-            self.assertIn("password: s3cr3t", cat_text)
+            self.assertIn("user: alice", cat_text)
+            self.assertIn("pass: s3cr3t", cat_text)
             ls_text = self._run(main, "secret ls")
             self.assertIn("mysecret", ls_text)
             self._run(main, "secret rm mysecret")
@@ -9914,7 +10198,7 @@ class TestCommandGroups(unittest.TestCase):
         # Reopen (a fresh Luggage instance, not the same in-memory object) and confirm the
         # structured secret itself (re-saved below) still round-trips through disk.
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["", "token", "abc123", "", "n"])     # blank type_or_site allowed
+            answers = iter(["", "bob", "abc123", "n"])     # blank type_or_site allowed
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set other")
@@ -9922,7 +10206,100 @@ class TestCommandGroups(unittest.TestCase):
             with Luggage(path=path, passphrase=password) as reopened:
                 reread = reopened.secrets["other"]
                 self.assertEqual(reread.type_or_site, "")
-                self.assertEqual(reread.identities[0].fields, {"token": "abc123"})
+                self.assertEqual(reread.identities[0].fields, {"user": "bob", "pass": "abc123"})
+
+    def test_secret_cat_indents_continuation_lines_of_a_multiline_field_value(self):
+        """A field value containing embedded newlines (e.g. a legacy free-text block kept
+        verbatim in a "notes" field) must render with its continuation lines indented deeper
+        than the field itself, so they read as part of that field's value - not as an
+        unindented sibling line that looks like a second field or identity started."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["k"] = model.Secret(type_or_site="k", identities=[
+                model.Identity(fields={"pass": "secretvalue",
+                                        "notes": "NIU: 1259088\nold-pass: abc123"})])
+            cat_text = self._run(main, "secret cat k")
+            lines = cat_text.splitlines()
+            notes_index = next(
+                i for i, line in enumerate(lines) if line.strip().startswith("notes:"))
+            self.assertEqual(lines[notes_index], "  notes: NIU: 1259088")
+            self.assertEqual(lines[notes_index + 1], "    old-pass: abc123")
+
+    def test_secret_set_new_secret_simple_flow_defaults_and_suggestions(self):
+        """Creating a brand-new secret: a blank password answer generates a random 64-char
+        "safe"-alphabet password (printed back, since that's the only way to see it) and the
+        username prompt defaults to/suggests the most-used alias already seen elsewhere in
+        this Luggage - reusing data already open in memory, no persisted state."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["seed1"] = model.Secret(type_or_site="a.com", identities=[
+                model.Identity(fields={"user": "alice", "pass": "x"}),
+                model.Identity(fields={"user": "alice", "pass": "y"}),
+                model.Identity(fields={"user": "bob", "pass": "z"})])
+            self.assertEqual(main._suggest_usernames(), ["alice", "bob"])
+
+            calls = []
+
+            def fake_prompt(*args, **kwargs):
+                calls.append((args, kwargs))
+                return next(answers)
+            answers = iter(["new-site.com", "", "", "n"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=fake_prompt):
+                printed = self._run(main, "secret set newsite")
+            self.assertIn("Generated password:", printed)
+            saved = l.secrets["newsite"]
+            fields = saved.identities[0].fields
+            self.assertEqual(set(fields), {"user", "pass"})
+            # Blank username answer falls back to the suggested default (most-used alias).
+            self.assertEqual(fields["user"], "alice")
+            self.assertEqual(len(fields["pass"]), 64)
+            safe_alphabet = string.ascii_letters + string.digits + "-_.~"
+            self.assertTrue(all(c in safe_alphabet for c in fields["pass"]))
+            username_calls = [c for c in calls if c[0] and c[0][0] == "Username [alice]: "]
+            self.assertEqual(len(username_calls), 1)
+            self.assertIsNotNone(username_calls[0][1].get("completer"))
+
+    def test_secret_set_new_secret_typed_password_used_verbatim(self):
+        """A non-blank password answer is used exactly as typed - never regenerated."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            answers = iter(["site.com", "carol", "my-own-password", "n"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                printed = self._run(main, "secret set x")
+            self.assertNotIn("Generated password:", printed)
+            self.assertEqual(l.secrets["x"].identities[0].fields,
+                             {"user": "carol", "pass": "my-own-password"})
+
+    def test_secret_set_escape_hatch_reaches_advanced_identity_editor(self):
+        """Answering "y" to "Add anything else?" after the simple default identity still
+        reaches the full, unchanged field/identity editor - nothing capability-wise was lost
+        (OTP seeds, extra identities, arbitrary field names)."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            answers = iter(["site.com", "carol", "manualpass", "y",
+                           "otp", "SEEDVALUE", "", "n"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                self._run(main, "secret set y")
+            identities = l.secrets["y"].identities
+            self.assertEqual(len(identities), 2)
+            self.assertEqual(identities[0].fields, {"user": "carol", "pass": "manualpass"})
+            self.assertEqual(identities[1].fields, {"otp": "SEEDVALUE"})
+
+    def test_secret_set_editing_existing_secret_is_unaffected_by_the_simple_flow(self):
+        """Editing an EXISTING secret (without attachments) still goes straight to the full
+        field/identity editor, exactly as before this change - the simple default path only
+        ever applies to a secret's first identity when the secret doesn't exist yet."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["existing"] = model.Secret(type_or_site="e.com", identities=[
+                model.Identity(fields={"user": "dave", "pass": "old"})])
+            answers = iter(["", "custom", "value", "", "n"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                self._run(main, "secret set existing")
+            self.assertEqual(l.secrets["existing"].identities[0].fields, {"custom": "value"})
+
+    def test_suggest_usernames_empty_on_fresh_luggage(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            self.assertEqual(main._suggest_usernames(), [])
 
     def test_secret_set_refuses_to_edit_an_existing_secret_with_attachments_for_v2(self):
         """Editing (not creating) a format_version 2 secret that already has one or more
@@ -9966,6 +10343,52 @@ class TestCommandGroups(unittest.TestCase):
                 self.assertEqual(l.secrets["x"].identities[0].fields, {"value": "y"})
                 self.assertEqual(
                     l.secrets["name with spaces"].identities[0].fields, {"value": "a value"})
+            finally:
+                if os.path.exists(csv_path):
+                    os.remove(csv_path)
+
+    def test_secret_import_csv_rich_shape_still_asks_to_confirm_overwrites_by_default(self):
+        """Importing the richer per-identity-row CSV shape over existing secret names still
+        asks for a typed confirmation of the count by default (unchanged behavior) - only
+        `--replace` skips it (see the test below)."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["existing"] = _v2_wrap_flat_secret("existing", "old value")
+            csv_path = path + ".csv"
+            try:
+                with open(csv_path, "w", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(_RICH_CSV_HEADER)
+                    writer.writerow(["existing", "existing", "0",
+                                     '{"value": "new value"}', "[]"])
+                with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                         side_effect=lambda *a, **kw: "nope"):
+                    self._run(main, f"secret import {csv_path}")
+                # Wrong confirmation typed -> nothing overwritten.
+                self.assertEqual(l.secrets["existing"].identities[0].fields,
+                                 {"value": "old value"})
+            finally:
+                if os.path.exists(csv_path):
+                    os.remove(csv_path)
+
+    def test_secret_import_csv_replace_skips_the_typed_confirmation(self):
+        """`--replace` overwrites existing secrets outright, without the "type N to confirm"
+        prompt - meant for re-importing a CSV that has already been reviewed (e.g. after
+        reshaping it) without retyping the count every time."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["existing"] = _v2_wrap_flat_secret("existing", "old value")
+            csv_path = path + ".csv"
+            try:
+                with open(csv_path, "w", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(_RICH_CSV_HEADER)
+                    writer.writerow(["existing", "existing", "0",
+                                     '{"value": "new value"}', "[]"])
+                with unittest.mock.patch(
+                        "cryptoluggage.__main__.prompt_toolkit.prompt",
+                        side_effect=AssertionError("--replace must not prompt")):
+                    self._run(main, f"secret import {csv_path} --replace")
+                self.assertEqual(l.secrets["existing"].identities[0].fields,
+                                 {"value": "new value"})
             finally:
                 if os.path.exists(csv_path):
                     os.remove(csv_path)
@@ -10461,6 +10884,19 @@ class TestCommandGroups(unittest.TestCase):
             printed = self._run(main, "passgen --alphabet-type alpha --length 7")
             self.assertRegex(printed, r"^pass: [A-Za-z0-9]{7}\n$")
             self.assertRegex(self._run(main, "passgen"), r"^pass: .{32}\n$")
+            printed = self._run(main, "passgen --alphabet-type safe --length 10")
+            self.assertRegex(printed, r"^pass: [A-Za-z0-9\-_.~]{10}\n$")
+            printed = self._run(main, "passgen --alphabet-type bogus")
+            self.assertIn("Unrecognized password type", printed)
+
+    def test_generate_password_helper_safe_alphabet_and_bad_type(self):
+        import cryptoluggage.__main__ as main_module
+        password = main_module._generate_password(length=200, alphabet_type="safe")
+        self.assertEqual(len(password), 200)
+        safe_alphabet = set(string.ascii_letters + string.digits + "-_.~")
+        self.assertTrue(set(password) <= safe_alphabet)
+        with self.assertRaises(ValueError):
+            main_module._generate_password(alphabet_type="not-a-real-type")
 
     def test_compact_group_matches_top_level(self):
         with self._lug() as (main, l, password, path):

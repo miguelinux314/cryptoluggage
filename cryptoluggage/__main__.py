@@ -1918,7 +1918,8 @@ class Main:
         zero-or-more Attachments - Change D), not a single string a text editor can round-trip,
         so this asks for the shape directly instead of reusing write_secret's free-text prompt.
 
-        Creating a BRAND-NEW secret takes the simple default path: type/site, then one
+        Creating a BRAND-NEW secret takes the simple default path (its title is the name given to
+        the command - no prompt): one
         identity built from exactly two prompts (username - suggested from aliases already
         used elsewhere in this Luggage, Tab-cyclable, still freely retypable; password - blank
         generates a random 64-char one), then one optional "Add anything else?" escape hatch
@@ -1945,12 +1946,10 @@ class Main:
             print(f"Editing secret {secret_name!r} (currently: type/site {existing.type_or_site!r}, "
                   f"{identity_count} identit{'y' if identity_count == 1 else 'ies'}). The "
                   f"prompts below replace its contents entirely.")
-        default_type_or_site = existing.type_or_site if existing is not None else ""
-        type_or_site = _ask_line(
-            f"Secret title{f' [{default_type_or_site}]' if default_type_or_site else ''}: "
-        ).strip()
-        if not type_or_site:
-            type_or_site = default_type_or_site
+        # The secret's name (already given as the command's argument) doubles as its title for a
+        # new secret - the same convention the CSV import uses (type_or_site == name); an
+        # existing secret keeps whatever title it already has.
+        type_or_site = existing.type_or_site if existing is not None else secret_name
         if existing is None:
             identities = [model.Identity(fields={
                 "user": _ask_username(self._suggest_usernames()),

@@ -10180,17 +10180,17 @@ class TestCommandGroups(unittest.TestCase):
         (the user explicitly asked to see this one secret - same as format_version 1's plain
         `print(value)`); the result survives a reopen."""
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["example.com", "alice", "s3cr3t", "n"])
+            answers = iter(["alice", "s3cr3t", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set mysecret")
             self.assertIn("mysecret", l.secrets)
             saved = l.secrets["mysecret"]
             self.assertIsInstance(saved, model.Secret)
-            self.assertEqual(saved.type_or_site, "example.com")
+            self.assertEqual(saved.type_or_site, "mysecret")     # no title prompt: the name is the title
             self.assertEqual(saved.identities[0].fields, {"user": "alice", "pass": "s3cr3t"})
             cat_text = self._run(main, "secret cat mysecret")
-            self.assertIn("example.com", cat_text)
+            self.assertIn("mysecret", cat_text)
             self.assertIn("user: alice", cat_text)
             self.assertIn("pass: s3cr3t", cat_text)
             ls_text = self._run(main, "secret ls")
@@ -10200,14 +10200,14 @@ class TestCommandGroups(unittest.TestCase):
         # Reopen (a fresh Luggage instance, not the same in-memory object) and confirm the
         # structured secret itself (re-saved below) still round-trips through disk.
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["", "bob", "abc123", "n"])     # blank type_or_site allowed
+            answers = iter(["bob", "abc123", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set other")
             l.close()
             with Luggage(path=path, passphrase=password) as reopened:
                 reread = reopened.secrets["other"]
-                self.assertEqual(reread.type_or_site, "")
+                self.assertEqual(reread.type_or_site, "other")
                 self.assertEqual(reread.identities[0].fields, {"user": "bob", "pass": "abc123"})
 
     def test_secret_cat_indents_continuation_lines_of_a_multiline_field_value(self):
@@ -10243,7 +10243,7 @@ class TestCommandGroups(unittest.TestCase):
             def fake_prompt(*args, **kwargs):
                 calls.append((args, kwargs))
                 return next(answers)
-            answers = iter(["new-site.com", "", "", "n"])
+            answers = iter(["", "", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=fake_prompt):
                 printed = self._run(main, "secret set newsite")
@@ -10263,7 +10263,7 @@ class TestCommandGroups(unittest.TestCase):
     def test_secret_set_new_secret_typed_password_used_verbatim(self):
         """A non-blank password answer is used exactly as typed - never regenerated."""
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["site.com", "carol", "my-own-password", "n"])
+            answers = iter(["carol", "my-own-password", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 printed = self._run(main, "secret set x")
@@ -10276,7 +10276,7 @@ class TestCommandGroups(unittest.TestCase):
         reaches the full, unchanged field/identity editor - nothing capability-wise was lost
         (OTP seeds, extra identities, arbitrary field names)."""
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["site.com", "carol", "manualpass", "y",
+            answers = iter(["carol", "manualpass", "y",
                            "otp", "SEEDVALUE", "", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
@@ -10293,7 +10293,7 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["existing"] = model.Secret(type_or_site="e.com", identities=[
                 model.Identity(fields={"user": "dave", "pass": "old"})])
-            answers = iter(["", "custom", "value", "", "n"])
+            answers = iter(["custom", "value", "", "n"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set existing")

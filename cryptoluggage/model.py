@@ -54,10 +54,12 @@ class Identity:
 
     Reserved `fields` keys (convention only, 2026-10-13 - `fields` stays a fully open-ended
     dict, nothing here is validated or enforced, any key/value works):
-    - "user": this identity's own name/label within the secret - the selector a caller uses
-      to pick one identity out of several (see Luggage._resolve_identity_index), e.g.
-      distinguishing a personal and a work account on the same site. Not necessarily a login
-      username in the traditional sense, though it often is one.
+    - "user": the login username. Before `Identity.name` existed this doubled as the
+      identity's own name/label; it still does for an identity without a `name` (see `label`).
+    The identity's own name/label within the secret - the selector a caller uses to pick one
+    identity out of several (see Luggage._resolve_identity_index), e.g. distinguishing a
+    personal and a work account on the same site - is the optional `name` attribute (not a
+    field). It may differ from, or equal, the "user" field.
     - "pass": the identity's main secret value (password, API key, token - whatever "the one
       thing you type to log in" means for this site/type).
     - "otp": a TOTP/HOTP seed (base32) - generation itself is unchanged stdlib
@@ -66,24 +68,37 @@ class Identity:
     (binary, arbitrary size), not as a field here.
     """
 
-    def __init__(self, fields: dict = None, attachments: list = None):
+    def __init__(self, fields: dict = None, attachments: list = None, name: str = None):
         self.fields = dict(fields) if fields is not None else {}
         self.attachments = list(attachments) if attachments is not None else []
+        self.name = name
+
+    @property
+    def label(self) -> str:
+        """What this identity is called to the user: its own `name` if it has one (2026-10-23),
+        else its "user" field (how every identity was named before `name` existed), else ""."""
+        return self.name or self.fields.get("user") or ""
 
     def to_jsonable(self) -> dict:
-        return {"fields": dict(self.fields),
-                "attachments": [a.to_jsonable() for a in self.attachments]}
+        # "name" is only written when set, so an identity without one serializes byte-for-byte
+        # as before (and older code reading a newer file just never sees the key).
+        obj = {"fields": dict(self.fields),
+               "attachments": [a.to_jsonable() for a in self.attachments]}
+        if self.name:
+            obj["name"] = self.name
+        return obj
 
     @classmethod
     def from_jsonable(cls, obj: dict) -> "Identity":
         return cls(fields=obj.get("fields", {}),
-                   attachments=[Attachment.from_jsonable(a) for a in obj.get("attachments", [])])
+                   attachments=[Attachment.from_jsonable(a) for a in obj.get("attachments", [])],
+                   name=obj.get("name"))
 
     def __repr__(self):
         # Field VALUES are redacted (field names and attachment names are not secret by
         # themselves) so an uncaught exception, log line, or debugger printing an Identity
         # does not leak plaintext credentials into stderr/logs/history.
-        return (f"Identity(fields={{{', '.join(repr(k) for k in self.fields)}}} "
+        return (f"Identity(name={self.name!r}, fields={{{', '.join(repr(k) for k in self.fields)}}} "
                 f"<values redacted>, attachments={[a.name for a in self.attachments]})")
 
     def __eq__(self, other):

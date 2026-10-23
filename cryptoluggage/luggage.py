@@ -4748,20 +4748,20 @@ class Luggage:
         """Resolve an identity selector to a concrete index into secret.identities.
 
         :param identity: an int index (negative indices work as usual), OR a str matched
-          against each identity's reserved "user" field (Identity.fields["user"] - the
-          identity's own name/label within this secret, by convention - see model.py). A str
+          against each identity's `name` or, failing that spelling, its "user" field (see
+          model.Identity). A str
           match must be exact and unique; ambiguous or absent matches raise, they never guess.
         :raises KeyError: name not found, or ambiguous (matches more than one identity).
         :raises IndexError: int index out of range.
         """
         if isinstance(identity, str):
             matches = [i for i, ident in enumerate(secret.identities)
-                      if ident.fields.get("user") == identity]
+                      if identity in (ident.name, ident.fields.get("user"))]
             if not matches:
-                raise KeyError(f"No identity with user={identity!r} on this secret.")
+                raise KeyError(f"No identity named or with user={identity!r} on this secret.")
             if len(matches) > 1:
                 raise KeyError(
-                    f"{len(matches)} identities have user={identity!r} on this secret - "
+                    f"{len(matches)} identities have name/user {identity!r} on this secret - "
                     f"ambiguous, use a positional index instead.")
             return matches[0]
         index = identity
@@ -4798,7 +4798,7 @@ class Luggage:
         new_attachments = [a for a in old_identity.attachments if a.name != name]
         new_attachments.append(model.Attachment(name=name, type=type, item_id=item_id))
         new_identities[index] = model.Identity(
-            fields=dict(old_identity.fields), attachments=new_attachments)
+            fields=dict(old_identity.fields), attachments=new_attachments, name=old_identity.name)
         self.secrets[secret_name] = model.Secret(
             type_or_site=secret.type_or_site, identities=new_identities)
 
@@ -4826,7 +4826,7 @@ class Luggage:
             raise KeyError(f"No attachment named {name!r} on this identity.")
         new_identities = list(secret.identities)
         new_identities[index] = model.Identity(
-            fields=dict(old_identity.fields),
+            fields=dict(old_identity.fields), name=old_identity.name,
             attachments=[a for a in old_identity.attachments if a.name != name])
         self.secrets[secret_name] = model.Secret(
             type_or_site=secret.type_or_site, identities=new_identities)

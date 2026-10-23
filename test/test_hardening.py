@@ -10173,42 +10173,190 @@ class TestCommandGroups(unittest.TestCase):
                     if os.path.exists(p):
                         os.remove(p)
 
-    def test_structured_secret_set_cat_ls_round_trip_for_format_version_2(self):
-        """`secret set`, creating a brand-new secret, builds one structured model.Secret
-        (type_or_site + one Identity with "user"/"pass" fields) from the simple default
-        3-prompt flow; `secret cat`/`secret ls` render it readably, with nothing redacted
-        (the user explicitly asked to see this one secret - same as format_version 1's plain
-        `print(value)`); the result survives a reopen."""
+    def _set_answers(self, answers):
+        answers = iter(answers)
+        return unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                   side_effect=lambda *a, **kw: next(answers))
+
+    def test_secret_set_new_secret_name_defaults_to_username_and_generates_password(self):
+        """Creating a secret: identity name, "use it as the username?" (default yes), "generate a
+        random password?" (default yes), then "add anything else?" (default no). The secret's
+        title is the command's argument."""
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["alice", "s3cr3t", "n"])
-            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=lambda *a, **kw: next(answers)):
-                self._run(main, "secret set mysecret")
-            self.assertIn("mysecret", l.secrets)
+            with self._set_answers(["alice", "", "", ""]):
+                printed = self._run(main, "secret set mysecret")
+            self.assertIn("Generated password:", printed)
             saved = l.secrets["mysecret"]
-            self.assertIsInstance(saved, model.Secret)
-            self.assertEqual(saved.type_or_site, "mysecret")     # no title prompt: the name is the title
-            self.assertEqual(saved.identities[0].fields, {"user": "alice", "pass": "s3cr3t"})
+            self.assertEqual(saved.type_or_site, "mysecret")
+            identity = saved.identities[0]
+            self.assertEqual(identity.name, "alice")
+            self.assertEqual(set(identity.fields), {"user", "pass"})
+            self.assertEqual(identity.fields["user"], "alice")
+            self.assertEqual(len(identity.fields["pass"]), 64)
+            safe_alphabet = string.ascii_letters + string.digits + "-_.~"
+            self.assertTrue(all(c in safe_alphabet for c in identity.fields["pass"]))
             cat_text = self._run(main, "secret cat mysecret")
-            self.assertIn("mysecret", cat_text)
+            self.assertIn("Identity 1: alice", cat_text)
             self.assertIn("user: alice", cat_text)
-            self.assertIn("pass: s3cr3t", cat_text)
-            ls_text = self._run(main, "secret ls")
-            self.assertIn("mysecret", ls_text)
-            self._run(main, "secret rm mysecret")
-            self.assertNotIn("mysecret", l.secrets)
-        # Reopen (a fresh Luggage instance, not the same in-memory object) and confirm the
-        # structured secret itself (re-saved below) still round-trips through disk.
+
+    def test_secret_set_new_secret_separate_username_and_typed_password(self):
         with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["bob", "abc123", "n"])
+            with self._set_answers(["work", "n", "carol", "n", "my-own-password", ""]):
+                printed = self._run(main, "secret set x")
+            self.assertNotIn("Generated password:", printed)
+            identity = l.secrets["x"].identities[0]
+            self.assertEqual(identity.name, "work")
+            self.assertEqual(identity.fields, {"user": "carol", "pass": "my-own-password"})
+
+    def test_secret_set_identity_name_suggests_names_already_used(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["seed1"] = model.Secret(type_or_site="a.com", identities=[
+                model.Identity(name="alice", fields={"user": "alice", "pass": "x"}),
+                model.Identity(fields={"user": "alice", "pass": "y"}),
+                model.Identity(fields={"user": "bob", "pass": "z"})])
+            self.assertEqual(main._suggest_usernames(), ["alice", "bob"])
+            calls = []
+
+            def fake_prompt(*args, **kwargs):
+                calls.append((args, kwargs))
+                return next(answers)
+            answers = iter(["", "", "", ""])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=lambda *a, **kw: next(answers)):
-                self._run(main, "secret set other")
-            l.close()
-            with Luggage(path=path, passphrase=password) as reopened:
-                reread = reopened.secrets["other"]
-                self.assertEqual(reread.type_or_site, "other")
-                self.assertEqual(reread.identities[0].fields, {"user": "bob", "pass": "abc123"})
+                                     side_effect=fake_prompt):
+                self._run(main, "secret set newsite")
+            self.assertEqual(l.secrets["newsite"].identities[0].name, "alice")
+            name_calls = [c for c in calls if c[0] and c[0][0] == "Identity name [alice]: "]
+            self.assertEqual(len(name_calls), 1)
+            self.assertIsNotNone(name_calls[0][1].get("completer"))
+
+    def test_suggest_usernames_empty_on_fresh_luggage(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            self.assertEqual(main._suggest_usernames(), [])
+
+    def test_secret_set_without_an_identity_name_saves_nothing(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            with self._set_answers([""]):
+                printed = self._run(main, "secret set nothing")
+            self.assertIn("needs a name", printed)
+            self.assertNotIn("nothing", l.secrets)
+
+    def test_secret_set_menu_adds_and_removes_extra_fields_but_never_user_or_pass(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["e"] = model.Secret(type_or_site="e", identities=[
+                model.Identity(name="dave", fields={"user": "dave", "pass": "old"})])
+            # edit identity (only one: no question), add field otp, try to add "pass" (refused),
+            # remove field otp, back, done
+            with self._set_answers(["1", "1", "otp", "SEED", "1", "pass", "3", "otp", "", ""]):
+                self._run(main, "secret set e")
+            self.assertEqual(l.secrets["e"].identities[0].fields,
+                             {"user": "dave", "pass": "old"})
+            with self._set_answers(["1", "1", "otp", "SEED", "", ""]):
+                self._run(main, "secret set e")
+            self.assertEqual(l.secrets["e"].identities[0].fields["otp"], "SEED")
+            # option 3 only lists extras: asking to remove "pass" removes nothing
+            with self._set_answers(["1", "3", "pass", "", ""]):
+                self._run(main, "secret set e")
+            self.assertEqual(l.secrets["e"].identities[0].fields["pass"], "old")
+
+    def test_secret_set_menu_adds_edits_and_removes_identities(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["m"] = model.Secret(type_or_site="m", identities=[
+                model.Identity(name="alice", fields={"user": "alice", "pass": "a"})])
+            # add identity "bob" (separate username), skip its identity menu, done
+            with self._set_answers(["3", "bob", "n", "bobuser", "n", "bobpass", "", ""]):
+                self._run(main, "secret set m")
+            identities = l.secrets["m"].identities
+            self.assertEqual([i.name for i in identities], ["alice", "bob"])
+            self.assertEqual(identities[1].fields, {"user": "bobuser", "pass": "bobpass"})
+            # change bob's (picked by name) username, keep the password
+            with self._set_answers(["1", "bob", "5", "", "bob2", "", "", ""]):
+                self._run(main, "secret set m")
+            self.assertEqual(l.secrets["m"].identities[1].fields["user"], "bob2")
+            self.assertEqual(l.secrets["m"].identities[1].fields["pass"], "bobpass")
+            # remove bob (by number), confirmed; the last identity cannot be removed
+            with self._set_answers(["2", "2", "y", "2", ""]):
+                printed = self._run(main, "secret set m")
+            self.assertEqual([i.name for i in l.secrets["m"].identities], ["alice"])
+            self.assertIn("needs at least one identity", printed)
+
+    def test_secret_set_menu_attachments_and_secret_cat_shows_them(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["att"] = model.Secret(type_or_site="att", identities=[
+                model.Identity(name="alice", fields={"user": "alice", "pass": "a"})])
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                note = os.path.join(tmp_dir, "note.txt")
+                with open(note, "w") as f:
+                    f.write("hello attachment\n")
+                blob = os.path.join(tmp_dir, "blob.bin")
+                with open(blob, "wb") as f:
+                    f.write(b"\x00\x01\x02binary")
+                answers = ["1", "2", note, "", "", "2", blob, "", "", "", ""]
+                with self._set_answers(answers):
+                    self._run(main, "secret set att")
+                attachments = l.secrets["att"].identities[0].attachments
+                self.assertEqual([a.name for a in attachments], ["note.txt", "blob.bin"])
+                cat_text = self._run(main, "secret cat att")
+                self.assertIn("hello attachment", cat_text)
+                self.assertIn("(binary content not shown)", cat_text)
+                # the name survives attachment writes, and remove-attachment works
+                with self._set_answers(["1", "4", "blob.bin", "", ""]):
+                    self._run(main, "secret set att")
+                identity = l.secrets["att"].identities[0]
+                self.assertEqual(identity.name, "alice")
+                self.assertEqual([a.name for a in identity.attachments], ["note.txt"])
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_secret_cat_shows_an_image_attachment_through_icat(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["img"] = model.Secret(type_or_site="img", identities=[
+                model.Identity(name="alice", fields={"user": "alice"})])
+            l.set_secret_attachment("img", 0, "pic.png", "image/png", b"\x89PNG\r\n\x1a\nxxxx")
+            with unittest.mock.patch("cryptoluggage.__main__._icat_bytes",
+                                     return_value=True) as icat:
+                self._run(main, "secret cat img")
+            icat.assert_called_once_with(b"\x89PNG\r\n\x1a\nxxxx")
+
+    def test_identity_name_is_optional_in_the_stored_form(self):
+        plain = model.Identity(fields={"user": "u"})
+        self.assertNotIn("name", plain.to_jsonable())
+        self.assertEqual(plain.label, "u")
+        named = model.Identity(name="n", fields={"user": "u"})
+        self.assertEqual(model.Identity.from_jsonable(named.to_jsonable()), named)
+        self.assertEqual(named.label, "n")
+
+    def test_secret_export_one_secret_and_selected_identities(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["a"] = model.Secret(type_or_site="a", identities=[
+                model.Identity(name="one", fields={"user": "u1", "pass": "p1"}),
+                model.Identity(name="two", fields={"user": "u2", "pass": "p2"}),
+                model.Identity(fields={"user": "u3", "pass": "p3"})])
+            l.secrets["b"] = _v2_secret("other")
+            csv_path = path + ".csv"
+            try:
+                self._run(main, f"secret export {csv_path} --secret a --identities two,u3")
+                with open(csv_path) as f:
+                    rows = list(csv.reader(f))[1:]
+                self.assertEqual([(r[0], r[2], r[5]) for r in rows],
+                                 [("a", "0", "two"), ("a", "1", "")])
+                os.remove(csv_path)
+                self._run(main, f"secret export {csv_path} --secret b")
+                with open(csv_path) as f:
+                    self.assertEqual({r[0] for r in list(csv.reader(f))[1:]}, {"b"})
+                os.remove(csv_path)
+                printed = self._run(main, f"secret export {csv_path} --secret a --identities nope")
+                self.assertIn("Nothing was exported", printed)
+                self.assertFalse(os.path.exists(csv_path))
+                # the names survive an export/import round trip
+                self._run(main, f"secret export {csv_path} --secret a")
+                del l.secrets["a"]
+                self._run(main, f"secret import {csv_path}")
+                self.assertEqual([i.name for i in l.secrets["a"].identities],
+                                 ["one", "two", None])
+            finally:
+                if os.path.exists(csv_path):
+                    os.remove(csv_path)
 
     def test_secret_cat_indents_continuation_lines_of_a_multiline_field_value(self):
         """A field value containing embedded newlines (e.g. a legacy free-text block kept
@@ -10225,99 +10373,6 @@ class TestCommandGroups(unittest.TestCase):
                 i for i, line in enumerate(lines) if line.strip().startswith("notes:"))
             self.assertEqual(lines[notes_index], "  notes: NIU: 1259088")
             self.assertEqual(lines[notes_index + 1], "    old-pass: abc123")
-
-    def test_secret_set_new_secret_simple_flow_defaults_and_suggestions(self):
-        """Creating a brand-new secret: a blank password answer generates a random 64-char
-        "safe"-alphabet password (printed back, since that's the only way to see it) and the
-        username prompt defaults to/suggests the most-used alias already seen elsewhere in
-        this Luggage - reusing data already open in memory, no persisted state."""
-        with self._lug(format_version=2) as (main, l, password, path):
-            l.secrets["seed1"] = model.Secret(type_or_site="a.com", identities=[
-                model.Identity(fields={"user": "alice", "pass": "x"}),
-                model.Identity(fields={"user": "alice", "pass": "y"}),
-                model.Identity(fields={"user": "bob", "pass": "z"})])
-            self.assertEqual(main._suggest_usernames(), ["alice", "bob"])
-
-            calls = []
-
-            def fake_prompt(*args, **kwargs):
-                calls.append((args, kwargs))
-                return next(answers)
-            answers = iter(["", "", "n"])
-            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=fake_prompt):
-                printed = self._run(main, "secret set newsite")
-            self.assertIn("Generated password:", printed)
-            saved = l.secrets["newsite"]
-            fields = saved.identities[0].fields
-            self.assertEqual(set(fields), {"user", "pass"})
-            # Blank username answer falls back to the suggested default (most-used alias).
-            self.assertEqual(fields["user"], "alice")
-            self.assertEqual(len(fields["pass"]), 64)
-            safe_alphabet = string.ascii_letters + string.digits + "-_.~"
-            self.assertTrue(all(c in safe_alphabet for c in fields["pass"]))
-            username_calls = [c for c in calls if c[0] and c[0][0] == "Username [alice]: "]
-            self.assertEqual(len(username_calls), 1)
-            self.assertIsNotNone(username_calls[0][1].get("completer"))
-
-    def test_secret_set_new_secret_typed_password_used_verbatim(self):
-        """A non-blank password answer is used exactly as typed - never regenerated."""
-        with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["carol", "my-own-password", "n"])
-            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=lambda *a, **kw: next(answers)):
-                printed = self._run(main, "secret set x")
-            self.assertNotIn("Generated password:", printed)
-            self.assertEqual(l.secrets["x"].identities[0].fields,
-                             {"user": "carol", "pass": "my-own-password"})
-
-    def test_secret_set_escape_hatch_reaches_advanced_identity_editor(self):
-        """Answering "y" to "Add anything else?" after the simple default identity still
-        reaches the full, unchanged field/identity editor - nothing capability-wise was lost
-        (OTP seeds, extra identities, arbitrary field names)."""
-        with self._lug(format_version=2) as (main, l, password, path):
-            answers = iter(["carol", "manualpass", "y",
-                           "otp", "SEEDVALUE", "", "n"])
-            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=lambda *a, **kw: next(answers)):
-                self._run(main, "secret set y")
-            identities = l.secrets["y"].identities
-            self.assertEqual(len(identities), 2)
-            self.assertEqual(identities[0].fields, {"user": "carol", "pass": "manualpass"})
-            self.assertEqual(identities[1].fields, {"otp": "SEEDVALUE"})
-
-    def test_secret_set_editing_existing_secret_is_unaffected_by_the_simple_flow(self):
-        """Editing an EXISTING secret (without attachments) still goes straight to the full
-        field/identity editor, exactly as before this change - the simple default path only
-        ever applies to a secret's first identity when the secret doesn't exist yet."""
-        with self._lug(format_version=2) as (main, l, password, path):
-            l.secrets["existing"] = model.Secret(type_or_site="e.com", identities=[
-                model.Identity(fields={"user": "dave", "pass": "old"})])
-            answers = iter(["custom", "value", "", "n"])
-            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                     side_effect=lambda *a, **kw: next(answers)):
-                self._run(main, "secret set existing")
-            self.assertEqual(l.secrets["existing"].identities[0].fields, {"custom": "value"})
-
-    def test_suggest_usernames_empty_on_fresh_luggage(self):
-        with self._lug(format_version=2) as (main, l, password, path):
-            self.assertEqual(main._suggest_usernames(), [])
-
-    def test_secret_set_refuses_to_edit_an_existing_secret_with_attachments_for_v2(self):
-        """Editing (not creating) a format_version 2 secret that already has one or more
-        attachments is refused outright by `secret set` - this flow would otherwise replace
-        the whole secret and silently drop them (SecretsDict's own orphan-cleanup would then
-        delete the now-unreferenced attachment nodes for good)."""
-        with self._lug(format_version=2) as (main, l, password, path):
-            l.secrets["has-attachment"] = model.Secret(
-                type_or_site="example.com",
-                identities=[model.Identity(fields={"a": "b"}, attachments=[
-                    model.Attachment(name="key.pem", type="ssh", item_id="deadbeef")])])
-            printed = self._run(main, "secret set has-attachment")
-            self.assertIn("not yet supported", printed)
-            # Unchanged - still the exact same secret, attachment included.
-            self.assertEqual(l.secrets["has-attachment"].identities[0].attachments[0].name,
-                             "key.pem")
 
     def test_secret_qr_refuses_clearly_for_format_version_2(self):
         """QR generation is still deliberately scoped out for format_version 2 secrets
@@ -10407,7 +10462,7 @@ class TestCommandGroups(unittest.TestCase):
                 with open(csv_path, "r") as f:
                     rows = list(csv.reader(f))
                 self.assertEqual(rows[0], _RICH_CSV_HEADER)
-                self.assertEqual(rows[1], ["flat", "flat", "0", '{"value": "a value"}', "[]"])
+                self.assertEqual(rows[1], ["flat", "flat", "0", '{"value": "a value"}', "[]", ""])
             finally:
                 if os.path.exists(csv_path):
                     os.remove(csv_path)

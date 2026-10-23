@@ -1956,7 +1956,7 @@ class Main:
                 "user": _ask_username(self._suggest_usernames()),
                 "pass": _ask_new_password(),
             })]
-            if _ask_line("Add anything else (another field, identity, OTP seed)? [N]: "
+            if _ask_line("Add anything else (another field, identity, OTP seed)? [y/N]: "
                          ).strip().lower() in ("y", "yes"):
                 identities += self._prompt_advanced_identities(start_index=len(identities))
         else:

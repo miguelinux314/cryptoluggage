@@ -2160,6 +2160,78 @@ class Main:
                   f"line) to overwrite.")
             return False
 
+    def _read_stored_file(self, virtual_path):
+        """The bytes of the stored file at virtual_path, or None (after printing why, to stderr)
+        if it does not exist or is a folder. Nothing is written to disk."""
+        try:
+            contents = self.luggage.encrypted_fs[virtual_path]
+        except (KeyError, BadPathException):
+            print(f"Path {virtual_path!r} not found in the luggage.", file=sys.stderr)
+            return None
+        if hasattr(contents, "children") or not isinstance(contents, (bytes, bytearray)):
+            print(f"{virtual_path!r} is a folder, not a file.", file=sys.stderr)
+            return None
+        return bytes(contents)
+
+    @autofire.method("cat", category="files", surfaces="shell")
+    def cat_file(self, virtual_path):
+        """Show a stored file's contents on the terminal, like cat. Nothing is written to disk.
+
+        The raw bytes go to stdout, so `cl file cat <luggage_path> <path> > out` also works
+        (the boxes printed on opening then go to stderr).
+        """
+        contents = self._read_stored_file(virtual_path)
+        if contents is None:
+            return False
+        sys.stdout.flush()
+        sys.stdout.buffer.write(contents)
+        sys.stdout.buffer.flush()
+
+    @autofire.method("icat", category="files", surfaces="shell")
+    def icat_file(self, virtual_path, width=None):
+        """Show a stored image on the terminal with kitty's `kitten icat`. Nothing is written
+        to disk (the image is piped to icat).
+
+        Needs the kitty terminal's `kitten` program on the PATH; otherwise nothing is shown.
+
+        :param width: optional maximum width of the image, in terminal cells (columns).
+        """
+        kitten = shutil.which("kitten")
+        if kitten is None:
+            print("`kitten` (from the kitty terminal) was not found on the PATH, so the image "
+                  "cannot be displayed. Use `cat` to see the raw contents.", file=sys.stderr)
+            return False
+        columns = None
+        if width is not None:
+            try:
+                columns = int(width)
+                if columns < 1:
+                    raise ValueError
+            except ValueError:
+                print(f"Invalid width {width!r}: expected a positive number of columns.",
+                      file=sys.stderr)
+                return False
+        contents = self._read_stored_file(virtual_path)
+        if contents is None:
+            return False
+        command = [kitten, "icat", "--stdin=yes"]
+        if columns is not None:
+            window = _terminal_window_size()
+            if window is None or not window[2]:
+                print("Could not determine the terminal's size in pixels; showing the image "
+                      "at its default width.", file=sys.stderr)
+            else:
+                rows, cols, x_pixels, y_pixels = window
+                columns = min(columns, cols)
+                command += ["--use-window-size",
+                            f"{columns},{rows},{x_pixels * columns // cols},{y_pixels}"]
+        sys.stdout.flush()
+        result = subprocess.run(command, input=contents)
+        if result.returncode != 0:
+            print("`kitten icat` failed (is this a kitty terminal, and is the file an image?).",
+                  file=sys.stderr)
+            return False
+
     @autofire.method("icp", category="files", surfaces="shell")
     def insert_file_or_dir(self, disk_path, virtual_path):
         """Insert a disk's file or directory into the luggage's filesystem at virtual_path.
@@ -4157,7 +4229,7 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
     # how the user actually got here is "<group> <subcommand> -h", not "help ...": showing
     # "help" they never typed, for a path they didn't take, was confusing (found live).
     title = (f"Syntax: {prefix}help {group.name} <subcommand>" if via_help else
-            f"Syntax: {prefix}{group.name} <subcommand> -h")
+            f"Syntax: {prefix}{group.name} <subcommand>")
     return (title, rows, "Subcommands:")
 
 
@@ -4317,12 +4389,26 @@ def _open_luggage_resource(luggage_path):
         luggage.close()
 
 
+def _terminal_window_size():
+    """(rows, columns, width_px, height_px) of the controlling terminal, or None if unknown."""
+    import fcntl, struct, termios
+    for fd in (1, 0, 2):
+        try:
+            rows, cols, x_pixels, y_pixels = struct.unpack(
+                "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+        except (OSError, ImportError):
+            continue
+        if rows and cols:
+            return rows, cols, x_pixels, y_pixels
+    return None
+
+
 # The one-shot commands whose stdout is a document meant to be redirected or piped (`cl sign
 # <luggage_path> <file> > record.json`): everything the open path prints ahead of it - the
 # System info banner, the Luggage info box, "Trying the TPM..." and the rest - goes to
 # stderr instead, so stdout holds exactly the command's own output. On a terminal both
 # streams land in the same place and nothing looks different.
-_DATA_STDOUT_METHODS = frozenset({"sign_data"})
+_DATA_STDOUT_METHODS = frozenset({"sign_data", "cat_file"})
 
 
 @contextlib.contextmanager
@@ -4377,7 +4463,7 @@ def _make_cli_wrapper(method_name: str):
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
     "export_secret_csv", "delete_secret", "secret_info",
-    "print_tree", "print_file_list", "extract_file_or_dir", "insert_file_or_dir", "move",
+    "print_tree", "print_file_list", "cat_file", "icat_file", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",
     "list_keyslots", "change_password", "add_key", "remove_key",

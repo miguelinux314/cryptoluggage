@@ -7961,7 +7961,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 names = {cmd.name for cmd in Main(luggage=l).fire.commands(surface="shell")}
                 self.assertEqual(names, {
                     # kept top-level names
-                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
+                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls", "cat", "icat",
                     "ecp", "icp", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
@@ -8152,7 +8152,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
             "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "secret-info",
-            "tree", "ls", "ecp", "icp", "mv", "frm", "file-info",
+            "tree", "ls", "cat", "icat", "ecp", "icp", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
             "sign", "passgen",

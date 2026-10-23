@@ -83,6 +83,10 @@ GROUPS = (
     Group("file", "encrypted file management", (
         Sub(("ls",), "ls", "List stored files and folders.", top_level=("ls",)),
         Sub(("tree",), "tree", "Show the stored files as a tree.", top_level=("tree",)),
+        Sub(("cat",), "cat", "Show a stored file's contents, like cat (nothing written to disk).",
+            top_level=("fcat",)),
+        Sub(("icat",), "icat", "Show a stored image with kitty's icat (optional --width).",
+            top_level=("icat",)),
         Sub(("import",), "icp", "Insert a disk file or folder into the luggage.",
             top_level=("icp",)),
         Sub(("extract",), "ecp", "Extract a stored file or folder to disk.", top_level=("ecp",),

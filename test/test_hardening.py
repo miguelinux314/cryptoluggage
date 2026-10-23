@@ -11264,5 +11264,61 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn("Type 'help sls'", run("sls --filter"))
 
 
+class TestFileCatIcat(unittest.TestCase):
+    """`file cat` / `file icat`: show a stored file without writing it to disk."""
+
+    def _luggage_with_files(self):
+        path = _tmp_lug_path()
+        tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        disk_file = os.path.join(tmp_dir, "blob.bin")
+        with open(disk_file, "wb") as f:
+            f.write(b"\x00raw\xffbytes\n")
+        luggage = Luggage.create_new(path=path, passphrase=_random_password())
+        self.addCleanup(luggage.close)
+        luggage.encrypted_fs["/d/blob.bin"] = disk_file
+        return Main(luggage=luggage)
+
+    def test_cat_writes_raw_bytes_to_stdout(self):
+        main = self._luggage_with_files()
+        out = io.BytesIO()
+        fake_stdout = unittest.mock.Mock(buffer=out)
+        with unittest.mock.patch.object(sys, "stdout", fake_stdout):
+            main.cat_file("/d/blob.bin")
+        self.assertEqual(b"\x00raw\xffbytes\n", out.getvalue())
+
+    def test_cat_refuses_folders_and_missing_paths(self):
+        main = self._luggage_with_files()
+        self.assertFalse(main.cat_file("/d"))
+        self.assertFalse(main.cat_file("/nope"))
+
+    def test_icat_without_kitten_fails_cleanly(self):
+        main = self._luggage_with_files()
+        with unittest.mock.patch("shutil.which", return_value=None), \
+                unittest.mock.patch("subprocess.run") as run:
+            self.assertFalse(main.icat_file("/d/blob.bin"))
+        run.assert_not_called()
+
+    def test_icat_pipes_contents_and_width_fakes_a_narrower_window(self):
+        main = self._luggage_with_files()
+        with unittest.mock.patch("shutil.which", return_value="/usr/bin/kitten"), \
+                unittest.mock.patch("cryptoluggage.__main__._terminal_window_size",
+                                    return_value=(50, 200, 2000, 1000)), \
+                unittest.mock.patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            main.icat_file("/d/blob.bin")
+            main.icat_file("/d/blob.bin", width="100")
+            self.assertFalse(main.icat_file("/d/blob.bin", width="0"))
+        plain, narrow = run.call_args_list
+        self.assertEqual(["/usr/bin/kitten", "icat", "--stdin=yes"], plain.args[0])
+        self.assertEqual(b"\x00raw\xffbytes\n", plain.kwargs["input"])
+        self.assertEqual(["--use-window-size", "100,50,1000,1000"], narrow.args[0][3:])
+
+    def test_registered_in_both_surfaces(self):
+        names = {sub.path[0] for g in cli_groups.GROUPS if g.name == "file" for sub in g.subs}
+        self.assertTrue({"cat", "icat"} <= names)
+
+
 if __name__ == "__main__":
     unittest.main()

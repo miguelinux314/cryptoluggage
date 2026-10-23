@@ -8322,7 +8322,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             # test_cli_group_section_title_names_how_it_was_reached).
             for words in (["key"], ["key", "-h"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("Syntax: key <subcommand> -h", printed, msg=words)
+                self.assertIn("Syntax: key <subcommand>", printed, msg=words)
                 self.assertNotIn("Syntax: help key <subcommand>", printed, msg=words)
         self._with_main(check)
 
@@ -8468,7 +8468,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         wording is now reached-path-aware (via_help)."""
         for args in (("key", "-h"), ("key", "--help"), ("key",)):
             result = self._cl(*args)
-            self.assertIn("Syntax: cl key <subcommand> -h", result.stdout, msg=args)
+            self.assertIn("Syntax: cl key <subcommand>", result.stdout, msg=args)
             self.assertNotIn("Syntax: cl help key <subcommand>", result.stdout, msg=args)
         result = self._cl("help", "key")
         self.assertIn("Syntax: cl help key <subcommand>", result.stdout)

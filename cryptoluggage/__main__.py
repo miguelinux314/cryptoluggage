@@ -4229,7 +4229,7 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
     # how the user actually got here is "<group> <subcommand> -h", not "help ...": showing
     # "help" they never typed, for a path they didn't take, was confusing (found live).
     title = (f"Syntax: {prefix}help {group.name} <subcommand>" if via_help else
-            f"Syntax: {prefix}{group.name} <subcommand> -h")
+            f"Syntax: {prefix}{group.name} <subcommand>")
     return (title, rows, "Subcommands:")
 
 

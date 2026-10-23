@@ -1247,7 +1247,7 @@ def _ask_line(prompt_text: str) -> str:
 def _ask_username(suggestions: list) -> str:
     """Username prompt with Tab-cycling through aliases already used elsewhere in this
     Luggage, and a bare Enter reusing the most-used one - same default-fallback convention
-    as the "Type or site" prompt above (shown bracketed in the prompt text, substituted in
+    as the "Secret title" prompt above (shown bracketed in the prompt text, substituted in
     code on a blank answer, rather than relying on prompt_toolkit's own buffer-prefill, which
     a scripted/piped answer does not go through the same way a real terminal does). Still
     freely retypable for a brand-new one. No completer/default at all if suggestions is
@@ -1947,7 +1947,7 @@ class Main:
                   f"prompts below replace its contents entirely.")
         default_type_or_site = existing.type_or_site if existing is not None else ""
         type_or_site = _ask_line(
-            f"Type or site{f' [{default_type_or_site}]' if default_type_or_site else ''}: "
+            f"Secret title{f' [{default_type_or_site}]' if default_type_or_site else ''}: "
         ).strip()
         if not type_or_site:
             type_or_site = default_type_or_site

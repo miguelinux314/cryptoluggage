@@ -5,6 +5,18 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+### Changed: `secret set` (format_version 2) - simpler creation, picker-based editing (2026-10-25)
+- A new secret takes its title from the name given to the command, then asks only for a username (Tab cycles
+  usernames already used in the luggage; Enter reuses the most-used one) and a password (Enter generates a random
+  64-char one from a double-click-selectable alphabet and prints it once). `Add anything else? [y/N]` opens the picker.
+- Editing an existing secret no longer re-asks every field: an identity picker (number to edit, `n` new, `r` remove,
+  `s` save) leads to a field picker (number or name with Tab completion, `n` new, `r` remove, `d` done; blank keeps a
+  value, `g` generates a `pass`). Menus use explicit options; a blank answer never stops or saves. Nothing is stored
+  until `s`.
+- Also in this series: `file cat` / `file icat`, `secret import --replace`, `cl create --exit-after-create`, the
+  password-less rollback quick status in `cl info` (valid / unverified), the local state directory moved to
+  `$XDG_CONFIG_HOME/cryptoluggage`, and a portable one-file `cl` build (`packaging/portable/`, Linux tested).
+
 > **Naming note (2026-10-13):** the structural-privacy/PQ-identity redesign described throughout this section was
 > numbered `format_version` **4** from when it first shipped until today, when it was renumbered to **2** for
 > continuity, reusing the number freed up when the ORIGINAL `format_version` 2 (the older, unrelated

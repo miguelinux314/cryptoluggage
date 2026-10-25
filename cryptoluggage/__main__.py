@@ -1256,7 +1256,8 @@ def _ask_username(suggestions: list) -> str:
     completer = WordCompleter(suggestions, ignore_case=True, sentence=True) if suggestions else None
     try:
         answer = prompt_toolkit.prompt(
-            f"Username{f' [{default}]' if default else ''}: ",
+            f"Username{f' [{default}]' if default else ''}"
+            f"{' (Tab: other known usernames)' if len(suggestions) > 1 else ''}: ",
             completer=completer, complete_while_typing=False) or ""
     except EOFError:
         answer = ""
@@ -1888,29 +1889,98 @@ class Main:
         order.sort(key=lambda name: -counts[name])
         return order
 
-    def _prompt_advanced_identities(self, start_index: int) -> list:
-        """The general-purpose identity/field editor: a loop of "field name" / "field value"
-        pairs (blank field name stops the current identity's fields), then a yes/no to add
-        another identity, repeated until declined. start_index only affects the printed
-        "Identity N:" numbering, so it continues naturally after any identity already added
-        by the simple default flow in _write_secret_v2."""
-        identities = []
+    @staticmethod
+    def _ask_pick(prompt_text: str, names: list) -> str:
+        """Prompt with Tab-completion over names (case-insensitive); returns the stripped
+        answer ("" on end of input)."""
+        completer = WordCompleter(names, ignore_case=True, sentence=True) if names else None
+        try:
+            return (prompt_toolkit.prompt(prompt_text, completer=completer,
+                                          complete_while_typing=False) or "").strip()
+        except EOFError:
+            return "d"
+
+    @staticmethod
+    def _identity_label(identity) -> str:
+        return identity.fields.get("user") or identity.fields.get("username") or "(no user)"
+
+    def _edit_one_identity(self, identity) -> None:
+        """Field picker for one identity, edited in place. Explicit options only (a blank
+        answer just asks again): a field's number or name (Tab completes) changes its value,
+        'n' adds a field, 'r' removes one, 'd' returns. Field values are never printed here."""
         while True:
-            fields = {}
-            print(f"Identity {start_index + len(identities) + 1}: enter fields (blank field "
-                  f"name to stop).")
-            while True:
-                field_name = _ask_line("  Field name: ").strip()
-                if not field_name:
-                    break
-                fields[field_name] = _ask_line(f"  Value for {field_name!r}: ")
-            if fields:
-                identities.append(model.Identity(fields=fields))
-            elif not identities:
-                print("No fields entered for this identity.")
-            if _ask_line("Add another identity? [y/N]: ").strip().lower() not in ("y", "yes"):
-                break
-        return identities
+            names = list(identity.fields)
+            print("  Fields:")
+            for i, name in enumerate(names, 1):
+                print(f"    [{i}] {name}")
+            choice = self._ask_pick("  Field number/name to edit | n=new field | r=remove "
+                                    "field | d=done (Tab completes): ", names)
+            if not choice:
+                continue
+            if choice in identity.fields:
+                target = choice
+            elif choice.isdigit() and 1 <= int(choice) <= len(names):
+                target = names[int(choice) - 1]
+            elif choice.lower() == "d":
+                return
+            elif choice.lower() == "n":
+                target = self._ask_pick("  New field name: ", [])
+                if not target:
+                    continue
+            elif choice.lower() == "r":
+                victim = self._ask_pick("  Field to remove (number or name): ", names)
+                if victim.isdigit() and 1 <= int(victim) <= len(names):
+                    victim = names[int(victim) - 1]
+                if victim in identity.fields:
+                    del identity.fields[victim]
+                    print(f"  Removed field {victim!r}.")
+                else:
+                    print("  No such field.")
+                continue
+            else:
+                print("  No such field; use 'n' to add a new one.")
+                continue
+            is_pass = target == "pass"
+            hint = ("Enter keeps the current value" if target in identity.fields
+                    else "new field")
+            value = _ask_line(f"  Value for {target!r} ({hint}"
+                              f"{'; g=generate random 64-char' if is_pass else ''}): ")
+            if is_pass and value.strip().lower() == "g":
+                value = _generate_password(length=64, alphabet_type="safe")
+                print(f"  Generated password: {value}")
+            elif value == "":
+                if target not in identity.fields:
+                    continue
+                value = identity.fields[target]
+            identity.fields[target] = value
+
+    def _edit_identities(self, identities: list) -> list:
+        """Identity picker: edit one (then its field picker), add a new one, remove one, or
+        save. Explicit options only (a blank answer just asks again). Works on the given list
+        (callers pass copies); nothing is stored until the caller does so."""
+        while True:
+            print("Identities:")
+            for i, identity in enumerate(identities, 1):
+                print(f"  [{i}] {self._identity_label(identity)}  "
+                      f"(fields: {', '.join(identity.fields) or 'none'})")
+            choice = _ask_line("Identity number to edit | n=new identity | r=remove identity "
+                               "| s=save: ").strip().lower()
+            if choice == "s":
+                return [i for i in identities if i.fields]
+            if choice == "n":
+                identities.append(model.Identity(fields={
+                    "user": _ask_username(self._suggest_usernames()),
+                    "pass": _ask_new_password()}))
+            elif choice == "r":
+                victim = _ask_line("Identity number to remove: ").strip()
+                if victim.isdigit() and 1 <= int(victim) <= len(identities):
+                    del identities[int(victim) - 1]
+                else:
+                    print("No such identity.")
+            elif choice.isdigit() and 1 <= int(choice) <= len(identities):
+                self._edit_one_identity(identities[int(choice) - 1])
+            elif choice:
+                print("Not an identity number, n, r or s.")
 
     def _write_secret_v2(self, secret_name: str) -> bool:
         """format_version 2's `secret set` flow: a secret here is a structured model.Secret
@@ -1923,11 +1993,12 @@ class Main:
         identity built from exactly two prompts (username - suggested from aliases already
         used elsewhere in this Luggage, Tab-cyclable, still freely retypable; password - blank
         generates a random 64-char one), then one optional "Add anything else?" escape hatch
-        into the full field/identity editor (_prompt_advanced_identities) for anything beyond
+        into the identity/field picker (_edit_identities) for anything beyond
         that (OTP seeds, more identities, unusual field names).
 
-        Editing an EXISTING secret always uses the full field/identity editor directly (no
-        "simple" shortcut there - the editor fully replaces the secret's contents).
+        Editing an EXISTING secret opens the same picker on copies of its identities (edit an
+        identity's fields, add/remove identities or fields); explicit options, no "blank to
+        stop", and nothing is stored until the user chooses "s".
 
         Editing an EXISTING secret that has one or more attachments is refused outright:
         attachment handling is not yet implemented for this flow (see ROADMAP.md), and
@@ -1944,8 +2015,8 @@ class Main:
         if existing is not None:
             identity_count = len(existing.identities)
             print(f"Editing secret {secret_name!r} (currently: type/site {existing.type_or_site!r}, "
-                  f"{identity_count} identit{'y' if identity_count == 1 else 'ies'}). The "
-                  f"prompts below replace its contents entirely.")
+                  f"{identity_count} identit{'y' if identity_count == 1 else 'ies'}). "
+                  f"Nothing is saved until you choose s at the identity list.")
         # The secret's name (already given as the command's argument) doubles as its title for a
         # new secret - the same convention the CSV import uses (type_or_site == name); an
         # existing secret keeps whatever title it already has.
@@ -1957,9 +2028,11 @@ class Main:
             })]
             if _ask_line("Add anything else (another field, identity, OTP seed)? [y/N]: "
                          ).strip().lower() in ("y", "yes"):
-                identities += self._prompt_advanced_identities(start_index=len(identities))
+                identities = self._edit_identities(identities)
         else:
-            identities = self._prompt_advanced_identities(start_index=0)
+            identities = self._edit_identities(
+                [model.Identity(fields=i.fields, attachments=i.attachments)
+                 for i in existing.identities])
         if not identities:
             print(f"Aborting: secret {secret_name!r} needs at least one identity with at "
                   f"least one field. Nothing was saved.")

@@ -10256,7 +10256,7 @@ class TestCommandGroups(unittest.TestCase):
             self.assertEqual(len(fields["pass"]), 64)
             safe_alphabet = string.ascii_letters + string.digits + "-_.~"
             self.assertTrue(all(c in safe_alphabet for c in fields["pass"]))
-            username_calls = [c for c in calls if c[0] and c[0][0] == "Username [alice]: "]
+            username_calls = [c for c in calls if c[0] and c[0][0] == "Username [alice] (Tab: other known usernames): "]
             self.assertEqual(len(username_calls), 1)
             self.assertIsNotNone(username_calls[0][1].get("completer"))
 
@@ -10271,33 +10271,63 @@ class TestCommandGroups(unittest.TestCase):
             self.assertEqual(l.secrets["x"].identities[0].fields,
                              {"user": "carol", "pass": "my-own-password"})
 
-    def test_secret_set_escape_hatch_reaches_advanced_identity_editor(self):
-        """Answering "y" to "Add anything else?" after the simple default identity still
-        reaches the full, unchanged field/identity editor - nothing capability-wise was lost
-        (OTP seeds, extra identities, arbitrary field names)."""
+    def test_secret_set_escape_hatch_reaches_identity_picker(self):
+        """Answering "y" to "Add anything else?" after the simple default identity opens the
+        identity/field picker (explicit options, no blank-to-stop): add an OTP field to
+        identity 1 and a second identity."""
         with self._lug(format_version=2) as (main, l, password, path):
             answers = iter(["carol", "manualpass", "y",
-                           "otp", "SEEDVALUE", "", "n"])
+                            "1", "n", "otp", "SEEDVALUE", "d",
+                            "n", "erin", "erinpw", "s"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set y")
             identities = l.secrets["y"].identities
             self.assertEqual(len(identities), 2)
-            self.assertEqual(identities[0].fields, {"user": "carol", "pass": "manualpass"})
-            self.assertEqual(identities[1].fields, {"otp": "SEEDVALUE"})
+            self.assertEqual(identities[0].fields,
+                             {"user": "carol", "pass": "manualpass", "otp": "SEEDVALUE"})
+            self.assertEqual(identities[1].fields, {"user": "erin", "pass": "erinpw"})
 
-    def test_secret_set_editing_existing_secret_is_unaffected_by_the_simple_flow(self):
-        """Editing an EXISTING secret (without attachments) still goes straight to the full
-        field/identity editor, exactly as before this change - the simple default path only
-        ever applies to a secret's first identity when the secret doesn't exist yet."""
+    def test_secret_set_editing_existing_secret_uses_pickers(self):
+        """Editing an existing secret: pick an identity by number, then fields by number or
+        name (no retyping names, blank keeps a value), add/remove fields, generate a pass,
+        and nothing is stored until "s"."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["existing"] = model.Secret(type_or_site="e.com", identities=[
+                model.Identity(fields={"user": "dave", "pass": "old", "extra": "e"}),
+                model.Identity(fields={"user": "zed", "pass": "zz"})])
+            answers = iter(["1",
+                            "2", "g",           # field 2 (pass): generate
+                            "extra", "",        # by name, blank keeps current
+                            "n", "custom", "value",
+                            "r", "3",           # remove field 3 (extra)
+                            "d",
+                            "r", "2",           # remove identity 2
+                            "s"])
+            with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                     side_effect=lambda *a, **kw: next(answers)):
+                printed = self._run(main, "secret set existing")
+            self.assertIn("Generated password:", printed)
+            identities = l.secrets["existing"].identities
+            self.assertEqual(len(identities), 1)
+            fields = identities[0].fields
+            self.assertEqual(set(fields), {"user", "pass", "custom"})
+            self.assertEqual(fields["user"], "dave")
+            self.assertEqual(fields["custom"], "value")
+            self.assertEqual(len(fields["pass"]), 64)
+
+    def test_secret_set_editing_existing_secret_blank_does_not_stop_or_save(self):
+        """A blank answer at the pickers just asks again; EOF/abandoning without "s" leaves
+        the stored secret untouched."""
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["existing"] = model.Secret(type_or_site="e.com", identities=[
                 model.Identity(fields={"user": "dave", "pass": "old"})])
-            answers = iter(["custom", "value", "", "n"])
+            answers = iter(["", "1", "", "pass", "changed", "d", "", "s"])
             with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                      side_effect=lambda *a, **kw: next(answers)):
                 self._run(main, "secret set existing")
-            self.assertEqual(l.secrets["existing"].identities[0].fields, {"custom": "value"})
+            self.assertEqual(l.secrets["existing"].identities[0].fields,
+                             {"user": "dave", "pass": "changed"})
 
     def test_suggest_usernames_empty_on_fresh_luggage(self):
         with self._lug(format_version=2) as (main, l, password, path):

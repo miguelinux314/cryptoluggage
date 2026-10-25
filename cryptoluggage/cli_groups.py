@@ -75,7 +75,7 @@ GROUPS = (
         Sub(("rm",), "srm", "Delete a secret, given its name or index.", top_level=("srm",)),
         Sub(("qr",), "qr", "Show a secret and a QR code for its 'prefix: value' lines.",
             top_level=("qr",)),
-        Sub(("export",), "esecrets", "Export all secrets to an UNENCRYPTED csv file.",
+        Sub(("export",), "esecrets", "Export secrets (all, or --secret NAME [--identities a,b]) to an UNENCRYPTED csv.",
             top_level=("esecrets",), bare_flags=_FORCE_BARE),
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),

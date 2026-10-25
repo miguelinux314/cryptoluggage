@@ -1244,20 +1244,28 @@ def _ask_line(prompt_text: str) -> str:
         return ""
 
 
-def _ask_username(suggestions: list) -> str:
+def _ask_yes_no(prompt_text: str, default_yes: bool) -> bool:
+    """A [Y/n] (default_yes) or [y/N] question; a blank answer (or end of input) takes the default."""
+    answer = _ask_line(f"{prompt_text} [{'Y/n' if default_yes else 'y/N'}]: ").strip().lower()
+    return default_yes if not answer else answer in ("y", "yes")
+
+
+def _ask_username(suggestions: list, label: str = "Username") -> str:
     """Username prompt with Tab-cycling through aliases already used elsewhere in this
     Luggage, and a bare Enter reusing the most-used one - same default-fallback convention
     as the "Secret title" prompt above (shown bracketed in the prompt text, substituted in
     code on a blank answer, rather than relying on prompt_toolkit's own buffer-prefill, which
     a scripted/piped answer does not go through the same way a real terminal does). Still
     freely retypable for a brand-new one. No completer/default at all if suggestions is
-    empty (a fresh Luggage) - plain prompt, nothing to degrade."""
+    empty (a fresh Luggage) - plain prompt, nothing to degrade. label names the prompt
+    ("Username", "Identity name"); with more than one suggestion the prompt says Tab offers the
+    others ("(Tab: other known usernames)")."""
     default = suggestions[0] if suggestions else ""
     completer = WordCompleter(suggestions, ignore_case=True, sentence=True) if suggestions else None
     try:
         answer = prompt_toolkit.prompt(
-            f"Username{f' [{default}]' if default else ''}"
-            f"{' (Tab: other known usernames)' if len(suggestions) > 1 else ''}: ",
+            f"{label}{f' [{default}]' if default else ''}"
+            f"{f' (Tab: other known {label.lower()}s)' if len(suggestions) > 1 else ''}: ",
             completer=completer, complete_while_typing=False) or ""
     except EOFError:
         answer = ""
@@ -1265,16 +1273,15 @@ def _ask_username(suggestions: list) -> str:
 
 
 def _ask_new_password() -> str:
-    """Password prompt for a brand-new identity: a blank answer generates and prints back a
-    random 64-char password (the common case - a fresh, random credential), a typed answer
-    is used verbatim. Never masked, by design (shown in full on screen either way, same as
-    every other secret value this CLI ever prints)."""
-    typed = _ask_line("Password [Enter to generate a random 64-char password]: ")
-    if typed:
-        return typed
-    password = _generate_password(length=64, alphabet_type="safe")
-    print(f"Generated password: {password}")
-    return password
+    """Password for a brand-new identity: by default (a blank answer) a random 64-char one is
+    generated and printed back; answering n asks for one instead, used verbatim. Never masked,
+    by design (shown in full on screen either way, same as every other secret value this CLI
+    ever prints)."""
+    if _ask_yes_no("Generate a random 64-char password?", True):
+        password = _generate_password(length=64, alphabet_type="safe")
+        print(f"Generated password: {password}")
+        return password
+    return _ask_line("Password: ")
 
 
 def _generate_password(length: int = 32, alphabet_type: str = "full") -> str:
@@ -1637,14 +1644,15 @@ def _render_v2_secret(secret: "model.Secret") -> str:
     format_version 1's plain `print(luggage.secrets[name])` - unlike model.Secret.__repr__,
     which redacts field values so an uncaught exception/log line never leaks one by accident.
 
-    Attachments are listed by name/type only, never their content: attachment content access
-    from the CLI is deferred for format_version 2 (see ROADMAP.md) - nothing here reads one.
+    Attachments are listed by name/type only; `secret cat` shows their content separately
+    (Main._show_attachments), since that needs the open Luggage.
     """
     lines = [f"Type/site: {secret.type_or_site}"]
     if not secret.identities:
         lines.append("(no identities)")
     for index, identity in enumerate(secret.identities, start=1):
-        lines.append(f"Identity {index}:")
+        lines.append(f"Identity {index}: {identity.name}" if identity.name
+                     else f"Identity {index}:")
         if not identity.fields:
             lines.append("  (no fields)")
         for field_name, field_value in identity.fields.items():
@@ -1657,7 +1665,7 @@ def _render_v2_secret(secret: "model.Secret") -> str:
             lines.extend(f"    {cont}" for cont in value_lines[1:])
         if identity.attachments:
             attachment_desc = ", ".join(f"{a.name!r} ({a.type})" for a in identity.attachments)
-            lines.append(f"  Attachments (names/types only - see ROADMAP.md): {attachment_desc}")
+            lines.append(f"  Attachments: {attachment_desc}")
     return "\n".join(lines)
 
 
@@ -1692,7 +1700,9 @@ def _v2_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
 # goes in the CSV itself (it's binary/arbitrary-size); each attachment is written to its own
 # file under a caller-chosen directory, with only the filename referenced from attachments_json.
 _RICH_CSV_HEADER = ["secret_name", "type_or_site", "identity_index", "fields_json",
-                    "attachments_json"]
+                    "attachments_json", "identity_name"]
+# The same header before identities had a `name` (still accepted on import).
+_RICH_CSV_HEADER_NO_NAME = _RICH_CSV_HEADER[:-1]
 # The explicit "I don't want attachment content exported at all" sentinel (owner's own
 # suggestion) - metadata (name/type) still appears in attachments_json, "file" is null.
 _DISCARD_ATTACHMENTS_SENTINEL = "/dev/null"
@@ -1707,22 +1717,34 @@ def _safe_attachment_filename(counter: int, secret_name: str, identity_index: in
     return f"{counter:04d}_{readable[:80]}"
 
 
-def _export_rich_csv_rows(luggage, attachments_dir: "str | None"):
+def _export_rich_csv_rows(luggage, attachments_dir: "str | None", only_secret: "str | None" = None,
+                          only_identities: "list | None" = None):
     """Build every row for the rich CSV shape, writing attachment content to attachments_dir
     as a side effect (unless attachments_dir is the discard sentinel). Raises ValueError (the
     caller turns this into a clean refusal) if any secret has an attachment and
     attachments_dir was not given at all - unlike the discard sentinel, a bare omission is
-    never silently treated as "discard"."""
+    never silently treated as "discard".
+
+    only_secret / only_identities restrict the export to one secret and (optionally) the
+    identities whose name/username is in only_identities; identity_index is renumbered from 0
+    over what is exported, so the result imports like any other.
+    """
     discard = attachments_dir == _DISCARD_ATTACHMENTS_SENTINEL
     if attachments_dir and not discard:
         os.makedirs(attachments_dir, mode=0o700, exist_ok=True)
     rows = []
     attachment_counter = 0
     for name, secret in sorted(luggage.secrets.items()):
-        if not secret.identities:
-            rows.append([name, secret.type_or_site, "", "{}", "[]"])
+        if only_secret is not None and name != only_secret:
             continue
-        for identity_index, identity in enumerate(secret.identities):
+        if not secret.identities:
+            rows.append([name, secret.type_or_site, "", "{}", "[]", ""])
+            continue
+        selected = [(i, identity) for i, identity in enumerate(secret.identities)
+                    if only_identities is None
+                    or only_identities and (identity.name in only_identities
+                                            or identity.fields.get("user") in only_identities)]
+        for out_index, (identity_index, identity) in enumerate(selected):
             attachments_out = []
             for attachment in identity.attachments:
                 if not attachments_dir:
@@ -1745,8 +1767,9 @@ def _export_rich_csv_rows(luggage, attachments_dir: "str | None"):
                     f.write(content)
                 attachments_out.append(
                     {"name": attachment.name, "type": attachment.type, "file": filename})
-            rows.append([name, secret.type_or_site, str(identity_index),
-                        json.dumps(identity.fields), json.dumps(attachments_out)])
+            rows.append([name, secret.type_or_site, str(out_index),
+                        json.dumps(identity.fields), json.dumps(attachments_out),
+                        identity.name or ""])
     return rows
 
 
@@ -1761,11 +1784,12 @@ def _import_rich_csv_rows(luggage, raw_rows: list, attachments_dir: "str | None"
     order = []
     pending_attachments = []
     for row_number, row in enumerate(raw_rows, start=2):  # +1 header, +1 1-indexed
-        if len(row) != 5:
-            print(f"Warning: skipping malformed row {row_number} (expected 5 columns, got "
+        if len(row) not in (5, 6):
+            print(f"Warning: skipping malformed row {row_number} (expected 5 or 6 columns, got "
                  f"{len(row)}).")
             continue
-        name, type_or_site, identity_index_str, fields_json, attachments_json = row
+        name, type_or_site, identity_index_str, fields_json, attachments_json = row[:5]
+        identity_name = row[5] if len(row) == 6 else ""
         try:
             fields = json.loads(fields_json)
             attachments = json.loads(attachments_json)
@@ -1779,7 +1803,7 @@ def _import_rich_csv_rows(luggage, raw_rows: list, attachments_dir: "str | None"
         if identity_index_str == "":
             continue  # a secret with zero identities - nothing to add
         identity_index = len(secret.identities)
-        secret.identities.append(model.Identity(fields=fields))
+        secret.identities.append(model.Identity(fields=fields, name=identity_name or None))
         for attachment in attachments:
             filename = attachment.get("file")
             if filename is None:
@@ -1794,6 +1818,35 @@ def _import_rich_csv_rows(luggage, raw_rows: list, attachments_dir: "str | None"
                 (name, identity_index, attachment.get("name"), attachment.get("type"),
                  os.path.join(attachments_dir, filename)))
     return [secrets_by_name[name] for name in order], order, pending_attachments
+
+
+def _icat_bytes(contents: bytes, columns: "int | None" = None) -> bool:
+    """Display image bytes in the terminal by piping them to kitty's `kitten icat` (nothing
+    touches the disk). columns, if given, caps the width in terminal cells. False (after
+    saying why, on stderr) if `kitten` is missing or fails."""
+    kitten = shutil.which("kitten")
+    if kitten is None:
+        print("`kitten` (from the kitty terminal) was not found on the PATH, so the image "
+              "cannot be displayed.", file=sys.stderr)
+        return False
+    command = [kitten, "icat", "--stdin=yes"]
+    if columns is not None:
+        window = _terminal_window_size()
+        if window is None or not window[2]:
+            print("Could not determine the terminal's size in pixels; showing the image "
+                  "at its default width.", file=sys.stderr)
+        else:
+            rows, cols, x_pixels, y_pixels = window
+            columns = min(columns, cols)
+            command += ["--use-window-size",
+                        f"{columns},{rows},{x_pixels * columns // cols},{y_pixels}"]
+    sys.stdout.flush()
+    result = subprocess.run(command, input=contents)
+    if result.returncode != 0:
+        print("`kitten icat` failed (is this a kitty terminal, and is the file an image?).",
+              file=sys.stderr)
+        return False
+    return True
 
 
 class Main:
@@ -1814,9 +1867,42 @@ class Main:
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
         if self.luggage.params.format_version == 2:
-            print(_render_v2_secret(self.luggage.secrets[secret_name]))
+            secret = self.luggage.secrets[secret_name]
+            print(_render_v2_secret(secret))
+            self._show_attachments(secret_name, secret)
             return
         print(self.luggage.secrets[secret_name])
+
+    # Text attachments longer than this are not dumped to the terminal by `secret cat`.
+    _MAX_INLINE_TEXT_ATTACHMENT_BYTES = 64 * 1024
+    _IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM")
+
+    def _show_attachments(self, secret_name: str, secret) -> None:
+        """Display each attachment's content under `secret cat`: text like `cat`, an image with
+        kitty's icat (if available), anything else just noted as binary."""
+        for identity_index, identity in enumerate(secret.identities):
+            for attachment in identity.attachments:
+                data = self.luggage.get_secret_attachment(
+                    secret_name, identity_index, attachment.name)
+                print(f"--- {identity.label or f'Identity {identity_index + 1}'}: "
+                      f"{attachment.name} ({attachment.type}, {len(data)} bytes) ---")
+                is_image = (attachment.type.startswith("image")
+                            or data.startswith(self._IMAGE_MAGIC)
+                            or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+                if is_image:
+                    if not _icat_bytes(data):
+                        print("(image; could not be displayed here)")
+                    continue
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = None
+                if text is None or "\x00" in text:
+                    print("(binary content not shown)")
+                elif len(data) > self._MAX_INLINE_TEXT_ATTACHMENT_BYTES:
+                    print(f"(text, too long to show inline: {len(data)} bytes)")
+                else:
+                    print(text, end="" if text.endswith("\n") else "\n")
 
     @autofire.method("qr", category="secrets", surfaces="shell")
     def print_secret_qr(self, secret_key, prefix="pass:"):
@@ -1872,16 +1958,18 @@ class Main:
             print(f"Aborting editing of secret '{secret_name}'")
             pass
 
-    def _suggest_usernames(self) -> list:
-        """Every "user"/"username" field value already used across this (already-decrypted,
+    def _suggest_usernames(self, user_field_only: bool = False) -> list:
+        """Every identity label (its name, else its "user" field) - or, with user_field_only,
+        every "user"/"username" field value - already used across this (already-decrypted,
         in-memory) Luggage's existing secrets, most-frequent first, ties broken by first-seen
         order. No persisted state anywhere - reflects only what's already open. [] on a fresh
-        Luggage with no such fields yet."""
+        Luggage with no such values yet."""
         counts = collections.Counter()
         order = []
         for secret in self.luggage.secrets.values():
             for identity in secret.identities:
-                name = identity.fields.get("user") or identity.fields.get("username")
+                name = (None if user_field_only else identity.name) \
+                    or identity.fields.get("user") or identity.fields.get("username")
                 if name:
                     if name not in counts:
                         order.append(name)
@@ -1889,157 +1977,248 @@ class Main:
         order.sort(key=lambda name: -counts[name])
         return order
 
+    # --- format_version 2 secret creation/editing --------------------------------------------
+    # An identity is a named account within a secret (model.Identity.name); its "user" field is
+    # the login username, which may or may not equal the name. Creation asks name, username
+    # (offering to reuse the name), password (offering to generate one); everything beyond that
+    # is the menus: secret menu (pick / add / remove identity) -> identity menu (pick / add /
+    # remove field, add / remove attachment, rename). Menus offer EXPLICIT options only: a blank
+    # answer never means done/back, it just asks again (end of input means done). Existing
+    # fields, identities and attachments are picked by number or by name (Tab completes), never
+    # retyped. Every menu action is written to the Luggage immediately.
+
     @staticmethod
-    def _ask_pick(prompt_text: str, names: list) -> str:
+    def _ask_pick(prompt_text: str, names: list, on_eof: str = "d") -> str:
         """Prompt with Tab-completion over names (case-insensitive); returns the stripped
-        answer ("" on end of input)."""
+        answer, or on_eof at end of input (menus: "d", so a piped session ends cleanly)."""
         completer = WordCompleter(names, ignore_case=True, sentence=True) if names else None
         try:
             return (prompt_toolkit.prompt(prompt_text, completer=completer,
                                           complete_while_typing=False) or "").strip()
         except EOFError:
-            return "d"
+            return on_eof
 
     @staticmethod
-    def _identity_label(identity) -> str:
-        return identity.fields.get("user") or identity.fields.get("username") or "(no user)"
+    def _pick_from(answer: str, names: list):
+        """The entry of names an answer designates: a 1-based number or an exact name. None if
+        neither."""
+        if answer in names:
+            return answer
+        if answer.isdigit() and 1 <= int(answer) <= len(names):
+            return names[int(answer) - 1]
+        return None
 
-    def _edit_one_identity(self, identity) -> None:
-        """Field picker for one identity, edited in place. Explicit options only (a blank
-        answer just asks again): a field's number or name (Tab completes) changes its value,
-        'n' adds a field, 'r' removes one, 'd' returns. Field values are never printed here."""
+    def _ask_new_identity(self):
+        """Ask for a new identity's mandatory part (name, username, password). None if no name
+        was given."""
+        name = _ask_username(self._suggest_usernames(), label="Identity name").strip()
+        if not name:
+            print("An identity needs a name. Nothing was added.")
+            return None
+        if _ask_yes_no(f"Use {name!r} as the username?", True):
+            user = name
+        else:
+            user = _ask_username(self._suggest_usernames(user_field_only=True)).strip()
+        return model.Identity(name=name, fields={"user": user, "pass": _ask_new_password()})
+
+    def _save_identity(self, secret_name: str, index: int, identity) -> None:
+        """Replace one identity of an existing secret (attachments are carried by the object)."""
+        secret = self.luggage.secrets[secret_name]
+        identities = list(secret.identities)
+        identities[index] = identity
+        self.luggage.secrets[secret_name] = model.Secret(
+            type_or_site=secret.type_or_site, identities=identities)
+
+    def _pick_identity(self, secret, answer: str):
+        """Index of the identity an answer designates: a 1-based number, or its name / user
+        field (Luggage._resolve_identity_index: exact and unique). None if not resolvable."""
+        if answer.isdigit():
+            number = int(answer)
+            return number - 1 if 1 <= number <= len(secret.identities) else None
+        try:
+            return cryptoluggage.Luggage._resolve_identity_index(secret, answer)
+        except (KeyError, IndexError):
+            return None
+
+    def _edit_secret(self, secret_name: str) -> None:
+        """The secret menu: pick an identity to edit (number or name), n=new identity,
+        r=remove identity (confirmed; never the last one), d=done. A blank answer asks again."""
         while True:
-            names = list(identity.fields)
-            print("  Fields:")
-            for i, name in enumerate(names, 1):
-                print(f"    [{i}] {name}")
-            choice = self._ask_pick("  Field number/name to edit | n=new field | r=remove "
-                                    "field | d=done (Tab completes): ", names)
+            secret = self.luggage.secrets[secret_name]
+            print(f"Secret {secret_name!r} - identities:")
+            for number, identity in enumerate(secret.identities, start=1):
+                attachments = (f"; attachments: {', '.join(a.name for a in identity.attachments)}"
+                               if identity.attachments else "")
+                print(f"  [{number}] {identity.label or '(unnamed)'}  "
+                      f"(fields: {', '.join(identity.fields) or 'none'}{attachments})")
+            labels = [i.label for i in secret.identities if i.label]
+            choice = self._ask_pick("Identity number/name to edit | n=new identity | "
+                                    "r=remove identity | d=done (Tab completes): ", labels)
             if not choice:
                 continue
-            if choice in identity.fields:
-                target = choice
-            elif choice.isdigit() and 1 <= int(choice) <= len(names):
-                target = names[int(choice) - 1]
-            elif choice.lower() == "d":
+            lowered = choice.lower()
+            if lowered == "d":
                 return
-            elif choice.lower() == "n":
-                target = self._ask_pick("  New field name: ", [])
+            if lowered == "n":
+                identity = self._ask_new_identity()
+                if identity is not None:
+                    self.luggage.secrets[secret_name] = model.Secret(
+                        type_or_site=secret.type_or_site,
+                        identities=list(secret.identities) + [identity])
+                    self._edit_identity(secret_name, len(secret.identities))
+            elif lowered == "r":
+                if len(secret.identities) == 1:
+                    print("A secret needs at least one identity; use `secret rm` to delete the "
+                          "whole secret instead.")
+                    continue
+                answer = self._ask_pick("Identity to remove (number or name): ", labels,
+                                        on_eof="")
+                index = self._pick_identity(secret, answer)
+                if index is None:
+                    print(f"No such identity: {answer!r}.")
+                    continue
+                target = secret.identities[index]
+                extra = (f" and its {len(target.attachments)} attachment(s)"
+                         if target.attachments else "")
+                if _ask_yes_no(f"Remove identity {target.label or '(unnamed)'!r}{extra}?", False):
+                    remaining = [i for n, i in enumerate(secret.identities) if n != index]
+                    self.luggage.secrets[secret_name] = model.Secret(
+                        type_or_site=secret.type_or_site, identities=remaining)
+                    print(f"Removed identity {target.label or '(unnamed)'!r}.")
+            else:
+                index = self._pick_identity(secret, choice)
+                if index is None:
+                    print(f"No such identity: {choice!r} (use n to add a new one).")
+                    continue
+                self._edit_identity(secret_name, index)
+
+    def _edit_identity(self, secret_name: str, index: int) -> None:
+        """The identity menu: pick a field to edit (number or name; blank keeps the value, g
+        generates a 64-char password for "pass"), n=new field, r=remove field (never user/pass),
+        a=add attachment (from a disk file), x=remove attachment, m=rename identity, d=done.
+        A blank answer asks again. Field values are never printed here."""
+        while True:
+            identity = self.luggage.secrets[secret_name].identities[index]
+            names = list(identity.fields)
+            attachment_names = [a.name for a in identity.attachments]
+            print(f"Identity {identity.label or '(unnamed)'!r} - fields:")
+            for number, name in enumerate(names, start=1):
+                print(f"  [{number}] {name}")
+            if identity.attachments:
+                print("  attachments:")
+                for number, attachment in enumerate(identity.attachments, start=1):
+                    print(f"  [{number}] {attachment.name} ({attachment.type})")
+            choice = self._ask_pick("Field number/name to edit | n=new field | r=remove field | "
+                                    "a=add attachment | x=remove attachment | m=rename identity | "
+                                    "d=done (Tab completes): ", names)
+            if not choice:
+                continue
+            lowered = choice.lower()
+            if lowered == "d":
+                return
+            if lowered == "n":
+                target = self._ask_pick("  New field name: ", [], on_eof="")
                 if not target:
                     continue
-            elif choice.lower() == "r":
-                victim = self._ask_pick("  Field to remove (number or name): ", names)
-                if victim.isdigit() and 1 <= int(victim) <= len(names):
-                    victim = names[int(victim) - 1]
-                if victim in identity.fields:
-                    del identity.fields[victim]
-                    print(f"  Removed field {victim!r}.")
-                else:
+            elif lowered == "r":
+                victim = self._pick_from(
+                    self._ask_pick("  Field to remove (number or name): ", names, on_eof=""),
+                    names)
+                if victim is None:
                     print("  No such field.")
+                elif victim in ("user", "pass"):
+                    print("  user and pass cannot be removed (pick them to change their value).")
+                else:
+                    self._save_identity(secret_name, index, model.Identity(
+                        name=identity.name, attachments=identity.attachments,
+                        fields={k: v for k, v in identity.fields.items() if k != victim}))
+                    print(f"  Removed field {victim!r}.")
+                continue
+            elif lowered == "a":
+                self._add_attachment(secret_name, index)
+                continue
+            elif lowered == "x":
+                if not identity.attachments:
+                    print("  No attachments to remove.")
+                    continue
+                victim = self._pick_from(
+                    self._ask_pick("  Attachment to remove (number or name): ",
+                                   attachment_names, on_eof=""), attachment_names)
+                if victim is None:
+                    print("  No such attachment.")
+                else:
+                    self.luggage.remove_secret_attachment(secret_name, index, victim)
+                    print(f"  Removed attachment {victim!r}.")
+                continue
+            elif lowered == "m":
+                new_name = _ask_line(f"  New identity name [{identity.name or ''}] "
+                                     f"(Enter keeps it): ").strip()
+                if new_name and new_name != identity.name:
+                    self._save_identity(secret_name, index, model.Identity(
+                        name=new_name, fields=identity.fields,
+                        attachments=identity.attachments))
+                    print(f"  Renamed to {new_name!r}.")
                 continue
             else:
-                print("  No such field; use 'n' to add a new one.")
-                continue
+                target = self._pick_from(choice, names)
+                if target is None:
+                    print("  No such field; use n to add a new one.")
+                    continue
             is_pass = target == "pass"
-            hint = ("Enter keeps the current value" if target in identity.fields
-                    else "new field")
+            hint = "Enter keeps the current value" if target in identity.fields else "new field"
             value = _ask_line(f"  Value for {target!r} ({hint}"
                               f"{'; g=generate random 64-char' if is_pass else ''}): ")
             if is_pass and value.strip().lower() == "g":
                 value = _generate_password(length=64, alphabet_type="safe")
                 print(f"  Generated password: {value}")
             elif value == "":
-                if target not in identity.fields:
-                    continue
-                value = identity.fields[target]
-            identity.fields[target] = value
+                continue
+            fields = dict(identity.fields)
+            fields[target] = value
+            self._save_identity(secret_name, index, model.Identity(
+                name=identity.name, fields=fields, attachments=identity.attachments))
 
-    def _edit_identities(self, identities: list) -> list:
-        """Identity picker: edit one (then its field picker), add a new one, remove one, or
-        save. Explicit options only (a blank answer just asks again). Works on the given list
-        (callers pass copies); nothing is stored until the caller does so."""
-        while True:
-            print("Identities:")
-            for i, identity in enumerate(identities, 1):
-                print(f"  [{i}] {self._identity_label(identity)}  "
-                      f"(fields: {', '.join(identity.fields) or 'none'})")
-            choice = _ask_line("Identity number to edit | n=new identity | r=remove identity "
-                               "| s=save: ").strip().lower()
-            if choice == "s":
-                return [i for i in identities if i.fields]
-            if choice == "n":
-                identities.append(model.Identity(fields={
-                    "user": _ask_username(self._suggest_usernames()),
-                    "pass": _ask_new_password()}))
-            elif choice == "r":
-                victim = _ask_line("Identity number to remove: ").strip()
-                if victim.isdigit() and 1 <= int(victim) <= len(identities):
-                    del identities[int(victim) - 1]
-                else:
-                    print("No such identity.")
-            elif choice.isdigit() and 1 <= int(choice) <= len(identities):
-                self._edit_one_identity(identities[int(choice) - 1])
-            elif choice:
-                print("Not an identity number, n, r or s.")
+    def _add_attachment(self, secret_name: str, index: int) -> None:
+        """Attach a disk file to one identity: path, name (default its basename), type
+        (default "file"). An existing attachment of the same name is replaced."""
+        disk_path = os.path.expanduser(_ask_line("  File to attach (disk path): ").strip())
+        if not os.path.isfile(disk_path):
+            print(f"  {disk_path!r} is not a file. Nothing was attached.")
+            return
+        default_name = os.path.basename(disk_path)
+        att_name = _ask_line(f"  Attachment name [{default_name}]: ").strip() or default_name
+        att_type = _ask_line("  Attachment type [file]: ").strip() or "file"
+        with open(disk_path, "rb") as f:
+            data = f.read()
+        self.luggage.set_secret_attachment(secret_name, index, att_name, att_type, data)
+        print(f"  Attached {att_name!r} ({att_type}, {len(data)} bytes).")
 
     def _write_secret_v2(self, secret_name: str) -> bool:
-        """format_version 2's `secret set` flow: a secret here is a structured model.Secret
-        (type_or_site + zero-or-more Identity objects, each with open-ended typed fields and
-        zero-or-more Attachments - Change D), not a single string a text editor can round-trip,
-        so this asks for the shape directly instead of reusing write_secret's free-text prompt.
+        """format_version 2's `secret set` flow. A secret here is a structured model.Secret
+        (see model.py), not a string a text editor can round-trip.
 
-        Creating a BRAND-NEW secret takes the simple default path (its title is the name given to
-        the command - no prompt): one
-        identity built from exactly two prompts (username - suggested from aliases already
-        used elsewhere in this Luggage, Tab-cyclable, still freely retypable; password - blank
-        generates a random 64-char one), then one optional "Add anything else?" escape hatch
-        into the identity/field picker (_edit_identities) for anything beyond
-        that (OTP seeds, more identities, unusual field names).
-
-        Editing an EXISTING secret opens the same picker on copies of its identities (edit an
-        identity's fields, add/remove identities or fields); explicit options, no "blank to
-        stop", and nothing is stored until the user chooses "s".
-
-        Editing an EXISTING secret that has one or more attachments is refused outright:
-        attachment handling is not yet implemented for this flow (see ROADMAP.md), and
-        replacing the secret here would silently drop them (SecretsDict's own orphan-cleanup
-        would then delete the now-unreferenced attachment nodes for good) - so this stops
-        before asking anything rather than risk that.
+        A BRAND-NEW secret (its title is the name given to the command - no prompt) asks for its
+        first identity's name (Tab completes names already used), username (offering to reuse
+        the name; Tab completes known usernames) and password (offering to generate a 64-char
+        one), saves it, then offers the menus for anything else. An EXISTING secret goes
+        straight to the secret menu (_edit_secret). Everything is saved as it is entered.
         """
         existing = self.luggage.secrets.get(secret_name)
-        if existing is not None and any(identity.attachments for identity in existing.identities):
-            print(f"Secret {secret_name!r} has one or more attachments; editing it via "
-                  f"`secret set` is not yet supported for format_version 2 (this flow would "
-                  f"silently drop them - see ROADMAP.md). Nothing was changed.")
-            return False
         if existing is not None:
-            identity_count = len(existing.identities)
-            print(f"Editing secret {secret_name!r} (currently: type/site {existing.type_or_site!r}, "
-                  f"{identity_count} identit{'y' if identity_count == 1 else 'ies'}). "
-                  f"Nothing is saved until you choose s at the identity list.")
-        # The secret's name (already given as the command's argument) doubles as its title for a
-        # new secret - the same convention the CSV import uses (type_or_site == name); an
-        # existing secret keeps whatever title it already has.
-        type_or_site = existing.type_or_site if existing is not None else secret_name
-        if existing is None:
-            identities = [model.Identity(fields={
-                "user": _ask_username(self._suggest_usernames()),
-                "pass": _ask_new_password(),
-            })]
-            if _ask_line("Add anything else (another field, identity, OTP seed)? [y/N]: "
-                         ).strip().lower() in ("y", "yes"):
-                identities = self._edit_identities(identities)
-        else:
-            identities = self._edit_identities(
-                [model.Identity(fields=i.fields, attachments=i.attachments)
-                 for i in existing.identities])
-        if not identities:
-            print(f"Aborting: secret {secret_name!r} needs at least one identity with at "
-                  f"least one field. Nothing was saved.")
+            print(f"Editing secret {secret_name!r} (type/site {existing.type_or_site!r}). "
+                  f"Changes are saved as you make them.")
+            self._edit_secret(secret_name)
+            return True
+        identity = self._ask_new_identity()
+        if identity is None:
+            print(f"Aborting: secret {secret_name!r} needs at least one identity. "
+                  f"Nothing was saved.")
             return False
         self.luggage.secrets[secret_name] = model.Secret(
-            type_or_site=type_or_site, identities=identities)
+            type_or_site=secret_name, identities=[identity])
         print(f"Saved secret {secret_name!r}.")
+        if _ask_yes_no("Add anything else (extra fields, attachments, more identities)?", False):
+            self._edit_secret(secret_name)
         return True
 
     @autofire.method("sls", "slist", category="secrets", surfaces="shell")
@@ -2091,7 +2270,7 @@ class Main:
             raw_rows = list(csv.reader(secrets_file))
 
         is_v2 = self.luggage.params.format_version == 2
-        if is_v2 and raw_rows and raw_rows[0] == _RICH_CSV_HEADER:
+        if is_v2 and raw_rows and raw_rows[0] in (_RICH_CSV_HEADER, _RICH_CSV_HEADER_NO_NAME):
             secrets_to_add, names, pending_attachments = _import_rich_csv_rows(
                 self.luggage, raw_rows[1:], attachments_dir)
             existing_secret_count = sum(1 for n in names if n in self.luggage.secrets)
@@ -2129,13 +2308,15 @@ class Main:
             self.luggage.secrets[name] = _v2_wrap_flat_secret(name, value) if is_v2 else value
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
-    def export_secret_csv(self, csv_path, force=False, attachments_dir=None):
-        """Export all secrets into an unencrypted CSV file.
+    def export_secret_csv(self, csv_path, force=False, attachments_dir=None, secret=None,
+                          identities=None):
+        """Export all secrets (or just one, see `secret`) into an unencrypted CSV file.
 
         format_version 1: unchanged - two columns, name and value.
 
         format_version 2: a richer shape (2026-10-13) - one row per (secret, identity), with
-        a header row `secret_name,type_or_site,identity_index,fields_json,attachments_json`,
+        a header row `secret_name,type_or_site,identity_index,fields_json,attachments_json,
+        identity_name`,
         losslessly covering every identities/fields/attachments combination (no more "skipped,
         too rich to flatten" case - everything exports now). Attachment CONTENT is never
         embedded in the CSV; each attachment's bytes are written to their own file under
@@ -2148,8 +2329,34 @@ class Main:
           explicitly discard attachment CONTENT (metadata - name/type - still appears in the
           CSV either way). Required (raises) if any secret actually has an attachment;
           ignored if none do.
+        :param secret: export only this secret (its name or index).
+        :param identities: with `secret`, export only these of its identities, given by name
+          or username (comma-separated for several). format_version 2 only.
         """
         csv_path = os.path.expanduser(csv_path)
+        only_secret = only_identities = None
+        if secret is not None:
+            try:
+                only_secret = self.parse_secret_name_or_index(secret)
+            except SecretNotFoundError:
+                print(f"Secret {secret!r} not found. Nothing was exported.")
+                return False
+        if identities is not None:
+            if only_secret is None:
+                print("--identities needs --secret (which secret to take them from). "
+                      "Nothing was exported.")
+                return False
+            if self.luggage.params.format_version != 2:
+                print("--identities needs a format_version 2 luggage. Nothing was exported.")
+                return False
+            only_identities = [i.strip() for i in str(identities).split(",") if i.strip()]
+            known = {label for ident in self.luggage.secrets[only_secret].identities
+                     for label in (ident.name, ident.fields.get("user")) if label}
+            missing = [i for i in only_identities if i not in known]
+            if missing or not only_identities:
+                print(f"No identity {missing or identities!r} in secret {only_secret!r} "
+                      f"(has: {sorted(known)}). Nothing was exported.")
+                return False
         if not parse_bool_flag(force) and os.path.exists(csv_path):
             print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
                   f"(--force on the command line) to overwrite. Nothing was exported.")
@@ -2157,7 +2364,8 @@ class Main:
         is_v2 = self.luggage.params.format_version == 2
         if is_v2:
             try:
-                rows_to_write = _export_rich_csv_rows(self.luggage, attachments_dir)
+                rows_to_write = _export_rich_csv_rows(
+                    self.luggage, attachments_dir, only_secret, only_identities)
             except ValueError as ex:
                 print(f"{ex} Nothing was exported.")
                 return False
@@ -2167,7 +2375,8 @@ class Main:
                 writer.writerow(_RICH_CSV_HEADER)
                 writer.writerows(rows_to_write)
             return True
-        rows_to_write = list(sorted(self.luggage.secrets.items()))
+        rows_to_write = [(n, v) for n, v in sorted(self.luggage.secrets.items())
+                         if only_secret is None or n == only_secret]
         fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
@@ -2268,11 +2477,6 @@ class Main:
 
         :param width: optional maximum width of the image, in terminal cells (columns).
         """
-        kitten = shutil.which("kitten")
-        if kitten is None:
-            print("`kitten` (from the kitty terminal) was not found on the PATH, so the image "
-                  "cannot be displayed. Use `cat` to see the raw contents.", file=sys.stderr)
-            return False
         columns = None
         if width is not None:
             try:
@@ -2286,23 +2490,7 @@ class Main:
         contents = self._read_stored_file(virtual_path)
         if contents is None:
             return False
-        command = [kitten, "icat", "--stdin=yes"]
-        if columns is not None:
-            window = _terminal_window_size()
-            if window is None or not window[2]:
-                print("Could not determine the terminal's size in pixels; showing the image "
-                      "at its default width.", file=sys.stderr)
-            else:
-                rows, cols, x_pixels, y_pixels = window
-                columns = min(columns, cols)
-                command += ["--use-window-size",
-                            f"{columns},{rows},{x_pixels * columns // cols},{y_pixels}"]
-        sys.stdout.flush()
-        result = subprocess.run(command, input=contents)
-        if result.returncode != 0:
-            print("`kitten icat` failed (is this a kitty terminal, and is the file an image?).",
-                  file=sys.stderr)
-            return False
+        return _icat_bytes(contents, columns)
 
     @autofire.method("icp", category="files", surfaces="shell")
     def insert_file_or_dir(self, disk_path, virtual_path):

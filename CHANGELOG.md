@@ -5,14 +5,20 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
-### Changed: `secret set` (format_version 2) - simpler creation, picker-based editing (2026-10-25)
-- A new secret takes its title from the name given to the command, then asks only for a username (Tab cycles
-  usernames already used in the luggage; Enter reuses the most-used one) and a password (Enter generates a random
-  64-char one from a double-click-selectable alphabet and prints it once). `Add anything else? [y/N]` opens the picker.
-- Editing an existing secret no longer re-asks every field: an identity picker (number to edit, `n` new, `r` remove,
-  `s` save) leads to a field picker (number or name with Tab completion, `n` new, `r` remove, `d` done; blank keeps a
-  value, `g` generates a `pass`). Menus use explicit options; a blank answer never stops or saves. Nothing is stored
-  until `s`.
+### Changed: `secret set` (format_version 2) - named identities, menus with pickers, attachments (2026-10-25)
+- Identities can have a `name` (stored only when set; `secret cat` and selectors use it, falling back to the `user`
+  field). A new secret takes its title from the name given to the command, then asks the identity name, the
+  username (Enter reuses the name; otherwise Tab cycles usernames already in the luggage) and a password (Enter
+  generates a random 64-char one from a double-click-selectable alphabet and prints it once).
+  `Add anything else (extra fields, attachments, more identities)? [y/N]` opens the menus.
+- Editing goes through two menus with explicit options; a blank answer never means done, it asks again. Secret menu:
+  identity number or name (Tab completes) to edit, `n` new, `r` remove (confirmed; never the last one), `d` done.
+  Identity menu: field number or name to edit (blank keeps the value, `g` generates a `pass`), `n` new field, `r`
+  remove field (not `user`/`pass`), `a` attach a disk file (name defaults to its basename, type to `file`), `x`
+  remove an attachment, `m` rename, `d` done. Every change is saved immediately; secrets with attachments can be
+  edited now.
+- `secret cat` shows attachments (text inline, images via kitty's icat, binary noted). `secret export --secret NAME
+  [--identities a,b]` exports one secret, or only the chosen identities.
 - Also in this series: `file cat` / `file icat`, `secret import --replace`, `cl create --exit-after-create`, the
   password-less rollback quick status in `cl info` (valid / unverified), the local state directory moved to
   `$XDG_CONFIG_HOME/cryptoluggage`, and a portable one-file `cl` build (`packaging/portable/`, Linux tested).

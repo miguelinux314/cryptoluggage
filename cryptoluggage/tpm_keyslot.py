@@ -14,8 +14,10 @@ module (cryptoluggage.tpmd.tpm_ops) - never a second, potentially-drifting copy.
 
 import base64
 import datetime
+import hashlib
 import json
 import os
+import platform
 import secrets
 import socket
 import time
@@ -24,7 +26,8 @@ import portalocker
 
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
-    KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic)
+    KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic,
+    _luggage_id_filename_token)
 from cryptoluggage.tpmd import protocol
 
 TPM2_SLOT_TYPE = "tpm2"
@@ -54,11 +57,16 @@ class Tpm2Backend:
     def hello(self) -> dict:
         raise NotImplementedError
 
-    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+    def seal(self, profile: str, pcrs, auth_secret_hex, plaintext: bytes) -> dict:
+        """auth_secret_hex is None iff profile == "pcr" and the caller explicitly opted into
+        POLICY_PCR_ONLY (no auth value at all - see protocol.py). Always required for
+        profile == "unbound"."""
         raise NotImplementedError
 
-    def unseal(self, container: dict, auth_secret_hex: str) -> "bytes | None":
-        """Returns None (not raises) for an ordinary refusal (wrong auth, PCR drift, device
+    def unseal(self, container: dict, auth_secret_hex=None) -> "bytes | None":
+        """auth_secret_hex is None iff container is a POLICY_PCR_ONLY container (see
+        protocol.container_requires_auth) - required for every other container shape.
+        Returns None (not raises) for an ordinary refusal (wrong auth, PCR drift, device
         absent) - the same "fail closed, no exception for the routine case" contract
         Tpm2Factor.unwrap() itself follows."""
         raise NotImplementedError
@@ -76,7 +84,7 @@ class DirectBackend(Tpm2Backend):
         return {"ok": True, "tpm_reachable": bool(probe.get("tpm_reachable")),
                 "param_encryption": False}
 
-    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+    def seal(self, profile: str, pcrs, auth_secret_hex, plaintext: bytes) -> dict:
         from cryptoluggage.tpmd import tpm_ops
         try:
             if profile == "unbound":
@@ -85,7 +93,7 @@ class DirectBackend(Tpm2Backend):
         except tpm_ops.TpmOpsError as ex:
             raise KeyslotError(f"TPM seal failed: {ex}") from ex
 
-    def unseal(self, container: dict, auth_secret_hex: str):
+    def unseal(self, container: dict, auth_secret_hex=None):
         from cryptoluggage.tpmd import tpm_ops
         try:
             return tpm_ops.unseal(container, auth_secret_hex)
@@ -150,12 +158,17 @@ class DaemonBackend(Tpm2Backend):
         return self._call({"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "hello"},
                           timeout=_HELLO_TIMEOUT_S)
 
-    def seal(self, profile: str, pcrs, auth_secret_hex: str, plaintext: bytes) -> dict:
+    def seal(self, profile: str, pcrs, auth_secret_hex, plaintext: bytes) -> dict:
         request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "seal", "profile": profile,
-                  "auth_secret": auth_secret_hex,
                   "plaintext": base64.b64encode(plaintext).decode("ascii")}
         if profile == "pcr":
             request["pcrs"] = pcrs
+        if auth_secret_hex is None:
+            # POLICY_PCR_ONLY opt-in (see protocol.py) - validate_request refuses auth_secret
+            # to even be PRESENT in this case, never mind its value.
+            request["require_auth"] = False
+        else:
+            request["auth_secret"] = auth_secret_hex
         try:
             response = self._call(request, timeout=_SEAL_TIMEOUT_S)
         except Tpm2BackendUnavailable as ex:
@@ -169,14 +182,15 @@ class DaemonBackend(Tpm2Backend):
             raise KeyslotError("cryptoluggage-tpmd returned no container.")
         return container
 
-    def unseal(self, container: dict, auth_secret_hex: str):
+    def unseal(self, container: dict, auth_secret_hex=None):
         """None for the daemon's own "the TPM refused" (wrong auth secret / PCR drift - the
         ordinary miss); KeyslotError (carrying the wire error code, never any secret) for
         everything else the daemon can answer - rate_limited/busy/timeout/internal - so the
         CLI's one-line reason says "busy", not "wrong auth secret". Transport failures raise
         Tpm2BackendUnavailable, which Tpm2Factor.unwrap records the same way."""
-        request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "unseal", "container": container,
-                  "auth_secret": auth_secret_hex}
+        request = {"v": protocol.CURRENT_PROTOCOL_VERSION, "op": "unseal", "container": container}
+        if auth_secret_hex is not None:
+            request["auth_secret"] = auth_secret_hex
         response = self._call(request, timeout=_UNSEAL_TIMEOUT_S)
         if not response.get("ok"):
             error = response.get("error")
@@ -248,13 +262,16 @@ def _runtime_dir_base(create: bool):
 
 
 def _auth_secret_path(luggage_id: str, session: bool, create: bool):
+    # luggage_id is hashed to a fixed-length token before it ever reaches a filename (see
+    # _luggage_id_filename_token) - a format_version 2 luggage_id (an ML-DSA-87 public key,
+    # 5184 hex chars) would otherwise overflow a filename on every common filesystem.
     if session:
         base = _runtime_dir_base(create=create)
         if base is None:
             return None
     else:
         base = _local_state_dir()
-    return os.path.join(base, f"tpm-slot-{luggage_id}.json")
+    return os.path.join(base, f"tpm-slot-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 def _load_auth_state(path) -> dict:
@@ -268,6 +285,26 @@ def _load_auth_state(path) -> dict:
         return data
     except (OSError, ValueError):
         return {"version": 1, "slots": {}}
+
+
+_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+def _current_boot_id_hash():
+    """sha256 of this machine's current boot id (/proc/sys/kernel/random/boot_id - a fresh
+    random UUID every boot, on every Linux kernel, systemd or not), or None if it cannot be
+    read (non-Linux, a sandboxed container without /proc, ...) - the "if possible and
+    available" hedge; this only ever matters on the Debian/systemd target the TPM broker
+    itself supports. Hashed rather than stored raw purely for consistency with every other
+    fingerprint this module stores - the boot id is not secret either way."""
+    try:
+        with open(_BOOT_ID_PATH, "r") as f:
+            boot_id = f.read().strip()
+    except OSError:
+        return None
+    if not boot_id:
+        return None
+    return hashlib.sha256(boot_id.encode("utf-8")).hexdigest()
 
 
 def write_local_auth_secret(luggage_id: str, slot_id: str, auth_secret_hex: str,
@@ -288,13 +325,72 @@ def write_local_auth_secret(luggage_id: str, slot_id: str, auth_secret_hex: str,
         data = _load_auth_state(path)
         data["version"] = 1
         data["luggage_id"] = luggage_id
-        data.setdefault("slots", {})[slot_id] = {
+        entry = {
             "auth_secret": auth_secret_hex,
             "pcr_binding": pcr_binding,
             "scope": "session" if session else "persistent",
-            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
+        if session:
+            # Only meaningful for a session-scoped secret - see prune_stale_session_secrets,
+            # which is what actually enforces "session" meaning "until reboot", regardless of
+            # what $XDG_RUNTIME_DIR itself does across a login-session boundary.
+            boot_hash = _current_boot_id_hash()
+            if boot_hash is not None:
+                entry["creation_boot_hash"] = boot_hash
+        data.setdefault("slots", {})[slot_id] = entry
         _write_local_state_atomic(path, data)
+
+
+def prune_stale_session_secrets(luggage_id: str = None) -> None:
+    """Remove every session-scoped local auth secret whose recorded creation_boot_hash does not
+    match the CURRENT boot - the actual enforcement behind "session" meaning "until reboot":
+    $XDG_RUNTIME_DIR is systemd's own approximation of that (tied to the login session, not
+    strictly the boot), so this makes the guarantee true regardless of what the runtime
+    directory happens to do across a quick logout/login. Quietly does nothing if the current
+    boot id cannot be read (never guess-deletes), or if there is no session-scope runtime
+    directory at all yet. Best-effort like forget_local_auth_secret - never raises.
+
+    :param luggage_id: prune only this Luggage's session-scoped file; every such file under the
+      runtime base directory when None.
+    """
+    current = _current_boot_id_hash()
+    if current is None:
+        return
+    base = _runtime_dir_base(create=False)
+    if base is None:
+        return
+    if luggage_id is not None:
+        paths = [_auth_secret_path(luggage_id, session=True, create=False)]
+    else:
+        try:
+            paths = [os.path.join(base, name) for name in os.listdir(base)
+                     if name.startswith("tpm-slot-") and name.endswith(".json")]
+        except OSError:
+            return
+    for path in paths:
+        if path is None or not os.path.isfile(path):
+            continue
+        try:
+            with portalocker.Lock(path + ".lock", timeout=5):
+                data = _load_auth_state(path)
+                slots = data.get("slots", {})
+                stale = [slot_id for slot_id, entry in slots.items()
+                        if isinstance(entry, dict)
+                        and entry.get("creation_boot_hash") not in (None, current)]
+                if not stale:
+                    continue
+                for slot_id in stale:
+                    del slots[slot_id]
+                if slots:
+                    _write_local_state_atomic(path, data)
+                else:
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+        except (OSError, portalocker.exceptions.LockException):
+            pass
 
 
 def read_local_auth_secret(luggage_id: str, slot_id: str):
@@ -341,13 +437,44 @@ class Tpm2Factor(KeyslotFactor):
 
     slot_type = TPM2_SLOT_TYPE
 
-    def __init__(self, bind: str = "none", session: bool = False, backend: Tpm2Backend = None):
+    def __init__(self, bind: str = "none", session: bool = False, backend: Tpm2Backend = None,
+                require_auth: bool = True):
         if bind not in BIND_LEVELS:
             raise ValueError(f"bind must be one of {sorted(BIND_LEVELS)}, got {bind!r}.")
+        if not require_auth and bind == "none":
+            # "none" bind + no auth would leave NOTHING gating the object at all (see
+            # protocol.py's POLICY_PCR_ONLY comment) - PCR is the one remaining gate that
+            # justifies dropping the auth value, so this opt-in only makes sense for a
+            # PCR-bound slot ("machine"/"os").
+            raise ValueError(
+                "require_auth=False is only valid for bind='machine' or bind='os' - an "
+                "unbound slot with no auth value at all would have nothing gating it.")
+        if not require_auth and session:
+            # "session" ("works until reboot") is only true today because the auth secret
+            # lives in tmpfs, gone at reboot - that IS the expiry mechanism. machine/os PCR
+            # values are deterministic given the same firmware/bootloader/kernel, so they are
+            # normally IDENTICAL across an ordinary reboot: a PCR-only slot has nothing that
+            # actually expires at reboot, and would keep unsealing long after the "session"
+            # was supposed to end. Owner's explicit decision (2026-10-13): session always
+            # keeps requiring the local secret - require_auth=False is offered only for a
+            # non-session machine/os slot, where "no extra key" genuinely has no expiry
+            # promise to keep in the first place.
+            raise ValueError(
+                "require_auth=False cannot be combined with session=True - 'session' is only "
+                "meaningful because the local auth secret (tmpfs) is what expires at reboot; "
+                "a PCR-only slot has nothing that actually expires then. Use session=False, "
+                "or keep require_auth=True for a real session-scoped slot.")
         self.bind = bind
         self.session = bool(session)
+        self.require_auth = bool(require_auth)
         self._backend = backend
         self.last_error = None
+        # Populated by unwrap() below: slot_ids this instance has tried and found bound to the
+        # OS PCR bank (sha256:4,7) but currently unsealable - see Luggage._check_tpm_os_compatibility,
+        # which is what actually surfaces this to the user ("key <id> is not compatible with the
+        # current OS"). A plain list, not a single flag: a caller may run this same factor
+        # instance against several slots in one trial loop.
+        self.os_incompatible_slot_ids = []
 
     def _get_backend(self) -> Tpm2Backend:
         if self._backend is None:
@@ -364,10 +491,38 @@ class Tpm2Factor(KeyslotFactor):
         return {}
 
     def device_id(self):
-        return None  # the TPM is "the machine itself" - no separate device fingerprint.
+        # The TPM is "the machine itself" - its hostname, prefixed like every other factor's
+        # device_id, so `key list`'s DEVICE column reads consistently across types.
+        return f"tpm:{platform.node()}"
 
     def label_extra(self) -> dict:
-        return {"pcr_binding": self.bind, "auth_scope": "session" if self.session else "persistent"}
+        extra = {"pcr_binding": self.bind,
+                 "auth_scope": "session" if self.session else "persistent"}
+        if not self.require_auth:
+            # Only ever True for a PCR-bound slot (see __init__'s own guard) - the "no extra
+            # key" opt-in (protocol.py's POLICY_PCR_ONLY): no local auth-secret file exists
+            # for this slot at all, in either scope. Omitted (not written as False) for an
+            # ordinary slot, so every already-enrolled slot predating this feature still
+            # reads as "requires auth" by simple absence, with no migration needed.
+            #
+            # Known, accepted asymmetry from this omission: find_matching_slot's generic
+            # "all(slot.get(k) == v for k, v in wanted.items())" check only compares the keys
+            # WANTED present in wanted, so a require_auth=True factor's wanted dict (which
+            # omits this key) can report "already enrolled" against an existing
+            # require_auth=False slot that otherwise matches bind/session - a label-only
+            # false-positive on a courtesy UX check, not the actual unlock path (unwrap()
+            # itself always re-derives requires_auth from the CONTAINER being tried, never
+            # from this factor's own construction, so the real unlock/enroll-dedup-by-real-
+            # unseal step is unaffected). Not fixed: doing so would need either breaking
+            # "already enrolled" detection for every pre-existing require_auth=True slot (if
+            # the key were always written), or a non-generic special case outside this
+            # factor-agnostic comparison - both worse than this narrow, documented imprecision.
+            extra["require_auth"] = False
+        if self.session:
+            boot_hash = _current_boot_id_hash()
+            if boot_hash is not None:
+                extra["creation_boot_hash"] = boot_hash
+        return extra
 
     @staticmethod
     def _new_auth_secret_hex() -> str:
@@ -383,12 +538,18 @@ class Tpm2Factor(KeyslotFactor):
 
     def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
         backend = self._get_backend()
-        auth_secret_hex = self._new_auth_secret_hex()
-        # Ordering matters (ROADMAP.md): persist the auth secret, fsync'd, BEFORE the sealing
-        # subprocess/RPC runs and before the keyslot row commits.
-        write_local_auth_secret(luggage_id, slot_id, auth_secret_hex, self.bind, self.session)
         profile = "unbound" if self.bind == "none" else "pcr"
         pcrs = _PCR_FOR_BIND[self.bind]
+        if self.require_auth:
+            auth_secret_hex = self._new_auth_secret_hex()
+            # Ordering matters (ROADMAP.md): persist the auth secret, fsync'd, BEFORE the
+            # sealing subprocess/RPC runs and before the keyslot row commits.
+            write_local_auth_secret(luggage_id, slot_id, auth_secret_hex, self.bind, self.session)
+        else:
+            # The "no extra key" opt-in: no local file is written at all - nothing to lose,
+            # nothing to sync, nothing to keep in tmpfs even for a session-scoped slot. PCR
+            # alone is the only gate (see protocol.py's POLICY_PCR_ONLY).
+            auth_secret_hex = None
         container = backend.seal(profile, pcrs, auth_secret_hex, master_key)
         protocol.validate_container(container)
         return json.dumps(container, separators=(",", ":")).encode("utf-8")
@@ -409,13 +570,19 @@ class Tpm2Factor(KeyslotFactor):
             self.last_error = f"Malformed TPM container: {ex}"
             return None
 
-        auth_secret_hex = read_local_auth_secret(luggage_id, slot_id)
-        if auth_secret_hex is None:
-            self.last_error = (
-                "No local TPM auth secret for this Luggage on this machine/session - this "
-                "slot was likely enrolled elsewhere, or `key add-tpm session` has expired "
-                "since reboot.")
-            return None
+        if protocol.container_requires_auth(container):
+            auth_secret_hex = read_local_auth_secret(luggage_id, slot_id)
+            if auth_secret_hex is None:
+                self.last_error = (
+                    "No local TPM auth secret for this Luggage on this machine/session - this "
+                    "slot was likely enrolled elsewhere, or `key add-tpm session` has expired "
+                    "since reboot.")
+                return None
+        else:
+            # POLICY_PCR_ONLY (the "no extra key" opt-in, protocol.py): nothing to read, by
+            # design - PCR alone is the only gate, so there is no local file whose absence
+            # could even mean anything here.
+            auth_secret_hex = None
 
         try:
             backend = self._get_backend()
@@ -435,6 +602,22 @@ class Tpm2Factor(KeyslotFactor):
             return None
         if plaintext is None:
             self.last_error = "The TPM refused to unseal this slot (wrong auth secret or PCR state changed)."
+            # container["pcrs"] is cleartext structural metadata (validated above), not a
+            # cryptoluggage secret - it is intrinsic to the TPM object itself (the policy the
+            # TPM enforces), so this is knowable regardless of whether the unseal above
+            # succeeded. A PCR-bound slot that still has its local auth secret (we got past the
+            # check above) but is refused anyway is, in practice, almost always this exact
+            # case: the kernel/bootloader/Secure Boot measurement moved since enrollment, not a
+            # wrong secret - see Luggage._check_tpm_os_compatibility, which is what turns this
+            # into the user-facing "key <id> is not compatible with the current OS" message.
+            if container.get("pcrs") == protocol.PCR_OS:
+                self.last_error = (
+                    f"Keyslot {slot_id} is bound to the OS PCR bank (sha256:4,7) and the TPM "
+                    "refused to unseal it - the current kernel/bootloader/Secure Boot "
+                    "measurement no longer matches what was recorded at enrollment (most often "
+                    "a kernel/bootloader update). Re-enroll it (key remove, then key add tpm "
+                    "os) once a working unlock method is available.")
+                self.os_incompatible_slot_ids.append(slot_id)
             return None
         if len(plaintext) != LuggageAEAD.key_length_bytes:
             self.last_error = "TPM unsealed a value of the wrong length."

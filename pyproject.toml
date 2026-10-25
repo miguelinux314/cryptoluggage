@@ -14,7 +14,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
-    "cryptography",
+    "cryptography>=48",
     "sortedcontainers",
     "prompt_toolkit",
     "qrcode",
@@ -27,6 +27,14 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent"
 ]
+
+[project.optional-dependencies]
+# Printable recovery sheets (`cl key add-recovery`), with optional AES-256 PDF encryption.
+pdf = ["fpdf2>=2.8"]
+test = ["fpdf2>=2.8", "pypdf"]
+# Build the portable one-file `cl` binary (see packaging/portable/). Not a runtime dependency
+# of cryptoluggage itself - only needed to build the binary, never to run it.
+portable = ["pyinstaller"]
 
 [project.urls]
 Homepage = "https://github.com/miguelinux314/cryptoluggage"

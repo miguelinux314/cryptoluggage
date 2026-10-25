@@ -12,7 +12,7 @@ checked here (needs a reboot or firmware change, so still by hand): that a "mach
 keyslot stops opening after a PCR change, and that parameter encryption really encrypts.
 
 Auth secrets and anchors go to a throwaway directory, so this never touches your real
-per-user state or any of your luggages.
+per-user config directory or any of your luggages.
 """
 
 import atexit
@@ -72,7 +72,7 @@ class TestRealTpm(unittest.TestCase):
 
     def _lug(self):
         path = tempfile.mktemp(suffix=".lug", dir=os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"])
-        lug = Luggage.create_new(path=path, passphrase=bytearray(b"correct horse battery"),
+        lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(b"correct horse battery"),
                                  format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
         self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
         return path, lug

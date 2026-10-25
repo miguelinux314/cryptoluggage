@@ -5,10 +5,278 @@
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 
+> **Naming note (2026-10-13):** the structural-privacy/PQ-identity redesign described throughout this section was
+> numbered `format_version` **4** from when it first shipped until today, when it was renumbered to **2** for
+> continuity, reusing the number freed up when the ORIGINAL `format_version` 2 (the older, unrelated
+> symmetric-manifest/envelope-keyslot design described in the entry just below) was removed entirely. Every
+> `format_version 4` mention below this note, in entries dated before today, refers to the SAME current format -
+> it is simply under its old number; these entries are left as written rather than silently edited, matching this
+> project's own convention for its historical narrative (see `ROADMAP.md`/`skills/luggage/SKILL.md` for the same
+> note). `LuggageParams.current_format_version` and `.supported_format_versions` are `2` and `(1, 2)` as of today,
+> not `4`/`(1, 4)`.
+
+### New: attachment content read/write, reserved field-name conventions, richer CSV export/import (2026-10-13)
+- `Luggage.set_secret_attachment`/`get_secret_attachment`/`remove_secret_attachment` (Python API, no CLI editing
+  flow yet) finally give `model.Attachment` a working content path - until now it was data-model-only (structurally
+  round-trippable, orphan-cleanup-aware, but with no code anywhere that actually wrote or read bytes). Identity
+  selection accepts a positional index or a string matched against the new reserved `Identity.fields["user"]`
+  convention.
+- Reserved `Identity.fields` keys, documented (never enforced - `fields` stays fully open-ended): `"user"` (the
+  identity's own name/label), `"pass"` (its main secret value), `"otp"` (a TOTP/HOTP seed). Reserved
+  `Attachment.type` values for SSH/GPG key material (an attachment, not a field - binary, arbitrary size):
+  `"ssh_private_key"`/`"ssh_public_key"`/`"ssh_certificate"`/`"gpg_private_key"`/`"gpg_public_key"`.
+- `esecrets`/`isecrets`: format_version 2 now exports/imports a richer CSV shape by default (one row per
+  secret/identity, header `secret_name,type_or_site,identity_index,fields_json,attachments_json`) that losslessly
+  covers every identities/fields/attachments combination - the old "secret skipped, too rich to flatten" warning
+  is gone. A new `attachments_dir` argument saves/reads attachment files alongside the CSV
+  (`attachments_dir="/dev/null"` explicitly discards attachment content while keeping its metadata). A plain,
+  headerless two-column file (the legacy flat shape) is still read exactly as before, detected by the header row
+  alone - old exports/scripts keep working. format_version 1 unaffected (always the plain two-column shape).
+
+### Removed: the symmetric signing primitive (`sign()`/`verify_signature()`); "two derived keys, one job each" (2026-10-13)
+- `Luggage.sign()`/`verify_signature()`, their HKDF-derived signing key, AAD builder, and local per-device nonce
+  state (and therefore the `signing-state-<hash>.json` local-state file - nothing creates it any more) are deleted
+  from the library entirely, along with the two test classes that exercised them. This had already been removed
+  from the CLI surface on 2026-10-10; this finishes the job at the library level, where it remained reachable only
+  via direct Python API calls and tests.
+- `sign_identity()`/`verify_identity_signature()` (the ML-DSA-87 identity primitive) is now cryptoluggage's only
+  signing capability. format_version 1 Luggages have no signing capability at all as a result - they never had
+  `luggage_id` either, so this removes a prior inconsistency rather than creating a new gap.
+- Design rationale, now the project's standing convention for any future per-purpose key: a format_version 2
+  Luggage derives exactly two working keys from its one master secret - the master key (confidentiality only) and
+  the ML-DSA-87 identity seed (integrity/authenticity only, public half == `luggage_id`) - never mixing the two.
+  The removed symmetric key was a third, strictly weaker key doing a job the identity already did better.
+
+### New: TPM keyslot hygiene - automatic session cleanup, OS-incompatibility detection, "no extra key" opt-in (2026-10-13)
+- Every successful open now automatically revokes any of this Luggage's own session-scoped TPM keyslots that were
+  enrolled on this machine but have expired (a different boot than the one that created them) - a session-scoped
+  auth secret lives only in tmpfs, so once its creating boot is gone the keyslot can never unseal again; leaving
+  it enrolled was pure clutter. Never touches a session keyslot enrolled on a different machine.
+- Every successful open also proactively checks every enrolled `os`-bound TPM keyslot that still has a local auth
+  secret here, and shows a compact, informational `<>`-framed nudge ("Key \<id\> is not compatible with the current
+  OS") for any that can no longer be unsealed - almost always a kernel/bootloader/Secure Boot change since
+  enrollment. Never blocks the already-successful open.
+- New opt-in: `key add tpm machine|os --no-auth` seals with PCR match alone as the only gate - no local
+  auth-secret file at all, nothing to lose/sync/leak. Refused for `session` (PCR state is normally identical
+  across an ordinary reboot, so a PCR-only slot would not actually expire at reboot the way a real session slot
+  must - enforced, not just discouraged). This is a deliberate single-factor tradeoff for a single-user machine's
+  threat model, not a default - the existing PCR+auth-secret behavior is unchanged unless `--no-auth` is passed.
+  Protocol-level: `protocol.py`'s `POLICY_PCR_ONLY` is now an explicitly-accepted container shape alongside
+  `POLICY_PCR`, with a new `require_auth` wire field.
+
+### New: `generation` exposed as a plaintext, advisory field on the params row (2026-10-13)
+- `cl info` (and `Luggage.inspect()`'s `info["generation"]`) now shows the central index's generation counter
+  directly, without a passphrase, as a `Generation (advisory)` row. This came out of re-examining the rollback
+  detector: its real verification (`_check_and_update_rollback_detector`) is asymmetrically signed, so checking a
+  *signature* never needs the passphrase, but the generation number being compared always did, since it only ever
+  came from the encrypted central index - the asymmetric signing therefore bought no actual passphrase-less
+  verification for the rollback check itself. `LuggageParams.generation` fixes that for external, best-effort
+  observation: a plaintext mirror of the index's generation, synced on every `CentralIndex.write()` via the new
+  `_sync_generation_to_params_row`.
+- **Deliberately not authoritative**: this field is forgeable by anyone with file-write access (no master key
+  needed), and the real rollback check never reads it - it always re-derives generation from the authenticated
+  central index. This is an accepted, not accidental, limitation: a bare in-file counter can never prove the whole
+  file wasn't restored from an older, validly-signed-at-the-time backup (that needs an independent reference held
+  elsewhere); it only lets an external observer who kept their own earlier reading of this field notice a decrease
+  since then. No new privacy regression either - the local rollback-detector record already stores generation in
+  cleartext via its own plain `json.dump`.
+
+### Removed: format_version 2 entirely; `upgrade_format()` now targets format_version 4
+- format_version 2 (the symmetric-manifest predecessor to format_version 4's structural-privacy
+  redesign) is deleted outright, not just deprecated: it can no longer be **created** (already
+  true once `current_format_version` moved to 4) **or opened** at all
+  (`LuggageParams.supported_format_versions` is now `(1, 4)`, was `(1, 2, 4)`). It never shipped
+  in a real release, so this is a code-removal, not a migration. The `--format-version` CLI flag
+  is gone with it (nothing left to choose between). `Luggage.upgrade_format()`/`cl luggage
+  upgrade` is repointed from its old 1 -> 2 target to **1 -> 4** - the only remaining upgrade,
+  converting every plain-string secret into a flat `model.Secret` (one identity, one field named
+  `value`) along the way. An **existing** format_version 1 or format_version 2 file is otherwise
+  unaffected by this change - only format_version 2 can no longer be *opened* at all; nothing
+  about format_version 1 changes.
+- Several real bugs, pre-existing or newly introduced, surfaced by this removal and by actually
+  exercising format_version 4 at realistic scale for the first time: a decoy-cycling bug that
+  could tear apart an orphaned multi-node chain (`LuggageIntegrityError` on a later `check()`);
+  automatic compaction was never wired into ordinary secret/file writes, only into a passphrase
+  change; `Luggage.clone_to()`/`backup` hardcoded format_version 2 as its clone target; `Luggage.
+  inspect()`'s `file_row_count` used a non-negative-id heuristic that is meaningless for
+  format_version 4's fully-random node ids (now reports `None` for format_version 4 instead of a
+  misleading number); a downgraded-params bricking check only looked at format_version 2's old
+  keyslot location, missing format_version 4's. See ROADMAP.md's "format_version 2 removed
+  entirely" entry for the full list and fixes.
+
+### Removed: keyslot labels; new: DEVICE column, recovery gets its own type
+- The human-typed key label (added earlier this cycle) is gone: `key rename` no longer exists, the guided `key
+  add` no longer asks for one, and `key list` drops its LABEL column. In its place, every keyslot now always
+  carries a `device_id` (previously optional/TPM-only `None`): `we:tb:ra:in` for a passphrase, `tpm:<hostname>`
+  for the TPM, `fido:<product>:<fingerprint>` for a hardware key, `dr:yp:ap:er` for a recovery code - shown in
+  `key list`'s new DEVICE column. A recovery-code keyslot now records its own `type: "recovery"` (was
+  `"passphrase"`), so it reads apart from an ordinary passphrase once the Luggage is open (pre-unlock, the two
+  remain indistinguishable by design). The private_info field `created` is renamed `creation_date`.
+- A session-scoped TPM keyslot's local auth secret now also records `creation_boot_hash` (a hash of the boot it
+  was created on); opening a Luggage prunes any session-scoped local secret whose boot no longer matches, so
+  "session" (documented as "works until reboot") is now enforced by cryptoluggage itself, not only by
+  `$XDG_RUNTIME_DIR`'s own lifecycle.
+
+### New: redesigned top-level help screens, and a general-to-specific `key`/`tpm` command surface
+- A bare `cl` no longer dumps the full command-group listing: it shows the logo, then a box titled `Syntax: cl
+  <command>` (only "Syntax:" itself in the accent color, the actual syntax in plain text, with a "Commands:"
+  sub-header ahead of its rows) naming the four commands needed to get going (`create`, `open`, `info`, `help`).
+  `cl help` (and `-h`/`--help`, and an unrecognized command) show the fuller picture: the logo, then a box
+  titled `Syntax: cl help <command>` listing the command groups (the secret/file top-level shortcuts are no
+  longer inlined there - still fully working, still discoverable via `-v`/`cl help secret`/`cl help file`). A
+  group's own section (`cl key`, `cl help file`, ...) states its real usage as its box's title/footer, and on
+  the command line every row inside is copy-paste-ready with `<luggage_path>` already in it (the interactive
+  prompt never shows it there - implicit inside an already-open session). `cl open`/`cl create`/`cl info` (not
+  `--json`) also open with the logo, then exactly what they always showed. The logo itself now leads with a
+  padlock (locked; an open one replaces it, with no other text, right after a successful unlock's status line,
+  which now reads `*click*` rather than `*click* (unlocked!)`). Every group's one-line purpose (shown in the
+  group-listing box) was also tightened to a compact "what does this group do" phrase (e.g. `luggage`: "vault
+  file management").
+- `key`'s command surface is flattened to four general verbs - `list`, `add [<type>] [<mode>]`, `remove
+  [slot_id]`, `pass` - replacing the four type-specific `add-passphrase`/`add-hw-key`/`add-tpm`/`add-recovery`
+  and three type-specific `remove-passphrase`/`remove-hw-key`/`remove-tpm` commands (`key add` alone is still
+  the full guided wizard; given a type, it skips straight to that type's own flow - `key add tpm machine`
+  enrolls a machine-bound TPM key with no prompts beyond its own typed confirmation; `key remove` with no id
+  lists every keyslot, regardless of type, and asks). `key passwd` is renamed `key pass`. The TPM **service**
+  commands (`install`/`uninstall`/`info`, machine-level, no luggage path) move out of `key` into their own new
+  top-level `tpm` group (`tpm install`/`tpm uninstall`/`tpm info`) - enrolling/removing a TPM keyslot itself
+  stays under `key` (`key add tpm <mode>`, `key remove`), since that's per-luggage like every other keyslot op.
+  None of the retired spellings keep an alias.
+- `cl create` shows a 16-column strength bar (colored red/amber/green) plus an uncalibrated bit estimate, now
+  also with a ballpark offline-crack-time estimate next to it (e.g. "~57 bits (est. years to crack)") - a
+  named interval (seconds/hours/days/months/years/"the age of the universe"), not a specific digit count, from a
+  fixed, documented, attacker-favorable guess-rate assumption against this library's own default Argon2id cost,
+  halved in effective bits to also assume a quantum attacker's Grover-algorithm speedup - not a live benchmark.
+  `cl help create`/`cl create -h` explain the assumption in full (Argon2id cost, the quantum halving, the
+  dictionary-attack caveat) without needing external docs; the bar itself stays terse. Right after the
+  passphrase is typed, in place of the old length-only warning sentence; the
+  Luggage is still never created until the passphrase is confirmed to match.
+- A group's own section (`cl help key`, `cl help file`, ...) is titled `Syntax: cl help <group> <subcommand>`,
+  with a "Subcommands:" sub-header (the top-level group listing keeps "Commands:"); each CLI-surface row is the
+  complete, copy-paste-ready command line, with only the subcommand word itself in bold. An individual
+  command's own card (`cl help create`, `cl help key add`, `cl <command> -h`, ...) is titled the same way
+  (`Syntax: cl help <command>`, not the bare command name as before), has no "Commands:" sub-header of its own,
+  and groups its Summary/Usage/per-option rows into three blank-line-separated blocks; a "Same as: <equivalent
+  command>" row some cards used to show is gone (redundant with `-v`'s "Top-level shortcuts" listing). No box
+  prints wider than the terminal any more - a label or value that would overflow it is wrapped onto
+  continuation lines instead.
+
+### New: recovery code (`key add-recovery`)
+- A printable, random 160-bit recovery code as an ordinary passphrase keyslot, written to an A4 PDF (code, check group,
+  QR, risk statement, instructions) and never shown on the terminal or stored. The PDF can optionally be encrypted with a
+  password you type (AES-256, PDF 2.0 standard security handler). `cl open` accepts the code as printed (case, spaces and
+  dashes ignored, check group optional, typo detection). Also offered by the guided `key add`. Needs the optional
+  `fpdf2` (`pip install 'cryptoluggage[pdf]'`).
+
 ### Tests
 - Opt-in `test/test_tpmd_sudo.py` (root only, `CRYPTOLUGGAGE_SUDO_TESTS=1`): real install/uninstall/status of the TPM
   daemon; `test/test_tpm_hardware.py` (`CRYPTOLUGGAGE_HW_TESTS=1`): the TPM keyslot against the real chip. Regular runs
   skip both and print a reminder. The FIDO2 keyslot is not yet tested on real hardware (hw key pending).
+
+### Removed: `create_new`'s `allow_pbkdf2` escape hatch and format_version=1 creation
+- Creating a brand-new Luggage with `kdf="pbkdf2"`, or at `format_version=1`, is no longer supported at all -
+  both `Luggage.create_new()` calls always raise `InvalidLuggageParamsError`, with no override (the
+  `allow_pbkdf2` parameter is gone from `create_new()`'s signature entirely - passing it now raises
+  `TypeError`, not a silently-ignored no-op). `upgrade_format()` keeps its own, separate `allow_pbkdf2`
+  escape hatch unchanged, for preserving an *existing* pbkdf2 Luggage's kdf across a format upgrade - that
+  remains the one legitimate "pbkdf2 only for the upgrade migration" path. Opening, re-keying, or
+  format-upgrading an *existing* pbkdf2 or format_version=1 Luggage is completely unaffected either way.
+
+### New: format_version 4, a structural-privacy redesign (experimental, opt-in only)
+- `cl create <path> --format-version 4` (or `Luggage.create_new(..., format_version=4)`) creates a Luggage on a
+  new on-disk format: random node ids reshuffled on every write, decoy writes alongside every real one, and a
+  structured `Secret` (`model.Secret`/`Identity`/`Attachment`: a type/site plus zero-or-more identities, each
+  with open-ended typed fields and zero-or-more named attachments) instead of a plain string per secret.
+  **format_version 2 stays the default and is completely unaffected** - no existing command's behavior changes
+  with no flag given; format_version 4 is reachable only through this explicit opt-in.
+- `secret set|cat|ls|rm|info` work against a format_version 4 Luggage (`set` is a guided prompt flow: type/site,
+  then fields per identity, then optionally more identities); `secret qr`, `secret export`/`import` (CSV), and
+  editing an existing secret's attachments are not yet implemented for format_version 4 and refuse clearly
+  instead of crashing or misbehaving. `file`/`key`/`luggage` commands already work unmodified.
+- No migration path exists yet from an existing format_version 1/2 Luggage to format_version 4 - it is create-only
+  for now. See `ROADMAP.md`'s "PQ identity signing + structural privacy redesign (format_version 4)" section for
+  the full design and status.
+
+### Removed: signature chaining (`prev_signature`) from `sign()`/`cl sign`
+- `Luggage.sign()`/`verify_signature()` drop the `prev_signature` parameter and the record's
+  `prev_record_hash` field entirely - the Luggage no longer has any opinion on ordering a sequence of
+  signatures. `cl sign <file>`/`cl sign verify <file> <signature>` lose `[prev_signature]` the same way. A
+  caller that wants a tamper-evident sequence embeds its own predecessor reference directly in the next
+  message it signs. `cl sign info`'s "Chain" row is gone (there was never anything to show there). This
+  primitive's symmetric, passphrase-required verification behavior is otherwise unchanged.
+
+### New: PQ identity signing - `luggage_id` becomes a verifiable public key (format_version 4, opt-in)
+- For a `format_version=4` Luggage (still strictly opt-in - `create_new()`/`cl create` keep defaulting to
+  format_version 2), `luggage_id` is now the hex-encoded raw ML-DSA-87 (FIPS 204) public key (5184 hex chars)
+  instead of a plain `uuid.uuid4().hex`. New API: `Luggage.sign_identity(message, timestamp=None) -> dict`
+  (asymmetric; raises `InvalidLuggageParamsError` on a non-format_version-4 Luggage) and module-level
+  `verify_identity_signature(public_key_hex, message, record) -> bool` - verifiable by anyone holding only the
+  bare public-key hex string, with no passphrase, no open Luggage, and no `.lug` file at all. This coexists
+  with (does not replace) the existing symmetric `sign()`/`verify_signature()`. New
+  `LuggageParams.luggage_id_is_identity_key` property.
+- New dependency floor: `cryptography>=48` (previously unpinned) - the minimum version shipping
+  `cryptography.hazmat.primitives.asymmetric.mldsa`.
+- New CLI commands: `cl sign export-identity <luggage_path> <output_file>` (writes the full public key, no
+  passphrase needed) and `cl sign verify-identity <file> <signature_record_file> (--luggage-path <path> |
+  --public-key <hex> | --public-key-file <file>)` (verifies with only a public key - no passphrase prompt, no
+  `.lug` file needed for `--public-key`/`--public-key-file`). `cl info`/`cl sign info` show a short
+  `sha256:`-prefixed fingerprint instead of the raw 5184-char value for a format_version 4 Luggage;
+  `--json` output is unaffected.
+- Internal: every local-state filename keyed by `luggage_id` (the signing-state and rollback-detector files in
+  `luggage.py`, and `tpm_keyslot.py`'s TPM auth-secret file) now hashes it to a fixed-length token first,
+  instead of using it raw - a 5184-char value would otherwise overflow a filename (`NAME_MAX` on most Linux
+  filesystems). Any pre-existing local-state file for a Luggage created before this change becomes unreachable
+  under its new filename - harmless (matches this project's existing "missing local state is never an error"
+  design).
+
+### Breaking (format_version 4 default) + removed: symmetric signing CLI ("clean setup")
+- `LuggageParams.current_format_version` is now `4` (was `2`) - a bare `cl create`/`Luggage.create_new()`
+  with no `format_version` argument creates a format_version 4 Luggage. Pass `--format-version 2`/
+  `format_version=2` explicitly for the previous, far more widely-exercised format. Does not affect any
+  already-existing file.
+- `cl sign`/`cl sign verify` now always use the ML-DSA-87 identity primitive (`sign_identity()`/
+  `verify_identity_signature()`), format_version 4 only - refuse cleanly (no crash) on format_version 1/2.
+  `cl sign verify` absorbs `cl sign verify-identity`'s own options (`--luggage-path`/`--public-key`/
+  `--public-key-file`, no passphrase needed) under the shorter name; `verify-identity` is gone.
+  `cl sign info` is gone outright (no replacement). The symmetric `Luggage.sign()`/`verify_signature()`
+  primitive itself is unchanged and still used internally by format_version 2's rollback detector, but is
+  no longer reachable from `cl` at all.
+- The local rollback detector now also uses the identity primitive for format_version 4: verifying a
+  stored record needs only the public `luggage_id`, never the master secret (format_version 2's rollback
+  detector is unchanged, still symmetric).
+- `cl info`'s detailed Luggage info box gains a "Master key" row (format_version >= 2 only, needs an open
+  session): the master key's length and entropy in bits - always the full key size, since it's a
+  CSPRNG-random value wrapped by keyslots, never derived from the passphrase itself.
+- Several CLI help screens previously said "Syntax: cl help <group> <subcommand>" even when reached via a
+  bare group name or a trailing `-h` (never through the `help` command) - now says "Syntax: cl <group>
+  <subcommand> -h" for those two paths instead. Also fixed a related, independently-found bug: a
+  hand-written argparse subcommand's own usage/error lines showed its internal registry name (e.g.
+  `cl sign-export-identity`) instead of the name the user actually types (`cl sign export-identity`).
+
+### Fixed: `cryptoluggage-tpmd` could refuse every operation on systemd < 256
+- The generated systemd unit relied on `PrivateTmp=disconnected` (a systemd >= 256 directive) to give the daemon a
+  writable scratch directory; on an older systemd (e.g. Ubuntu 24.04's 255) that line is silently ignored, so
+  `ProtectSystem=strict` left `/tmp` read-only and every `hello`/seal/unseal failed with a generic
+  `internal`/`Internal error.` (`cl key tpm info` showed `TPM reachable: None`). The unit now always sets
+  `RuntimeDirectory=cryptoluggage-tpmd` (honoured by every systemd version) instead of depending on `/tmp`; a
+  filesystem/sandbox failure now fails closed with a real reason instead of an unhandled exception, and `cl key tpm
+  info`/`key add-tpm` show the daemon's actual error instead of `None`.
+
+### Fixed: `cl create` on an existing path now refuses before asking for a passphrase
+- Previously, `cl create <path>` for a path that already exists would prompt for and confirm a passphrase first,
+  only then find out from `Luggage.create_new()`'s own check that the file already existed. It now checks existence
+  immediately and refuses with the same message, before reading any passphrase at all.
+
+### New: `key list` shows a DIFFICULTY column
+- The table is now titled "Keyslots - independent ways to unlock this Luggage's secrets and files" so it reads
+  as what it protects, not just an abstract list. DIFFICULTY is a conservative, ballpark ESTIMATED CRACK TIME
+  (the same seconds/hours/days/months/years/"the age of the universe" bucket scale the strength bar uses while
+  typing a passphrase) against a passphrase/recovery slot's own KDF cost alone, assuming a reference passphrase
+  at this project's own recommended strength (the real passphrase's entropy is never knowable after enrollment -
+  only the KDF cost is, since it's stored in plaintext in the slot) - "-" for FIDO2/TPM, which have no KDF
+  concept at all. Argon2id is scaled relative to this library's own default cost; PBKDF2 against a real-world
+  GPU benchmark anchor (WPA2/hashcat-style figures) - comparing the two side by side during development caught
+  a real modeling bug where PBKDF2 looked harder to attack than Argon2id, backwards from reality.
 
 ### Command groups (breaking: command names changed)
 
@@ -67,14 +335,13 @@ See "Command reference" in the README for the tree.
   newly enrolled slots are padded. The slot's public `params` and `wrapped_key` still hint at the kind of factor
   (a passphrase's KDF settings, a TPM container's readable structure). `list_keyslots()` reports an unreadable one
   as `private_info_error` instead of `label_error`.
-- **Unlock status lines** finish with the outcome: `Trying the TPM... *click* (unlocked!)` or `... Error (reason) -
+- **Unlock status lines** finish with the outcome: `Trying the TPM... *click*` (followed by the open-padlock logo) or `... Error (reason) -
   falling back to a passphrase`; the same for the FIDO2 key and for the passphrase (`Unlocking with the
   passphrase...`). On a terminal an animated `◐ ◓ ◑ ◒` indicator with the elapsed seconds runs while the key, the TPM or
   the key derivation is working (it steps aside for the touch and PIN prompts); when output is not a terminal it prints
   plain text only.
-- **`sign` signs a file's contents:** `sign <file> [prev_signature]`, `sign verify <file> <signature>
-  [prev_signature]` (exit code 1 when invalid), `sign info`. The old message-as-string argument is gone; the JSON
-  record format is unchanged.
+- **`sign` signs a file's contents:** `sign <file>`, `sign verify <file> <signature>` (exit code 1 when
+  invalid), `sign info`. The old message-as-string argument is gone; the JSON record format is unchanged.
 - **New `info` in every group:** `secret info`, `file info`, `luggage info` (the existing `cl info`), `key list`
   (keyslot list plus a summary by type), `sign info` (local signing state, no key material), `util info` (the
   System info box).

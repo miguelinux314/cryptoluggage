@@ -6,7 +6,7 @@ daemon, cryptoluggage-tpmd (Workstream E).
 No real hardware, no real systemd, no real privilege escalation anywhere in this file - see
 test/fake_tpm2/ (a fake tpm2-tools implementing real HMAC/policy-digest authorization
 semantics) and the CRYPTOLUGGAGE_TPM_BACKEND=direct / CRYPTOLUGGAGE_TPMD_TOOLDIR overrides that
-point tpm_ops.py at it instead of /usr/bin. Every key tpm install/uninstall test mocks
+point tpm_ops.py at it instead of /usr/bin. Every tpm install/uninstall test mocks
 subprocess.run completely - nothing in this file ever runs sudo, creates a system user, or
 touches /etc/systemd, on this machine or any other.
 """
@@ -166,14 +166,32 @@ class TestProtocol(unittest.TestCase):
         container["pcrs"] = protocol.PCR_MACHINE
         protocol.validate_container(container)
 
-    def test_validate_container_rejects_pcr_bound_without_authvalue(self):
-        """The single most important regression test in this file (ROADMAP.md): a PCR-bound
-        object (userwithauth cleared) whose declared policy omits "authvalue" would, on a real
-        TPM, let anyone who merely satisfies the PCR policy unseal it - no auth secret gate at
-        all. This must be rejected structurally, before any subprocess is ever spawned."""
+    def test_validate_container_accepts_well_formed_pcr_only(self):
+        """2026-10-13, owner's explicit "no extra key" opt-in: policy == ["pcr"] (no
+        "authvalue") is now a deliberately VALID, separate shape (POLICY_PCR_ONLY) - PCR
+        match alone is the only gate, by design, never by accident. See
+        test_validate_container_rejects_pcr_bound_with_an_unrecognized_policy below for the
+        regression this used to guard against, now phrased against shapes that are still
+        genuinely wrong."""
         container = self._valid_unbound_container()
         container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
-        container["policy"] = ["pcr"]  # authvalue OMITTED - the exact bug being guarded against
+        container["policy"] = ["pcr"]
+        container["pcrs"] = protocol.PCR_MACHINE
+        protocol.validate_container(container)
+        self.assertFalse(protocol.container_requires_auth(container))
+
+    def test_validate_container_rejects_pcr_bound_with_an_unrecognized_policy(self):
+        """The single most important regression test in this file (ROADMAP.md): a PCR-bound
+        object (userwithauth cleared) must carry EXACTLY one of the two frozen policy shapes
+        (['pcr','authvalue'] or the explicit ['pcr']-only opt-in) - anything else (here: an
+        empty policy, which on a real TPM would mean no policy was ever satisfied, and
+        whatever made it to this object's creation call is suspect) must be rejected
+        structurally, before any subprocess is ever spawned. This is what would, on a real
+        TPM, let anyone who merely satisfies the PCR policy unseal it with no gate at all, if
+        it were accepted by accident rather than as POLICY_PCR_ONLY's own explicit shape."""
+        container = self._valid_unbound_container()
+        container["object"]["attributes"] = protocol.OBJECT_ATTRIBUTES_PCR
+        container["policy"] = []  # neither frozen shape - the exact bug being guarded against
         container["pcrs"] = protocol.PCR_MACHINE
         with self.assertRaises(protocol.ProtocolError):
             protocol.validate_container(container)
@@ -249,6 +267,23 @@ class TestTpmOps(FakeTpmTestCase):
     def test_run_only_accepts_allow_listed_tool_names(self):
         with self.assertRaises(tpm_ops.TpmOpsError):
             tpm_ops._run("tpm2_clear", [], tpm_ops._Deadline(1))
+
+    def test_probe_reports_unreachable_not_a_crash_when_the_scratch_dir_is_unusable(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: a sandboxed daemon with no
+        writable runtime dir (ProtectSystem=strict, /tmp read-only, RuntimeDirectory= missing or
+        not honoured) used to raise a bare OSError out of probe(), reaching the server's generic
+        'internal' catch-all with no detail. It must instead fail closed with a reason."""
+        missing = os.path.join(tempfile.gettempdir(), "cl-tpmd-test-does-not-exist")
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_RUNTIME_DIR": missing}):
+            result = tpm_ops.probe()
+        self.assertFalse(result["tpm_reachable"])
+        self.assertIn("scratch directory", result["detail"])
+
+    def test_seal_fails_closed_with_tpmopserror_when_the_scratch_dir_is_unusable(self):
+        missing = os.path.join(tempfile.gettempdir(), "cl-tpmd-test-does-not-exist")
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_RUNTIME_DIR": missing}):
+            with self.assertRaises(tpm_ops.TpmOpsError):
+                tpm_ops.seal_unbound("aa" * 32, os.urandom(32))
 
 
 class TestToolAllowListStructural(unittest.TestCase):
@@ -382,7 +417,7 @@ class TestUnits(unittest.TestCase):
 
 
 class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
-    """ROADMAP.md hard safety rule: key tpm install/uninstall tests must mock subprocess.run
+    """ROADMAP.md hard safety rule: tpm install/uninstall tests must mock subprocess.run
     completely - never actually execute an install, create a system user, or touch
     /etc/systemd, on this machine or any other."""
 
@@ -413,16 +448,16 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
             mock_run.assert_not_called()
 
     def test_prompt_key_tpm_install_and_uninstall_keep_the_typed_confirmation(self):
-        """`key tpm install|uninstall` at the prompt go through the very same typed-confirmation
+        """`tpm install|uninstall` at the prompt go through the very same typed-confirmation
         flow: a wrong text never reaches subprocess.run, the exact text does (mocked)."""
         password = _random_password()
         path = _tmp_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as lug:
                 main = Main(luggage=lug)
-                for line, confirm in (("key tpm install", units.INSTALL_CONFIRM_TEXT),
-                                      ("key tpm uninstall", "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE")):
+                for line, confirm in (("tpm install", units.INSTALL_CONFIRM_TEXT),
+                                      ("tpm uninstall", "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE")):
                     with unittest.mock.patch("subprocess.run") as mock_run, \
                             unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
                                                 return_value="testuser"), \
@@ -549,8 +584,8 @@ class TestServer(unittest.TestCase):
     def test_malformed_requests_do_not_leak_the_in_flight_rate_limit_slot(self):
         """Regression test for a bug caught in review: an early return from _reader_thread
         (bad_request/unsupported_version) used to skip rate_limiter.leave(uid), permanently
-        consuming one of this uid's IN_FLIGHT_CAP_PER_UID=2 slots per malformed request - a
-        self-inflicted lockout after just two bad frames, all from the same test-process uid."""
+        consuming one of this uid's IN_FLIGHT_CAP_PER_UID slots per malformed request - a
+        self-inflicted lockout after just a few bad frames, all from the same test-process uid."""
         for _ in range(server.IN_FLIGHT_CAP_PER_UID + 2):
             resp = self._call({"v": 1, "op": "not_a_real_op"})
             self.assertEqual(resp["error"], "bad_request")
@@ -656,7 +691,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
@@ -679,6 +714,60 @@ class TestLuggageIntegration(FakeTpmTestCase):
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
             with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
                 self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+
+    @contextlib.contextmanager
+    def _v2_lug(self):
+        """format_version 2 equivalent of _v2_lug - TPM wrap()/unwrap() never reference
+        format_version at all (see KeyslotFactor/_keyslot_wrap_aad), so this is the same
+        fake-backend fixture against a format_version 2 Luggage instead of 2."""
+        password = _random_password()
+        path = _tmp_path()
+        try:
+            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+                                     format_version=2)
+            yield password, path, lug
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_open_via_tpm_only_format_version_2(self):
+        """TPM/FIDO2 open support used to be passphrase-only for format_version 2 (a known,
+        explicitly scoped gap) - _open()'s v2/v2 branches are now unified past the
+        "where do the slots live on disk" split, so the exact same trial-unlock machinery
+        applies. Mirrors test_open_via_tpm_only exactly, just against a v2 Luggage."""
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="none"))
+            with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
+                self.assertEqual(reopened.params.format_version, 2)
+                self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+
+    def test_multiple_bind_levels_coexist_format_version_2(self):
+        """Originally failed (not a bug in TPM/FIDO2 open support, but a real, pre-existing
+        gap it exposed): an initial passphrase slot plus one TPM-sealed slot is 2949 bytes
+        (fits the 4032-byte MAX_BLOCK_SIZE keyslots row); a second TPM slot pushed it to
+        4931 bytes, over the limit, since format_version 2's keyslots row was a single,
+        unchained block. Now chains (see _pack_keyslots_row_chain/_read_keyslots_row_chain)
+        - this is the exact scenario that motivated adding that."""
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                slot_none = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                slot_machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+                slot_os = lug.enroll_keyslot(Tpm2Factor(bind="os"))
+                self.assertEqual(len({slot_none, slot_machine, slot_os}), 3)
+                with self.assertRaises(KeyslotError):
+                    lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
+                self.assertEqual(reopened._unlocked_slot_type, "tpm2")
+                self.assertEqual(len(reopened.list_keyslots()), 4)
+
+    def test_revoke_forgets_local_auth_secret_format_version_2(self):
+        with self._v2_lug() as (password, path, lug):
+            with lug:
+                slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"))
+                self.assertIsNotNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
+                lug.revoke_keyslot(slot_id)
+                self.assertIsNone(read_local_auth_secret(lug.params.luggage_id, slot_id))
 
     def test_revoke_forgets_local_auth_secret(self):
         with self._v2_lug() as (password, path, lug):
@@ -711,7 +800,7 @@ class TestLuggageIntegration(FakeTpmTestCase):
         self.assertFalse(Luggage.tpm_keyslots_present("/nonexistent/path.lug"))
         path = _tmp_path()
         try:
-            with Luggage.create_new(path=path, passphrase=bytearray(b"x" * 10),
+            with Luggage._create_new_for_tests(path=path, passphrase=bytearray(b"x" * 10),
                                     format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
             self.assertFalse(Luggage.tpm_keyslots_present(path))
@@ -736,7 +825,7 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             with lug:
                 lug.enroll_keyslot(Tpm2Factor(bind="none"))
@@ -809,13 +898,13 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
 
 
 
-# --- Command groups: key add-tpm / key remove-* / key passwd through the prompt front-ends ----------
+# --- Command groups: key add tpm <mode> / key remove / key pass through the prompt front-ends ----------
 
 class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
-    """The user-visible `key add-tpm <machine|os|session>`, `key remove-passphrase|remove-hw-key|
-    remove-tpm [slot_id]` and `key passwd`, driven through Main.dispatch_tokens exactly as the
-    prompt does, over the fake tpm2 tools. Every keyslot guard must still trigger through these
-    front-ends (they only choose WHICH slot; revoke_keyslot/_reauth_guard do the guarding)."""
+    """The user-visible `key add tpm <machine|os|session>`, `key remove [slot_id]` and `key
+    pass`, driven through Main.dispatch_tokens exactly as the prompt does, over the fake tpm2
+    tools. Every keyslot guard must still trigger through these front-ends (they only choose
+    WHICH slot; revoke_keyslot/_reauth_guard do the guarding)."""
 
     def setUp(self):
         super().setUp()
@@ -830,7 +919,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
@@ -861,48 +950,54 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def _tpm_slots(self, lug):
         return [s for s in lug.list_keyslots() if s["type"] == "tpm2"]
 
-    # --- key add-tpm end to end ------------------------------------------------------------------
+    # --- key add tpm <mode> end to end ------------------------------------------------------------
 
     def test_add_tpm_levels_enroll_the_right_factor_with_the_existing_confirmations(self):
         cases = (
-            ("machine", "I TRUST THIS MACHINE ONLY", "machine", "persistent"),
-            ("--os", "I TRUST THIS OS ONLY", "os", "persistent"),
-            ("session", "I TRUST THIS MACHINE UNTIL REBOOT", "none", "session"),
+            ("machine", "MACHINE", "machine", "persistent"),
+            ("os", "OS", "os", "persistent"),
+            ("session", "REBOOT", "none", "session"),
         )
-        for word, confirm, binding, scope in cases:
+        for mode, confirm, binding, scope in cases:
             with self._lug() as (password, path, lug):
                 main = Main(luggage=lug)
                 # wrong confirmation: nothing enrolled
-                out, _ = self._run(main, f"key add-tpm {word}", prompt="nope")
+                out, _ = self._run(main, f"key add tpm {mode}", prompt="nope")
                 self.assertIn("Typed text did not match", out)
-                self.assertEqual(self._tpm_slots(lug), [], msg=word)
-                out, mocks = self._run(main, f"key add-tpm {word}", prompt=confirm)
+                self.assertEqual(self._tpm_slots(lug), [], msg=mode)
+                out, mocks = self._run(main, f"key add tpm {mode}", prompt=confirm)
                 slots = self._tpm_slots(lug)
-                self.assertEqual(len(slots), 1, msg=word + out)
+                self.assertEqual(len(slots), 1, msg=mode + out)
                 self.assertEqual((slots[0]["pcr_binding"], slots[0]["auth_scope"]),
-                                 (binding, scope), msg=word)
+                                 (binding, scope), msg=mode)
                 self.assertIn(confirm, mocks[0].call_args.args[0])
+                # The preamble is printed in a word-wrapped box (_print_message_box), so a
+                # multi-word phrase can straddle a line break (and the box's own border
+                # characters) - strip the box drawing and normalize whitespace first rather
+                # than asserting on the exact wrapped substring.
+                normalized_out = " ".join(out.translate(
+                    {ord(c): " " for c in "╭╮╰╯│─"}).split())
                 if scope == "session":
-                    self.assertIn("stops working at the next reboot", out)
+                    self.assertIn("stops working at the next reboot", normalized_out)
                     # the old persistent unbound level is NOT what `session` creates
                     self.assertNotEqual(slots[0]["auth_scope"], "persistent")
                 else:
-                    self.assertNotIn("stops working at the next reboot", out)
+                    self.assertNotIn("stops working at the next reboot", normalized_out)
 
-    def test_add_tpm_zero_or_several_levels_enroll_nothing_and_never_prompt(self):
+    def test_add_tpm_bad_mode_enrolls_nothing_and_never_touches_the_tpm(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            for line in ("key add-tpm", "key add-tpm machine os", "key add-tpm session --os"):
-                out, mocks = self._run(main, line, prompt="I TRUST THIS MACHINE")
-                self.assertIn("Choose exactly one TPM level", out, msg=line)
-                mocks[0].assert_not_called()
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend") as backend:
+                out, mocks = self._run(main, "key add tpm frobnicate", prompt="MACHINE")
+                backend.assert_not_called()
+            self.assertIn("Unknown TPM scope", out)
             self.assertEqual(self._tpm_slots(lug), [])
 
     def test_add_tpm_same_level_twice_says_already_enrolled(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            self._run(main, "key add-tpm machine", prompt="I TRUST THIS MACHINE ONLY")
-            out, mocks = self._run(main, "key add-tpm machine", prompt="x")
+            self._run(main, "key add tpm machine", prompt="MACHINE")
+            out, mocks = self._run(main, "key add tpm machine", prompt="x")
             self.assertIn("already enrolled", out)
             self.assertEqual(len(self._tpm_slots(lug)), 1)
 
@@ -910,53 +1005,77 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=None):
-                out, _ = self._run(main, "key add-tpm machine")
-            self.assertIn("cl key tpm info", out)
-            self.assertIn("cl key tpm install", out)
+                out, _ = self._run(main, "key add tpm machine")
+            self.assertIn("cl tpm info", out)
+            self.assertIn("cl tpm install", out)
             self.assertNotIn("tpm-status", out)
             self.assertNotIn("tpm-install", out)
 
-    # --- key remove-* addressing by type ---------------------------------------------------------
+    def test_add_tpm_reports_daemon_ok_false_instead_of_attempting_to_seal(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: the guided add-tpm flow used to
+        read hello()['tpm_reachable'] with a default of True, so a daemon-level failure (ok:
+        False - e.g. a sandboxed daemon that could not use its scratch dir) fell through
+        silently into an attempted, doomed seal instead of being reported up front."""
+        fake = _ScriptedListener([
+            {"v": 1, "ok": False, "error": "internal", "detail": "Internal error."},
+        ])
+        self.addCleanup(fake.close)
+        with self._lug() as (password, path, lug):
+            main = Main(luggage=lug)
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
+                                     return_value=DaemonBackend(fake.path)):
+                out, _ = self._run(main, "key add tpm machine", prompt="MACHINE")
+            self.assertIn("cryptoluggage-tpmd refused: internal (Internal error.)", out)
+            self.assertEqual(self._tpm_slots(lug), [])
+            self.assertEqual(fake.connections, 1)
 
-    def test_remove_tpm_addressing_by_type_and_slot_id(self):
+    # --- key remove: no type-based addressing any more, just slot_id or a listing -----------------
+
+    def test_remove_by_slot_id_works_regardless_of_type_and_a_bad_id_is_refused(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             passphrase_slot = next(s["slot_id"] for s in lug.list_keyslots()
                                    if s["type"] == "passphrase")
-            self.assertIn("There is no TPM keyslot", self._run(main, "key remove-tpm")[0])
-            machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            # the only TPM slot: removed without naming it
-            out, _ = self._run(main, "key remove-tpm")
-            self.assertIn(f"Revoked keyslot {machine}.", out)
+            self.assertIn("There is no keyslot 'nope'", self._run(main, "key remove nope")[0])
             machine = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
             os_slot = lug.enroll_keyslot(Tpm2Factor(bind="os"))
-            out, _ = self._run(main, "key remove-tpm")
-            self.assertIn("There are 2 TPM keyslots", out)
-            self.assertEqual(len(self._tpm_slots(lug)), 2)
-            # wrong type: the passphrase slot is not a TPM slot
-            out, _ = self._run(main, f"key remove-tpm {passphrase_slot}")
-            self.assertIn("is a passphrase keyslot, not a TPM one", out)
+            # more than one keyslot: no id given lists them all and asks, picks none
+            out, _ = self._run(main, "key remove")
+            self.assertIn("There are 3 keyslots", out)
+            self.assertIn(machine, out)
+            self.assertIn(os_slot, out)
+            self.assertIn(passphrase_slot, out)
             self.assertEqual(len(lug.list_keyslots()), 3)
-            out, _ = self._run(main, f"key remove-passphrase {os_slot}")
-            self.assertIn("is a tpm2 keyslot, not a passphrase one", out)
-            out, _ = self._run(main, f"key remove-hw-key {machine}")
-            self.assertIn("is a tpm2 keyslot, not a hardware-key one", out)
-            out, _ = self._run(main, f"key remove-tpm {os_slot}")
+            # any slot_id removes that exact slot, regardless of its type
+            out, _ = self._run(main, f"key remove {machine}")
+            self.assertIn(f"Revoked keyslot {machine}.", out)
+            self.assertEqual([s["slot_id"] for s in self._tpm_slots(lug)], [os_slot])
+            out, _ = self._run(main, f"key remove {os_slot}")
             self.assertIn(f"Revoked keyslot {os_slot}.", out)
-            self.assertEqual([s["slot_id"] for s in self._tpm_slots(lug)], [machine])
+            self.assertEqual(self._tpm_slots(lug), [])
+            # exactly one keyslot left: no id given removes it directly (subject to the
+            # never-leave-zero-keyslots guard, which fires here)
+            out, _ = self._run(main, "key remove")
+            self.assertIn("last remaining keyslot", out)
+            self.assertEqual(len(lug.list_keyslots()), 1)
 
     # --- the guards still trigger through the front-ends -----------------------------------------
+
+    @staticmethod
+    def _passphrase_slot(lug):
+        return next(s["slot_id"] for s in lug.list_keyslots() if s["type"] == "passphrase")
 
     def test_tier3_typed_confirmation_still_guards_removing_the_last_passphrase(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong text")
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong text")
             self.assertIn("I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE",
                           mocks[0].call_args.args[0])
             self.assertIn("Keyslot not revoked", out)
             self.assertEqual(len(lug.list_keyslots()), 2)
-            out, _ = self._run(main, "key remove-passphrase",
+            out, _ = self._run(main, f"key remove {passphrase_slot}",
                                prompt="I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE")
             self.assertIn("Revoked keyslot", out)
             self.assertEqual([s["type"] for s in lug.list_keyslots()], ["tpm2"])
@@ -964,12 +1083,13 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def test_force_skips_only_the_typed_confirmation(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            out, mocks = self._run(main, "key remove-passphrase --force", prompt="unused")
+            tpm_slot = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot} --force", prompt="unused")
             mocks[0].assert_not_called()
             self.assertIn("Revoked keyslot", out)
             # ...but never the last-keyslot rule
-            out, _ = self._run(main, "key remove-tpm --force", prompt="unused")
+            out, _ = self._run(main, f"key remove {tpm_slot} --force", prompt="unused")
             self.assertIn("last remaining keyslot", out)
             self.assertEqual(len(lug.list_keyslots()), 1)
 
@@ -977,7 +1097,8 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             lug.enroll_keyslot(Tpm2Factor(bind="none", session=True))
-            for line in ("key remove-passphrase", "key remove-passphrase --force"):
+            passphrase_slot = self._passphrase_slot(lug)
+            for line in (f"key remove {passphrase_slot}", f"key remove {passphrase_slot} --force"):
                 out, mocks = self._run(main, line, prompt="I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE")
                 self.assertIn("session-scoped slot remaining", out, msg=line)
                 self.assertEqual(len(lug.list_keyslots()), 2)
@@ -986,7 +1107,8 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             lug.enroll_keyslot(Tpm2Factor(bind="os"))
-            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong")
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
             self.assertIn("bind=os", mocks[0].call_args.args[0])
             self.assertEqual(len(lug.list_keyslots()), 2)
 
@@ -1005,11 +1127,13 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def test_reauth_guard_still_applies_to_remove_passphrase_from_a_tpm_session(self):
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            out, mocks = self._run(main, "key remove-passphrase", getpass=[bytearray(b"totally wrong")])
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot}",
+                                   getpass=[bytearray(b"totally wrong")])
             self.assertIn("Incorrect passphrase", out)
             self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
             # with the right passphrase the guard passes; then the tier-3 confirmation is next
-            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong",
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong",
                                    getpass=[bytearray(password.encode())])
             self.assertIn("Typed text did not match", out)
             self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
@@ -1018,20 +1142,20 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
             other = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            out, _ = self._run(main, f"key remove-tpm {other}", getpass=[bytearray(b"wrong")])
+            out, _ = self._run(main, f"key remove {other}", getpass=[bytearray(b"wrong")])
             self.assertIn("Incorrect passphrase", out)
             self.assertEqual(len(self._tpm_slots(lug)), 2)
-            out, mocks = self._run(main, f"key remove-tpm {other}",
+            out, mocks = self._run(main, f"key remove {other}",
                                    getpass=[bytearray(password.encode())])
             self.assertIn(f"Revoked keyslot {other}.", out)
 
-    def test_key_passwd_reauth_guard_and_success_from_a_tpm_session(self):
+    def test_key_pass_reauth_guard_and_success_from_a_tpm_session(self):
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            out, _ = self._run(main, "key passwd", getpass=[bytearray(b"totally wrong")])
+            out, _ = self._run(main, "key pass", getpass=[bytearray(b"totally wrong")])
             self.assertIn("Incorrect passphrase", out)
             new = b"newpass123456"
-            out, _ = self._run(main, "key passwd", getpass=[
+            out, _ = self._run(main, "key pass", getpass=[
                 bytearray(password.encode()), bytearray(new), bytearray(new)])
             self.assertIn("Passphrase changed successfully.", out)
             self.assertTrue(os.path.exists(path + ".bak"))
@@ -1045,7 +1169,9 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         the passphrase first, and a wrong one is refused with the slot intact."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            for line in ("key remove-passphrase --force", "key remove-passphrase force"):
+            passphrase_slot = self._passphrase_slot(lug)
+            for line in (f"key remove {passphrase_slot} --force",
+                        f"key remove {passphrase_slot} force"):
                 out, mocks = self._run(main, line, prompt="unused",
                                        getpass=[bytearray(b"totally wrong")])
                 self.assertIn("Incorrect passphrase", out, msg=line)
@@ -1053,7 +1179,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
                 self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]),
                                  1, msg=line)
             # the right passphrase passes the guard, and --force then skips only the prompt
-            out, mocks = self._run(main, "key remove-passphrase --force", prompt="unused",
+            out, mocks = self._run(main, f"key remove {passphrase_slot} --force", prompt="unused",
                                    getpass=[bytearray(password.encode())])
             mocks[0].assert_not_called()
             self.assertIn("Revoked keyslot", out)
@@ -1067,7 +1193,8 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             main = Main(luggage=lug)
             lug.enroll_keyslot(Tpm2Factor(bind="none", session=True))
             lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong")
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
             self.assertNotIn("session-scoped slot remaining", out)
             self.assertIn("I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE",
                           mocks[0].call_args.args[0])
@@ -1076,20 +1203,22 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             lug.enroll_keyslot(Tpm2Factor(bind="none"))    # the old persistent unbound level
-            out, mocks = self._run(main, "key remove-passphrase", prompt="wrong")
+            passphrase_slot = self._passphrase_slot(lug)
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
             self.assertNotIn("session-scoped slot remaining", out)
             self.assertIn("Keyslot not revoked", out)
 
     def test_old_persistent_unbound_slot_still_lists_and_removes(self):
         """A pre-existing bind=none, persistent slot (no longer creatable from the CLI) still
         opens the Luggage (see _tpm_session), shows in `key list` and is removable by
-        `key remove-tpm` - including as this session's own slot, with no re-auth needed."""
+        `key remove <slot_id>` - including as this session's own slot, with no re-auth needed."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
             out, _ = self._run(main, "key list")
             self.assertIn("bind none, persistent", out)
             self.assertIn("Summary: 2 (1 passphrase, 1 tpm2 (TPM)).", out)
-            out, mocks = self._run(main, "key remove-tpm", prompt="unused",
+            tpm_slot = self._tpm_slots(lug)[0]["slot_id"]
+            out, mocks = self._run(main, f"key remove {tpm_slot}", prompt="unused",
                                    getpass=[bytearray(b"never asked")])
             self.assertIn("Revoked keyslot", out)
             mocks[1].assert_not_called()
@@ -1223,6 +1352,26 @@ class TestServerConcurrency(unittest.TestCase):
             self.assertNotIn("boom", json.dumps(resp))
         resp = self._call(sock_path, {"v": 1, "op": "hello"})
         self.assertTrue(resp["ok"])
+
+    def test_tpm_ops_error_is_answered_as_tpm_refused_and_logged_with_the_reason(self):
+        """A real tpm2-tools chain failure (device absent, wrong auth, locked out, ...) is
+        never explained to the client (the closed 'tpm_refused' code only) - but it used to be
+        silent server-side too, undiagnosable from the journal (found live: a daemon-sandboxing
+        bug that first surfaced as an opaque 'internal' error, fixed separately, then surfaced a
+        second, equally opaque 'tpm_refused' with nothing to go on)."""
+        sock_path, thread = self._start(idle_timeout=30)
+        buf = io.StringIO()
+        with unittest.mock.patch.object(
+                server, "_handle_seal",
+                side_effect=tpm_ops.TpmOpsError("tpm2_createprimary exited 1: no such device")), \
+                contextlib.redirect_stderr(buf):
+            resp = self._call(sock_path, {
+                "v": 1, "op": "seal", "profile": "unbound", "auth_secret": "aa" * 32,
+                "plaintext": base64.b64encode(b"x" * 32).decode()})
+        self.assertEqual(resp["error"], "tpm_refused")
+        self.assertNotIn("no such device", json.dumps(resp))
+        self.assertIn("'seal' refused", buf.getvalue())
+        self.assertIn("no such device", buf.getvalue())
 
     def test_ready_and_stopping_notify_datagrams(self):
         notify = _NotifyReceiver(self.sock_dir)
@@ -1544,6 +1693,7 @@ class TestUnitsHardening(unittest.TestCase):
         f"User={units.DAEMON_USER}", "SupplementaryGroups=tss",
         "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=disconnected",
+        f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", "RuntimeDirectoryMode=0700",
         "DeviceAllow=/dev/tpmrm0 rw", "RestrictAddressFamilies=AF_UNIX",
         "RestrictNamespaces=yes", "LimitCORE=0", "SystemCallFilter=@system-service",
         "SystemCallFilter=~@privileged @resources @mount @reboot @swap @raw-io",
@@ -1575,7 +1725,23 @@ class TestUnitsHardening(unittest.TestCase):
             self.assertNotIn(var, service)
         self.assertEqual(
             [l for l in service.splitlines() if l.startswith("Environment=")],
-            ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30"])
+            ["Environment=CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT=30",
+             "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST=60",
+             "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S=5.0",
+             "Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4",
+             f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
+
+    def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):
+        """Regression for the dev-laptop bug (NOTE-tpmd-hello-internal-error.md): with
+        ProtectSystem=strict and a systemd < 256 that ignores 'PrivateTmp=disconnected', /tmp is
+        read-only inside the daemon, so CRYPTOLUGGAGE_RUNTIME_DIR (backed by RuntimeDirectory=,
+        which every systemd version honours) must be set unconditionally - the daemon must never
+        depend on tempfile.gettempdir() actually being writable."""
+        service = units.render_units("testuser", "tss")["cryptoluggage-tpmd.service"]
+        self.assertIn(f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}",
+                      service.splitlines())
+        self.assertTrue(units.RUNTIME_DIR.startswith("/run/"))
+        self.assertIn(f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", service.splitlines())
 
     def test_sysusers_config_shape(self):
         conf = units.render_units("testuser", "tss")["cryptoluggage-tpmd.conf"].splitlines()
@@ -1732,7 +1898,7 @@ class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
         password = _random_password()
         path = _tmp_path()
         try:
-            lug = Luggage.create_new(path=path, passphrase=bytearray(password.encode()),
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
             yield password, path, lug
         finally:
@@ -1741,7 +1907,7 @@ class TestEnrollmentAndFallbackDetail(FakeTpmTestCase):
 
     def test_precheck_allows_retrusting_when_the_matching_slot_is_dead(self):
         """find_matching_slot used to compare labels only: a 'machine' slot enrolled on ANOTHER
-        machine (no local auth secret here) made `key add-tpm` refuse with 'already enrolled',
+        machine (no local auth secret here) made `key add tpm` refuse with 'already enrolled',
         contradicting the library rule (refuse only a slot this factor CAN unseal)."""
         with self._v2_lug() as (password, path, lug):
             with lug:
@@ -1885,6 +2051,19 @@ class TestDaemonBackendContract(unittest.TestCase):
         self.assertIsNone(factor.unwrap(wrapped, "lid-busy", "sid-busy", {}))
         self.assertIn("cryptoluggage-tpmd", factor.last_error)
         self.assertNotIn("aa" * 32, factor.last_error)
+
+    def test_status_report_surfaces_daemon_ok_false_instead_of_a_bare_none(self):
+        """Regression for NOTE-tpmd-hello-internal-error.md: `cl tpm info` used to print
+        'TPM reachable: None' for a daemon-level hello() failure (ok: False has no
+        'tpm_reachable' key at all) - the daemon's own error/detail must be shown instead."""
+        from cryptoluggage.__main__ import _tpm_status_report
+        backend, fake = self._backend(
+            [{"v": 1, "ok": False, "error": "internal", "detail": "Internal error."}])
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
+                                 return_value=backend):
+            report = _tpm_status_report()
+        self.assertIn("Daemon error: internal (Internal error.)", report)
+        self.assertNotIn("None", report)
 
     def test_end_to_end_through_a_live_daemon(self):
         sock_dir = tempfile.mkdtemp()

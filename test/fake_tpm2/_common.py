@@ -106,13 +106,14 @@ def parse_args(argv, flags_with_value, bare_flags=()):
 
 
 def read_auth_spec(spec: str):
-    """Parse a -p argument: 'file:<path>' or 'session:<ctxpath>+file:<authpath>'."""
+    """Parse a -p argument: 'file:<path>', 'session:<ctxpath>+file:<authpath>', or (2026-10-13,
+    the POLICY_PCR_ONLY "no extra key" opt-in - no PolicyAuthValue step at all, so nothing to
+    present) a bare 'session:<ctxpath>' with no file part at all - returns auth_path=None for
+    that case, never dies on it."""
     if spec.startswith("session:"):
         rest = spec[len("session:"):]
         session_path, _, auth_part = rest.partition("+file:")
-        if not auth_part:
-            die("Malformed session auth spec.")
-        return "session", session_path, auth_part
+        return "session", session_path, (auth_part or None)
     if spec.startswith("file:"):
         return "file", None, spec[len("file:"):]
     die(f"Unsupported auth spec: {spec!r}")

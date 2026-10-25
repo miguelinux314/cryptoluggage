@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The command-group layer: `secret`, `file`, `luggage`, `key`, `sign` and `util`.
+"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, `sign` and `util`.
 
 This sits ON TOP of the vendored autofire registry (which is left untouched): a static table
 maps (group, subcommand[, subsubcommand]) to the canonical name a command is registered
@@ -67,7 +67,7 @@ class Group:
 _FORCE_BARE = ("force",)
 
 GROUPS = (
-    Group("secret", "named text secrets", (
+    Group("secret", "secret management", (
         Sub(("ls",), "sls", "List secrets, optionally only those whose name contains a filter.",
             top_level=("sls",)),
         Sub(("cat",), "scat", "Show a secret, given its name or index.", top_level=("scat",)),
@@ -80,9 +80,13 @@ GROUPS = (
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),
     )),
-    Group("file", "the encrypted filesystem", (
+    Group("file", "encrypted file management", (
         Sub(("ls",), "ls", "List stored files and folders.", top_level=("ls",)),
         Sub(("tree",), "tree", "Show the stored files as a tree.", top_level=("tree",)),
+        Sub(("cat",), "cat", "Show a stored file's contents, like cat (nothing written to disk).",
+            top_level=("fcat",)),
+        Sub(("icat",), "icat", "Show a stored image with kitty's icat (optional --width).",
+            top_level=("icat",)),
         Sub(("import",), "icp", "Insert a disk file or folder into the luggage.",
             top_level=("icp",)),
         Sub(("extract",), "ecp", "Extract a stored file or folder to disk.", top_level=("ecp",),
@@ -91,7 +95,7 @@ GROUPS = (
         Sub(("rm",), "frm", "Delete a stored file or folder.", top_level=("rm",)),
         Sub(("info",), "file-info", "Number of files and folders and their stored size."),
     )),
-    Group("luggage", "the vault file itself", (
+    Group("luggage", "vault file management", (
         Sub(("create",), "create", "Create a new luggage and start the prompt.", shell=False,
             usage_cli="<luggage_path>", top_level=("create",)),
         Sub(("open",), "open", "Open a luggage and start the prompt.", shell=False,
@@ -107,42 +111,57 @@ GROUPS = (
         Sub(("backup",), "backup", "Write a consistent copy of the luggage.",
             top_level=("backup",), bare_flags=_FORCE_BARE),
     )),
-    Group("key", "keyslots, passphrase, hardware key, TPM", (
+    Group("key", "keyslot management", (
         Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
-        Sub(("add",), "key-add-guided",
-            "Add a key, step by step: label, then type (password, tpm, fido), then options."),
-        Sub(("rename",), "key-rename", "Change a key's label.",
-            usage_shell="<slot_id|label> [--label]", usage_cli="<slot_id|label> [--label]"),
-        Sub(("passwd",), "key-passwd", "Change the passphrase."),
-        Sub(("add-passphrase",), "key-add-passphrase", "Add another passphrase."),
-        Sub(("add-hw-key",), "key-add-hw-key", "Enroll a FIDO2 hardware key."),
-        Sub(("add-tpm",), "key-add-tpm", "Enroll this machine's TPM (choose exactly one level).",
-            bare_flags=("machine", "os", "session"),
-            usage_shell="<machine|os|session> [--label]",
-            usage_cli="<--machine|--os|--session> [--label]"),
-        Sub(("remove-passphrase",), "key-remove-passphrase", "Remove a passphrase keyslot.",
-            bare_flags=_FORCE_BARE),
-        Sub(("remove-hw-key",), "key-remove-hw-key", "Remove a hardware-key keyslot.",
-            bare_flags=_FORCE_BARE),
-        Sub(("remove-tpm",), "key-remove-tpm", "Remove a TPM keyslot.", bare_flags=_FORCE_BARE),
-        Sub(("tpm", "install"), "key-tpm-install",
+        # type/mode/output are ordinary optional params (default None), so the CLI surface -
+        # unlike the prompt - can only bind them as --flags (the vendored autofire.py's own
+        # argparse builder always does this for a non-required parameter, positional or not;
+        # not something to special-case without editing that file). usage_shell states the
+        # real prompt syntax (bare positional words); usage_cli states the real CLI one.
+        Sub(("add",), "key-add",
+            "Add a key: password, tpm <mode>, fido, or recovery - step by step if type/mode "
+            "are left out.",
+            usage_shell="[<type>] [<mode>] [--output PATH] [--no-auth]",
+            usage_cli="[--type TYPE] [--mode MODE] [--output PATH] [--no-auth]"),
+        Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE),
+        Sub(("pass",), "key-pass", "Change the passphrase."),
+    )),
+    Group("tpm", "TPM broker service management", (
+        Sub(("install",), "tpm-install",
             "Install the cryptoluggage-tpmd broker service (asks for sudo).",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
-        Sub(("tpm", "uninstall"), "key-tpm-uninstall",
+        Sub(("uninstall",), "tpm-uninstall",
             "Remove the cryptoluggage-tpmd broker service.",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
-        Sub(("tpm", "info"), "key-tpm-info",
+        Sub(("info",), "tpm-info",
             "Report which TPM access route this machine has (read-only).",
             usage_shell="", usage_cli="", machine_level=True),
     )),
-    Group("sign", "authenticate data with the luggage's master secret", (
-        Sub((), "sign", "Sign a file's contents, optionally chained to a previous record.",
+    # Clean setup (2026-10-10, owner's request - "let's keep just the sign, verify and
+    # export-identity porcelain only"): just these three, all backed by the ML-DSA-87
+    # identity (format_version 2 only) - the symmetric sign()/verify_signature() primitive
+    # and `sign info` are no longer CLI-exposed (see ROADMAP.md).
+    Group("sign", "data signing and verification", (
+        Sub((), "sign", "Sign a file's contents with this Luggage's ML-DSA-87 identity.",
             top_level=("sign",)),
-        Sub(("verify",), "sign-verify", "Verify a file against a signature record."),
-        Sub(("info",), "sign-info", "Signing state of this luggage."),
+        Sub(("verify",), "sign-verify",
+            "Verify an identity signature using only a public key - no passphrase, no "
+            "Luggage file needed.",
+            # Shell: this session already has exactly one identity to verify against
+            # (self.luggage.params.luggage_id) - no override flags, no choice to make (owner's
+            # request: "each luggage uses its own and peace"). The CLI one-shot form has no
+            # open session at all, so it keeps its three flags - that's the real external-
+            # verifier use case (a separate, low-trust process with no Luggage of its own).
+            usage_shell="<file> <signature>",
+            usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
+                      "--public-key HEX | --public-key-file FILE)"),
+        Sub(("export-identity",), "sign-export-identity",
+            "Export a format_version 2 Luggage's ML-DSA-87 identity public key to a file "
+            "(no passphrase needed).",
+            usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
     )),
-    Group("util", "passgen, system info, help", (
+    Group("util", "system utilities", (
         Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),
             machine_level=True),
         Sub(("help",), "help", "Show this overview (-v expands it).", top_level=("help",), machine_level=True,
@@ -328,8 +347,8 @@ def bind_arguments(cmd: "autofire.Command", args) -> dict:
 # --- CLI flags in kebab-case ----------------------------------------------------------------
 
 class KebabFlagFire(autofire.AutoFire):
-    """AutoFire whose generated CLI flags are kebab-case (`--prev-signature`, not
-    `--prev_signature`); the parameter names (and the parsed namespace) are unchanged.
+    """AutoFire whose generated CLI flags are kebab-case (`--slot-id`, not `--slot_id`); the
+    parameter names (and the parsed namespace) are unchanged.
 
     argparse's own error output is also kept in user-visible terms: a grouped command's
     subparser is named after its words (`usage: cl key remove-tpm ...`, never the internal

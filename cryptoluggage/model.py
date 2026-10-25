@@ -8,34 +8,120 @@ import os
 import datetime
 import sortedcontainers
 
-class Secret:
-    """Secret stored in the Luggage
+class Attachment:
+    """A file attached to an Identity (e.g. an SSH/PGP private key), addressed via a stable,
+    randomly-generated logical item id - resolved through the Luggage's central index, never
+    a raw node/block coordinate. format_version 2 only (see ROADMAP.md's structural privacy
+    redesign, C.4): relocating the underlying node during a decoy-shuffle only ever needs the
+    index updated, never this object. Nameless at the storage layer - name/type are carried
+    here, not by the block itself, so the block's own content never reveals what it is.
+
+    Content is never embedded here (it's binary, arbitrary size) - use
+    Luggage.set_secret_attachment()/get_secret_attachment()/remove_secret_attachment() to
+    actually write/read/remove it; this class is only the pointer (name/type/item_id).
+
+    Reserved `type` values (convention only, 2026-10-13 - never validated/enforced, any string
+    works): "ssh_private_key"/"ssh_public_key"/"ssh_certificate" (an OpenSSH cert),
+    "gpg_private_key"/"gpg_public_key". Key material belongs here, as an attachment, rather
+    than as an Identity field (see Identity's own docstring) specifically because it's binary
+    and can be arbitrarily large.
     """
 
-    def __init__(self, name="", contents="", tags=[], last_updated=None):
-        """
-        :param name: string containing the name of the secret, like "dropbox.com"
-        :param contents: string with the secret contents, like "user: user\npass: pass"
-        :param tags: list of strings with the tags associated to this secret
-        :param last_updated: datetime.datetime of the last update of this secret (use None for now)
-        """
-        name = name.strip()
-        contents = contents.strip()
-        tags = list(map(str.strip, list(map(str, tags))))
-        if last_updated == None:
-            last_updated = datetime.datetime.now()
-        assert (type(tags) is list)
+    def __init__(self, name: str, type: str, item_id: str):
+        self.name = name
+        self.type = type
+        self.item_id = item_id
 
-        self.name = str(name)
-        self.contents = str(contents)
-        self.tags = [s.strip().lower() for s in tags]
-        self.last_updated = last_updated
+    def to_jsonable(self) -> dict:
+        return {"name": self.name, "type": self.type, "item_id": self.item_id}
+
+    @classmethod
+    def from_jsonable(cls, obj: dict) -> "Attachment":
+        return cls(name=obj["name"], type=obj["type"], item_id=obj["item_id"])
 
     def __repr__(self):
-        # contents is redacted (not shown) so an uncaught exception, log line, or debugger
-        # printing a Secret does not leak its plaintext into stderr/logs/history.
-        return f"Secret(name={repr(self.name)}, contents=<redacted>, " \
-               f"tags={self.tags}, last_updated={self.last_updated})"
+        return f"Attachment(name={self.name!r}, type={self.type!r}, item_id={self.item_id!r})"
+
+    def __eq__(self, other):
+        return isinstance(other, Attachment) and self.to_jsonable() == other.to_jsonable()
+
+
+class Identity:
+    """One account/identity within a Secret - several accounts for the same site/type are
+    independent Identities, each with its own open-ended typed key:value pairs (username,
+    password, an OTP seed, recovery tokens, ...) and zero-or-more attached files. format_version
+    2 only.
+
+    Reserved `fields` keys (convention only, 2026-10-13 - `fields` stays a fully open-ended
+    dict, nothing here is validated or enforced, any key/value works):
+    - "user": this identity's own name/label within the secret - the selector a caller uses
+      to pick one identity out of several (see Luggage._resolve_identity_index), e.g.
+      distinguishing a personal and a work account on the same site. Not necessarily a login
+      username in the traditional sense, though it often is one.
+    - "pass": the identity's main secret value (password, API key, token - whatever "the one
+      thing you type to log in" means for this site/type).
+    - "otp": a TOTP/HOTP seed (base32) - generation itself is unchanged stdlib
+      (hmac/hashlib/base64.b32decode), only where the seed is stored is new.
+    For SSH/GPG key material, see Attachment's own docstring instead - it belongs there
+    (binary, arbitrary size), not as a field here.
+    """
+
+    def __init__(self, fields: dict = None, attachments: list = None):
+        self.fields = dict(fields) if fields is not None else {}
+        self.attachments = list(attachments) if attachments is not None else []
+
+    def to_jsonable(self) -> dict:
+        return {"fields": dict(self.fields),
+                "attachments": [a.to_jsonable() for a in self.attachments]}
+
+    @classmethod
+    def from_jsonable(cls, obj: dict) -> "Identity":
+        return cls(fields=obj.get("fields", {}),
+                   attachments=[Attachment.from_jsonable(a) for a in obj.get("attachments", [])])
+
+    def __repr__(self):
+        # Field VALUES are redacted (field names and attachment names are not secret by
+        # themselves) so an uncaught exception, log line, or debugger printing an Identity
+        # does not leak plaintext credentials into stderr/logs/history.
+        return (f"Identity(fields={{{', '.join(repr(k) for k in self.fields)}}} "
+                f"<values redacted>, attachments={[a.name for a in self.attachments]})")
+
+    def __eq__(self, other):
+        return isinstance(other, Identity) and self.to_jsonable() == other.to_jsonable()
+
+
+class Secret:
+    """Secret stored in the Luggage (format_version 2 only - see ROADMAP.md's structural
+    privacy redesign, Change D). Groups by type/site (e.g. a website, an email account, an SSH
+    key) - zero or more independent Identities (several accounts for the same site), each
+    holding its own fields/attachments.
+
+    Not the same shape as format_version 1's secrets: those store a plain Python string per
+    name (luggage.secrets[name] = "some string"), unrelated to this class.
+    """
+
+    def __init__(self, type_or_site: str = "", identities: list = None):
+        self.type_or_site = type_or_site
+        self.identities = list(identities) if identities is not None else []
+
+    def to_jsonable(self) -> dict:
+        return {"type_or_site": self.type_or_site,
+                "identities": [i.to_jsonable() for i in self.identities]}
+
+    @classmethod
+    def from_jsonable(cls, obj: dict) -> "Secret":
+        return cls(type_or_site=obj.get("type_or_site", ""),
+                   identities=[Identity.from_jsonable(i) for i in obj.get("identities", [])])
+
+    def __repr__(self):
+        # Delegates to Identity.__repr__, which redacts field VALUES (field/attachment names
+        # are not secret by themselves) - so an uncaught exception, log line, or debugger
+        # printing a Secret never leaks plaintext credentials into stderr/logs/history.
+        return (f"Secret(type_or_site={self.type_or_site!r}, "
+                f"identities=[{', '.join(repr(i) for i in self.identities)}])")
+
+    def __eq__(self, other):
+        return isinstance(other, Secret) and self.to_jsonable() == other.to_jsonable()
 
 
 class Node:

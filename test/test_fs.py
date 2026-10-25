@@ -27,7 +27,7 @@ class TestFS(unittest.TestCase):
         tmp_id, tmp_path = tempfile.mkstemp()
         try:
             os.remove(tmp_path)
-            with Luggage.create_new(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 for path in ("/a/b/c/d.txt", "/a/c/c/d.txt", "/a/d/c/d.txt"):
                     assert path not in l.encrypted_fs
                     l.encrypted_fs[path] = __file__
@@ -49,7 +49,7 @@ class TestFS(unittest.TestCase):
         tmp_id, tmp_path = tempfile.mkstemp()
         try:
             os.remove(tmp_path)
-            l = Luggage.create_new(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
+            l = Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
             for path in ("/a/b/c/d.txt", "/a/c/c/d.txt", "/a/d/c/d.txt"):
                 with open(__file__, "rb") as f:
                     l.encrypted_fs[path] = f
@@ -69,7 +69,7 @@ class TestFS(unittest.TestCase):
         tmp_id, tmp_path = tempfile.mkstemp()
         try:
             os.remove(tmp_path)
-            with Luggage.create_new(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.encrypted_fs["/a/b/c.txt"] = __file__
 
             with Luggage(path=tmp_path, passphrase=self.test_password) as l2:
@@ -109,7 +109,7 @@ class TestFS(unittest.TestCase):
 
             luggage_path = os.path.join(tmp_dir, "luggage.lug")
             passphrase = "".join(random.choices(string.printable, k=5012))
-            with Luggage.create_new(path=luggage_path, passphrase=passphrase, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1:
+            with Luggage._create_new_for_tests(path=luggage_path, passphrase=passphrase, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l1:
                 l1.encrypted_fs["/base_dir"] = os.path.join(tmp_dir, "base_dir")
 
             output_path = os.path.join(tmp_dir, "reconstructed")
@@ -132,7 +132,7 @@ class TestFS(unittest.TestCase):
 
         # params + secrets + root. No keyslot row: that (like the manifest row) belongs to
         # format_version 2, and format_version 1 has neither.
-        with Luggage.create_new(path=random_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+        with Luggage._create_new_for_tests(path=random_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
             assert len(l) == 3
             l.encrypted_fs["/a/b/c.txt"] = __file__
             assert len(l) == 4
@@ -183,7 +183,7 @@ class TestFS(unittest.TestCase):
         tmp_id, tmp_path = tempfile.mkstemp()
         try:
             os.remove(tmp_path)
-            with Luggage.create_new(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 for p in paths:
                     l.encrypted_fs[p] = __file__
 
@@ -203,7 +203,7 @@ class TestFS(unittest.TestCase):
         tmp_id, tmp_path = tempfile.mkstemp()
         try:
             os.remove(tmp_path)
-            with Luggage.create_new(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
+            with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
                 for p in paths:
                     l.encrypted_fs[p] = __file__
 

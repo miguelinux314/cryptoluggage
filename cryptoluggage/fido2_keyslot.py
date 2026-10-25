@@ -323,7 +323,6 @@ class Fido2Factor(AEADKeyslotFactor):
         self._enrollment_uv = None       # the uv flag observed on the candidate wrap() used
         self._last_unwrap_uv = {}        # slot_id -> uv flag observed for the winning candidate
         self.last_error = None
-        self.aaguid_hex = None
         self.product_name = None
 
     # --- device / client plumbing ------------------------------------------------------
@@ -382,7 +381,6 @@ class Fido2Factor(AEADKeyslotFactor):
             raise KeyslotError(f"Could not talk to this FIDO2 device: {ex}") from ex
         self._client_obj = client
         self._info_obj = client.info
-        self.aaguid_hex = str(self._info_obj.aaguid)
         return client
 
     def info(self):
@@ -524,13 +522,15 @@ class Fido2Factor(AEADKeyslotFactor):
     def device_id(self):
         # Valid only after wrap()/unwrap() primed the cache for self._luggage_id -
         # _new_keyslot's kek()-before-device_id() call order (here: wrap()-before-
-        # device_id()) guarantees this at enrollment time.
+        # device_id()) guarantees this at enrollment time. Prefixed and paired with the
+        # product name, like every other factor's device_id, so `key list`'s DEVICE column
+        # reads consistently across types.
         if self._luggage_id is None:
             return None
         candidates = self._assertion_cache.get(self._luggage_id)
         if not candidates:
             return None
-        return _derive_device_id(candidates[0].output2)
+        return f"fido:{self.product_name or 'unknown'}:{_derive_device_id(candidates[0].output2)}"
 
     def label_extra(self) -> dict:
         info = self.info()

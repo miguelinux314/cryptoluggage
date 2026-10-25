@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Same isolation as test_hardening.py's own module-level setup: format_version 2 opens the
-# rollback detector, which writes to a real per-user state directory unless this is set -
+# rollback detector, which writes to a real per-user config directory unless this is set -
 # set independently here too, since pytest may collect/run this file without importing
 # test_hardening.py first.
 _MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-fido2-anchors-")
@@ -37,9 +37,10 @@ os.environ.setdefault("CRYPTOLUGGAGE_ANCHOR_DIR", _MODULE_ANCHOR_DIR)
 from cryptoluggage import Luggage, LuggageParams
 from cryptoluggage.luggage import BadPasswordOrCorruptedException, KeyslotError, PassphraseFactor
 from cryptoluggage.fido2_keyslot import (
-    Fido2Factor, Fido2Interaction, Fido2NoCredentialError, FIDO2_RP_ID, FIDO2_USER_ID,
-    _derive_kek, _derive_device_id, _classify_uv_capability)
-from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction
+    Fido2Factor, Fido2Interaction, Fido2NoCredentialError, Fido2NotAvailableError,
+    FIDO2_RP_ID, FIDO2_USER_ID, _derive_kek, _derive_device_id, _classify_uv_capability,
+    _require_fido2)
+from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction, _v2_wrap_flat_secret
 
 from fake_fido2 import FakeCtap2Device
 
@@ -85,7 +86,7 @@ class TestFido2Keyslot(unittest.TestCase):
         password = password or _random_password()
         path = _tmp_lug_path()
         self._paths.append(path)
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=password, format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True, **kwargs)
         return password, path, luggage
@@ -103,14 +104,38 @@ class TestFido2Keyslot(unittest.TestCase):
         password, path, luggage = self._create_luggage()
         device = FakeCtap2Device()
         with luggage:
-            luggage.secrets["k"] = "v"
+            luggage.secrets["k"] = _v2_wrap_flat_secret("k", "v")
             slot_id, _ = _enroll_fido2(luggage, device)
             self.assertEqual(len(luggage.list_keyslots()), 2)
 
         reopened = Luggage(path=path, passphrase=None, try_fido2=True,
                            fido2_interaction=Fido2Interaction(), fido2_device=device)
         try:
-            self.assertEqual(reopened.secrets["k"], "v")
+            self.assertEqual(reopened.secrets["k"], _v2_wrap_flat_secret("k", "v"))
+            self.assertEqual(reopened._unlocked_slot_type, "fido2")
+            self.assertEqual(reopened._unlocked_slot_id, slot_id)
+        finally:
+            reopened.close()
+
+    def test_round_trip_enrollment_and_unlock_format_version_2(self):
+        """FIDO2 open support used to be passphrase-only for format_version 2 (a known,
+        explicitly scoped gap) - _open()'s v2/v2 branches are now unified past the "where do
+        the slots live on disk" split, and wrap()/unwrap() never referenced format_version
+        at all (see KeyslotFactor/_keyslot_wrap_aad) - so this is the exact same round trip
+        as test_round_trip_enrollment_and_unlock, just against a v2 Luggage."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        self._paths.append(path)
+        luggage = Luggage.create_new(path=path, passphrase=password, format_version=2)
+        device = FakeCtap2Device()
+        with luggage:
+            slot_id, _ = _enroll_fido2(luggage, device)
+            self.assertEqual(len(luggage.list_keyslots()), 2)
+
+        reopened = Luggage(path=path, passphrase=None, try_fido2=True,
+                           fido2_interaction=Fido2Interaction(), fido2_device=device)
+        try:
+            self.assertEqual(reopened.params.format_version, 2)
             self.assertEqual(reopened._unlocked_slot_type, "fido2")
             self.assertEqual(reopened._unlocked_slot_id, slot_id)
         finally:
@@ -169,7 +194,7 @@ class TestFido2Keyslot(unittest.TestCase):
         device = FakeCtap2Device()
         _, path_a, luggage_a = self._create_luggage()
         with luggage_a:
-            luggage_a.secrets["only_in_a"] = "a"
+            luggage_a.secrets["only_in_a"] = _v2_wrap_flat_secret("only_in_a", "a")
             _enroll_fido2(luggage_a, device)
 
         _, path_b, luggage_b = self._create_luggage()
@@ -182,7 +207,7 @@ class TestFido2Keyslot(unittest.TestCase):
         reopened_a = Luggage(path=path_a, passphrase=None, try_fido2=True,
                              fido2_interaction=Fido2Interaction(), fido2_device=device)
         try:
-            self.assertEqual(reopened_a.secrets["only_in_a"], "a")
+            self.assertEqual(reopened_a.secrets["only_in_a"], _v2_wrap_flat_secret("only_in_a", "a"))
         finally:
             reopened_a.close()
 
@@ -310,7 +335,7 @@ class TestFido2Keyslot(unittest.TestCase):
         _, path, luggage = self._create_luggage()
         device = FakeCtap2Device(product_name="A Very Distinctive Product Name XYZ")
         with luggage:
-            luggage.secrets["a_secret_name"] = "a_very_secret_value"
+            luggage.secrets["a_secret_name"] = _v2_wrap_flat_secret("a_secret_name", "a_very_secret_value")
             _enroll_fido2(luggage, device)
         with open(path, "rb") as f:
             raw = f.read()
@@ -327,7 +352,7 @@ class TestFido2Keyslot(unittest.TestCase):
         self._paths.append(path)
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
@@ -361,7 +386,7 @@ class TestFido2Keyslot(unittest.TestCase):
         self._paths.append(path)
         device = FakeCtap2Device()
         other_device = FakeCtap2Device()
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         with luggage:
@@ -446,7 +471,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         password = password or _random_password()
         path = _tmp_lug_path()
         self._paths.append(path)
-        luggage = Luggage.create_new(
+        luggage = Luggage._create_new_for_tests(
             path=path, passphrase=password, format_version=2, kdf="pbkdf2",
             allow_pbkdf2=True)
         return password, path, luggage
@@ -548,7 +573,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         device = FakeCtap2Device()
         with luggage:
             slot_id, _ = _enroll_fido2(luggage, device)
-            slots = luggage._read_keyslots()
+            slots = luggage._v2_read_keyslots()
             import base64
             for slot in slots:
                 if slot["slot_id"] == slot_id:
@@ -556,8 +581,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
                     token[len(token) // 2] ^= 0xFF  # corrupt the ciphertext body
                     slot["private_info"] = base64.b64encode(bytes(token)).decode("utf-8")
             cursor = luggage.db_conn.cursor()
-            luggage._write_keyslots(slots, cursor)
-            luggage._bump_manifest(cursor)
+            luggage._v2_write_keyslots(slots, cursor)
             luggage.db_conn.commit()
         opened = self._open_fido2(path, device)
         try:
@@ -751,7 +775,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         path = _tmp_lug_path()
         self._paths.append(path)
         password = _random_password()
-        Luggage.create_new(path=path, passphrase=password, format_version=1,
+        Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
                            kdf="pbkdf2", allow_pbkdf2=True).close()
         with self.assertRaises(ValueError) as caught:
             Luggage(path=path, passphrase=None, fido2_interaction=Fido2Interaction(),
@@ -831,7 +855,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         base = tempfile.mkdtemp(prefix="cryptoluggage-fido2-odd ")
         path = os.path.join(base, "odd?name#100%.lug")
         self._paths.append(path)
-        luggage = Luggage.create_new(path=path, passphrase=_random_password(),
+        luggage = Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
         with luggage:
             self.assertFalse(Luggage.fido2_keyslots_present(path))
@@ -839,6 +863,52 @@ class TestFido2KeyslotReview(unittest.TestCase):
             self.assertTrue(Luggage.fido2_keyslots_present(path))
         self.assertFalse(Luggage.fido2_keyslots_present(path + ".missing"))
         self.assertFalse(Luggage.fido2_keyslots_present(__file__))  # not a sqlite file
+
+    # --- graceful degradation when the `fido2` package itself is missing (2026-10-17,
+    # portable/zero-install distribution study - "if not [embeddable], make the code detect
+    # the missing part and act accordingly") - confirms the existing lazy-import design
+    # (fido2_keyslot.py never imports `fido2` at module level - see _require_fido2's own
+    # docstring) actually degrades cleanly end to end, not just by inspection. -----------------
+
+    def test_require_fido2_raises_typed_error_not_raw_import_error(self):
+        """Simulates the package being absent (as a portable build that deliberately excludes
+        it would leave it) via sys.modules, rather than actually uninstalling it - `import
+        fido2` then raises ImportError exactly as it would for a real missing package."""
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            with self.assertRaises(Fido2NotAvailableError) as caught:
+                _require_fido2()
+        self.assertIn("pip install", str(caught.exception))
+        self.assertNotIn("Traceback", str(caught.exception))
+
+    def test_cl_open_falls_through_to_passphrase_when_fido2_package_missing(self):
+        """End-to-end: a Luggage with a REAL enrolled FIDO2 keyslot (so `cl open`'s own
+        presence gate passes and it genuinely attempts FIDO2), opened through
+        _try_fido2_open (the exact function `cl open` calls) while `fido2` is simulated
+        missing - must return None (fall through to the ordinary passphrase prompt), not
+        raise or crash. force_fido2 is NOT set here; that path is covered separately below."""
+        password, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, FakeCtap2Device())
+        self.assertTrue(Luggage.fido2_keyslots_present(path))  # gate 1 passes
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            result = _try_fido2_open(path, legacy=False, no_fido2=False, force_fido2=False)
+        self.assertIsNone(result)
+        # And the ordinary passphrase path still works perfectly afterward - fido2 being
+        # unavailable never touched the Luggage itself.
+        with Luggage(path=path, passphrase=password, try_fido2=False) as reopened:
+            self.assertIsNotNone(reopened.params.luggage_id)
+
+    def test_cl_open_force_fido2_reports_missing_package_clearly(self):
+        """With --fido2 (force_fido2=True) an explicit ask deserves a clear message and a
+        failing exit, not a silent fallback - mirrors the existing KeyslotError branch right
+        below it in _try_fido2_open."""
+        password, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, FakeCtap2Device())
+        with unittest.mock.patch.dict(sys.modules, {"fido2": None}):
+            with self.assertRaises(SystemExit) as caught:
+                _try_fido2_open(path, legacy=False, no_fido2=False, force_fido2=True)
+        self.assertEqual(caught.exception.code, -1)
 
     def test_list_keyslots_slot_id_cannot_be_shadowed_by_label(self):
         _, path, luggage = self._create_luggage()

@@ -17,6 +17,7 @@ Structural safety (ROADMAP.md's "enforced four ways, not by policy alone"):
 """
 
 import base64
+import contextlib
 import os
 import signal
 import subprocess
@@ -203,6 +204,22 @@ def _runtime_tmp_base() -> str:
             or tempfile.gettempdir())
 
 
+@contextlib.contextmanager
+def _runtime_tmp_dir(prefix: str):
+    """A fresh 0700 scratch dir under _runtime_tmp_base(), for exactly the lifetime of one
+    seal/unseal/probe chain. Wraps a bare OSError (the base dir is missing, or - in a sandboxed
+    daemon with no RuntimeDirectory= and a read-only fallback /tmp - not writable) into a
+    TpmOpsError, so a filesystem/sandbox problem is reported the same fail-closed way as a chip
+    refusal instead of escaping as an unhandled exception (found in review: it used to reach the
+    server's generic 'internal' catch-all with no useful detail)."""
+    try:
+        with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix=prefix) as tmp_dir:
+            os.chmod(tmp_dir, 0o700)
+            yield tmp_dir
+    except OSError as ex:
+        raise TpmOpsError(f"could not use a local scratch directory: {ex}") from ex
+
+
 def _createprimary(tmp_dir: str, deadline: _Deadline) -> str:
     primary_ctx = os.path.join(tmp_dir, "primary.ctx")
     _run("tpm2_createprimary", [
@@ -219,8 +236,7 @@ def seal_unbound(auth_secret_hex: str, plaintext: bytes) -> dict:
     """Workstream D's unbound seal chain. :return: the wrapped_key container dict (not yet
     base64/JSON-encoded for storage - the caller does that)."""
     deadline = _Deadline(SEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
         auth_path = _write_auth_file(tmp_dir, auth_secret_hex)
         pub_path = os.path.join(tmp_dir, "sealed.pub")
@@ -237,17 +253,25 @@ def seal_unbound(auth_secret_hex: str, plaintext: bytes) -> dict:
         return _build_container(pub_path, priv_path, pcr_bound=False, pcrs=None)
 
 
-def seal_pcr(pcrs: str, auth_secret_hex: str, plaintext: bytes) -> dict:
-    """Workstream D's PCR-bound seal chain - PolicyPCR THEN PolicyAuthValue, in that exact
-    order (the order is baked into the resulting policy digest, and must be replayed
-    identically at unseal time)."""
+def seal_pcr(pcrs: str, auth_secret_hex, plaintext: bytes) -> dict:
+    """Workstream D's PCR-bound seal chain.
+
+    :param auth_secret_hex: the usual case - PolicyPCR THEN PolicyAuthValue, in that exact
+      order (the order is baked into the resulting policy digest, and must be replayed
+      identically at unseal time), producing a POLICY_PCR container.
+      **None** (2026-10-13, owner's explicit "no extra key" opt-in - see protocol.py's
+      POLICY_PCR_ONLY) - PolicyPCR alone, no PolicyAuthValue step at all, and the sealed
+      object gets no auth value whatsoever (tpm2_create's -p omitted entirely): satisfying
+      the PCR policy is the only gate, producing a POLICY_PCR_ONLY container. The caller
+      (server.py) is responsible for only taking this path when the request explicitly asked
+      for require_auth=False - this function itself does not re-check that policy choice.
+    """
     if pcrs not in protocol.ALLOWED_PCRS:
         raise TpmOpsError("pcrs is not one of the two allowed selections.")
     deadline = _Deadline(SEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
-        auth_path = _write_auth_file(tmp_dir, auth_secret_hex)
+        auth_path = _write_auth_file(tmp_dir, auth_secret_hex) if auth_secret_hex else None
         session_ctx = os.path.join(tmp_dir, "session.ctx")
         policy_digest = os.path.join(tmp_dir, "policy.digest")
         pub_path = os.path.join(tmp_dir, "sealed.pub")
@@ -255,26 +279,42 @@ def seal_pcr(pcrs: str, auth_secret_hex: str, plaintext: bytes) -> dict:
         try:
             _run("tpm2_startauthsession", ["-S", session_ctx], deadline)
             try:
-                _run("tpm2_policypcr", ["-S", session_ctx, "-l", pcrs], deadline)
-                _run("tpm2_policyauthvalue", ["-S", session_ctx, "-L", policy_digest], deadline)
+                if auth_secret_hex:
+                    _run("tpm2_policypcr", ["-S", session_ctx, "-l", pcrs], deadline)
+                    _run("tpm2_policyauthvalue",
+                         ["-S", session_ctx, "-L", policy_digest], deadline)
+                else:
+                    # PolicyPCR is the only (and therefore last) step - the digest is written
+                    # out here instead.
+                    _run("tpm2_policypcr",
+                         ["-S", session_ctx, "-l", pcrs, "-L", policy_digest], deadline)
             finally:
                 _run("tpm2_flushcontext", [session_ctx], deadline)
-            _run("tpm2_create", [
+            create_args = [
                 "-C", primary_ctx, "-g", protocol.OBJECT_NAME_ALG,
-                "-u", pub_path, "-r", priv_path,
-                "-i", "-", "-p", f"file:{auth_path}", "-L", policy_digest,
-                "-a", protocol.OBJECT_ATTRIBUTES_PCR,
-            ], deadline, input_bytes=plaintext)
+                "-u", pub_path, "-r", priv_path, "-i", "-",
+            ]
+            if auth_path is not None:
+                create_args += ["-p", f"file:{auth_path}"]
+            create_args += ["-L", policy_digest, "-a", protocol.OBJECT_ATTRIBUTES_PCR]
+            _run("tpm2_create", create_args, deadline, input_bytes=plaintext)
         finally:
-            _shred(auth_path)
-        return _build_container(pub_path, priv_path, pcr_bound=True, pcrs=pcrs)
+            if auth_path is not None:
+                _shred(auth_path)
+        return _build_container(pub_path, priv_path, pcr_bound=True, pcrs=pcrs,
+                                require_auth=auth_secret_hex is not None)
 
 
-def _build_container(pub_path: str, priv_path: str, pcr_bound: bool, pcrs) -> dict:
+def _build_container(pub_path: str, priv_path: str, pcr_bound: bool, pcrs,
+                     require_auth: bool = True) -> dict:
     with open(pub_path, "rb") as f:
         pub = base64.b64encode(f.read()).decode("ascii")
     with open(priv_path, "rb") as f:
         priv = base64.b64encode(f.read()).decode("ascii")
+    if pcr_bound:
+        policy = protocol.POLICY_PCR if require_auth else protocol.POLICY_PCR_ONLY
+    else:
+        policy = protocol.POLICY_UNBOUND
     container = {
         "v": protocol.CONTAINER_VERSION, "t": protocol.CONTAINER_TYPE,
         "primary": {
@@ -286,7 +326,7 @@ def _build_container(pub_path: str, priv_path: str, pcr_bound: bool, pcrs) -> di
             "attributes": (protocol.OBJECT_ATTRIBUTES_PCR if pcr_bound
                             else protocol.OBJECT_ATTRIBUTES_UNBOUND),
         },
-        "policy": list(protocol.POLICY_PCR if pcr_bound else protocol.POLICY_UNBOUND),
+        "policy": list(policy),
         "pub": pub, "priv": priv,
     }
     if pcr_bound:
@@ -294,15 +334,25 @@ def _build_container(pub_path: str, priv_path: str, pcr_bound: bool, pcrs) -> di
     return container
 
 
-def unseal(container: dict, auth_secret_hex: str) -> bytes:
-    """Workstream D's unseal chains (unbound / PCR-bound). :raises TpmOpsError: on any failure
-    (wrong auth, PCR drift, device absent, malformed container) - a plain fail-closed None from
-    the daemon/backend's point of view."""
+def unseal(container: dict, auth_secret_hex=None) -> bytes:
+    """Workstream D's unseal chains (unbound / PCR-bound, with or without an auth value - see
+    protocol.container_requires_auth). :param auth_secret_hex: required unless the container
+    is a POLICY_PCR_ONLY one (the "no extra key" opt-in - see protocol.py), in which case it
+    must be None; the caller (server.py) enforces this via validate_request before this is
+    ever reached, but this function also refuses to proceed on a mismatch rather than
+    silently ignoring an unexpected auth_secret or treating a missing required one as
+    "unbound". :raises TpmOpsError: on any failure (wrong auth, PCR drift, device absent,
+    malformed container) - a plain fail-closed None from the daemon/backend's point of view.
+    """
     protocol.validate_container(container)
     pcr_bound = protocol.is_pcr_bound(container)
+    requires_auth = protocol.container_requires_auth(container)
+    if requires_auth and not auth_secret_hex:
+        raise TpmOpsError("This container requires an auth secret, but none was given.")
+    if not requires_auth and auth_secret_hex:
+        raise TpmOpsError("This container (POLICY_PCR_ONLY) takes no auth secret.")
     deadline = _Deadline(UNSEAL_DEADLINE_S)
-    with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+    with _runtime_tmp_dir("cl-tpm-") as tmp_dir:
         primary_ctx = _createprimary(tmp_dir, deadline)
         pub_path = os.path.join(tmp_dir, "sealed.pub")
         priv_path = os.path.join(tmp_dir, "sealed.priv")
@@ -315,7 +365,7 @@ def unseal(container: dict, auth_secret_hex: str) -> bytes:
             "-C", primary_ctx, "-u", pub_path, "-r", priv_path, "-c", obj_ctx,
         ], deadline)
 
-        auth_path = _write_auth_file(tmp_dir, auth_secret_hex)
+        auth_path = _write_auth_file(tmp_dir, auth_secret_hex) if requires_auth else None
         try:
             if pcr_bound:
                 session_ctx = os.path.join(tmp_dir, "session.ctx")
@@ -323,17 +373,19 @@ def unseal(container: dict, auth_secret_hex: str) -> bytes:
                 try:
                     _run("tpm2_policypcr", ["-S", session_ctx, "-l", container["pcrs"]],
                          deadline)
-                    _run("tpm2_policyauthvalue", ["-S", session_ctx], deadline)
-                    out = _run("tpm2_unseal", [
-                        "-c", obj_ctx,
-                        "-p", f"session:{session_ctx}+file:{auth_path}",
-                    ], deadline)
+                    if requires_auth:
+                        _run("tpm2_policyauthvalue", ["-S", session_ctx], deadline)
+                        unseal_auth = f"session:{session_ctx}+file:{auth_path}"
+                    else:
+                        unseal_auth = f"session:{session_ctx}"
+                    out = _run("tpm2_unseal", ["-c", obj_ctx, "-p", unseal_auth], deadline)
                 finally:
                     _run("tpm2_flushcontext", [session_ctx], deadline)
             else:
                 out = _run("tpm2_unseal", ["-c", obj_ctx, "-p", f"file:{auth_path}"], deadline)
         finally:
-            _shred(auth_path)
+            if auth_path is not None:
+                _shred(auth_path)
         return out
 
 
@@ -343,8 +395,7 @@ def probe() -> dict:
     primary is transient - nothing is persisted, per Workstream E's "nothing persists on the
     chip, ever")."""
     try:
-        with tempfile.TemporaryDirectory(dir=_runtime_tmp_base(), prefix="cl-tpm-probe-") as td:
-            os.chmod(td, 0o700)
+        with _runtime_tmp_dir("cl-tpm-probe-") as td:
             _createprimary(td, _Deadline(PROBE_DEADLINE_S))
         return {"tpm_reachable": True}
     except TpmOpsError as ex:

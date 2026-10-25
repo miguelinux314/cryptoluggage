@@ -52,9 +52,21 @@ FRAME_READ_DEADLINE_S = 2.0
 DISPATCH_DEADLINE_S = 45.0
 SEND_DEADLINE_S = 1.0
 ACCEPT_POLL_S = 1.0
-TOKEN_BUCKET_BURST = 12
-TOKEN_BUCKET_REFILL_PER_S = 1.0
-IN_FLIGHT_CAP_PER_UID = 2
+# Raised 5x (2026-10-10, found live: a legitimate bulk migration - many separate `cl`
+# invocations in a row, each opening the Luggage and therefore each trying the TPM factor
+# once - exhausted the original 12-burst/1-per-s bucket almost immediately) - still a real
+# per-uid cap against a hostile local caller wasting CPU/TPM time (see ROADMAP.md), just
+# sized for realistic legitimate traffic instead of only a handful of requests per minute.
+# Tunable via env var, same convention as IDLE_TIMEOUT_S above, so a future adjustment
+# doesn't need a source edit + daemon reinstall.
+TOKEN_BUCKET_BURST = int(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST", "60"))
+TOKEN_BUCKET_REFILL_PER_S = float(os.environ.get("CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S", "5.0"))
+# Raised 2x (2026-10-15, found live: a legitimate caller with several Luggages/processes open
+# at once hit "Too many in-flight requests for this uid" - this bounds CONCURRENCY, not rate
+# (unlike the token bucket above), but 2 was too tight for that ordinary case. Tunable via env
+# var for the same reason as the token bucket: a future adjustment doesn't need a source edit +
+# daemon reinstall.
+IN_FLIGHT_CAP_PER_UID = int(os.environ.get("CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID", "4"))
 # "wedged driver" guard: if a job's own subprocess timeout (20s unseal/30s seal, inside
 # tpm_ops.py) somehow fails to actually return within its deadline plus this much more, exit
 # the whole daemon rather than let one stuck worker silently wedge every future request. Not
@@ -191,12 +203,17 @@ def _handle_seal(request: dict) -> dict:
     if request.get("profile") == "unbound":
         container = tpm_ops.seal_unbound(request["auth_secret"], plaintext)
     else:
-        container = tpm_ops.seal_pcr(request["pcrs"], request["auth_secret"], plaintext)
+        # require_auth defaults to True (validate_request's own default) - validate_request
+        # has already enforced that auth_secret is present iff require_auth, and refused
+        # require_auth=False outright for profile=unbound, so seal_pcr's own auth_secret_hex
+        # ternary here is reachable only in the already-validated combinations.
+        auth_secret = request["auth_secret"] if request.get("require_auth", True) else None
+        container = tpm_ops.seal_pcr(request["pcrs"], auth_secret, plaintext)
     return {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": True, "container": container}
 
 
 def _handle_unseal(request: dict) -> dict:
-    plaintext = tpm_ops.unseal(request["container"], request["auth_secret"])
+    plaintext = tpm_ops.unseal(request["container"], request.get("auth_secret"))
     return {"v": protocol.CURRENT_PROTOCOL_VERSION, "ok": True,
             "plaintext": base64.b64encode(plaintext).decode("ascii")}
 
@@ -215,9 +232,20 @@ def _process_job(job: _Job) -> None:
             response = _error_response("unknown_op")
     except tpm_ops.TpmOpsTimeout:
         response = _error_response("timeout", "The TPM operation timed out.")
-    except tpm_ops.TpmOpsError:
+    except tpm_ops.TpmOpsError as ex:
+        # Logged to the journal only, never to the client (see tpm_ops.TpmOpsError's own
+        # docstring): its message is already a short, vetted string (tool name, exit code, a
+        # truncated stderr tail) - never raw enough to carry a secret - but the wire response
+        # to the caller stays the closed, generic 'tpm_refused' code regardless.
+        print(f"cryptoluggage-tpmd: {op!r} refused: {ex}", file=sys.stderr)
         response = _error_response("tpm_refused", "The TPM refused or was unreachable.")
-    except Exception:
+    except Exception as ex:
+        # Exception TYPE only, to the journal (systemd captures stderr) - never the message or
+        # any payload: a message could in principle echo something request-derived, and this
+        # class of failure (an escaped OSError etc.) is otherwise undiagnosable from outside the
+        # process, as it was before this was added (found in review).
+        print(f"cryptoluggage-tpmd: unhandled {type(ex).__name__} handling {op!r}",
+              file=sys.stderr)
         response = _error_response("internal", "Internal error.")
     _send_response(job.conn, response)
     _close_quietly(job.conn)
@@ -256,11 +284,13 @@ class Server:
                 return
             try:
                 self._run_one(job)
-            except Exception:
+            except Exception as ex:
                 # Nothing below is expected to raise (every handler is wrapped), but the worker
                 # is the only thread that ever drains the queue: if it died, every later
                 # request would sit unanswered forever and idle exit could never fire. Answer
                 # "internal" and carry on instead.
+                print(f"cryptoluggage-tpmd: unhandled {type(ex).__name__} in worker loop",
+                      file=sys.stderr)
                 _send_response(job.conn, _error_response("internal", "Internal error."))
                 _close_quietly(job.conn)
             finally:

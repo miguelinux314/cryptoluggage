@@ -7962,7 +7962,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertEqual(names, {
                     # kept top-level names
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
-                    "ecp", "icp", "mv", "frm", "upgrade-format", "info", "check", "backup",
+                    "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
                     "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
@@ -8152,7 +8152,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
             "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "secret-info",
-            "tree", "ls", "ecp", "icp", "mv", "frm", "file-info",
+            "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
             "sign", "passgen",

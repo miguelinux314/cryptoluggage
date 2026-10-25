@@ -8,8 +8,11 @@ version bump: a few of these are breaking behavior changes, called out below.
 ### Changed: `secret set` (format_version 2) - named identities, menus with pickers, attachments (2026-10-25)
 - Identities can have a `name` (stored only when set; `secret cat` and selectors use it, falling back to the `user`
   field). A new secret takes its title from the name given to the command, then asks the identity name, the
-  username (Enter reuses the name; otherwise Tab cycles usernames already in the luggage) and a password (Enter
-  generates a random 64-char one from a double-click-selectable alphabet and prints it once).
+  username (Enter reuses the name; otherwise the `user` field defaults to the identity name and `[Tab] for history`
+  offers usernames already in the luggage) and a password (Enter generates a random 64-char one from a
+  double-click-selectable alphabet and prints it once). Identity names must be unique within a secret (new identity
+  and rename both refuse a repeat, case-insensitively). Tab completes readline-style: a single match is completed,
+  several are listed; prompts that offer history say `([Tab] for history)`.
   `Add anything else (extra fields, attachments, more identities)? [y/N]` opens the menus.
 - Editing goes through two menus with explicit options; a blank answer never means done, it asks again. Secret menu:
   identity number or name (Tab completes) to edit, `n` new, `r` remove (confirmed; never the last one), `d` done.

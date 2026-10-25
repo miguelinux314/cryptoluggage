@@ -20,6 +20,7 @@ import prompt_toolkit
 import prompt_toolkit.auto_suggest
 from prompt_toolkit import print_formatted_text
 from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.shortcuts import CompleteStyle
 import qrcode
 import re
 import secrets
@@ -1250,7 +1251,7 @@ def _ask_yes_no(prompt_text: str, default_yes: bool) -> bool:
     return default_yes if not answer else answer in ("y", "yes")
 
 
-def _ask_username(suggestions: list, label: str = "Username") -> str:
+def _ask_username(suggestions: list, label: str = "Username", default: str = None) -> str:
     """Username prompt with Tab-cycling through aliases already used elsewhere in this
     Luggage, and a bare Enter reusing the most-used one - same default-fallback convention
     as the "Secret title" prompt above (shown bracketed in the prompt text, substituted in
@@ -1258,15 +1259,20 @@ def _ask_username(suggestions: list, label: str = "Username") -> str:
     a scripted/piped answer does not go through the same way a real terminal does). Still
     freely retypable for a brand-new one. No completer/default at all if suggestions is
     empty (a fresh Luggage) - plain prompt, nothing to degrade. label names the prompt
-    ("Username", "Identity name"); with more than one suggestion the prompt says Tab offers the
-    others ("(Tab: other known usernames)")."""
-    default = suggestions[0] if suggestions else ""
+    ("Username", "Identity name"); whenever there is any history the prompt says so
+    ("([Tab] for history)"), and Tab completes readline-style: a typed prefix with one match is
+    completed, with several the options are listed. default overrides the most-used
+    suggestion as what a blank answer takes (the username prompt passes the identity name).
+    """
+    if default is None:
+        default = suggestions[0] if suggestions else ""
     completer = WordCompleter(suggestions, ignore_case=True, sentence=True) if suggestions else None
     try:
         answer = prompt_toolkit.prompt(
             f"{label}{f' [{default}]' if default else ''}"
-            f"{f' (Tab: other known {label.lower()}s)' if len(suggestions) > 1 else ''}: ",
-            completer=completer, complete_while_typing=False) or ""
+            f"{' ([Tab] for history)' if suggestions else ''}: ",
+            completer=completer, complete_while_typing=False,
+            complete_style=CompleteStyle.READLINE_LIKE) or ""
     except EOFError:
         answer = ""
     return answer.strip() or default
@@ -1994,7 +2000,9 @@ class Main:
         completer = WordCompleter(names, ignore_case=True, sentence=True) if names else None
         try:
             return (prompt_toolkit.prompt(prompt_text, completer=completer,
-                                          complete_while_typing=False) or "").strip()
+                                          complete_while_typing=False,
+                                          complete_style=CompleteStyle.READLINE_LIKE)
+                    or "").strip()
         except EOFError:
             return on_eof
 
@@ -2008,17 +2016,29 @@ class Main:
             return names[int(answer) - 1]
         return None
 
-    def _ask_new_identity(self):
+    @staticmethod
+    def _name_taken(name: str, labels: list) -> bool:
+        """Whether name equals (case-insensitively) a label already used within one secret."""
+        return name.casefold() in (label.casefold() for label in labels)
+
+    def _ask_new_identity(self, taken_labels: list = ()):
         """Ask for a new identity's mandatory part (name, username, password). None if no name
-        was given."""
-        name = _ask_username(self._suggest_usernames(), label="Identity name").strip()
+        was given or the name is already used by another identity of the same secret
+        (taken_labels). The "user" field always exists and defaults to the identity name."""
+        suggestions = [n for n in self._suggest_usernames() if not self._name_taken(n, taken_labels)]
+        name = _ask_username(suggestions, label="Identity name").strip()
         if not name:
             print("An identity needs a name. Nothing was added.")
+            return None
+        if self._name_taken(name, taken_labels):
+            print(f"This secret already has an identity named {name!r}; names must be unique "
+                  f"within a secret. Nothing was added.")
             return None
         if _ask_yes_no(f"Use {name!r} as the username?", True):
             user = name
         else:
-            user = _ask_username(self._suggest_usernames(user_field_only=True)).strip()
+            user = _ask_username(self._suggest_usernames(user_field_only=True),
+                                 default=name).strip()
         return model.Identity(name=name, fields={"user": user, "pass": _ask_new_password()})
 
     def _save_identity(self, secret_name: str, index: int, identity) -> None:
@@ -2053,14 +2073,14 @@ class Main:
                       f"(fields: {', '.join(identity.fields) or 'none'}{attachments})")
             labels = [i.label for i in secret.identities if i.label]
             choice = self._ask_pick("Identity number/name to edit | n=new identity | "
-                                    "r=remove identity | d=done (Tab completes): ", labels)
+                                    "r=remove identity | d=done ([Tab] completes names): ", labels)
             if not choice:
                 continue
             lowered = choice.lower()
             if lowered == "d":
                 return
             if lowered == "n":
-                identity = self._ask_new_identity()
+                identity = self._ask_new_identity(taken_labels=labels)
                 if identity is not None:
                     self.luggage.secrets[secret_name] = model.Secret(
                         type_or_site=secret.type_or_site,
@@ -2110,7 +2130,7 @@ class Main:
                     print(f"  [{number}] {attachment.name} ({attachment.type})")
             choice = self._ask_pick("Field number/name to edit | n=new field | r=remove field | "
                                     "a=add attachment | x=remove attachment | m=rename identity | "
-                                    "d=done (Tab completes): ", names)
+                                    "d=done ([Tab] completes names): ", names)
             if not choice:
                 continue
             lowered = choice.lower()
@@ -2153,7 +2173,12 @@ class Main:
             elif lowered == "m":
                 new_name = _ask_line(f"  New identity name [{identity.name or ''}] "
                                      f"(Enter keeps it): ").strip()
-                if new_name and new_name != identity.name:
+                others = [i.label for n, i in enumerate(self.luggage.secrets[secret_name].identities)
+                          if n != index and i.label]
+                if new_name and self._name_taken(new_name, others):
+                    print(f"  This secret already has an identity named {new_name!r}; names "
+                          f"must be unique within a secret. Nothing was changed.")
+                elif new_name and new_name != identity.name:
                     self._save_identity(secret_name, index, model.Identity(
                         name=new_name, fields=identity.fields,
                         attachments=identity.attachments))

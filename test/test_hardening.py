@@ -76,6 +76,7 @@ os.environ["CRYPTOLUGGAGE_NO_UPDATE_CHECK"] = "1"
 atexit.register(shutil.rmtree, _MODULE_CACHE_DIR, True)
 
 import cryptoluggage
+import prompt_toolkit.shortcuts
 from cryptoluggage import cli_groups
 from cryptoluggage import Luggage, LuggageParams
 from cryptoluggage import model
@@ -10271,15 +10272,19 @@ class TestCommandGroups(unittest.TestCase):
                 self._run(main, "secret set newsite")
             self.assertEqual(l.secrets["newsite"].identities[0].name, "alice")
             name_calls = [c for c in calls if c[0] and c[0][0] ==
-                          "Identity name [alice] (Tab: other known identity names): "]
+                          "Identity name [alice] ([Tab] for history): "]
             self.assertEqual(len(name_calls), 1)
             self.assertIsNotNone(name_calls[0][1].get("completer"))
+            # Readline-like Tab: one match completes, several are listed.
+            self.assertEqual(name_calls[0][1].get("complete_style"),
+                             prompt_toolkit.shortcuts.CompleteStyle.READLINE_LIKE)
 
     def test_secret_set_new_secret_username_defaults_and_tab_suggestions(self):
-        """Not reusing the identity name: the username prompt defaults to the most-used
-        username already seen in this Luggage (data already open in memory, no persisted
-        state), Tab-completes the others and says so; a blank password answer generates a
-        random 64-char "safe"-alphabet password, printed back (the only way to see it)."""
+        """Not reusing the identity name: the "user" field still exists and a blank username
+        answer defaults to the identity name; the usernames already seen in this Luggage (data
+        already open in memory, no persisted state) are offered through Tab and the prompt
+        says so; a blank password answer generates a random 64-char "safe"-alphabet password,
+        printed back (the only way to see it)."""
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["seed1"] = model.Secret(type_or_site="a.com", identities=[
                 model.Identity(name="personal", fields={"user": "alice", "pass": "x"}),
@@ -10293,27 +10298,54 @@ class TestCommandGroups(unittest.TestCase):
             identity = l.secrets["newsite"].identities[0]
             self.assertEqual(identity.name, "work")
             self.assertEqual(set(identity.fields), {"user", "pass"})
-            self.assertEqual(identity.fields["user"], "alice")
+            self.assertEqual(identity.fields["user"], "work")
             self.assertEqual(len(identity.fields["pass"]), 64)
             safe_alphabet = string.ascii_letters + string.digits + "-_.~"
             self.assertTrue(all(c in safe_alphabet for c in identity.fields["pass"]))
             username_calls = [c for c in calls if c[0] and c[0][0] ==
-                              "Username [alice] (Tab: other known usernames): "]
+                              "Username [work] ([Tab] for history): "]
             self.assertEqual(len(username_calls), 1)
             self.assertIsNotNone(username_calls[0][1].get("completer"))
 
-    def test_secret_set_username_prompt_has_no_tab_hint_without_alternatives(self):
-        """The Tab hint only appears where Tab completes something (more than one known)."""
+    def test_secret_set_prompts_show_the_tab_hint_whenever_there_is_history(self):
+        """With any history the identity-name and username prompts say [Tab] gives it; on a
+        fresh Luggage (nothing to complete) there is no hint."""
         with self._lug(format_version=2) as (main, l, password, path):
-            l.secrets["seed1"] = model.Secret(type_or_site="a.com", identities=[
-                model.Identity(fields={"user": "alice", "pass": "x"})])
+            calls = []
+            with self._set_answers(["first", "n", "", "", ""], calls=calls):
+                self._run(main, "secret set fresh")
+            self.assertFalse(any("[Tab]" in c[0][0] for c in calls if c[0]))
             calls = []
             with self._set_answers(["work", "n", "", "", ""], calls=calls):
                 self._run(main, "secret set newsite")
             prompts = [c[0][0] for c in calls if c[0]]
-            self.assertIn("Identity name [alice]: ", prompts)
-            self.assertIn("Username [alice]: ", prompts)
-            self.assertFalse(any("Tab:" in p for p in prompts))
+            self.assertIn("Identity name [first] ([Tab] for history): ", prompts)
+            self.assertIn("Username [work] ([Tab] for history): ", prompts)
+
+    def test_secret_set_identity_names_must_be_unique_within_a_secret(self):
+        """A new identity, or a rename, whose name is already used by another identity of the
+        same secret (any case) is refused and nothing changes; the same name in a different
+        secret is fine. Names already used in the secret are not offered as the default."""
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["s"] = model.Secret(type_or_site="s", identities=[
+                model.Identity(name="alice", fields={"user": "alice", "pass": "x"}),
+                model.Identity(name="bob", fields={"user": "bob", "pass": "y"})])
+            before = l.secrets["s"].to_jsonable()
+            # n -> duplicate (different case) refused, d.
+            with self._set_answers(["n", "ALICE", "d"]):
+                printed = self._run(main, "secret set s")
+            self.assertIn("names must be unique", printed)
+            self.assertEqual(l.secrets["s"].to_jsonable(), before)
+            # rename identity 2 to "alice": refused; then a free name works.
+            with self._set_answers(["2", "m", "Alice", "m", "carol", "d", "d"]):
+                printed = self._run(main, "secret set s")
+            self.assertIn("names must be unique", printed)
+            self.assertEqual([i.name for i in l.secrets["s"].identities], ["alice", "carol"])
+            # Same name in another secret is fine (blank default is alice, already taken in
+            # "s" but free in "t").
+            with self._set_answers(["alice", "", "", "n"]):
+                self._run(main, "secret set t")
+            self.assertEqual(l.secrets["t"].identities[0].name, "alice")
 
     def test_suggest_usernames_empty_on_fresh_luggage(self):
         with self._lug(format_version=2) as (main, l, password, path):

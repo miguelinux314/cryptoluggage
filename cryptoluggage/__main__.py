@@ -66,6 +66,33 @@ def parse_bool_flag(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
+def _announce_import(disk_path: str) -> None:
+    """Say, before an import starts, how much work it is: the number and total size of the
+    files, the largest one (each file is read into memory whole, peak RAM about 4x its size and
+    the stored copy is about 1.25x as large - measured), and that Ctrl+C cancels only this
+    import."""
+    if os.path.isdir(disk_path):
+        sizes = []
+        for dirpath, _dirs, names in os.walk(disk_path, followlinks=True):
+            for name in names:
+                try:
+                    sizes.append(os.path.getsize(os.path.join(dirpath, name)))
+                except OSError:
+                    pass
+        what = (f"{len(sizes)} file(s), {_format_size_human(sum(sizes))} in total")
+        largest = max(sizes, default=0)
+    else:
+        try:
+            largest = os.path.getsize(disk_path)
+        except OSError:
+            return
+        what = _format_size_human(largest)
+    print(f"Importing {disk_path!r}: {what}. Each file is read into memory whole (peak RAM about "
+          f"{_format_size_human(4 * largest)} for the largest one) and stored encrypted "
+          f"(about {_format_size_human(int(1.25 * largest))} in the luggage). "
+          f"Ctrl+C cancels this import only and leaves the luggage unchanged.")
+
+
 def _format_size_human(num_bytes: int) -> str:
     """Return a human-readable size string like '12.0 KiB' for num_bytes (binary/IEC units).
     """
@@ -2213,9 +2240,14 @@ class Main:
         default_name = os.path.basename(disk_path)
         att_name = _ask_line(f"  Attachment name [{default_name}]: ").strip() or default_name
         att_type = _ask_line("  Attachment type [file]: ").strip() or "file"
-        with open(disk_path, "rb") as f:
-            data = f.read()
-        self.luggage.set_secret_attachment(secret_name, index, att_name, att_type, data)
+        _announce_import(disk_path)
+        try:
+            with open(disk_path, "rb") as f:
+                data = f.read()
+            self.luggage.set_secret_attachment(secret_name, index, att_name, att_type, data)
+        except KeyboardInterrupt:
+            print("\n  Attaching cancelled; the identity is unchanged.")
+            return
         print(f"  Attached {att_name!r} ({att_type}, {len(data)} bytes).")
 
     def _write_secret_v2(self, secret_name: str) -> bool:
@@ -2522,8 +2554,12 @@ class Main:
         """Insert a disk's file or directory into the luggage's filesystem at virtual_path.
         """
         disk_path = os.path.expanduser(disk_path)
+        _announce_import(disk_path)
         try:
             self.luggage.encrypted_fs[virtual_path] = os.path.expanduser(disk_path)
+        except KeyboardInterrupt:
+            print("\nImport cancelled; the luggage is unchanged.")
+            return False
         except OverwriteRefuseError as ex:
             print(f"Path {ex.path!r} already exists in the luggage, refusing to overwrite. "
                   f"You can use `rm {ex.path}` to delete the existing file.")

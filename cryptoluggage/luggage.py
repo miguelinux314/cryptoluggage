@@ -2293,7 +2293,10 @@ class EncryptedFS(model.Dir):
             new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
             target_dir.children[new_file.name] = new_file
             self._replace_root_dumps(cursor=file_cursor, commit=owns_transaction)
-        except Exception:
+        except BaseException:
+            # BaseException, not Exception: a Ctrl+C in the middle of a big write must leave
+            # exactly the same clean state as any other failure (nothing half-written, nothing
+            # in the in-memory tree), and the interrupt itself is re-raised below.
             # Found live (the exact bulk-import incident that prompted this): a failed
             # format_version 2 write (e.g. the central index outgrowing one block) could
             # leave partially-executed, uncommitted INSERT/DELETE statements on the shared
@@ -2364,6 +2367,27 @@ class EncryptedFS(model.Dir):
     def insert_disk_dir(self, virtual_path, dir_path):
         """Recursively insert an external directory into the luggage.
         """
+        before = {id(node) for node in self.root.get_descendents(get_files=True, get_dirs=True)}
+        try:
+            self._insert_disk_dir(virtual_path, dir_path)
+        except KeyboardInterrupt:
+            # Ctrl+C: the files already imported were committed one by one, so undo them -
+            # a cancelled import leaves the luggage exactly as it was.
+            self._undo_partial_import(before)
+            raise
+
+    def _undo_partial_import(self, before_ids: set) -> None:
+        """Delete every node that is not in before_ids (the ids of the nodes that existed
+        before an import started): only the highest new ones, deleting a directory removes
+        its content. Used when an import is interrupted."""
+        new_nodes = [node for node in self.root.get_descendents(get_files=True, get_dirs=True)
+                     if id(node) not in before_ids]
+        roots = [node for node in new_nodes
+                 if node.parent is self.root or id(node.parent) in before_ids]
+        for node in roots:
+            del self[node.path]
+
+    def _insert_disk_dir(self, virtual_path, dir_path):
         dir_path = os.path.abspath(dir_path)
         # os.walk(followlinks=True) does not itself guard against a directory symlink cycle
         # (e.g. a/link -> a), which would otherwise make this recurse forever. Track which
@@ -4792,15 +4816,23 @@ class Luggage:
         """
         secret = self.secrets[secret_name]
         index = self._resolve_identity_index(secret, identity)
-        item_id = self._v2_write_file_content(bytes(data))
-        new_identities = list(secret.identities)
-        old_identity = new_identities[index]
-        new_attachments = [a for a in old_identity.attachments if a.name != name]
-        new_attachments.append(model.Attachment(name=name, type=type, item_id=item_id))
-        new_identities[index] = model.Identity(
-            fields=dict(old_identity.fields), attachments=new_attachments, name=old_identity.name)
-        self.secrets[secret_name] = model.Secret(
-            type_or_site=secret.type_or_site, identities=new_identities)
+        try:
+            item_id = self._v2_write_file_content(bytes(data))
+            new_identities = list(secret.identities)
+            old_identity = new_identities[index]
+            new_attachments = [a for a in old_identity.attachments if a.name != name]
+            new_attachments.append(model.Attachment(name=name, type=type, item_id=item_id))
+            new_identities[index] = model.Identity(
+                fields=dict(old_identity.fields), attachments=new_attachments,
+                name=old_identity.name)
+            self.secrets[secret_name] = model.Secret(
+                type_or_site=secret.type_or_site, identities=new_identities)
+        except BaseException:
+            # The content chain is written (uncommitted) before the secret that references it;
+            # an interrupt (Ctrl+C) or failure in between must not leave that half-written
+            # chain to be committed alongside the next, unrelated write.
+            self.db_conn.rollback()
+            raise
 
     def get_secret_attachment(self, secret_name: str, identity, name: str) -> bytes:
         """Inverse of set_secret_attachment: read one attachment's content back.

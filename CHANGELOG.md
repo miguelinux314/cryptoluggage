@@ -20,6 +20,10 @@ version bump: a few of these are breaking behavior changes, called out below.
   remove field (not `user`/`pass`), `a` attach a disk file (name defaults to its basename, type to `file`), `x`
   remove an attachment, `m` rename, `d` done. Every change is saved immediately; secrets with attachments can be
   edited now.
+- Importing a file or directory (`file import` / `icp`) and attaching a file now say first how much work it is (file
+  count, total size, the largest file, expected peak RAM of about 4x that file and about 1.25x its size stored) and
+  that Ctrl+C cancels only that import. Ctrl+C rolls back cleanly: a single file or an attachment leaves nothing
+  half-written, a directory import undoes the files and folders it had already added, and the session stays open.
 - `secret cat` shows attachments (text inline, images via kitty's icat, binary noted). `secret export --secret NAME
   [--identities a,b]` exports one secret, or only the chosen identities.
 - Also in this series: `file cat` / `file icat`, `secret import --replace`, `cl create --exit-after-create`, the

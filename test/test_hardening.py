@@ -10347,6 +10347,120 @@ class TestCommandGroups(unittest.TestCase):
                 self._run(main, "secret set t")
             self.assertEqual(l.secrets["t"].identities[0].name, "alice")
 
+    # --- cancelling an import (Ctrl+C) and the notice printed before it starts ------------------
+
+    @staticmethod
+    def _interrupt_nth_content_write(luggage, n):
+        """Patch luggage._v2_write_file_content so its n-th call (1-based) raises
+        KeyboardInterrupt AFTER writing the content nodes (uncommitted), like a Ctrl+C in the
+        middle of a big write; the other calls behave normally."""
+        original = luggage._v2_write_file_content
+        calls = {"n": 0}
+
+        def wrapper(payload, cursor=None):
+            calls["n"] += 1
+            item_id = original(payload, cursor=cursor)
+            if calls["n"] == n:
+                raise KeyboardInterrupt
+            return item_id
+        return unittest.mock.patch.object(luggage, "_v2_write_file_content", side_effect=wrapper)
+
+    @staticmethod
+    def _row_count(luggage):
+        return luggage.db_conn.execute("SELECT COUNT(*) FROM token_store").fetchone()[0]
+
+    def test_file_import_announces_the_work_and_how_to_cancel(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                for name in ("a.bin", "b.bin"):
+                    with open(os.path.join(tmp_dir, name), "wb") as f:
+                        f.write(os.urandom(2048))
+                printed = self._run(main, f"file import {tmp_dir} /d")
+                self.assertIn("2 file(s)", printed)
+                self.assertIn("Ctrl+C cancels this import only", printed)
+                single = self._run(main, f"file import {os.path.join(tmp_dir, 'a.bin')} /one.bin")
+                self.assertIn("Ctrl+C cancels this import only", single)
+            finally:
+                shutil.rmtree(tmp_dir)
+
+    def test_ctrl_c_during_single_file_import_leaves_the_luggage_unchanged(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                src = os.path.join(tmp_dir, "big.bin")
+                with open(src, "wb") as f:
+                    f.write(os.urandom(50_000))
+                rows_before = self._row_count(l)
+                with self._interrupt_nth_content_write(l, 1):
+                    printed = self._run(main, f"file import {src} /big.bin")
+                self.assertIn("Import cancelled", printed)
+                self.assertNotIn("/big.bin", l.encrypted_fs)
+                self.assertEqual(self._row_count(l), rows_before)   # no half-written chain
+                # The session is still usable, and a normal import afterwards works and commits.
+                self._run(main, f"file import {src} /big.bin")
+                self.assertIn("/big.bin", l.encrypted_fs)
+                l.check()
+                l.close()
+                with Luggage(path=path, passphrase=password) as reopened:   # committed, intact
+                    self.assertEqual(len(reopened.encrypted_fs["/big.bin"]), 50_000)
+            finally:
+                shutil.rmtree(tmp_dir)
+
+    def test_ctrl_c_during_directory_import_undoes_the_files_already_imported(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                src = os.path.join(tmp_dir, "tree")
+                os.makedirs(os.path.join(src, "sub"))
+                for rel in ("one.bin", "two.bin", os.path.join("sub", "three.bin")):
+                    with open(os.path.join(src, rel), "wb") as f:
+                        f.write(os.urandom(10_000))
+                l.encrypted_fs["/keep.txt"] = os.path.join(src, "one.bin")   # pre-existing content
+                names_before = sorted(n.path for n in l.encrypted_fs.root.get_descendents(
+                    get_files=True, get_dirs=True))
+                with self._interrupt_nth_content_write(l, 3):
+                    printed = self._run(main, f"file import {src} /dest")
+                self.assertIn("Import cancelled", printed)
+                names_after = sorted(n.path for n in l.encrypted_fs.root.get_descendents(
+                    get_files=True, get_dirs=True))
+                self.assertEqual(names_after, names_before)       # files AND created dirs gone
+                # (Deleted files' nodes stay as decoy candidates, exactly as after `rm`, so the
+                # raw row count is not compared here - the tree and the check are.)
+                l.check()
+                # A normal import afterwards imports all three.
+                self._run(main, f"file import {src} /dest")
+                self.assertIn("/dest/tree/sub/three.bin", l.encrypted_fs)
+            finally:
+                shutil.rmtree(tmp_dir)
+
+    def test_ctrl_c_while_attaching_leaves_the_identity_unchanged_and_the_menu_open(self):
+        with self._lug(format_version=2) as (main, l, password, path):
+            l.secrets["att"] = model.Secret(type_or_site="att", identities=[
+                model.Identity(name="alice", fields={"user": "alice", "pass": "a"})])
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                src = os.path.join(tmp_dir, "doc.bin")
+                with open(src, "wb") as f:
+                    f.write(os.urandom(30_000))
+                before = l.secrets["att"].to_jsonable()
+                rows_before = self._row_count(l)
+                with self._interrupt_nth_content_write(l, 1):
+                    with self._set_answers(["1", "a", src, "", "", "d", "d"]):
+                        printed = self._run(main, "secret set att")
+                self.assertIn("Attaching cancelled", printed)
+                self.assertIn("Ctrl+C cancels this import only", printed)
+                self.assertEqual(l.secrets["att"].to_jsonable(), before)
+                self.assertEqual(self._row_count(l), rows_before)
+                # Still works afterwards.
+                with self._set_answers(["1", "a", src, "", "", "d", "d"]):
+                    self._run(main, "secret set att")
+                self.assertEqual([a.name for a in l.secrets["att"].identities[0].attachments],
+                                 ["doc.bin"])
+                l.check()
+            finally:
+                shutil.rmtree(tmp_dir)
+
     def test_suggest_usernames_empty_on_fresh_luggage(self):
         with self._lug(format_version=2) as (main, l, password, path):
             self.assertEqual(main._suggest_usernames(), [])

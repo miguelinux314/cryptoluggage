@@ -1,6 +1,6 @@
 # Changelog for the cryptoluggage3 project
 
-## v4.0.0 - Under development
+## v4.0.0 - 2026-10-31
 
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.

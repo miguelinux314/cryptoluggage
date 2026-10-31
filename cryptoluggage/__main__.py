@@ -4220,6 +4220,8 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
         extra = [t for t in sub.top_level if t not in [group.name, *sub.path]]
         if extra:
             summary += f" (= {', '.join(extra)})"
+        if sub.aliases:
+            summary += f" (short: {', '.join(sub.aliases)})"
         rows.append((label, summary))
     prefix = "cl " if surface == "cli" else ""
     # Only state "cl help <group> <subcommand>" when this screen was actually reached via the

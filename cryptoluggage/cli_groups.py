@@ -50,6 +50,7 @@ class Sub:
     usage_cli: Optional[str] = None
     bare_flags: tuple = ()
     machine_level: bool = False     # no luggage path on the CLI
+    aliases: tuple = ()             # extra spellings of path[0] (`key rm` for `key remove`)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -124,7 +125,8 @@ GROUPS = (
             "are left out.",
             usage_shell="[<type>] [<mode>] [--output PATH] [--no-auth]",
             usage_cli="[--type TYPE] [--mode MODE] [--output PATH] [--no-auth]"),
-        Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE),
+        Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE,
+            aliases=("rm",)),
         Sub(("pass",), "key-pass", "Change the passphrase."),
     )),
     Group("tpm", "TPM broker service management", (
@@ -225,7 +227,7 @@ def resolve(tokens, surface: str) -> Resolution:
     word = rest[0]
     sub = None
     args = None
-    candidates = [s for s in group.subs if s.path and s.path[0] == word]
+    candidates = [s for s in group.subs if s.path and (s.path[0] == word or word in s.aliases)]
     if candidates:
         if len(candidates[0].path) == 1:
             sub, args = candidates[0], rest[1:]

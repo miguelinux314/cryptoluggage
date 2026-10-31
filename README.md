@@ -631,7 +631,7 @@ The practical consequences are worth knowing even if you only ever use one passp
 enroll any of them: given a `type` (`password`, `tpm`, `fido` or `recovery`) it skips straight to that type's own
 flow (for `tpm`, a `mode` too - `machine`, `os` or `session`, see "TPM keyslot"); left out, it asks step by step -
 `key add` alone is the full guided wizard, `key add tpm machine` enrolls a machine-bound TPM key with no prompts
-beyond its own typed confirmation. `key remove [slot_id]` removes one, by id - `key list` shows the ids; without
+beyond its own typed confirmation. `key remove [slot_id]` (short form: `key rm`) removes one, by id - `key list` shows the ids; without
 one, every keyslot is listed and the id asked for. Each is also available as a one-shot `cl key list
 <luggage_path>`, `cl key add <luggage_path> [--type TYPE] [--mode MODE]`, `cl key remove <luggage_path> [--slot-id X]`, ...
 outside the interactive shell.

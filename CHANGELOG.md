@@ -9,11 +9,10 @@
   the replaced slot's hostnames over and adds this machine.
 - No format change (still format_version 2): 4.0.1 reads 4.0.0 Luggages (slots show no hostnames, "-"), and 4.0.0
   passes the extra private_info field through untouched. No CLI command to edit hostnames yet.
-
-## v4.0.0 - Under development
-
 - `key rm` is now accepted as a short form of `key remove` (same arguments; `key remove` still works; the group
   help lists it as "(short: rm)").
+
+## v4.0.0 - 2026-10-31
 
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.

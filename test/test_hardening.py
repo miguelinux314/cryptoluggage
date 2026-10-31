@@ -1130,6 +1130,58 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_keyslot_hostnames_recorded_set_and_carried_over(self):
+        import platform
+        password = _random_password()
+        second_password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                first = l.list_keyslots()[0]
+                self.assertEqual(first["hostnames"], [platform.node()])
+                second_id = l.enroll_keyslot(PassphraseFactor(second_password),
+                                             hostnames=["alpha", "beta", "alpha"])
+                by_id = {s["slot_id"]: s for s in l.list_keyslots()}
+                self.assertEqual(by_id[second_id]["hostnames"], ["alpha", "beta"])
+                self.assertEqual(l.set_keyslot_hostnames(second_id, ["gamma"]), ["gamma"])
+                self.assertEqual(l.set_keyslot_hostnames(second_id, []), [])
+                with self.assertRaises(KeyslotError):
+                    l.set_keyslot_hostnames("nope", ["x"])
+                l.set_keyslot_hostnames(second_id, "gamma")
+            # Persisted, authenticated, and the slot still opens the Luggage.
+            with Luggage(path=path, passphrase=second_password) as l:
+                by_id = {s["slot_id"]: s for s in l.list_keyslots()}
+                self.assertEqual(by_id[second_id]["hostnames"], ["gamma"])
+                self.assertEqual(len(by_id), 2)
+                l.change_passphrase(_random_password())
+                kept = [s for s in l.list_keyslots() if s["slot_id"] != first["slot_id"]]
+                self.assertTrue(any("gamma" in s["hostnames"] for s in kept))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_keyslot_without_hostnames_field_is_listed(self):
+        # A slot written by 4.0.0 has no "hostnames": listing must work and settable later.
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                slot = l._v2_read_keyslots()[0]
+                fields = l._decrypt_keyslot_label(slot)
+                fields.pop("hostnames")
+                slot["private_info"] = l._encrypt_private_info(
+                    l._raw_master_key_bytes(), l.params.luggage_id, slot["slot_id"],
+                    l.params.format_version, fields)
+                cursor = l.db_conn.cursor()
+                l._v2_write_keyslots([slot], cursor)
+                l.db_conn.commit()
+                self.assertNotIn("hostnames", l.list_keyslots()[0])
+                l.set_keyslot_hostnames(slot["slot_id"], ["old-box"])
+                self.assertEqual(l.list_keyslots()[0]["hostnames"], ["old-box"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_enroll_keyslot_refuses_an_already_enrolled_passphrase(self):
         password = _random_password()
         path = _tmp_lug_path()

@@ -627,7 +627,7 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`key list` lists them (id, type, **device**, details, creation time). `key add` is the one way to
+`key list` lists them (id, type, **device**, **hosts** - the machine(s) it was enrolled on and may apply to, since 4.0.1, "-" for older slots - details, creation time). `key add` is the one way to
 enroll any of them: given a `type` (`password`, `tpm`, `fido` or `recovery`) it skips straight to that type's own
 flow (for `tpm`, a `mode` too - `machine`, `os` or `session`, see "TPM keyslot"); left out, it asks step by step -
 `key add` alone is the full guided wizard, `key add tpm machine` enrolls a machine-bound TPM key with no prompts

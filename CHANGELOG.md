@@ -2,6 +2,9 @@
 
 ## v4.0.0 - Under development
 
+- `key rm` is now accepted as a short form of `key remove` (same arguments; `key remove` still works; the group
+  help lists it as "(short: rm)").
+
 Security-hardening pass covering the whole ROADMAP.md "Hardening" section (17 items). Major
 version bump: a few of these are breaking behavior changes, called out below.
 

@@ -1031,6 +1031,17 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
 
     # --- key remove: no type-based addressing any more, just slot_id or a listing -----------------
 
+    def test_key_rm_is_a_short_alias_of_key_remove(self):
+        from cryptoluggage import cli_groups
+        for surface in ("shell", "cli"):
+            a = cli_groups.resolve(["key", "rm", "abc", "force"], surface)
+            b = cli_groups.resolve(["key", "remove", "abc", "force"], surface)
+            self.assertEqual((a.kind, a.command, a.args), (b.kind, b.command, b.args))
+            self.assertEqual(a.kind, "command")
+        with self._lug() as (password, path, lug):
+            main = Main(luggage=lug)
+            self.assertIn("There is no keyslot 'nope'", self._run(main, "key rm nope")[0])
+
     def test_remove_by_slot_id_works_regardless_of_type_and_a_bad_id_is_refused(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)

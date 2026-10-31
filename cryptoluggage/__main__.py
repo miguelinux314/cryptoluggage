@@ -2979,7 +2979,7 @@ class Main:
             if "private_info_error" in slot:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                rows.append(((slot["slot_id"], "unknown", "-", difficulty,
+                rows.append(((slot["slot_id"], "unknown", "-", "-", difficulty,
                               f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
                              _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
@@ -2995,14 +2995,15 @@ class Main:
             # rename still carries.
             created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
-            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-", difficulty,
+            hosts = ", ".join(slot.get("hostnames") or []) or "-"
+            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-", hosts, difficulty,
                           "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
         if not rows:
             print("No keyslots.")
             return
         _print_table("Keyslots - independent ways to unlock this Luggage's secrets and files",
-                    ["ID", "TYPE", "DEVICE", "DIFFICULTY", "DETAILS", "CREATED (UTC)"],
+                    ["ID", "TYPE", "DEVICE", "HOSTS", "DIFFICULTY", "DETAILS", "CREATED (UTC)"],
                     rows)
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:

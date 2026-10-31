@@ -1,5 +1,15 @@
 # Changelog for the cryptoluggage3 project
 
+## v4.0.1 - Under development
+
+### New: hostnames stored with each keyslot
+- Every keyslot now records `hostnames` (default: the enrolling machine's `platform.node()`) inside its encrypted
+  private_info, shown as the HOSTS column of `key list`. Informational only: never used to unlock. API:
+  `enroll_keyslot(factor, hostnames=None)`, `set_keyslot_hostnames(slot_id, hostnames)`; `change_passphrase` carries
+  the replaced slot's hostnames over and adds this machine.
+- No format change (still format_version 2): 4.0.1 reads 4.0.0 Luggages (slots show no hostnames, "-"), and 4.0.0
+  passes the extra private_info field through untouched. No CLI command to edit hostnames yet.
+
 ## v4.0.0 - Under development
 
 - `key rm` is now accepted as a short form of `key remove` (same arguments; `key remove` still works; the group

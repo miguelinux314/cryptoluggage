@@ -3714,44 +3714,6 @@ class Luggage:
         self.db_conn.commit()
         return slot["slot_id"]
 
-    def set_keyslot_hostnames(self, slot_id: str, hostnames) -> list:
-        """Replace the hostnames recorded for a keyslot (informational: where it might apply).
-
-        Only the slot's private_info is rewritten (same slot_id, same wrapped key), in one
-        transaction. Works on slots enrolled before 4.0.1 too, which have no hostnames yet.
-
-        :param hostnames: a list of names (or one name); an empty list clears them.
-        :return: the stored list.
-        :raises KeyslotError: no envelope, no such slot, or its private_info is unreadable.
-        """
-        if not self.envelope_active:
-            raise KeyslotError("This is a format_version 1 Luggage: it has no keyslots.")
-        new_hostnames = _normalize_hostnames(hostnames) if hostnames else []
-        slots = self._v2_read_keyslots()
-        index = next((i for i, s in enumerate(slots) if s.get("slot_id") == slot_id), None)
-        if index is None:
-            raise KeyslotError(f"This Luggage has no keyslot with slot_id {slot_id!r}.")
-        try:
-            fields = self._decrypt_keyslot_label(slots[index])
-        except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
-                binascii.Error, json.JSONDecodeError) as ex:
-            raise KeyslotError(f"That keyslot's private_info cannot be read: {ex}") from ex
-        fields["hostnames"] = new_hostnames
-        new_slot = {key: value for key, value in slots[index].items() if key != "label"}
-        new_slot["private_info"] = self._encrypt_private_info(
-            self._raw_master_key_bytes(), self.params.luggage_id, slot_id,
-            self.params.format_version, fields)
-        new_slots = list(slots)
-        new_slots[index] = new_slot
-        cursor = self.db_conn.cursor()
-        try:
-            self._v2_write_keyslots(new_slots, cursor)
-        except Exception:
-            self.db_conn.rollback()
-            raise
-        self.db_conn.commit()
-        return new_hostnames
-
     def revoke_keyslot(self, slot_id: str) -> None:
         """Remove the keyslot with this slot_id, so its factor no longer opens this Luggage.
 

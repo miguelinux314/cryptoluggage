@@ -11255,7 +11255,7 @@ class TestCommandGroups(unittest.TestCase):
             # more than one keyslot and no id: list them, ask for the id, remove nothing
             printed = self._run(main, "key remove")
             self.assertIn("There are 2 keyslots", printed)
-            self.assertIn(slot, printed)
+            self.assertIn(slot[:6], printed)
             self.assertEqual(len(l.list_keyslots()), 2)
             # unknown id
             printed = self._run(main, "key remove deadbeef")

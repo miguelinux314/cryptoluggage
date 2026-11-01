@@ -5293,7 +5293,7 @@ class TestCliPasswdFormatUpgrade(unittest.TestCase):
                                     kdf="pbkdf2", allow_pbkdf2=True) as l:
                 l.secrets["k"] = "v"
                 self._run_passwd(l, new_password,
-                                 "I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2")
+                                 "UPGRADE")
                 self.assertEqual(l.params.format_version, 2)
                 self.assertEqual(l.params.kdf, "argon2id")
 
@@ -5437,7 +5437,7 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
                  bytearray(new_password.encode("utf-8")),
                  bytearray(new_password.encode("utf-8"))],
                 prompt_return_value=(
-                    "I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2"))
+                    "UPGRADE"))
             self.assertEqual(code, 0)
 
             with Luggage(path=path, passphrase=new_password) as l:
@@ -6078,7 +6078,7 @@ class TestRollbackDetector(unittest.TestCase):
             shutil.copyfile(backup_path, path)
 
             def _extract_confirm_text(prompt_text, *args, **kwargs):
-                match = re.search(r"(I ACCEPT GENERATION \d+)", prompt_text)
+                match = re.search(r"\n(ACCEPT)\n", prompt_text)
                 self.assertIsNotNone(match, f"Could not find confirm sentence in: {prompt_text!r}")
                 return match.group(1)
 

@@ -50,7 +50,7 @@ RUNTIME_DIR = f"/run/{RUNTIME_DIR_NAME}"
 _DEBIAN_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _GROUPNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
-INSTALL_CONFIRM_TEXT = "I INSTALL THE CRYPTOLUGGAGE TPM SERVICE"
+INSTALL_CONFIRM_TEXT = "INSTALL"
 
 
 class UnitsError(Exception):

@@ -172,7 +172,7 @@ class TestAddRecoveryCommand(unittest.TestCase):
         self.assertEqual(2, len(lines), text)
         return "".join("".join(ln.split()) for ln in lines)
 
-    CONFIRM = "I UNDERSTAND THIS PAGE OPENS THIS LUGGAGE"
+    CONFIRM = "OPEN"
 
     def test_enrolls_a_slot_writes_the_pdf_and_the_printed_code_opens_the_luggage(self):
         with self._main() as (main, lug):

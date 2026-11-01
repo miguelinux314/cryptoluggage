@@ -372,8 +372,7 @@ class TestFido2Keyslot(unittest.TestCase):
                     side_effect=lambda interaction: Fido2Factor(
                         device=device, interaction=interaction)):
                 with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                         return_value="I ACCEPT LOSING THIS LUGGAGE WITH "
-                                                       "THAT KEY"):
+                                         return_value="LOSE"):
                     self.assertTrue(main.revoke_keyslot(other_fido2_slot))
             self.assertEqual(len(opened.list_keyslots()), 1)
         finally:
@@ -422,7 +421,7 @@ class TestFido2Keyslot(unittest.TestCase):
                     side_effect=lambda interaction, timeout_ms=None: Fido2Factor(
                         device=device, interaction=interaction)), \
                 unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
-                                    return_value="I TRUST THIS HARDWARE KEY"):
+                                    return_value="TRUST"):
                 self.assertTrue(main.trust_hw_key())
             self.assertEqual(len(luggage.list_keyslots()), 2)
 

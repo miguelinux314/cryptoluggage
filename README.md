@@ -596,8 +596,8 @@ This Luggage is at format_version 1; changing its passphrase will also upgrade i
 random node ids reshuffled on every write, decoy writes, an ML-DSA-87 identity, a structured secret
 model - there is no downgrade path back). A full backup is taken first regardless. Type exactly the
 following to proceed:
-I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
-> I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION 1 TO 2
+UPGRADE
+> UPGRADE
 New passphrase: 
 Repeat new passphrase: 
 Backed up the current luggage to test.lug.bak before re-keying.
@@ -680,7 +680,7 @@ reset: a random **recovery code** of 160 bits, written to a one-page A4 PDF. It 
 keyslot - the file format gains nothing new - whose passphrase the machine chose. The code is **never shown on the
 terminal and never stored** anywhere but the PDF, so print it, then delete the file, and keep the paper somewhere
 physically safe, away from this computer: whoever holds the sheet can open the luggage with no other password. The
-sheet says so in a box at the top, and the command makes you type `I UNDERSTAND THIS PAGE OPENS THIS LUGGAGE` first.
+sheet says so in a box at the top, and the command makes you type `OPEN` first.
 
 The sheet has the code in eight groups of four characters (0-9 and A-Z without I, L, O, U, so nothing is ambiguous when
 copied by hand), a four-character check group that catches typos (it adds no strength), a QR of the same code, the
@@ -723,8 +723,8 @@ stands between them and it. It survives copying this file elsewhere. A lost or r
 Luggage it was ever enrolled into down at once, with no warning and no recovery from the key's side (a plain
 'ykman fido reset' done for an unrelated website login is enough) - enroll a second, backup key while both
 are in hand. Type exactly the following to proceed:
-I TRUST THIS HARDWARE KEY
-> I TRUST THIS HARDWARE KEY
+TRUST
+> TRUST
 Enrolled keyslot 9c4e...1a (2 touch(es)). It can now open this Luggage on its own.
 ```
 

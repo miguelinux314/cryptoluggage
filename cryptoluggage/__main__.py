@@ -2687,8 +2687,7 @@ class Main:
         best_format_version = 2
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
-            confirm_text = (f"I UNDERSTAND THIS ALSO UPGRADES FORMAT_VERSION "
-                            f"{self.luggage.params.format_version} TO {best_format_version}")
+            confirm_text = "UPGRADE"
             typed = prompt_toolkit.prompt(
                 f"This Luggage is at format_version {self.luggage.params.format_version}; "
                 f"changing its passphrase will also upgrade it to format_version "
@@ -3168,7 +3167,7 @@ class Main:
                 zero_bytearray(first)
                 zero_bytearray(second)
 
-        confirm_text = "I UNDERSTAND THIS PAGE OPENS THIS LUGGAGE"
+        confirm_text = "OPEN"
         typed = prompt_toolkit.prompt(
             f"A recovery code will be written to {output}. It is shown nowhere else and "
             "cryptoluggage does not keep it. Whoever holds the printed sheet (or the file"
@@ -3326,7 +3325,7 @@ class Main:
             if len(fido2_remaining) == len(remaining) and len(device_ids) == 1:
                 device_id = next(iter(device_ids))
                 product = fido2_remaining[0].get("product") or "this key"
-                confirm_text = "I ACCEPT LOSING THIS LUGGAGE WITH THAT KEY"
+                confirm_text = "LOSE"
                 prompt_text = (
                     f"After this, the only way to open this Luggage will be {product!r} "
                     f"(device {device_id}) - no passphrase, no backup key. Losing, "
@@ -3334,7 +3333,7 @@ class Main:
                     f"PIN attempts from ANY application) loses this Luggage permanently. "
                     f"Type exactly the following to proceed:\n{confirm_text}\n> ")
             else:
-                confirm_text = "I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE"
+                confirm_text = "NOPASS"
                 names = ", ".join(
                     f"{slot.get('type')} (device {slot.get('device_id')})"
                     if slot.get("device_id") else str(slot.get("type"))
@@ -3447,7 +3446,7 @@ class Main:
         product = factor.product_name or "this security key"
         print(f"Found: {product} (AAGUID {info.aaguid})")
         print(uv_capability_message(factor.uv_capability()))
-        confirm_text = "I TRUST THIS HARDWARE KEY"
+        confirm_text = "TRUST"
         typed = prompt_toolkit.prompt(
             "Your passphrase (and any other keyslot) keeps working - nothing is "
             "re-encrypted. This key's own secret derives the unlock key internally; "
@@ -4128,7 +4127,7 @@ def _cli_tpm_uninstall(print_only: bool) -> None:
     print("--- uninstall script ---")
     print(script)
     print("--- end of script ---\n")
-    confirm_text = "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE"
+    confirm_text = "REMOVE"
     typed = prompt_toolkit.prompt(f"Type exactly the following to proceed:\n{confirm_text}\n> ")
     if typed != confirm_text:
         print("Typed text did not match. Nothing was uninstalled.")
@@ -4246,7 +4245,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
     except cryptoluggage.PossibleRollbackDetected as ex:
         print(str(ex))
         print()
-        confirm_text = f"I ACCEPT GENERATION {ex.current_generation}"
+        confirm_text = "ACCEPT"
         typed = prompt_toolkit.prompt(
             "If you are sure this is intentional (e.g. you restored an old backup on "
             "purpose), type exactly the following to proceed anyway - this becomes the "

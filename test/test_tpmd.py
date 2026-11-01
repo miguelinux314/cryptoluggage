@@ -457,7 +457,7 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
                                     format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as lug:
                 main = Main(luggage=lug)
                 for line, confirm in (("tpm install", units.INSTALL_CONFIRM_TEXT),
-                                      ("tpm uninstall", "I REMOVE THE CRYPTOLUGGAGE TPM SERVICE")):
+                                      ("tpm uninstall", "REMOVE")):
                     with unittest.mock.patch("subprocess.run") as mock_run, \
                             unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
                                                 return_value="testuser"), \
@@ -1082,12 +1082,12 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             lug.enroll_keyslot(Tpm2Factor(bind="machine"))
             passphrase_slot = self._passphrase_slot(lug)
             out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong text")
-            self.assertIn("I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE",
+            self.assertIn("NOPASS",
                           mocks[0].call_args.args[0])
             self.assertIn("Keyslot not revoked", out)
             self.assertEqual(len(lug.list_keyslots()), 2)
             out, _ = self._run(main, f"key remove {passphrase_slot}",
-                               prompt="I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE")
+                               prompt="NOPASS")
             self.assertIn("Revoked keyslot", out)
             self.assertEqual([s["type"] for s in lug.list_keyslots()], ["tpm2"])
 
@@ -1110,7 +1110,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             lug.enroll_keyslot(Tpm2Factor(bind="none", session=True))
             passphrase_slot = self._passphrase_slot(lug)
             for line in (f"key remove {passphrase_slot}", f"key remove {passphrase_slot} --force"):
-                out, mocks = self._run(main, line, prompt="I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE")
+                out, mocks = self._run(main, line, prompt="NOPASS")
                 self.assertIn("session-scoped slot remaining", out, msg=line)
                 self.assertEqual(len(lug.list_keyslots()), 2)
 
@@ -1207,7 +1207,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             passphrase_slot = self._passphrase_slot(lug)
             out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
             self.assertNotIn("session-scoped slot remaining", out)
-            self.assertIn("I ACCEPT LOSING THIS LUGGAGE WITHOUT A PASSPHRASE",
+            self.assertIn("NOPASS",
                           mocks[0].call_args.args[0])
             self.assertIn("Keyslot not revoked", out)
             self.assertEqual(len(lug.list_keyslots()), 3)

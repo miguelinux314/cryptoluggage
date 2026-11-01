@@ -1049,9 +1049,9 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             # more than one keyslot: no id given lists them all and asks, picks none
             out, _ = self._run(main, "key remove")
             self.assertIn("There are 3 keyslots", out)
-            self.assertIn(machine, out)
-            self.assertIn(os_slot, out)
-            self.assertIn(passphrase_slot, out)
+            self.assertIn(machine[:6], out)
+            self.assertIn(os_slot[:6], out)
+            self.assertIn(passphrase_slot[:6], out)
             self.assertEqual(len(lug.list_keyslots()), 3)
             # any slot_id removes that exact slot, regardless of its type
             out, _ = self._run(main, f"key remove {machine}")

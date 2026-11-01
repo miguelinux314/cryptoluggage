@@ -1131,7 +1131,7 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_keyslot_hostnames_recorded_and_carried_over(self):
+    def test_keyslot_records_the_creating_hostname(self):
         import platform
         password = _random_password()
         second_password = _random_password()
@@ -1139,39 +1139,34 @@ class TestV2PublicAPI(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 first = l.list_keyslots()[0]
-                self.assertEqual(first["hostnames"], [platform.node()])
-                second_id = l.enroll_keyslot(PassphraseFactor(second_password),
-                                             hostnames=["alpha", "beta", "alpha"])
+                self.assertEqual(first["hostname"], platform.node())
+                self.assertNotIn("hostnames", first)
+                second_id = l.enroll_keyslot(PassphraseFactor(second_password))
                 by_id = {s["slot_id"]: s for s in l.list_keyslots()}
-                self.assertEqual(by_id[second_id]["hostnames"], ["alpha", "beta"])
-            # Persisted, authenticated, and the slot still opens the Luggage.
+                self.assertEqual(by_id[second_id]["hostname"], platform.node())
             with Luggage(path=path, passphrase=second_password) as l:
-                by_id = {s["slot_id"]: s for s in l.list_keyslots()}
-                self.assertEqual(by_id[second_id]["hostnames"], ["alpha", "beta"])
-                self.assertEqual(len(by_id), 2)
                 l.change_passphrase(_random_password())
-                kept = [s for s in l.list_keyslots() if s["slot_id"] != first["slot_id"]]
-                self.assertTrue(any("alpha" in s["hostnames"] for s in kept))
+                self.assertTrue(all(s["hostname"] == platform.node() for s in l.list_keyslots()))
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_keyslot_without_hostnames_field_is_listed(self):
-        # A slot written by 4.0.0 has no "hostnames": listing must still work.
+    def test_keyslot_without_hostname_field_is_listed(self):
+        # A slot written by 4.0.0 has no "hostname": listing must still work.
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 slot = l._v2_read_keyslots()[0]
                 fields = l._decrypt_keyslot_label(slot)
-                fields.pop("hostnames")
+                fields.pop("hostname")
                 slot["private_info"] = l._encrypt_private_info(
                     l._raw_master_key_bytes(), l.params.luggage_id, slot["slot_id"],
                     l.params.format_version, fields)
                 cursor = l.db_conn.cursor()
                 l._v2_write_keyslots([slot], cursor)
                 l.db_conn.commit()
-                self.assertNotIn("hostnames", l.list_keyslots()[0])
+                self.assertNotIn("hostname", l.list_keyslots()[0])
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -10932,11 +10927,11 @@ class TestCommandGroups(unittest.TestCase):
     def test_key_info_lists_slots_and_summarises_by_type(self):
         with self._lug() as (main, l, password, path):
             printed = self._run(main, "key list")
-            for text in ("passphrase", "hosts ", "created "):
-                self.assertIn(text, printed)
+            for header in ("ID", "TYPE", "HOST", "DETAILS", "CREATED (UTC)"):
+                self.assertIn(header, printed)
             self.assertNotIn("STATUS", printed)
             self.assertNotIn("keyslot(s)", printed)
-            self.assertLess(printed.index("created "), printed.index("Summary:"))
+            self.assertLess(printed.index("CREATED (UTC)"), printed.index("Summary:"))
             self.assertTrue(printed.rstrip().splitlines()[-1].startswith("Summary:"))  # below the table
             self.assertIn("Summary: 1 (1 passphrase).", printed)
             l.enroll_keyslot(PassphraseFactor(bytearray(b"a second passphrase 1")))
@@ -11134,16 +11129,34 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug() as (main, l, password, path):
             l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")))
             printed = self._run(main, "key list")
-            first_line = next(line for line in printed.splitlines() if "we:tb:ra:in" in line)
-            self.assertLess(first_line.index(l.list_keyslots()[0]["slot_id"]),
-                            first_line.index("passphrase"))
-            self.assertLess(first_line.index("passphrase"), first_line.index("we:tb:ra:in"))
+            header = next(line for line in printed.splitlines() if "DEVICE" in line)
+            self.assertLess(header.index("ID"), header.index("TYPE"))
+            self.assertLess(header.index("TYPE"), header.index("DEVICE"))
+            self.assertIn("we:tb:ra:in", printed)
 
     def test_key_add_pass_is_a_short_form_of_password(self):
         with self._lug() as (main, l, password, path):
             with self._recording("add_keyslot", params=()) as calls:
                 self._run(main, "key add pass")
             self.assertEqual(len(calls), 1)
+
+    def test_key_list_shows_a_3_byte_id_and_key_remove_accepts_prefixes(self):
+        with self._lug() as (main, l, password, path):
+            second = l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")))
+            first = next(s["slot_id"] for s in l.list_keyslots() if s["slot_id"] != second)
+            printed = self._run(main, "key list")
+            row = next(line for line in printed.splitlines() if second[:6] in line)
+            self.assertNotIn(second[:7], row)          # exactly 6 hex chars, one line per key
+            # ambiguous / unknown / too-short prefixes remove nothing
+            out = self._run(main, "key remove zz")
+            self.assertIn("There is no keyslot", out)
+            out = self._run(main, f"key remove {second[:3]}")
+            self.assertIn("There is no keyslot", out)
+            self.assertEqual(len(l.list_keyslots()), 2)
+            # the 6-char id as shown removes it (still two passphrase slots, so no confirmation)
+            out = self._run(main, f"key remove {second[:6]}")
+            self.assertIn(f"Revoked keyslot {second}.", out)
+            self.assertEqual([s["slot_id"] for s in l.list_keyslots()], [first])
 
     def test_key_list_title_makes_clear_these_slots_protect_the_luggage(self):
         with self._lug() as (main, l, password, path):
@@ -11153,11 +11166,9 @@ class TestCommandGroups(unittest.TestCase):
     def test_key_list_shows_a_difficulty_column_for_a_passphrase_slot(self):
         with self._lug() as (main, l, password, path):
             printed = self._run(main, "key list")
-            self.assertIn("difficulty ", printed)
-            # Two lines per key: the facts line is the one below the id/type/device line.
-            lines = printed.splitlines()
-            id_line = next(i for i, line in enumerate(lines) if "we:tb:ra:in" in line)
-            self.assertIn("difficulty ", lines[id_line + 1])
+            header = next(line for line in printed.splitlines() if "DIFFICULTY" in line)
+            self.assertLess(header.index("DEVICE"), header.index("DIFFICULTY"))
+            self.assertLess(header.index("DIFFICULTY"), header.index("DETAILS"))
             # The default Argon2id-protected passphrase slot, against the reference
             # passphrase strength: a crack-time bucket, not a raw rate.
             self.assertTrue(any(bucket in printed for bucket in
@@ -11183,7 +11194,7 @@ class TestCommandGroups(unittest.TestCase):
                  "argon2_time_cost": LuggageParams.default_argon2_time_cost})
             pbkdf2_rate = _slot_guesses_per_second({"kdf": "pbkdf2", "master_key_iterations": 1000000})
             self.assertGreater(pbkdf2_rate, argon2_rate)
-            self.assertIn("difficulty ", printed)
+            self.assertIn("DIFFICULTY", printed)
         finally:
             if os.path.exists(path):
                 os.remove(path)

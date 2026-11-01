@@ -626,23 +626,12 @@ def _print_table(title: "str | None", headers: list, rows: list, footer: str = N
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
-def _print_cards(title: "str | None", cards: list) -> None:
-    """Like _print_table, but one two-line card per entry, so a narrow terminal never wraps a
-    row: cards is a list of (first_line, second_line, style); the first line (the entry's
-    identity) is drawn in the accent-label style, the second (its facts) in the entry's style."""
-    inner = max([len(title or "")] + [max(len(a), len(b)) for a, b, _ in cards])
-    fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (inner + 2) + "╮\n")]
-    if title is not None:
-        left_pad = max(0, (inner - len(title)) // 2)
-        fragments += [(_BOX_ACCENT_STYLE, "│ " + " " * left_pad + title
-                       + " " * (inner - len(title) - left_pad) + " │\n")]
-    for first, second, style in cards:
-        for text, text_style in ((first, _BOX_LABEL_STYLE if style == _BOX_VALUE_STYLE else style),
-                                 (second, style)):
-            fragments += [(_BOX_ACCENT_STYLE, "│ "), (text_style, text.ljust(inner)),
-                          (_BOX_ACCENT_STYLE, " │\n")]
-    fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
-    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+_SHORT_SLOT_ID_CHARS = 6        # 3 bytes of the 16-byte slot id, as shown by `key list`
+_MIN_SLOT_ID_PREFIX_CHARS = 4
+
+
+def _short_slot_id(slot_id: str) -> str:
+    return slot_id[:_SHORT_SLOT_ID_CHARS]
 
 
 def _print_message_box(text: str, style: str = None) -> None:
@@ -2987,19 +2976,20 @@ class Main:
                 identify_attempted = True
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not identify a connected FIDO2 key: {ex}")
-        cards = []
+        rows = []
         counts = {}
         for slot in slots:
-            # Difficulty is a property of the plaintext params alone - available even for a
+            # DIFFICULTY is a property of the plaintext params alone - available even for a
             # slot whose label does not decrypt (params lives in the plaintext structure,
             # not inside the label - see Luggage.list_keyslots).
             difficulty = _format_slot_difficulty(slot.get("params") or {})
+            short_id = _short_slot_id(slot["slot_id"])
             if "private_info_error" in slot:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                cards.append((f"{slot['slot_id']}  unknown",
-                              f"  UNREADABLE PRIVATE INFO ({slot['private_info_error']})",
-                              _BOX_ERROR_STYLE))
+                rows.append(((short_id, "unknown", "-", "-", difficulty,
+                              f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
+                             _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
                 continue
             kind = slot.get("type")
@@ -3013,20 +3003,17 @@ class Main:
             # rename still carries.
             created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
-            hosts = ", ".join(slot.get("hostnames") or []) or "-"
-            facts = [f"hosts {hosts}"]
-            if difficulty != "-":
-                facts.append(f"difficulty {difficulty}")
-            facts += details
-            facts.append(f"created {created} UTC")
-            cards.append((f"{slot['slot_id']}  {kind}  {slot.get('device_id') or '-'}",
-                          "  " + " | ".join(facts), _BOX_VALUE_STYLE))
+            # "hostnames" (a list) is what dev builds wrote on 2026-11-01 before it became one node.
+            host = slot.get("hostname") or next(iter(slot.get("hostnames") or []), None) or "-"
+            rows.append(((short_id, kind, slot.get("device_id") or "-", host, difficulty,
+                          "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
-        if not cards:
+        if not rows:
             print("No keyslots.")
             return
-        _print_cards("Keyslots - independent ways to unlock this Luggage's secrets and files",
-                     cards)
+        _print_table("Keyslots - independent ways to unlock this Luggage's secrets and files",
+                    ["ID", "TYPE", "DEVICE", "HOST", "DIFFICULTY", "DETAILS", "CREATED (UTC)"],
+                    rows)
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:
             if identified_slot_id is not None:
@@ -3306,6 +3293,32 @@ class Main:
         # vacuous) - the typed tier-3 confirmation in revoke_keyslot is the only guard left.
         return True
 
+    def _resolve_slot_id(self, text: str, slots: list = None) -> "str | None":
+        """The full slot_id that text names: a full id, or a unique prefix of at least
+        _MIN_SLOT_ID_PREFIX_CHARS characters (`key list` shows the first 6). None, after
+        saying why, when there is no such keyslot or the prefix matches several."""
+        if slots is None:
+            try:
+                slots = self.luggage.list_keyslots()
+            except KeyslotError as ex:
+                print(f"{ex}")
+                return None
+        text = (text or "").strip().lower()
+        ids = [slot.get("slot_id") for slot in slots]
+        if text in ids:
+            return text
+        matches = [i for i in ids if len(text) >= _MIN_SLOT_ID_PREFIX_CHARS
+                   and i.startswith(text)]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            print(f"{text!r} matches several keyslots ({', '.join(_short_slot_id(i) for i in matches)}"
+                  "); type more of the id. Nothing was removed.")
+        else:
+            print(f"There is no keyslot {text!r}. Run `key list` to see the slot ids. "
+                  "Nothing was removed.")
+        return None
+
     def revoke_keyslot(self, slot_id: str, force: bool = False) -> bool:
         """Remove one keyslot, so whatever it held no longer opens this Luggage.
 
@@ -3326,6 +3339,9 @@ class Main:
           where no interactive prompt is assumed.
         :return: True if the keyslot was revoked; False if the command was aborted.
         """
+        slot_id = self._resolve_slot_id(slot_id)
+        if slot_id is None:
+            return False
         # No passphrase/touch re-authentication here (owner's call, 2026-11-01): someone who lost
         # a passphrase must be able to clean up its keyslot from a TPM or FIDO2 session. The
         # typed confirmations below and the never-remove-the-last-slot rule still apply.
@@ -3412,11 +3428,10 @@ class Main:
             print(f"{ex}")
             return False
         if slot_id:
-            if not any(slot.get("slot_id") == slot_id for slot in slots):
-                print(f"There is no keyslot {slot_id!r}. Run `key list` to see the slot ids. "
-                      f"Nothing was removed.")
+            full_id = self._resolve_slot_id(slot_id, slots)
+            if full_id is None:
                 return False
-            return self.revoke_keyslot(slot_id, force=parse_bool_flag(force))
+            return self.revoke_keyslot(full_id, force=parse_bool_flag(force))
         if not slots:
             print("There are no keyslots in this Luggage. Nothing was removed.")
             return False
@@ -3427,7 +3442,7 @@ class Main:
         for slot in slots:
             device_note = f"  device {slot['device_id']}" if slot.get("device_id") else ""
             created = slot.get("creation_date") or slot.get("created")
-            print(f"  {slot['slot_id']}  {slot.get('type')}{device_note}  created {created}")
+            print(f"  {_short_slot_id(slot['slot_id'])}  {slot.get('type')}{device_note}  created {created}")
         return False
 
     def trust_hw_key(self) -> bool:

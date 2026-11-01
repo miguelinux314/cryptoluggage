@@ -128,7 +128,7 @@ class TestRealTpm(unittest.TestCase):
             self.assertEqual("tpm2", reopened._unlocked_slot_type)
             slots = {s["slot_id"]: s for s in reopened.list_keyslots()}
             self.assertEqual("tpm2", slots[slot_id]["type"])
-            self.assertEqual([platform.node()], slots[slot_id]["hostnames"])
+            self.assertEqual(platform.node(), slots[slot_id]["hostname"])
 
     def test_revoking_the_slot_stops_tpm_opening_and_forgets_the_secret(self):
         path, lug = self._lug()

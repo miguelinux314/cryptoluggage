@@ -364,25 +364,6 @@ def _decode_private_info(plaintext: bytes) -> dict:
     return fields
 
 
-def _normalize_hostnames(hostnames) -> list:
-    """A keyslot's "hostnames" field as stored: a de-duplicated list of non-empty strings, in
-    order. None means "this machine" (platform.node(), the same name Tpm2Factor.device_id()
-    uses). Absent from every slot enrolled before cryptoluggage 4.0.1 - readers treat a missing
-    field as "unknown", never as an error."""
-    if hostnames is None:
-        hostnames = [platform.node()]
-    if isinstance(hostnames, str):
-        hostnames = [hostnames]
-    cleaned = []
-    for name in hostnames:
-        if not isinstance(name, str):
-            raise KeyslotError(f"A hostname must be a string, got {type(name).__name__}.")
-        name = name.strip()
-        if name and name not in cleaned:
-            cleaned.append(name)
-    return cleaned
-
-
 def _slot_private_info_token(slot: dict) -> bytes:
     """The (base64-decoded) encrypted private_info of a slot dict: the current field name, or
     "label" - what files written before the rename call it."""
@@ -3470,7 +3451,7 @@ class Luggage:
 
     @classmethod
     def _new_keyslot(cls, master_key: bytes, factor: KeyslotFactor, luggage_id,
-                     format_version: int, label_nonce: bytes = None, hostnames=None) -> dict:
+                     format_version: int, label_nonce: bytes = None) -> dict:
         """Build a complete, ready-to-store keyslot object wrapping master_key under factor.
 
         :param label_nonce: the nonce for the private_info's encryption under the master key. Callers
@@ -3481,8 +3462,6 @@ class Luggage:
           would hand the label nonce 1 - the very nonce the first re-encrypted content row is
           about to use under the same new key, i.e. a genuine AES-GCM (key, nonce) reuse.
           None falls back to a random nonce.
-        :param hostnames: the machines this keyslot is expected to apply to, recorded in its
-          private_info as "hostnames" (cryptoluggage >= 4.0.1). None: just this machine.
         """
         slot_id = secrets.token_hex(16)
         slot_params = factor.new_slot_params()
@@ -3502,8 +3481,9 @@ class Luggage:
             # own device_id(). Stored ONLY here, inside the master-key-encrypted label.
             "device_id": factor.device_id(),
             "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            # Informational only (never consulted to unlock): where this key might apply.
-            "hostnames": _normalize_hostnames(hostnames),
+            # The node that created this keyslot (cryptoluggage >= 4.0.1; absent on older slots).
+            # Informational only, never consulted to unlock: tells where the key might apply.
+            "hostname": platform.node(),
         }
         label_fields.update(factor.label_extra())
         return {
@@ -3648,7 +3628,7 @@ class Luggage:
                 matches.append(slot.get("slot_id"))
         return matches
 
-    def enroll_keyslot(self, factor: KeyslotFactor, hostnames=None) -> str:
+    def enroll_keyslot(self, factor: KeyslotFactor) -> str:
         """Add a new keyslot that unlocks this Luggage with factor (a passphrase today; a
         FIDO2/TPM factor once those workstreams land).
 
@@ -3657,8 +3637,6 @@ class Luggage:
         how large the Luggage is. One transaction, like every other multi-part update here: the
         keyslot row and the manifest bump either both land or neither does.
 
-        :param hostnames: machines this keyslot is expected to apply to (a list of names, or one
-          name); stored in the slot's private_info for information only. None: this machine.
         :return: the new slot's slot_id.
         :raises KeyslotError: if this Luggage has no envelope (format_version 1), or factor is
           already enrolled (silently adding a second slot for the same passphrase would just be
@@ -3706,7 +3684,7 @@ class Luggage:
             slot = self._new_keyslot(
                 master_key=self._raw_master_key_bytes(), factor=factor,
                 luggage_id=self.params.luggage_id, format_version=self.params.format_version,
-                label_nonce=None, hostnames=hostnames)
+                label_nonce=None)
             self._v2_write_keyslots(slots + [slot], cursor)
         except Exception:
             self.db_conn.rollback()
@@ -3909,19 +3887,9 @@ class Luggage:
         try:
             # format_version 2 has no manifest/nonce_counter concept at all - every write
             # uses a fresh random nonce (see enroll_keyslot's own identical reasoning).
-            # The replaced slot's hostnames carry over, plus this machine (it just re-keyed it).
-            carried = []
-            if target_index is not None:
-                try:
-                    carried = list(self._decrypt_keyslot_label(slots[target_index]).get(
-                        "hostnames") or [])
-                except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
-                        binascii.Error, json.JSONDecodeError):
-                    carried = []
             new_slot = self._new_keyslot(
                 master_key=master_key, factor=factor, luggage_id=params.luggage_id,
-                format_version=params.format_version, label_nonce=None,
-                hostnames=[*carried, platform.node()])
+                format_version=params.format_version, label_nonce=None)
             new_slots = list(slots)
             if target_index is None:
                 new_slots.append(new_slot)

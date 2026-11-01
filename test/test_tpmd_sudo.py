@@ -6,7 +6,7 @@ socket), so they never run in a regular test run: they are skipped unless BOTH h
   - CRYPTOLUGGAGE_SUDO_TESTS=1 is set.
 Run them yourself with (from the repository root):
 
-    sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m unittest -v test.test_tpmd_sudo
+    sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m pytest -v test/test_tpmd_sudo.py
 
 (sudo sets SUDO_USER itself; it names the account the install script adds to the
 cryptoluggage-tpm group.) If the daemon was installed when the tests started, it is installed
@@ -27,7 +27,7 @@ from cryptoluggage.tpmd import units, protocol
 
 ENABLED = os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"
 SKIP_REASON = ("root-only daemon installation tests skipped - run them explicitly with: "
-               "sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m unittest -v test.test_tpmd_sudo")
+               "sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m pytest -v test/test_tpmd_sudo.py")
 
 _UNIT_FILES = ("/etc/systemd/system/cryptoluggage-tpmd.service",
                "/etc/systemd/system/cryptoluggage-tpmd.socket",
@@ -102,7 +102,11 @@ class TestRealDaemonLifecycle(unittest.TestCase):
             self.assertEqual(0, os.stat(path).st_mode & 0o022, f"{path} must not be group/world writable")
         import grp
         self.assertIn(self.user, grp.getgrnam(units.CLIENT_GROUP).gr_mem)
-        self.assertIn(units.DAEMON_USER, grp.getgrnam(self.group).gr_mem)
+        # The daemon gets the device group through the unit's SupplementaryGroups=, not by
+        # being a member of it, so group membership is checked on the unit, not in /etc/group.
+        with open("/etc/systemd/system/cryptoluggage-tpmd.service") as unit_file:
+            self.assertIn(f"SupplementaryGroups={self.group}", unit_file.read())
+        self.assertNotIn(units.DAEMON_USER, grp.getgrnam(self.group).gr_mem)
         self.assertNotIn(self.user, grp.getgrnam(self.group).gr_mem,
                          "the invoking user must join the client group, never the device's")
         self.assertEqual("active", _systemctl("is-active", "cryptoluggage-tpmd.socket").stdout.strip())
@@ -123,8 +127,10 @@ class TestRealDaemonLifecycle(unittest.TestCase):
             os.environ["CRYPTOLUGGAGE_TPM_BACKEND"] = "daemon"
             self._uninstall()
             report = _tpm_status_report()
-            self.assertNotIn("backend=daemon", report)
-            self.assertIn("UNAVAILABLE", report)
+            # The forced "daemon" backend is still selected with no socket, so an absent
+            # service shows up as a failed hello(), never as a working daemon.
+            self.assertIn("hello() failed", report)
+            self.assertNotIn("TPM reachable: True", report)
             self._install()
             report = _tpm_status_report()
             self.assertIn("backend=daemon", report)

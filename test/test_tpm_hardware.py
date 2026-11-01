@@ -4,7 +4,7 @@ installed cryptoluggage-tpmd daemon, or direct /dev/tpmrm0 access). No fakes any
 Not part of a regular run (they spend real TPM time and need the daemon installed and this
 account in the cryptoluggage-tpm group). Run them yourself, as your normal user:
 
-    CRYPTOLUGGAGE_HW_TESTS=1 python3 -m unittest -v test.test_tpm_hardware
+    CRYPTOLUGGAGE_HW_TESTS=1 python3 -m pytest -v test/test_tpm_hardware.py
 
 Scope: everything checkable within one boot - seal/unseal at every binding level, opening a
 Luggage through the TPM keyslot, and refusal without the local auth secret. What cannot be
@@ -15,6 +15,7 @@ Auth secrets and anchors go to a throwaway directory, so this never touches your
 per-user config directory or any of your luggages.
 """
 
+import platform
 import atexit
 import os
 import shutil
@@ -28,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ENABLED = os.environ.get("CRYPTOLUGGAGE_HW_TESTS") == "1"
 SKIP_REASON = ("real-TPM tests skipped - run them with: "
-               "CRYPTOLUGGAGE_HW_TESTS=1 python3 -m unittest -v test.test_tpm_hardware")
+               "CRYPTOLUGGAGE_HW_TESTS=1 python3 -m pytest -v test/test_tpm_hardware.py")
 
 if ENABLED:
     _DIR = tempfile.mkdtemp(prefix="cryptoluggage-tpm-hw-")
@@ -122,11 +123,12 @@ class TestRealTpm(unittest.TestCase):
     def test_open_a_luggage_through_the_tpm_keyslot(self):
         path, lug = self._lug()
         with lug:
-            slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"), label="hw test")
+            slot_id = lug.enroll_keyslot(Tpm2Factor(bind="none"))
         with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:
             self.assertEqual("tpm2", reopened._unlocked_slot_type)
             slots = {s["slot_id"]: s for s in reopened.list_keyslots()}
-            self.assertEqual("hw test", slots[slot_id]["label"])
+            self.assertEqual("tpm2", slots[slot_id]["type"])
+            self.assertEqual([platform.node()], slots[slot_id]["hostnames"])
 
     def test_revoking_the_slot_stops_tpm_opening_and_forgets_the_secret(self):
         path, lug = self._lug()
@@ -142,7 +144,7 @@ class TestRealTpm(unittest.TestCase):
         path, lug = self._lug()
         with lug:
             for bind in ("none", "machine", "os"):
-                lug.enroll_keyslot(Tpm2Factor(bind=bind), label=bind)
+                lug.enroll_keyslot(Tpm2Factor(bind=bind))
             with self.assertRaises(KeyslotError):
                 lug.enroll_keyslot(Tpm2Factor(bind="machine"))
         with Luggage(path=path, passphrase=None, try_tpm=True) as reopened:

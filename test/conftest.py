@@ -9,11 +9,11 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section("reminders", sep="-", yellow=True)
         terminalreporter.write_line(
             "NOT RUN: real daemon install/uninstall/status tests (root only). Run them "
-            "yourself:\n  sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m unittest -v test.test_tpmd_sudo")
+            "yourself:\n  sudo CRYPTOLUGGAGE_SUDO_TESTS=1 $(command -v python3) -m pytest -v test/test_tpmd_sudo.py")
     if os.environ.get("CRYPTOLUGGAGE_HW_TESTS") != "1":
         terminalreporter.write_line(
             "NOT RUN: real-TPM tests. Run them as your normal user (in the cryptoluggage-tpm "
-            "group):\n  CRYPTOLUGGAGE_HW_TESTS=1 python3 -m unittest -v test.test_tpm_hardware")
+            "group):\n  CRYPTOLUGGAGE_HW_TESTS=1 python3 -m pytest -v test/test_tpm_hardware.py")
     terminalreporter.write_line(
         "NOT TESTED ON HARDWARE: the FIDO2 keyslot has only run against the software "
         "authenticator (hw key pending).")

@@ -9,6 +9,12 @@
   the replaced slot's hostnames over and adds this machine.
 - No format change (still format_version 2): 4.0.1 reads 4.0.0 Luggages (slots show no hostnames, "-"), and 4.0.0
   passes the extra private_info field through untouched.  Hostnames are set automatically, never edited by hand.
+- `key list` prints one two-line card per keyslot (id, type, device; then hosts, difficulty, details, creation time) so
+  nothing wraps in a narrow terminal.
+- `key remove` no longer asks for the passphrase (or a FIDO2 re-touch) from a TPM/FIDO2 session: a lost passphrase must
+  not block cleaning up its keyslot. The typed confirmations and the never-remove-the-last-keyslot rule still apply;
+  `key pass` still asks for the current passphrase.
+- `key add pass` is accepted as a short form of `key add password`.
 - `key rm` is now accepted as a short form of `key remove` (same arguments; `key remove` still works; the group
   help lists it as "(short: rm)").
 

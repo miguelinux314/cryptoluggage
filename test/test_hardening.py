@@ -10932,11 +10932,11 @@ class TestCommandGroups(unittest.TestCase):
     def test_key_info_lists_slots_and_summarises_by_type(self):
         with self._lug() as (main, l, password, path):
             printed = self._run(main, "key list")
-            for header in ("ID", "TYPE", "DETAILS", "CREATED (UTC)"):
-                self.assertIn(header, printed)
+            for text in ("passphrase", "hosts ", "created "):
+                self.assertIn(text, printed)
             self.assertNotIn("STATUS", printed)
-            self.assertNotIn("keyslot(s)", printed)          # no title row any more
-            self.assertLess(printed.index("CREATED (UTC)"), printed.index("Summary:"))
+            self.assertNotIn("keyslot(s)", printed)
+            self.assertLess(printed.index("created "), printed.index("Summary:"))
             self.assertTrue(printed.rstrip().splitlines()[-1].startswith("Summary:"))  # below the table
             self.assertIn("Summary: 1 (1 passphrase).", printed)
             l.enroll_keyslot(PassphraseFactor(bytearray(b"a second passphrase 1")))
@@ -11134,10 +11134,16 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug() as (main, l, password, path):
             l.enroll_keyslot(PassphraseFactor(bytearray(b"second-pass-987654")))
             printed = self._run(main, "key list")
-            header = next(line for line in printed.splitlines() if "DEVICE" in line)
-            self.assertLess(header.index("ID"), header.index("TYPE"))
-            self.assertLess(header.index("TYPE"), header.index("DEVICE"))
-            self.assertIn("we:tb:ra:in", printed)
+            first_line = next(line for line in printed.splitlines() if "we:tb:ra:in" in line)
+            self.assertLess(first_line.index(l.list_keyslots()[0]["slot_id"]),
+                            first_line.index("passphrase"))
+            self.assertLess(first_line.index("passphrase"), first_line.index("we:tb:ra:in"))
+
+    def test_key_add_pass_is_a_short_form_of_password(self):
+        with self._lug() as (main, l, password, path):
+            with self._recording("add_keyslot", params=()) as calls:
+                self._run(main, "key add pass")
+            self.assertEqual(len(calls), 1)
 
     def test_key_list_title_makes_clear_these_slots_protect_the_luggage(self):
         with self._lug() as (main, l, password, path):
@@ -11147,9 +11153,11 @@ class TestCommandGroups(unittest.TestCase):
     def test_key_list_shows_a_difficulty_column_for_a_passphrase_slot(self):
         with self._lug() as (main, l, password, path):
             printed = self._run(main, "key list")
-            header = next(line for line in printed.splitlines() if "DIFFICULTY" in line)
-            self.assertLess(header.index("DEVICE"), header.index("DIFFICULTY"))
-            self.assertLess(header.index("DIFFICULTY"), header.index("DETAILS"))
+            self.assertIn("difficulty ", printed)
+            # Two lines per key: the facts line is the one below the id/type/device line.
+            lines = printed.splitlines()
+            id_line = next(i for i, line in enumerate(lines) if "we:tb:ra:in" in line)
+            self.assertIn("difficulty ", lines[id_line + 1])
             # The default Argon2id-protected passphrase slot, against the reference
             # passphrase strength: a crack-time bucket, not a raw rate.
             self.assertTrue(any(bucket in printed for bucket in
@@ -11175,7 +11183,7 @@ class TestCommandGroups(unittest.TestCase):
                  "argon2_time_cost": LuggageParams.default_argon2_time_cost})
             pbkdf2_rate = _slot_guesses_per_second({"kdf": "pbkdf2", "master_key_iterations": 1000000})
             self.assertGreater(pbkdf2_rate, argon2_rate)
-            self.assertIn("DIFFICULTY", printed)
+            self.assertIn("difficulty ", printed)
         finally:
             if os.path.exists(path):
                 os.remove(path)

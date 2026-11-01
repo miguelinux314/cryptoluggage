@@ -627,7 +627,7 @@ The practical consequences are worth knowing even if you only ever use one passp
   slot holds. Unlocking simply tries what you supplied against every keyslot until one works, so an attacker
   with a copy of the file cannot tell whose keys - or what kinds of key - can open it.
 
-`key list` lists them (id, type, **device**, **hosts** - the machine(s) it was enrolled on and may apply to, since 4.0.1, "-" for older slots - details, creation time). `key add` is the one way to
+`key list` lists them, one two-line card each (id, type, **device**; then **hosts** - the machine(s) it was enrolled on and may apply to, since 4.0.1, "-" for older slots - details, creation time). `key add` is the one way to
 enroll any of them: given a `type` (`password`, `tpm`, `fido` or `recovery`) it skips straight to that type's own
 flow (for `tpm`, a `mode` too - `machine`, `os` or `session`, see "TPM keyslot"); left out, it asks step by step -
 `key add` alone is the full guided wizard, `key add tpm machine` enrolls a machine-bound TPM key with no prompts
@@ -637,7 +637,7 @@ one, every keyslot is listed and the id asked for. Each is also available as a o
 outside the interactive shell.
 
 Keys carry no human label any more (removed - it added nothing a machine-derived fact didn't already cover better):
-`key list`'s DEVICE column instead shows what actually backs each key, always present - `we:tb:ra:in` for a
+`key list`'s device (third item on a card's first line) instead shows what actually backs each key, always present - `we:tb:ra:in` for a
 passphrase, `tpm:<hostname>` for the TPM, `fido:<product>:<fingerprint>` for a hardware key, `dr:yp:ap:er` for a
 recovery code (the MAC-address-style grouping spells "wetbrain"/"drypaper" - a passphrase lives in your head, a
 recovery code on paper). All stored only inside the slot's encrypted private_info, so `key list` needs the password
@@ -645,13 +645,14 @@ to show it.
 
 ```
 ◐ Luggage ◑ key list
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ID                                 TYPE         DEVICE       DETAILS         │
-│ 1f0a...c3                          passphrase   we:tb:ra:in  -               │
-╰──────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────────────────────────────╮
+│ Keyslots - independent ways to unlock this Luggage's secrets and files │
+│ 1f0a...c3  passphrase  we:tb:ra:in                                     │
+│   hosts laptop | difficulty years | created 2026-11-01 10:17 UTC     │
+╰────────────────────────────────────────────────────────────────────────╯
 Summary: 1 (1 passphrase).
 
-◐ Luggage ◑ key add password
+◐ Luggage ◑ key add password      (or: key add pass)
 Passphrase for the new keyslot: 
 Repeat it: 
 Enrolled keyslot 7b52...9e. It can now open this Luggage on its own.

@@ -626,6 +626,25 @@ def _print_table(title: "str | None", headers: list, rows: list, footer: str = N
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
+def _print_cards(title: "str | None", cards: list) -> None:
+    """Like _print_table, but one two-line card per entry, so a narrow terminal never wraps a
+    row: cards is a list of (first_line, second_line, style); the first line (the entry's
+    identity) is drawn in the accent-label style, the second (its facts) in the entry's style."""
+    inner = max([len(title or "")] + [max(len(a), len(b)) for a, b, _ in cards])
+    fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (inner + 2) + "╮\n")]
+    if title is not None:
+        left_pad = max(0, (inner - len(title)) // 2)
+        fragments += [(_BOX_ACCENT_STYLE, "│ " + " " * left_pad + title
+                       + " " * (inner - len(title) - left_pad) + " │\n")]
+    for first, second, style in cards:
+        for text, text_style in ((first, _BOX_LABEL_STYLE if style == _BOX_VALUE_STYLE else style),
+                                 (second, style)):
+            fragments += [(_BOX_ACCENT_STYLE, "│ "), (text_style, text.ljust(inner)),
+                          (_BOX_ACCENT_STYLE, " │\n")]
+    fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
 def _print_message_box(text: str, style: str = None) -> None:
     """Print a short interface message (the interactive shell's own dispatch-layer feedback -
     unrecognized command, bad parameters, secret not found - not a command's own output) in
@@ -2968,19 +2987,19 @@ class Main:
                 identify_attempted = True
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not identify a connected FIDO2 key: {ex}")
-        rows = []
+        cards = []
         counts = {}
         for slot in slots:
-            # DIFFICULTY is a property of the plaintext params alone - available even for a
+            # Difficulty is a property of the plaintext params alone - available even for a
             # slot whose label does not decrypt (params lives in the plaintext structure,
             # not inside the label - see Luggage.list_keyslots).
             difficulty = _format_slot_difficulty(slot.get("params") or {})
             if "private_info_error" in slot:
                 # A slot's type lives only inside its label, so an unreadable label means the
                 # type is genuinely unknown here - there is no plaintext copy to fall back on.
-                rows.append(((slot["slot_id"], "unknown", "-", "-", difficulty,
-                              f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "-"),
-                             _BOX_ERROR_STYLE))
+                cards.append((f"{slot['slot_id']}  unknown",
+                              f"  UNREADABLE PRIVATE INFO ({slot['private_info_error']})",
+                              _BOX_ERROR_STYLE))
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
                 continue
             kind = slot.get("type")
@@ -2995,15 +3014,19 @@ class Main:
             created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
             hosts = ", ".join(slot.get("hostnames") or []) or "-"
-            rows.append(((slot["slot_id"], kind, slot.get("device_id") or "-", hosts, difficulty,
-                          "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
+            facts = [f"hosts {hosts}"]
+            if difficulty != "-":
+                facts.append(f"difficulty {difficulty}")
+            facts += details
+            facts.append(f"created {created} UTC")
+            cards.append((f"{slot['slot_id']}  {kind}  {slot.get('device_id') or '-'}",
+                          "  " + " | ".join(facts), _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
-        if not rows:
+        if not cards:
             print("No keyslots.")
             return
-        _print_table("Keyslots - independent ways to unlock this Luggage's secrets and files",
-                    ["ID", "TYPE", "DEVICE", "HOSTS", "DIFFICULTY", "DETAILS", "CREATED (UTC)"],
-                    rows)
+        _print_cards("Keyslots - independent ways to unlock this Luggage's secrets and files",
+                     cards)
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:
             if identified_slot_id is not None:
@@ -3039,7 +3062,8 @@ class Main:
         `key add tpm machine` enrolls a machine-bound TPM key with no prompts beyond its own
         typed confirmation; `key add` alone is the full guided wizard.
 
-        :param type: "password", "tpm", "fido" or "recovery" (asked for when not given).
+        :param type: "password" (or "pass"), "tpm", "fido" or "recovery" (asked for when not
+          given).
         :param mode: only for type "tpm": "machine", "os" or "session" (asked for when not
           given; ignored for every other type).
         :param output: only for type "recovery": where to write the PDF (ignored otherwise).
@@ -3061,6 +3085,8 @@ class Main:
                 return False
         else:
             type = type.strip().lower()
+            if type == "pass":
+                type = "password"        # short form, like `key rm` for `key remove`
         if type == "password":
             return self.add_keyslot()
         if type == "fido":
@@ -3068,7 +3094,7 @@ class Main:
         if type == "recovery":
             return self.add_recovery(output=output)
         if type != "tpm":
-            print(f"Unknown key type {type!r}. Choose one of: password, tpm, fido, recovery. "
+            print(f"Unknown key type {type!r}. Choose one of: password (or pass), tpm, fido, recovery. "
                   "No keyslot was enrolled.")
             return False
         if mode is None:
@@ -3300,8 +3326,9 @@ class Main:
           where no interactive prompt is assumed.
         :return: True if the keyslot was revoked; False if the command was aborted.
         """
-        if not self._reauth_guard(exempt_slot_id=slot_id):
-            return False
+        # No passphrase/touch re-authentication here (owner's call, 2026-11-01): someone who lost
+        # a passphrase must be able to clean up its keyslot from a TPM or FIDO2 session. The
+        # typed confirmations below and the never-remove-the-last-slot rule still apply.
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:

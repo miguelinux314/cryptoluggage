@@ -344,10 +344,10 @@ class TestFido2Keyslot(unittest.TestCase):
                       FIDO2_RP_ID.encode(), FIDO2_USER_ID):
             self.assertNotIn(needle, raw)
 
-    def test_broadened_reauth_guard_for_revoking_other_slot(self):
+    def test_revoking_other_slot_from_a_fido2_session_needs_no_retouch(self):
         """Revoking a keyslot that is NOT the one that opened this session, from a
-        FIDO2-opened session with no passphrase slot, needs re-authentication - a fresh
-        touch of the physically-present device."""
+        FIDO2-opened session with no passphrase slot, asks only for the typed confirmation
+        (no passphrase, no second touch)."""
         path = _tmp_lug_path()
         self._paths.append(path)
         device = FakeCtap2Device()
@@ -375,39 +375,6 @@ class TestFido2Keyslot(unittest.TestCase):
                                          return_value="LOSE"):
                     self.assertTrue(main.revoke_keyslot(other_fido2_slot))
             self.assertEqual(len(opened.list_keyslots()), 1)
-        finally:
-            opened.close()
-
-    def test_reauth_guard_blocks_without_correct_factor(self):
-        """The re-verify must actually fail when the physically-present device is the
-        WRONG one - not be permitted by construction."""
-        path = _tmp_lug_path()
-        self._paths.append(path)
-        device = FakeCtap2Device()
-        other_device = FakeCtap2Device()
-        luggage = Luggage._create_new_for_tests(
-            path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
-            allow_pbkdf2=True)
-        with luggage:
-            fido2_slot, _ = _enroll_fido2(luggage, device)
-            other_fido2_slot, _ = _enroll_fido2(luggage, other_device)
-            passphrase_slot = [s["slot_id"] for s in luggage.list_keyslots()
-                               if s["slot_id"] not in (fido2_slot, other_fido2_slot)][0]
-            luggage.revoke_keyslot(passphrase_slot)
-
-        opened = Luggage(path=path, passphrase=None, try_fido2=True,
-                         fido2_interaction=Fido2Interaction(), fido2_device=device)
-        try:
-            main = Main(luggage=opened)
-            # The session's factor (device) is present, but revoke_keyslot's re-auth guard
-            # must independently re-verify - fed a device_source with NO devices, it must
-            # refuse rather than assume the session is still valid.
-            with unittest.mock.patch(
-                    "cryptoluggage.__main__.Fido2Factor",
-                    side_effect=lambda interaction: Fido2Factor(
-                        device_source=lambda: [], interaction=interaction)):
-                self.assertFalse(main.revoke_keyslot(other_fido2_slot))
-            self.assertEqual(len(opened.list_keyslots()), 2)
         finally:
             opened.close()
 

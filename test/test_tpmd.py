@@ -860,41 +860,37 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
                     result = main.change_password()
                 self.assertTrue(result)
 
-    def test_revoke_passphrase_slot_requires_current_passphrase(self):
+    def test_revoke_passphrase_slot_from_a_tpm_session_needs_only_the_typed_confirmation(self):
         with self._v2_lug_with_tpm() as (password, path, lug):
             main = Main(luggage=lug)
             passphrase_slot = next(
                 s["slot_id"] for s in lug.list_keyslots() if s["type"] == "passphrase")
-            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     return_value=bytearray(b"totally wrong")):
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes") as mock_getpass, \
+                    unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                        return_value="wrong"):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     result = main.revoke_keyslot(passphrase_slot)
                 self.assertFalse(result)
+                mock_getpass.assert_not_called()
             self.assertEqual(
                 len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
 
-    def test_revoke_another_tpm_slot_from_a_tpm_session_requires_the_passphrase(self):
+    def test_revoke_another_tpm_slot_from_a_tpm_session_asks_for_no_passphrase(self):
         with self._v2_lug_with_tpm() as (password, path, lug):
             main = Main(luggage=lug)
-            # Enroll a second TPM slot at a different level so revoking one doesn't hit the
-            # "last remaining keyslot" refusal.
             lug.enroll_keyslot(Tpm2Factor(bind="machine"))
             tpm_slot = next(
                 s["slot_id"] for s in lug.list_keyslots()
                 if s["type"] == "tpm2" and s["pcr_binding"] == "machine")
-            # Broadened non-passphrase-session guard (ROADMAP.md, Workstream C): revoking a
-            # slot other than the one that opened this session, from a session not unlocked
-            # by a passphrase, re-proves the passphrase whenever one exists - otherwise someone
-            # at an unlocked TPM-authenticated desktop could quietly revoke the owner's other
-            # keyslots.
-            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     return_value=bytearray(password.encode())) as mock_getpass:
+            # No re-authentication on removal (owner's call, 2026-11-01): a lost passphrase
+            # must not block cleaning up keyslots from a TPM session.
+            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes") as mock_getpass:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     result = main.revoke_keyslot(tpm_slot)
                 self.assertTrue(result)
-                mock_getpass.assert_called_once()
+                mock_getpass.assert_not_called()
 
 
 
@@ -1135,29 +1131,23 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             finally:
                 reopened.close()
 
-    def test_reauth_guard_still_applies_to_remove_passphrase_from_a_tpm_session(self):
+    def test_remove_passphrase_from_a_tpm_session_needs_only_the_typed_confirmation(self):
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
             passphrase_slot = self._passphrase_slot(lug)
-            out, mocks = self._run(main, f"key remove {passphrase_slot}",
-                                   getpass=[bytearray(b"totally wrong")])
-            self.assertIn("Incorrect passphrase", out)
-            self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
-            # with the right passphrase the guard passes; then the tier-3 confirmation is next
-            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong",
-                                   getpass=[bytearray(password.encode())])
+            # No passphrase re-authentication (a lost passphrase must not block cleanup): the
+            # tier-3 typed confirmation is the only gate.
+            out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
+            self.assertNotIn("Incorrect passphrase", out)
             self.assertIn("Typed text did not match", out)
             self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]), 1)
 
-    def test_reauth_guard_still_applies_to_remove_tpm_of_another_slot_from_a_tpm_session(self):
+    def test_remove_tpm_of_another_slot_from_a_tpm_session_asks_for_no_passphrase(self):
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
             other = lug.enroll_keyslot(Tpm2Factor(bind="machine"))
-            out, _ = self._run(main, f"key remove {other}", getpass=[bytearray(b"wrong")])
-            self.assertIn("Incorrect passphrase", out)
-            self.assertEqual(len(self._tpm_slots(lug)), 2)
-            out, mocks = self._run(main, f"key remove {other}",
-                                   getpass=[bytearray(password.encode())])
+            out, _ = self._run(main, f"key remove {other}")
+            self.assertNotIn("Incorrect passphrase", out)
             self.assertIn(f"Revoked keyslot {other}.", out)
 
     def test_key_pass_reauth_guard_and_success_from_a_tpm_session(self):
@@ -1174,24 +1164,13 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
 
     # --- review additions ------------------------------------------------------------------------
 
-    def test_force_never_bypasses_the_reauth_guard(self):
-        """`--force` (or the word `force`) only skips the tier-3 typed confirmation: from a
-        session not opened by a passphrase, removing the passphrase slot must still re-prove
-        the passphrase first, and a wrong one is refused with the slot intact."""
+    def test_force_skips_the_typed_confirmation_and_no_passphrase_is_asked(self):
+        """`--force` skips the tier-3 typed confirmation; removal never asks for the
+        passphrase from a TPM session."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
             passphrase_slot = self._passphrase_slot(lug)
-            for line in (f"key remove {passphrase_slot} --force",
-                        f"key remove {passphrase_slot} force"):
-                out, mocks = self._run(main, line, prompt="unused",
-                                       getpass=[bytearray(b"totally wrong")])
-                self.assertIn("Incorrect passphrase", out, msg=line)
-                mocks[0].assert_not_called()
-                self.assertEqual(len([s for s in lug.list_keyslots() if s["type"] == "passphrase"]),
-                                 1, msg=line)
-            # the right passphrase passes the guard, and --force then skips only the prompt
-            out, mocks = self._run(main, f"key remove {passphrase_slot} --force", prompt="unused",
-                                   getpass=[bytearray(password.encode())])
+            out, mocks = self._run(main, f"key remove {passphrase_slot} --force", prompt="unused")
             mocks[0].assert_not_called()
             self.assertIn("Revoked keyslot", out)
             self.assertEqual([s["type"] for s in lug.list_keyslots()], ["tpm2"])

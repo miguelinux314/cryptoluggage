@@ -8,6 +8,10 @@
   text, whose later lines printed at a deeper indent. Text with any other line, duplicate keys or no such lines is
   still kept verbatim in one `value` field.
 
+### Verified: the FIDO2 keyslot on a real security key (2026-11-02)
+- Enrolling and opening through a real YubiKey works (the owner tested it); until now it had only run against the
+  software authenticator.
+
 ### Changed: shorter `key add fido` confirmation
 - The warning before the typed `TRUST` is now two short sentences (touch-only access; a lost or reset key disables its slot in every Luggage) instead of one long paragraph.
 

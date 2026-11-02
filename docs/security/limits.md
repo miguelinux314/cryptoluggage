@@ -8,7 +8,7 @@ What cryptoluggage does **not** do, stated plainly.
 | **Weak passphrase** | the one thing an offline attacker can attack. The meter is a nudge, not a certified score: it ignores dictionary attacks |
 | **TPM slot** | while one exists, anyone running commands as your user on that machine opens the Luggage unattended. A locked screen is the guard |
 | **FIDO2 slot** | touch-only by default; resetting the key kills the slot in *every* Luggage at once |
-| **Experimental hardware paths** | FIDO2 is tested against a software authenticator only; TPM reboot behaviour is still being verified |
+| **TPM across reboots** | enrolment and unlock are verified on a real fTPM; behaviour across reboots and boot-chain changes is still being verified |
 | **Write access** | an attacker who can write the file cannot read it or forge a working keyslot, but can delete or roll it back. Detected, not prevented |
 | **Rollback detector is local** | it warns only if this machine saw a newer generation, and its state directory must be out of the attacker's reach |
 | **Metadata** | file existence, total size, format version, KDF cost, `luggage_id` |

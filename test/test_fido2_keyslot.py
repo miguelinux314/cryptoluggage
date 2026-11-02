@@ -491,7 +491,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("user-verification state has changed", message)
         self.assertIn("recorded 'discouraged', observed 'required'", message)
-        self.assertIn("key add fido", message)
+        self.assertIn("key add --fido2", message)
 
         # Direction 2: enrolled while UV-escalated, key later drops back to touch-only.
         device = FakeCtap2Device(has_pin_capability=True, pin="1234", always_uv=True,

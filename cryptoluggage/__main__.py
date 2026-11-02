@@ -1529,7 +1529,7 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
     PIN_AUTH_INVALID/PIN_BLOCKED/PIN_AUTH_BLOCKED, drop the memoized PIN (see
     CliFido2Interaction) so it is never blindly re-offered. Never raises.
 
-    Two ways to recognise one: the exception chain (`key add fido`'s KeyslotError is raised
+    Two ways to recognise one: the exception chain (`key add --fido2`'s KeyslotError is raised
     `from` the ClientError, whose .cause is the CtapError), and the message - the
     BadPasswordOrCorruptedException a failed open raises has NO chain to the CtapError
     (Luggage._master_key_from_keyslots catches and discards each factor's KeyslotError, and
@@ -1556,7 +1556,7 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
 
 
 def _fido2_udev_diagnostic() -> str:
-    """A hint for `key add fido`/`cl open` when zero FIDO2 devices were found: true-positive
+    """A hint for `key add --fido2`/`cl open` when zero FIDO2 devices were found: true-positive
     check (ROADMAP.md) - a hidraw node whose report descriptor carries the FIDO usage-page
     byte triplet 06 D0 F1 exists but is not readable by this user. Best-effort; any error
     here just means no hint is printed (most Linux desktops have unrelated, root-only
@@ -1696,7 +1696,7 @@ def print_tpm_os_incompatibility_warning_if_needed(luggage):
                                 "(re-enroll: "),
             (_BOX_ACCENT_STYLE, "key remove"),
             (_BOX_LABEL_STYLE, ", then "),
-            (_BOX_ACCENT_STYLE, "key add tpm os"),
+            (_BOX_ACCENT_STYLE, "key add --tpm-os"),
             (_BOX_LABEL_STYLE, ")."),
         ]), file=sys.stdout)
         print_formatted_text(divider, file=sys.stdout)
@@ -3030,7 +3030,7 @@ class Main:
         removed entirely 2026-10-10 and this redesign renumbered from 4 to 2 on 2026-10-13,
         see ROADMAP.md), keeping the same passphrase. Takes a backup first. This
         also gives the Luggage a random master key wrapped under an initial passphrase
-        keyslot and an ML-DSA-87 identity, so `key list`/`key add password`/`sign` work on it
+        keyslot and an ML-DSA-87 identity, so `key list`/`key add --password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
         this cryptoluggage version's current strongest (Argon2id by default) regardless of what
         this Luggage used before - same reasoning as `key pass`. kdf="pbkdf2" is deprecated and
@@ -3144,7 +3144,7 @@ class Main:
         The copy is independent: it has its own id and master key and is opened with a new
         password that is asked for here (twice) - not with this Luggage's. Because its id
         differs, this Luggage's TPM and hardware-key keyslots do not exist on the copy and
-        cannot open it: enroll them again on the copy with `key add tpm` / `key add fido`.
+        cannot open it: enroll them again on the copy with `key add --tpm-machine` / `key add --fido2`.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           dest_path. Pass true/--force to allow overwriting.
         """
@@ -3164,7 +3164,7 @@ class Main:
             "The backup is a new, independent Luggage with a different id: it is opened with "
             "the new password you enter now, not with this Luggage's keys. Any TPM key will "
             "not work on it (its id differs), and neither will hardware-key keyslots; enroll "
-            "them again on the copy with `key add tpm` / `key add fido`.")
+            "them again on the copy with `key add --tpm-machine` / `key add --fido2`.")
         if hardware:
             found = " and ".join(f"{n} {name}" for name, n in (
                 ("TPM keyslot(s)", hardware.get("tpm2")),
@@ -3321,68 +3321,73 @@ class Main:
         return None
 
     @autofire.method("key-add", category="keyslots", surfaces="shell", hidden=True)
-    def add_key(self, type: str = None, mode: str = None,
-               no_auth: bool = False) -> bool:
-        """Add a key: a password (a passphrase you type), this machine's tpm, a fido hardware
-        security key.
+    def add_key(self, password: bool = False, fido2: bool = False, tpm_machine: bool = False,
+                tpm_os: bool = False, tpm_session: bool = False,
+                no_auth: bool = False) -> bool:
+        """Add a key: a password (a passphrase you type), a FIDO2 hardware security key, or this
+        machine's TPM.
 
-        Step by step when type is not given: asks for the type, then (tpm only) its scope.
-        Given directly, skips straight to that type's own flow and its confirmations - e.g.
-        `key add tpm machine` enrolls a machine-bound TPM key with no prompts beyond its own
-        typed confirmation; `key add` alone is the full guided wizard.
+        Step by step when no kind is given: asks for the kind, then (tpm only) its scope.
+        Given directly (at most one), skips straight to that kind's own flow and its
+        confirmations - e.g. `key add --tpm-machine` enrolls a machine-bound TPM key with no
+        prompts beyond its own typed confirmation; `key add` alone is the full guided wizard.
 
-        :param type: "password" (or "pass"), "tpm" or "fido" (asked for when not
-          given).
-        :param mode: only for type "tpm": "machine", "os" or "session" (asked for when not
-          given; ignored for every other type).
-        :param no_auth: only for type "tpm", mode "machine"/"os" (2026-10-13, "no extra key"
-          opt-in): seals with PCR alone, no local auth-secret file at all - booting into the
-          right PCR state is the only gate, nothing to lose/sync/leak. Refused for mode
-          "session" (there is nothing that actually expires at reboot under PCR alone - see
-          Tpm2Factor's own docstring) and ignored for every non-tpm type.
+        :param password: add a passphrase keyslot (`pass` is accepted as a short form).
+        :param fido2: add a FIDO2 hardware security key.
+        :param tpm_machine: add a TPM key bound to the firmware (PCR 0-3).
+        :param tpm_os: add a TPM key bound to the boot chain (PCR 4,7).
+        :param tpm_session: add a TPM key that works until the next reboot.
+        :param no_auth: only with tpm_machine / tpm_os ("no extra key" opt-in): seals with PCR
+          alone, no local auth-secret file at all - booting into the right PCR state is the
+          only gate, nothing to lose/sync/leak. Refused for tpm_session (there is nothing that
+          actually expires at reboot under PCR alone - see Tpm2Factor's own docstring) and for
+          the other kinds.
         :return: True if a key was enrolled; False if aborted.
         """
-        # NB: `type` here is this parameter; the builtin type() is not used in this method.
-        if type is None:
-            type = self._ask_choice("What kind of key?", [
+        chosen = [name for name, on in (("--password", password), ("--fido2", fido2),
+                                        ("--tpm-machine", tpm_machine), ("--tpm-os", tpm_os),
+                                        ("--tpm-session", tpm_session)) if on]
+        if len(chosen) > 1:
+            print(f"Give at most one kind of key, got {', '.join(chosen)}. "
+                  "No keyslot was enrolled.")
+            return False
+        if no_auth and (password or fido2 or tpm_session):
+            if tpm_session:
+                print("--no-auth cannot be combined with --tpm-session: 'session' only means "
+                      "anything because the local auth secret (tmpfs) is what expires at "
+                      "reboot - a PCR-only slot has nothing that actually expires then. Choose "
+                      "--tpm-machine or --tpm-os for a --no-auth key, or drop --no-auth for a "
+                      "real session key. No keyslot was enrolled.")
+            else:
+                print("--no-auth only applies to --tpm-machine and --tpm-os. "
+                      "No keyslot was enrolled.")
+            return False
+        if not chosen:
+            kind = self._ask_choice("What kind of key?", [
                 ("password", "a passphrase you type"),
                 ("tpm", "this machine's TPM"),
-                ("fido", "a FIDO2 hardware security key")])
-            if type is None:
+                ("fido2", "a FIDO2 hardware security key")])
+            if kind is None:
                 return False
-        else:
-            type = type.strip().lower()
-            if type == "pass":
-                type = "password"        # short form, like `key rm` for `key remove`
-        if type == "password":
+            if kind == "tpm":
+                scope = self._ask_choice("Scope of the TPM key?", [
+                    ("machine", "lapses if the firmware changes (PCR 0-3)"),
+                    ("os", "lapses if the boot chain changes (PCR 4,7)"),
+                    ("session", "works until the next reboot")])
+                if scope is None:
+                    return False
+                if no_auth and scope == "session":
+                    return self.add_key(tpm_session=True, no_auth=True)   # prints the refusal
+                tpm_machine, tpm_os, tpm_session = (scope == "machine", scope == "os",
+                                                    scope == "session")
+            else:
+                password, fido2 = kind == "password", kind == "fido2"
+        if password:
             return self.add_keyslot()
-        if type == "fido":
+        if fido2:
             return self.trust_hw_key()
-        if type != "tpm":
-            print(f"Unknown key type {type!r}. Choose one of: password (or pass), tpm, fido. "
-                  "No keyslot was enrolled.")
-            return False
-        if mode is None:
-            mode = self._ask_choice("Scope of the TPM key?", [
-                ("machine", "lapses if the firmware changes (PCR 0-3)"),
-                ("os", "lapses if the boot chain changes (PCR 4,7)"),
-                ("session", "works until the next reboot")])
-            if mode is None:
-                return False
-        else:
-            mode = mode.strip().lower()
-        if mode not in ("machine", "os", "session"):
-            print(f"Unknown TPM scope {mode!r}. Choose one of: machine, os, session. No "
-                  "keyslot was enrolled.")
-            return False
-        if no_auth and mode == "session":
-            print("no_auth cannot be combined with mode=session: 'session' only means "
-                  "anything because the local auth secret (tmpfs) is what expires at "
-                  "reboot - a PCR-only slot has nothing that actually expires then. Choose "
-                  "machine or os for a no_auth key, or drop no_auth for a real session key. "
-                  "No keyslot was enrolled.")
-            return False
-        return self.add_tpm(no_auth=no_auth, **{mode: True})
+        return self.add_tpm(machine=tpm_machine, os=tpm_os, session=tpm_session,
+                            no_auth=no_auth)
 
     def add_keyslot(self) -> bool:
         """Enroll an additional passphrase that can also unlock this Luggage.
@@ -3702,9 +3707,9 @@ class Main:
                no_auth: bool = False, confirm: bool = True) -> bool:
         """Enroll this machine's TPM as an additional way to unlock this Luggage.
 
-        Not a command of its own - `key add tpm <mode>` (or the guided `key add`) is the
-        user-visible front-end, which picks exactly one of these three booleans from its
-        `mode` argument (`machine`/`os`/`session`) before calling this.
+        Not a command of its own - `key add --tpm-machine|--tpm-os|--tpm-session` (or the guided `key add`) is the
+        user-visible front-end, which passes exactly one of these three booleans
+        (from its tpm_machine / tpm_os / tpm_session flags) when calling this.
 
         No password is typed at open time, as long as the TPM (or cryptoluggage-tpmd) is
         reachable. See "TPM keyslot" in the README.
@@ -3750,7 +3755,7 @@ class Main:
 
     def trust_machine(self, bind: str = "none", session: bool = False,
                       require_auth: bool = True, confirm: bool = True) -> bool:
-        """Enroll this machine's TPM (the level-agnostic implementation behind `key add tpm`,
+        """Enroll this machine's TPM (the level-agnostic implementation behind `key add --tpm-*`,
         which only ever asks for machine, os or session).
 
         :param bind: "none" (works across any update, until the TPM is cleared), "machine"
@@ -4068,7 +4073,7 @@ class Main:
 
     def dispatch_tokens(self, tokens):
         """Run one prompt line already split into tokens: resolves the command groups
-        (`key add tpm machine`, `secret ls`, ...) and the kept top-level names alike, binds
+        (`key add --tpm-machine`, `secret ls`, ...) and the kept top-level names alike, binds
         `--flags`, and dispatches. Raises autofire.UnknownCommandError / ArgumentError, or
         cli_groups.GroupError for a bad group subcommand; the prompt loop reports them."""
         if not tokens:
@@ -4379,7 +4384,7 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         sys.exit(-1)
     if keyslot == "fido":
         if mode is not None or no_auth:
-            print("--mode and --no-auth only apply to the TPM keyslot.")
+            print("--no-auth only applies to the TPM keyslot.")
             sys.exit(-1)
     else:
         mode = (mode or "").strip().lower()
@@ -4456,7 +4461,7 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
 
         # Only now, with the hardware factor proven, the throw-away passphrase goes. The
         # LOSE / NOPASS confirmations of `key remove` are replaced by the HARDWARE word typed
-        # above (the session-only refusal is covered by refusing --mode session at the top).
+        # above (the session-only refusal is covered at the top).
         luggage.revoke_keyslot(passphrase_slot)
         remaining = luggage.list_keyslots()
         if len(remaining) != 1 or remaining[0].get("type") != wanted_type:

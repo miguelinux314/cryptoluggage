@@ -48,6 +48,7 @@ from cryptoluggage.tpm_keyslot import (
     Tpm2Factor, DirectBackend, DaemonBackend, select_backend, BIND_LEVELS,
     write_local_auth_secret, read_local_auth_secret, forget_local_auth_secret,
 )
+from cryptoluggage import cli_groups
 from cryptoluggage.__main__ import Main, getpass_bytes
 
 
@@ -894,10 +895,10 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
 
 
 
-# --- Command groups: key add tpm <mode> / key remove / key pass through the prompt front-ends ----------
+# --- Command groups: key add --tpm-<mode> / key remove / key pass through the prompt front-ends ----------
 
 class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
-    """The user-visible `key add tpm <machine|os|session>`, `key remove [slot_id]` and `key
+    """The user-visible `key add --tpm-<machine|os|session>`, `key remove [slot_id]` and `key
     pass`, driven through Main.dispatch_tokens exactly as the prompt does, over the fake tpm2
     tools. Every keyslot guard must still trigger through these front-ends (they only choose
     WHICH slot; revoke_keyslot/_reauth_guard do the guarding)."""
@@ -946,7 +947,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     def _tpm_slots(self, lug):
         return [s for s in lug.list_keyslots() if s["type"] == "tpm2"]
 
-    # --- key add tpm <mode> end to end ------------------------------------------------------------
+    # --- key add --tpm-<mode> end to end ------------------------------------------------------------
 
     def test_add_tpm_levels_enroll_the_right_factor_with_the_existing_confirmations(self):
         cases = (
@@ -958,10 +959,10 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             with self._lug() as (password, path, lug):
                 main = Main(luggage=lug)
                 # wrong confirmation: nothing enrolled
-                out, _ = self._run(main, f"key add tpm {mode}", prompt="nope")
+                out, _ = self._run(main, f"key add tpm-{mode}", prompt="nope")
                 self.assertIn("Typed text did not match", out)
                 self.assertEqual(self._tpm_slots(lug), [], msg=mode)
-                out, mocks = self._run(main, f"key add tpm {mode}", prompt=confirm)
+                out, mocks = self._run(main, f"key add tpm-{mode}", prompt=confirm)
                 slots = self._tpm_slots(lug)
                 self.assertEqual(len(slots), 1, msg=mode + out)
                 self.assertEqual((slots[0]["pcr_binding"], slots[0]["auth_scope"]),
@@ -984,16 +985,17 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend") as backend:
-                out, mocks = self._run(main, "key add tpm frobnicate", prompt="MACHINE")
+                with self.assertRaisesRegex(cli_groups.GroupError,
+                                            "no longer takes a type or a mode"):
+                    self._run(main, "key add tpm frobnicate", prompt="MACHINE")
                 backend.assert_not_called()
-            self.assertIn("Unknown TPM scope", out)
             self.assertEqual(self._tpm_slots(lug), [])
 
     def test_add_tpm_same_level_twice_says_already_enrolled(self):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
-            self._run(main, "key add tpm machine", prompt="MACHINE")
-            out, mocks = self._run(main, "key add tpm machine", prompt="x")
+            self._run(main, "key add tpm-machine", prompt="MACHINE")
+            out, mocks = self._run(main, "key add tpm-machine", prompt="x")
             self.assertIn("already enrolled", out)
             self.assertEqual(len(self._tpm_slots(lug)), 1)
 
@@ -1001,7 +1003,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
         with self._lug() as (password, path, lug):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=None):
-                out, _ = self._run(main, "key add tpm machine")
+                out, _ = self._run(main, "key add tpm-machine")
             self.assertIn("cl tpm info", out)
             self.assertIn("cl tpm install", out)
             self.assertNotIn("tpm-status", out)
@@ -1020,7 +1022,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             main = Main(luggage=lug)
             with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend",
                                      return_value=DaemonBackend(fake.path)):
-                out, _ = self._run(main, "key add tpm machine", prompt="MACHINE")
+                out, _ = self._run(main, "key add tpm-machine", prompt="MACHINE")
             self.assertIn("cryptoluggage-tpmd refused: internal (Internal error.)", out)
             self.assertEqual(self._tpm_slots(lug), [])
             self.assertEqual(fake.connections, 1)

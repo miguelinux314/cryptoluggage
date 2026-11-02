@@ -37,7 +37,10 @@ class Sub:
       unless cli_command says otherwise).
     top_level: the kept top-level spellings that are equivalent (display only).
     usage_shell / usage_cli: replace the auto-derived argument usage (words after the path).
-    bare_flags: bare words (e.g. `machine`) that are also accepted as `--machine`.
+    bare_flags: bare words (e.g. `machine`) that are also accepted as `--machine`. An entry
+      `word=param` makes `word` / `--word` mean `--param` (`pass=password`).
+    removed_words: (token, message) pairs for spellings that no longer exist; the token (a bare
+      word or `--option`, with or without `=value`) is refused with that one-line message.
     """
     path: tuple
     command: str
@@ -49,6 +52,7 @@ class Sub:
     usage_shell: Optional[str] = None
     usage_cli: Optional[str] = None
     bare_flags: tuple = ()
+    removed_words: tuple = ()
     machine_level: bool = False     # no luggage path on the CLI
     aliases: tuple = ()             # extra spellings of path[0] (`key rm` for `key remove`)
 
@@ -66,6 +70,10 @@ class Group:
 # `force` as a bare word (`secret export out.csv force`, `key remove-tpm force`) is the same as
 # `--force`; `true`/`false` keep working as positional values through the same parameter.
 _FORCE_BARE = ("force",)
+_KEY_ADD_OLD_TYPE_MESSAGE = (
+    "`key add` no longer takes a type or a mode (--type/--mode, `tpm machine`, `fido`): use one "
+    "of --password (or --pass), --fido2, --tpm-machine, --tpm-os or --tpm-session. No keyslot "
+    "was enrolled.")
 
 GROUPS = (
     Group("secret", "secret management", (
@@ -122,16 +130,21 @@ GROUPS = (
     Group("key", "keyslot management", (
         Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
-        # type/mode are ordinary optional params (default None), so the CLI surface -
-        # unlike the prompt - can only bind them as --flags (the vendored autofire.py's own
-        # argparse builder always does this for a non-required parameter, positional or not;
-        # not something to special-case without editing that file). usage_shell states the
-        # real prompt syntax (bare positional words); usage_cli states the real CLI one.
+        # One boolean per keyslot kind; bare words (`key add fido2`, `key add pass`) become the
+        # flags on both surfaces. The removed --type/--mode/`tpm machine` spellings fail with
+        # one clear line.
         Sub(("add",), "key-add",
-            "Add a key: password, tpm <mode>, fido - step by step if type/mode "
-            "are left out.",
-            usage_shell="[<type>] [<mode>] [--no-auth]",
-            usage_cli="[--type TYPE] [--mode MODE] [--no-auth]"),
+            "Add a key: --password, --fido2, --tpm-machine, --tpm-os or --tpm-session "
+            "(none: step by step).",
+            bare_flags=("password", "pass=password", "fido2", "tpm-machine", "tpm-os",
+                        "tpm-session", "no-auth"),
+            removed_words=tuple(
+                [(t, _KEY_ADD_OLD_TYPE_MESSAGE) for t in ("--type", "--mode", "tpm", "fido",
+                                                          "machine", "os", "session")]),
+            usage_shell="[--password | --fido2 | --tpm-machine | --tpm-os | --tpm-session] "
+                        "[--no-auth]",
+            usage_cli="[--password | --fido2 | --tpm-machine | --tpm-os | --tpm-session] "
+                      "[--no-auth]"),
         Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE,
             aliases=("rm",)),
         Sub(("pass",), "key-pass", "Change the passphrase."),
@@ -270,12 +283,26 @@ def resolve(tokens, surface: str) -> Resolution:
             "error", group=group, sub=sub,
             message=f"`{group.name} {' '.join(sub.path)}` is only available at the "
                     f"interactive prompt (cl luggage open <luggage_path>).")
-    if sub.bare_flags:
+    if sub.bare_flags or sub.removed_words:
         # On the CLI the first argument is the luggage path: never rewritten (a file may be
         # called `machine`), unless the command is machine-level and has no path at all.
         first = 1 if (surface == "cli" and not sub.machine_level) else 0
-        args = list(args[:first]) + [
-            f"--{a}" if a in sub.bare_flags else a for a in args[first:]]
+        removed = dict(sub.removed_words)
+        for a in args[first:]:
+            message = removed.get(a.split("=", 1)[0])
+            if message is not None:
+                return Resolution("error", group=group, sub=sub, message=message)
+        targets = {}
+        for entry in sub.bare_flags:
+            word, _, param = entry.partition("=")
+            targets[word] = param or word
+        rewritten = []
+        for a in args[first:]:
+            word = a[2:] if a.startswith("--") else a
+            if word in targets and not (a.startswith("--") and targets[word] == word):
+                a = f"--{targets[word]}"
+            rewritten.append(a)
+        args = list(args[:first]) + rewritten
     command = (sub.cli_command or sub.command) if surface == "cli" else sub.command
     return Resolution("command", command=command, args=list(args), group=group, sub=sub)
 

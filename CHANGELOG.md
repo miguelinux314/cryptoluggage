@@ -2,6 +2,14 @@
 
 ## v4.0.1 - Under development
 
+### Changed: `cl key add` takes one flag per kind of key
+- `cl key add <luggage> --password | --fido2 | --tpm-machine | --tpm-os | --tpm-session` (`--pass` is a short form of
+  `--password`) replaces `--type` / `--mode`, in the same style as `cl create --fido2 | --tpm-machine | --tpm-os`. At most
+  one kind may be given; `--no-auth` still only goes with `--tpm-machine` / `--tpm-os`. With no kind, `key add` is still the
+  guided step-by-step wizard. At the prompt the same kinds are bare words or flags (`key add fido2`, `key add tpm-machine`,
+  `key add --tpm-os`, `key add pass`). The old spellings (`--type`, `--mode`, `key add tpm machine`, `key add fido`) are
+  refused with a one-line message pointing at the new flags.
+
 ### New: `secret attach`, `secret extract`, `secret detach` (scriptable attachments)
 - `cl secret attach <luggage> <secret> <file> [--identity N|NAME] [--name NAME] [--type TYPE] [--replace]` stores a
   disk file as an attachment, `cl secret extract <luggage> <secret> <attachment> <output> [--identity N|NAME] [--force]`

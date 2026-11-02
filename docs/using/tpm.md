@@ -28,7 +28,7 @@ $ cl tpm uninstall              # remove the service; touches no users, groups o
 ## Enrol
 
 ```text
-$ cl key add vault.lug --type tpm --mode machine
+$ cl key add vault.lug --tpm-machine
 ```
 
 | Mode | Bound to | Lapses on | Confirm |

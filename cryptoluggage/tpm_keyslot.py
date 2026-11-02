@@ -575,7 +575,7 @@ class Tpm2Factor(KeyslotFactor):
             if auth_secret_hex is None:
                 self.last_error = (
                     "No local TPM auth secret for this Luggage on this machine/session - this "
-                    "slot was likely enrolled elsewhere, or `key add-tpm session` has expired "
+                    "slot was likely enrolled elsewhere, or `key add --tpm-session` has expired "
                     "since reboot.")
                 return None
         else:
@@ -615,8 +615,8 @@ class Tpm2Factor(KeyslotFactor):
                     f"Keyslot {slot_id} is bound to the OS PCR bank (sha256:4,7) and the TPM "
                     "refused to unseal it - the current kernel/bootloader/Secure Boot "
                     "measurement no longer matches what was recorded at enrollment (most often "
-                    "a kernel/bootloader update). Re-enroll it (key remove, then key add tpm "
-                    "os) once a working unlock method is available.")
+                    "a kernel/bootloader update). Re-enroll it (key remove, then key add --tpm-machine or "
+                    "--tpm-os) once a working unlock method is available.")
                 self.os_incompatible_slot_ids.append(slot_id)
             return None
         if len(plaintext) != LuggageAEAD.key_length_bytes:

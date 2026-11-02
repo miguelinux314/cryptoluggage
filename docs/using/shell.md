@@ -38,5 +38,3 @@ Every command, alias and flag is kebab-case.
 | `cl help` / `-h` | the command groups; `-v` expands every subcommand |
 | `cl help <group>` | one group, each row copy-paste ready |
 | `cl help <group> <sub>` | one command: Summary, Usage, then each option |
-
-The full output is in the [command reference](../reference/commands.md).

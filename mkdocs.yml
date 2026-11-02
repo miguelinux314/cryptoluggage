@@ -74,6 +74,3 @@ nav:
       - Rollback detector: security/rollback.md
       - File format: security/format.md
       - Limits: security/limits.md
-  - Reference:
-      - Commands: reference/commands.md
-      - Changelog: changelog.md

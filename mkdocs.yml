@@ -9,18 +9,12 @@ strict: true
 
 theme:
   name: material
-  favicon: assets/favicon.svg
-  palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: custom
-      accent: custom
-      toggle: {icon: material/weather-night, name: Dark theme}
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
-      primary: custom
-      accent: custom
-      toggle: {icon: material/weather-sunny, name: Light theme}
+  favicon: assets/favicon.png
+  logo: assets/lock.png
+  palette:                       # dark only: no light scheme, no toggle
+    scheme: slate
+    primary: custom
+    accent: custom
   font: false          # system fonts: nothing is fetched from a font CDN
   features:
     - navigation.tabs

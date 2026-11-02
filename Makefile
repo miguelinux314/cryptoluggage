@@ -16,11 +16,17 @@ docs-image:
 docs: docs-image
 	$(RUN) $(IMAGE) mkdocs build
 
-# Live preview on http://localhost:$(PORT)
+# Preview on http://localhost:$(PORT): builds once, then serves the static result. No file watching and no
+# auto-reload (rerun `make serve` to pick up edits; unchanged examples come from the cache, so that is quick).
+# `make serve LIVE=1` gives the mkdocs live-reload server instead.
 docs-serve: docs-image
+ifeq ($(LIVE),1)
 	$(RUN) -p $(PORT):8000 $(IMAGE) mkdocs serve -a 0.0.0.0:8000
+else
+	$(RUN) -p $(PORT):8000 $(IMAGE) sh -c "mkdocs build && python -m http.server 8000 -d site"
+endif
 
-# `make serve`: build the image if needed, then serve the manual with live reload in the container
+# `make serve`: build the image if needed, build the manual, serve it (no auto-reload)
 serve: docs-serve
 
 docs-clean:

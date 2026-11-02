@@ -6,14 +6,6 @@
   --cl-term-fg: #e6e6e6;
   --cl-term-dim: #9a9a9a;
 }
-[data-md-color-scheme="default"] {
-  --md-primary-fg-color: #ffffff;
-  --md-primary-bg-color: #1a1a1a;
-  --md-primary-bg-color--light: #555555;
-  --md-accent-fg-color: var(--cl-accent-text);
-  --md-typeset-a-color: var(--cl-accent-text);
-  --md-default-bg-color: #ffffff;
-}
 [data-md-color-scheme="slate"] {
   --md-hue: 0;
   --md-default-bg-color: #1e1e1e;
@@ -28,13 +20,14 @@
   --md-footer-bg-color: #262626;
   --md-footer-bg-color--dark: #1a1a1a;
 }
+/* header logo: the scaled-down padlock */
+.md-header__button.md-logo img { height: 1.6rem; width: auto; }
 .md-header { border-bottom: 2px solid var(--cl-accent); box-shadow: none; }
-[data-md-color-scheme="default"] .md-tabs { background: #fff; color: #1a1a1a; border-bottom: 1px solid #e3e3e3; }
 [data-md-color-scheme="slate"] .md-tabs { background: #262626; }
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
-/* The logo: always on black, so the accent keeps its contrast in both themes. */
-pre.cl-logo { background: var(--cl-term-bg); border-radius: 6px; padding: 1.2em 1.6em; margin: 1.2em auto;
+/* The logo sits on the page background, no box of its own. */
+pre.cl-logo { background: none; padding: 0; margin: 1.2em auto;
   width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
 pre.cl-logo code { background: none; color: var(--cl-accent); font-weight: bold; font-size: .62rem; }
 

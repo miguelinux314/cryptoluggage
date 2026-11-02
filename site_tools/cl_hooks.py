@@ -20,7 +20,8 @@ $ cl key list demo.lug
     and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
     story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
     says ``@fails``. ``^~ cmd | PICTURE`` shows a command as typed into the session without running it, then the picture;
-    ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
+    ``% run CMD`` (after a ``$`` line) runs CMD instead of the shown command, e.g. a container standing in for
+    a fresh machine; ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
     ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
     build machine cannot do, e.g. a real TPM) instead of running anything. ``@fido2`` runs it against a software security key (site_tools/fakekey.py; docs only).
@@ -123,7 +124,7 @@ class Sandbox:
         self.cwd = home
         self.env = dict(
             os.environ,
-            HOME=str(home), XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
+            CL_REAL_HOME=os.environ["HOME"], HOME=str(home), XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
             XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
             XDG_RUNTIME_DIR=str(root / "run"),
             CRYPTOLUGGAGE_CACHE_DIR=str(root / "cache" / "cryptoluggage"),
@@ -190,6 +191,10 @@ class Block:
                 self.full = True
             elif line.startswith("$~ "):                        # shown but not run (needs a kitty terminal, ...)
                 self.steps.append({"cmd": line[3:], "shown": True, "answers": [], "script": [], "norun": True})
+            elif line.startswith("% run "):                    # what really runs, when the shown command cannot
+                if not self.steps:
+                    raise PluginError("cl-example: '% run' before any command")
+                self.steps[-1]["run"] = line[len("% run "):].strip()
             elif line.startswith("% image "):                  # a picture shown under the last command's output
                 if not self.steps:
                     raise PluginError("cl-example: '% image' before any command")
@@ -281,7 +286,7 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             if block.fido2:                              # the documentation-only software key, see fakekey.py
                 env.pop("CRYPTOLUGGAGE_NO_FIDO2", None)
                 env["CL_DOCS_FAKE_FIDO2"] = str(sb.root / "fakekey.json")
-            res = clrun.run(["bash", "-c", step["cmd"]], sb.cwd, env, block.passphrase, step["answers"],
+            res = clrun.run(["bash", "-c", step.get("run") or step["cmd"]], sb.cwd, env, block.passphrase, step["answers"],
                             block.new_passphrase, script=step["script"], show_passphrase=block.show_passphrase)
             expected_fail = block.fails and step is block.steps[-1]
             if res.returncode != 0 and not expected_fail:

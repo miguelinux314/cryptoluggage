@@ -15,7 +15,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 from cryptoluggage import __main__ as cli  # noqa: E402
 
-ACCENT = (0xd6, 0x3a, 0x3a, 255)
+ACCENT = (0xff, 0x55, 0x00, 255)
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 
 

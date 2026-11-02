@@ -1,7 +1,6 @@
-/* Accent: the CLI's own darkish red (#d63a3a: 4.5:1 on black, 4.6:1 on white). */
+/* Accent: the CLI's own orange (#ff5500). */
 :root {
-  --cl-accent: #d63a3a;
-  --cl-accent-text: #b02a2a;        /* links on white: 6.2:1 */
+  --cl-accent: #ff5500;
   --cl-term-bg: #0c0c0c;
   --cl-term-fg: #e6e6e6;
   --cl-term-dim: #9a9a9a;
@@ -12,10 +11,10 @@
   --md-default-bg-color--light: #2a2a2a;
   --md-default-fg-color: #e8e8e8;
   --md-default-fg-color--light: #c8c8c8;
-  --md-primary-fg-color: #262626;
+  --md-primary-fg-color: #1e1e1e;
   --md-primary-bg-color: #f0f0f0;
-  --md-accent-fg-color: #ee5a5a;     /* links on #1e1e1e: 5.4:1 */
-  --md-typeset-a-color: #ee5a5a;
+  --md-accent-fg-color: #ff5500;     /* links on #1e1e1e: 5.6:1 */
+  --md-typeset-a-color: #ff5500;
   --md-code-bg-color: #2a2a2a;
   --md-footer-bg-color: #262626;
   --md-footer-bg-color--dark: #1a1a1a;
@@ -23,11 +22,11 @@
 /* header logo: the scaled-down padlock */
 .md-header__button.md-logo img { height: 1.6rem; width: auto; }
 .md-header { border-bottom: 2px solid var(--cl-accent); box-shadow: none; }
-[data-md-color-scheme="slate"] .md-tabs { background: #262626; }
+[data-md-color-scheme="slate"] .md-tabs { background: #1e1e1e; }
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
 /* The logo sits on the page background, no box of its own. */
-pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em;
+pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em; overflow: visible;
   width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
 /* line-height 1 and one font for every glyph: the box-drawing wordmark stays joined, not cut into rows */
 pre.cl-logo code { background: none; padding: 0; overflow: visible; color: var(--cl-accent); font-weight: normal;
@@ -55,7 +54,7 @@ pre.cl-logo .md-code__nav { display: none; }
 
 .md-footer, .md-footer-meta { display: none; }
 
-.cl-icat { height: 7rem; width: auto; display: block; margin: .4em 0; }
+.cl-icat { height: 9rem; width: auto; display: block; margin: .4em 0; }
 
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }

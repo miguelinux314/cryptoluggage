@@ -24,7 +24,7 @@ flowchart LR
   end
   rest -. "useless alone" .-> X["secrets and files"]
   keys == "any ONE opens" ==> X
-  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#ff5500,stroke-width:2px;
   class X acc;
 ```
 

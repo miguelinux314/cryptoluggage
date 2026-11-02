@@ -70,3 +70,9 @@ pre.cl-logo .md-code__nav { display: none; }
 
 /* Front page has no side navigation: use the room for the demo (no horizontal scroll in the tabs). */
 body:has(.cl-hero) .md-grid { max-width: 96rem; }
+
+/* Header: just the repository icon (a link to the repo), no name, version or star/fork counts. */
+.md-source__repository { display: none; }
+.md-source { width: auto; margin-left: 0; }
+.md-source__icon { margin: 0; }
+.md-header__source { width: auto; }

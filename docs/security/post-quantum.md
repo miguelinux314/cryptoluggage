@@ -14,7 +14,8 @@ the first is covered by 256-bit keys, the second is a passphrase-entropy questio
 | SHA-256, HKDF | Grover on preimages, BHT on collisions | ~2¹²⁸ / impractical | Fine: used for digests and derivation, not as the sole barrier |
 | Argon2id (passphrase) | Grover over *guesses* | at most a square root of the guess count, and each guess is a 2 GiB memory-hard evaluation | The cost per guess dominates. **Your passphrase entropy is the real variable** |
 | ML-DSA-87 (FIPS 204, level 5) | none known | n/a | **Post-quantum by design**; chosen so signatures outlive RSA/ECC |
-| RSA / ECC / DH | Shor | broken | **Not used for confidentiality anywhere** |
+
+Quantum-broken public-key algorithms, **RSA, elliptic curves (ECC) and Diffie-Hellman (DH), are not employed by cryptoluggage** to protect your data: nothing at rest depends on factoring or discrete logarithms, which is what Shor's algorithm breaks.
 
 ## Where public-key cryptography does appear
 

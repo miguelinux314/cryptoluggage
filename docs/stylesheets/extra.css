@@ -67,8 +67,6 @@ pre.cl-logo .md-code__nav { display: none; }
   .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 1; margin-top: 0; }
 }
 
-/* Front page has no side navigation: use the room for the demo (no horizontal scroll in the tabs). */
-body:has(.cl-hero) .md-grid { max-width: 1320px; }
 
 /* Header: just the repository icon (a link to the repo), no name, version or star/fork counts. */
 .md-source__repository { display: none; }
@@ -100,7 +98,8 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 /* Compact stage buttons: all of them visible, never a scrolling label bar. */
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .5em .7em; white-space: nowrap; }
-body:has(.cl-hero) .md-grid { max-width: 1620px; }
+/* only the page content gets the extra width: header and tab menu stay exactly as on every other page */
+body:has(.cl-hero) .md-main .md-grid { max-width: 1620px; }
 
 /* Home, left column: logo, tagline and the key points, each point on one line. */
 .cl-hero ul { text-align: left; margin: .2em 0 0; padding-left: 1.2em; }

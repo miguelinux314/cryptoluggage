@@ -128,7 +128,10 @@ class Sandbox:
             XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
             XDG_RUNTIME_DIR=str(root / "run"),
             CRYPTOLUGGAGE_CACHE_DIR=str(root / "cache" / "cryptoluggage"),
-            CRYPTOLUGGAGE_NO_UPDATE_CHECK="1", CRYPTOLUGGAGE_NO_TPM="1", CRYPTOLUGGAGE_NO_FIDO2="1",
+            CRYPTOLUGGAGE_NO_UPDATE_CHECK="1", CRYPTOLUGGAGE_NO_FIDO2="1",
+            # The System info box says "TPM support: available": the examples force the broker backend, which only
+            # matters for that line (none of the example Luggages has a TPM keyslot to try).
+            CRYPTOLUGGAGE_TPM_BACKEND="daemon",
             TERM="xterm-256color", PROMPT_TOOLKIT_COLOR_DEPTH="DEPTH_24_BIT",
             PYTHONPATH=str(REPO), PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
             PYTHONDONTWRITEBYTECODE="1", CL_DOCS_ASSETS=str(REPO / "docs" / "assets"),
@@ -292,8 +295,9 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             if block.clean_env:                          # a user's shell: not this checkout's code, no `cl` shim
                 env.pop("PYTHONPATH", None)
                 env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if p != str(sb.root / "bin"))
-            if block.tpm:
+            if block.tpm:                                 # recording on a machine with a real TPM
                 env.pop("CRYPTOLUGGAGE_NO_TPM", None)
+                env.pop("CRYPTOLUGGAGE_TPM_BACKEND", None)
             if block.fido2:                              # the documentation-only software key, see fakekey.py
                 env.pop("CRYPTOLUGGAGE_NO_FIDO2", None)
                 env["CL_DOCS_FAKE_FIDO2"] = str(sb.root / "fakekey.json")

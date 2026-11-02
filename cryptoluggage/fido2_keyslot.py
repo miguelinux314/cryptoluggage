@@ -153,16 +153,10 @@ def _classify_uv_capability(info) -> str:
 
 
 _UV_CAPABILITY_MESSAGES = {
-    "none": "this key has no PIN or biometric capability at all - it will always be "
-            "touch-only, and cannot later start demanding a PIN.",
-    "unconfigured": "this key supports a PIN or biometric it doesn't have set up yet. If a "
-                    "PIN ever gets configured on it - by cryptoluggage or by any other "
-                    "application - this keyslot may silently stop unlocking (every Luggage "
-                    "enrolled to this key, at once). If that happens, re-run `key add fido` to "
-                    "re-enroll it.",
-    "active": "this key already requires its own PIN or biometric - cryptoluggage's "
-              "touch-only policy doesn't change that; every unlock through this key will "
-              "ask for it too.",
+    "none": "this key has no PIN or biometric, so it is touch-only.",
+    "unconfigured": "this key has no PIN set. If one is ever set (by anything), this slot can stop "
+                    "unlocking: re-run `key add fido` then.",
+    "active": "this key requires its own PIN or biometric: every unlock will ask for it.",
 }
 
 
@@ -321,6 +315,7 @@ class Fido2Factor(AEADKeyslotFactor):
         self._assertion_cache = {}       # luggage_id -> list[_Candidate]
         self._luggage_id = None          # set by wrap()/unwrap() - see device_id()
         self._enrollment_uv = None       # the uv flag observed on the candidate wrap() used
+        self.creating = False            # True once enrolment has to mint a fresh credential (an extra touch)
         self._last_unwrap_uv = {}        # slot_id -> uv flag observed for the winning candidate
         self.last_error = None
         self.product_name = None
@@ -595,6 +590,7 @@ class Fido2Factor(AEADKeyslotFactor):
             return {"created": False}
         except Fido2NoCredentialError:
             pass
+        self.creating = True
         self._create_credential()
         # The verification assertion: proves this exact unlock path reproduces a KEK,
         # rather than trusting the makeCredential response alone.

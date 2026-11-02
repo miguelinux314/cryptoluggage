@@ -25,7 +25,7 @@ from fake_fido2 import FakeCtap2Device
 
 from cryptoluggage import Luggage
 from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction
-from cryptoluggage.__main__ import _create_hardware_only_luggage
+from cryptoluggage.__main__ import Main, _create_hardware_only_luggage
 
 _REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -50,7 +50,7 @@ class _Base(test_tpmd.FakeTpmTestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def _create(self, keyslot, mode=None, no_auth=False, typed=("HARDWARE", "TRUST"),
+    def _create(self, keyslot, mode=None, no_auth=False, typed=("HARDWARE",),
                 device=None):
         """Run the creation with the typed confirmations in order (HARDWARE, then the existing
         flow's own: TRUST for fido, MACHINE / OS for tpm). Returns (luggage or None, output,
@@ -116,8 +116,9 @@ class TestFidoOnlyCreate(_Base):
         self.assertNotEqual(code, 0)
         self._assert_no_files()
 
-    def test_declined_enrolment_leaves_no_file(self):
-        luggage, out, code = self._create("fido", typed=("HARDWARE", "nope"))
+    def test_failed_enrolment_leaves_no_file(self):
+        with unittest.mock.patch.object(Main, "trust_hw_key", return_value=False):
+            luggage, out, code = self._create("fido")
         self.assertIsNone(luggage)
         self.assertNotEqual(code, 0)
         self.assertIn("NOT created", out)
@@ -147,7 +148,7 @@ class TestFidoOnlyCreate(_Base):
 
 class TestTpmOnlyCreate(_Base):
     def _check(self, mode, confirm, binding, **kwargs):
-        luggage, out, code = self._create("tpm", mode=mode, typed=("HARDWARE", confirm), **kwargs)
+        luggage, out, code = self._create("tpm", mode=mode, typed=("HARDWARE",), **kwargs)
         self.assertIsNone(code, msg=out)
         luggage.close()
         self.assertEqual(Luggage.public_keyslot_counts(self.path), {"tpm2": 1})
@@ -181,8 +182,9 @@ class TestTpmOnlyCreate(_Base):
         self.assertNotEqual(code, 0)
         self._assert_no_files()
 
-    def test_declined_enrolment_leaves_no_file(self):
-        luggage, out, code = self._create("tpm", mode="machine", typed=("HARDWARE", "nope"))
+    def test_failed_enrolment_leaves_no_file(self):
+        with unittest.mock.patch.object(Main, "add_tpm", return_value=False):
+            luggage, out, code = self._create("tpm", mode="machine")
         self.assertIsNone(luggage)
         self.assertNotEqual(code, 0)
         self._assert_no_files()
@@ -190,7 +192,7 @@ class TestTpmOnlyCreate(_Base):
     def test_no_tpm_access_leaves_no_file(self):
         with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "none"}):
             luggage, out, code = self._create("tpm", mode="machine",
-                                              typed=("HARDWARE", "MACHINE"))
+                                              typed=("HARDWARE",))
         self.assertIsNone(luggage)
         self.assertNotEqual(code, 0)
         self._assert_no_files()

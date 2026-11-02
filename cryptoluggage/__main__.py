@@ -1481,6 +1481,14 @@ class CliFido2Interaction(Fido2Interaction):
         self.numbered = False
         self.touches = 0
         self._acknowledged = 0
+        self.factor = None          # the Fido2Factor being enrolled: tells whether a credential is being created
+        self.extra_touches = 0      # touches the caller will still ask for after enrolment (e.g. a check)
+        self.fixed_total = None     # overrides the computed total (the check that follows an enrolment)
+
+    def _total_touches(self) -> int:
+        if self.fixed_total is not None:
+            return self.fixed_total
+        return (2 if getattr(self.factor, "creating", False) else 1) + self.extra_touches
 
     def prompt_up(self) -> None:
         _pause_working()
@@ -1489,13 +1497,13 @@ class CliFido2Interaction(Fido2Interaction):
             return
         self.acknowledge_touch()
         self.touches += 1
-        print(f"Touch your security key now (touch {self.touches})...")
+        print(f"Touch your security key now (touch {self.touches}/{self._total_touches()})...")
 
     def acknowledge_touch(self) -> None:
         """Say that the touch asked for last was received (numbered mode only; a no-op otherwise)."""
         if self.numbered and self._acknowledged < self.touches:
             self._acknowledged = self.touches
-            print(f"  Touch {self.touches} received.")
+            print(f"  Touch {self.touches}/{self._total_touches()} received.")
 
     def request_pin(self, permissions, rp_id):
         if self._pin is not None:
@@ -3396,7 +3404,7 @@ class Main:
             print(f"  {_short_slot_id(slot['slot_id'])}  {slot.get('type')}{device_note}  created {created}")
         return False
 
-    def trust_hw_key(self) -> bool:
+    def trust_hw_key(self, confirm: bool = True, interaction=None, extra_touches: int = 0) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
         Opening with it is touch-only, no PIN, by default (see README's "Hardware key
@@ -3409,14 +3417,20 @@ class Main:
         `ykman fido credentials delete` is the manual, cross-Luggage-destructive way to
         actually remove it from the key.
 
+        :param confirm: ask the typed TRUST confirmation (False when the caller, `cl create --fido2`, has
+          already asked for a stronger one that covers the same warnings).
+        :param interaction: share one CliFido2Interaction with the caller, so touch numbers continue.
+        :param extra_touches: touches the caller will ask for after this enrolment (counted in "touch n/N").
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
         if not self.luggage.envelope_active:
             print("This is a format_version 1 Luggage, so keyslots (including a FIDO2 one) "
                   "cannot be enrolled on it. Run `luggage upgrade` first.")
             return False
-        interaction = CliFido2Interaction()
+        interaction = interaction or CliFido2Interaction()
         factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS)
+        interaction.factor = factor
+        interaction.extra_touches = extra_touches
         try:
             info = factor.info()
         except Fido2NotAvailableError as ex:
@@ -3439,16 +3453,16 @@ class Main:
         product = factor.product_name or "this security key"
         print(f"Found: {product} (AAGUID {info.aaguid})")
         print(uv_capability_message(factor.uv_capability()))
-        confirm_text = "TRUST"
-        typed = prompt_toolkit.prompt(
-            "Opening will need only this key and a touch (no PIN): anyone who can touch it while it is "
-            "plugged in can open this Luggage.\n"
-            "A lost or reset key disables its slot in every Luggage it was enrolled in, so keep another "
-            "way in (your passphrase, or a second key).\n"
-            f"Type exactly the following to proceed:\n{confirm_text}\n> ")
-        if typed != confirm_text:
-            print("Typed text did not match. No key was enrolled.")
-            return False
+        if confirm:
+            confirm_text = "TRUST"
+            typed = prompt_toolkit.prompt(
+                "Opening will need only this key and a touch (no PIN): anyone who can touch it while it is "
+                "plugged in can open this Luggage. A lost or reset key disables its slot in every Luggage "
+                "it was enrolled in, so keep another way in.\n"
+                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. No key was enrolled.")
+                return False
         interaction.numbered = True
         try:
             factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
@@ -3463,7 +3477,7 @@ class Main:
         return True
 
     def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False,
-               no_auth: bool = False) -> bool:
+               no_auth: bool = False, confirm: bool = True) -> bool:
         """Enroll this machine's TPM as an additional way to unlock this Luggage.
 
         Not a command of its own - `key add tpm <mode>` (or the guided `key add`) is the
@@ -3509,11 +3523,11 @@ class Main:
         level = chosen[0]
         require_auth = not parse_bool_flag(no_auth)
         if level == "session":
-            return self.trust_machine(bind="none", session=True, require_auth=True)
-        return self.trust_machine(bind=level, session=False, require_auth=require_auth)
+            return self.trust_machine(bind="none", session=True, require_auth=True, confirm=confirm)
+        return self.trust_machine(bind=level, session=False, require_auth=require_auth, confirm=confirm)
 
     def trust_machine(self, bind: str = "none", session: bool = False,
-                      require_auth: bool = True) -> bool:
+                      require_auth: bool = True, confirm: bool = True) -> bool:
         """Enroll this machine's TPM (the level-agnostic implementation behind `key add tpm`,
         which only ever asks for machine, os or session).
 
@@ -3580,56 +3594,36 @@ class Main:
 
         if require_auth:
             preamble = (
-                "Seals the master key inside this TPM chip, plus a local per-user secret kept "
-                "outside the Luggage (never backed up with it). Losing that secret, or moving "
-                "the Luggage to another machine, disables ONLY this keyslot - your passphrase "
-                "and any other keyslot keep working.\n\n"
-                "Anyone who can run commands as you on this machine can open the Luggage this "
-                "way, no typing needed - your screen lock is the only barrier.")
+                "Seals the master key in this TPM, plus a local secret kept outside the Luggage (never "
+                "copied with it). Losing that secret, or moving the Luggage to another machine, "
+                "disables only this keyslot.\n"
+                "Anyone who can run commands as you here opens the Luggage unattended: your screen "
+                "lock is the only barrier.")
         else:
             preamble = (
-                "Seals the master key inside this TPM chip - no local secret file at all, "
-                "anywhere: booting into the right PCR state is the ONLY thing that opens "
-                "this keyslot. There is nothing to lose, sync, or leak, but also nothing to "
-                "revoke short of removing this keyslot from the Luggage itself (key remove) "
-                "or changing the PCR state that gates it.\n\n"
-                "Anyone (or anything) that can reach this TPM while the machine is in this "
-                "exact boot state can open the Luggage this way, no typing and no secondary "
-                "secret needed at all - your screen lock and whoever can query the TPM are "
-                "the only barriers.")
+                "Seals the master key in this TPM with no local secret: the boot state is the only gate.\n"
+                "Anyone who can reach this TPM in that state opens the Luggage unattended.")
         level_texts = {
-            "none": (
-                "No PCR binding - keeps working across every update, forever, until the TPM "
-                "is cleared.",
-                "PERMANENT"),
-            "session": (
-                "No PCR binding; the secret lives in tmpfs, not your home dir - stops working "
-                "at the next reboot, by design.",
-                "REBOOT"),
-            "machine": (
-                "Lapses on a firmware/UEFI update, a firmware-setting change (boot order, "
-                "Secure Boot on/off, CPU/memory options), or added/removed option-ROM "
-                "hardware. Survives kernel, bootloader, and OS updates.",
-                "MACHINE"),
-            "os": (
-                "Lapses on a shim/GRUB/systemd-boot update, a Secure Boot cert/dbx update, an "
-                "MOK change, or toggling Secure Boot. A plain kernel update: survives with "
-                "GRUB (Debian/Ubuntu default), lapses with a unified/EFI-stub kernel booted "
-                "directly by firmware.",
-                "OS"),
+            "none": ("No PCR binding: keeps working across updates until the TPM is cleared.", "PERMANENT"),
+            "session": ("No PCR binding; the secret lives in tmpfs: stops working at the next reboot, "
+                        "by design.", "REBOOT"),
+            "machine": ("Lapses on a firmware/UEFI update or a firmware-setting change (boot order, "
+                        "Secure Boot). Survives kernel, bootloader and OS updates.", "MACHINE"),
+            "os": ("Lapses on a bootloader or Secure Boot certificate update. A plain kernel update is "
+                   "fine with GRUB.", "OS"),
         }
         level_key = "session" if (session and bind == "none") else bind
         level_text, confirm_text = level_texts[level_key]
-        message = preamble + "\n\n" + level_text
+        message = preamble + "\n" + level_text
         if session and level_key != "session":
-            message += ("\n\nsession=true: the secret also lives in tmpfs, not your home "
-                       "dir - stops working at the next reboot too.")
-        _print_message_box(message)
-        typed = prompt_toolkit.prompt(
-            f"Type exactly the following to proceed:\n{confirm_text}\n> ")
-        if typed != confirm_text:
-            print("Typed text did not match. No keyslot was enrolled.")
-            return False
+            message += "\nsession=true: it also stops working at the next reboot."
+        if confirm:       # `cl create --tpm-*` asks its own, stronger HARDWARE confirmation instead
+            _print_message_box(message)
+            typed = prompt_toolkit.prompt(
+                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+            if typed != confirm_text:
+                print("Typed text did not match. No keyslot was enrolled.")
+                return False
 
         try:
             slot_id = self.luggage.enroll_keyslot(factor)
@@ -3911,7 +3905,7 @@ def _fido2_device_source_for_index(index):
 
 
 def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollback=False,
-                    fido2_device_index=None):
+                    fido2_device_index=None, interaction=None):
     """The FIDO2 gates and attempt (ROADMAP.md's `cl open` integration), tried BEFORE the
     ordinary passphrase prompt.
 
@@ -3928,7 +3922,7 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         return None
     if not cryptoluggage.Luggage.fido2_keyslots_present(expanded_path):  # gate 1
         return None
-    interaction = CliFido2Interaction()
+    interaction = interaction or CliFido2Interaction()
     factor = Fido2Factor(interaction=interaction, allow_low_pin_retries=force_fido2,
                          device_source=_fido2_device_source_for_index(fido2_device_index))
     try:
@@ -4172,13 +4166,16 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                   "PCR 0-3) or --tpm-os (bound to the boot chain, PCR 4,7).")
             sys.exit(-1)
     what = "this security key" if keyslot == "fido" else "this machine's TPM"
-    lapse = ("A lost or reset key" if keyslot == "fido" else
-             "A TPM reset or a firmware change" if mode == "machine" else
-             "A TPM reset or a boot-chain (bootloader/Secure Boot) change")
+    lapse = ("a lost or reset key" if keyslot == "fido" else
+             "a TPM reset or a firmware change" if mode == "machine" else
+             "a TPM reset or a boot-chain (bootloader/Secure Boot) change")
+    access = ("with a touch (no PIN): anyone who can touch the plugged-in key can open it"
+              if keyslot == "fido" else
+              "unattended: anyone who can run commands as you on this machine can open it")
     confirm_text = "HARDWARE"
     typed = prompt_toolkit.prompt(
-        f"This Luggage will have NO passphrase: only {what} will open it.\n"
-        f"{lapse} means the data is gone for good.\n"
+        f"This Luggage will have NO passphrase: only {what} will open it, {access}.\n"
+        f"If {lapse}, the data is gone for good.\n"
         f"Type exactly the following to proceed:\n{confirm_text}\n> ")
     if typed != confirm_text:
         print("Typed text did not match. Nothing was created.")
@@ -4194,11 +4191,12 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             sys.exit(-1)
         passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
         main = Main(luggage=luggage)
+        touch_interaction = CliFido2Interaction()      # one object: touches are numbered across the whole flow
         if keyslot == "fido":
-            enrolled = main.trust_hw_key()
+            enrolled = main.trust_hw_key(confirm=False, interaction=touch_interaction, extra_touches=1)
         else:
             enrolled = main.add_tpm(machine=(mode == "machine"), os=(mode == "os"),
-                                    no_auth=no_auth)
+                                    no_auth=no_auth, confirm=False)
         if not enrolled:
             raise _HardwareCreateFailed("the hardware keyslot was not enrolled")
         wanted_type = "fido2" if keyslot == "fido" else "tpm2"
@@ -4210,13 +4208,14 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         luggage.close()
         luggage = None
 
-        print("Checking that the new keyslot opens the Luggage on its own "
-              "(touch the key again if asked)...")
+        print("Now checking that the new keyslot opens the Luggage on its own.")
         try:
             if keyslot == "fido":
+                touch_interaction.fixed_total = touch_interaction.touches + 1
                 try:
                     luggage = _try_fido2_open(create_path, legacy=False, no_fido2=False,
-                                              force_fido2=True)
+                                              force_fido2=True, interaction=touch_interaction)
+                    touch_interaction.acknowledge_touch()
                 except SystemExit:
                     luggage = None
             else:

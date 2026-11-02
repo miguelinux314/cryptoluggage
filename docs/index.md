@@ -44,7 +44,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     ^ quit
     ```
 
-=== "2. Add and find secrets"
+=== "2. Keep secrets"
 
     [Store secret identities](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
@@ -61,7 +61,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     $ cl secret cat vault.lug example.org
     ```
 
-=== "3. Add, view and manage files"
+=== "3. Hide files"
 
     [Store files](using/files.md) (including documents and images) in the luggage, then [view and manage](using/files.md) them.
 

@@ -11,24 +11,10 @@ hide:
 Encrypted vaults for secrets and files, in one portable `.lug` file.
 { .cl-tagline }
 
-<div class="cl-cards" markdown>
-<div markdown>
-**Secrets and files**<br>
-Structured secrets, an encrypted file tree, one file to back up.
-</div>
-<div markdown>
-**Many ways in**<br>
-Passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.
-</div>
-<div markdown>
-**Safe at rest**<br>
-Stolen copies of every vault on your disks reveal nothing useful.
-</div>
-<div markdown>
-**Scriptable**<br>
-Every command works one-shot: `cl secret cat vault.lug github`.
-</div>
-</div>
+- **Secrets and files**: structured secrets, an encrypted file tree, one file to back up.
+- **Many ways in**: passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.
+- **Safe at rest**: stolen copies of every vault on your disks reveal nothing useful.
+- **Scriptable**: every command works one-shot, `cl secret cat vault.lug github`.
 
 ```bash
 pip install cryptoluggage

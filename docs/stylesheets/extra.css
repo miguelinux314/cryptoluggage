@@ -42,10 +42,6 @@ pre.cl-logo code { background: none; padding: 0; overflow: visible; color: var(-
 
 /* Home page tagline and cards */
 .cl-tagline { text-align: center; font-size: 1.05rem; margin: .2em auto 1.4em; max-width: 36rem; }
-.cl-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .8rem; margin: 1.2em 0; }
-.cl-cards > div { border: 1px solid var(--md-default-fg-color--lightest); border-top: 3px solid var(--cl-accent);
-  border-radius: 4px; padding: .6rem .9rem; }
-.cl-cards p { margin: .3em 0; }
 .md-typeset .mermaid { text-align: center; }
 
 .cl-hide { display: none; }

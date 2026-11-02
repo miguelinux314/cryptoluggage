@@ -38,22 +38,23 @@ hide:
 
 === "3. Add files"
 
-    Store a text file and an image in the luggage, then list and display them.
+    Store files and images in the luggage, too.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
     ! cp "$CL_DOCS_ASSETS/debian.png" debian.png
-    $ cl file import vault.lug notes.txt /notes.txt
-    $ cl file import vault.lug debian.png /img/debian.png
-    $ cl file ls vault.lug
-    $ cl file cat vault.lug /notes.txt
-    $~ cl file icat vault.lug /img/debian.png
-    % image assets/debian.png
+    $ cl open vault.lug
+    ^ file import notes.txt /notes.txt
+    ^ file import debian.png /img/debian.png
+    ^ file ls
+    ^ file cat /notes.txt
+    ^~ file icat /img/debian.png | assets/debian.png
+    ^ quit
     ```
 
 === "4. Unlock with the TPM"
 
-    Bind a key to this machine's TPM, then open the luggage without typing a passphrase.
+    Bind a key to this machine's TPM, then open the luggage without typing a passphrase. Great for scripting via the CLI interface.
 
     ```cl-example
     @recorded tpm-demo

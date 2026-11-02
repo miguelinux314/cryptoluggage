@@ -20,7 +20,8 @@ $ cl key add demo.lug --type recovery --output code.pdf
     the typed confirmation of the ``$`` line above it. Passphrase prompts are answered automatically
     and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
     story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
-    says ``@fails``. ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
+    says ``@fails``. ``^~ cmd | PICTURE`` shows a command as typed into the session without running it, then the picture;
+    ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
     ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
     build machine cannot do, e.g. a real TPM) instead of running anything. ``@tpm`` (only while
@@ -158,6 +159,10 @@ class Block:
                 self.recorded = line.split(None, 1)[1].strip()
             elif line.strip() == "@tpm":
                 self.tpm = True
+            elif line.startswith("^~ "):                        # typed in the shown session but not run: "cmd | picture"
+                if not self.steps:
+                    raise PluginError("cl-example: '^~ input' before any command")
+                self.steps[-1]["script"].append("~" + line[3:])
             elif line == "^" or line.startswith("^ "):          # a bare ^ types just Enter
                 if not self.steps:
                     raise PluginError("cl-example: '^ input' before any command")
@@ -261,9 +266,10 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
                 raise PluginError(
                     f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` exited {res.returncode}:\n"
                     f"{ansi.strip(res.output)[-1500:]}")
-            if len(res.typed) != len(step["answers"]) + len(step["script"]):
+            sent = [w for w in step["script"] if not w.startswith("~")]
+            if len(res.typed) != len(step["answers"]) + len(sent):
                 raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was given "
-                                  f"{step['answers'] + step['script']} but only {res.typed} were typed")
+                                  f"{step['answers'] + sent} but only {res.typed} were typed")
             if res.returncode == 0 and expected_fail:
                 raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was expected "
                                   "to fail (@fails) but exited 0")
@@ -284,7 +290,17 @@ def _render(shown: list[dict], indent: str) -> str:
         cmd = ansi.to_html(step["cmd"])
         parts.append(f'<span class="cl-cmd"><span class="cl-ps">$</span> {cmd}</span>')
         if step["out"]:
-            parts.append(_protect_blank(ansi.to_html(step["out"])))
+            buf = []
+            for line in step["out"].split("\n"):
+                if line.startswith(clrun.IMAGE_MARK):
+                    if buf:
+                        parts.append(_protect_blank(ansi.to_html("\n".join(buf))))
+                        buf = []
+                    parts.append(f'<img class="cl-icat" src="{line[len(clrun.IMAGE_MARK):]}" alt="">')
+                else:
+                    buf.append(line)
+            if buf:
+                parts.append(_protect_blank(ansi.to_html("\n".join(buf))))
         if step.get("image"):
             parts.append(f'<img class="cl-icat" src="{step["image"]}" alt="">')
     body = "\n".join(parts)

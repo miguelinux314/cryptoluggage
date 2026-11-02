@@ -53,20 +53,33 @@ def _sgr(char) -> str:
     return "\x1b[%sm" % ";".join(codes) if codes else "\x1b[0m"
 
 
-def render(screen: pyte.Screen) -> str:
-    """The screen as text: one line per row, SGR codes where the style changes, trailing blanks dropped."""
-    lines = []
-    for y in range(screen.lines):
-        row = screen.buffer[y]
-        parts, current = [], "\x1b[0m"
-        for x in range(screen.columns):
-            ch = row[x]
-            style = _sgr(ch)
-            if style != current:
-                parts.append(style)
-                current = style
-            parts.append(ch.data)
-        lines.append("".join(parts).rstrip())
+def _row(screen: pyte.Screen, y: int) -> str:
+    row = screen.buffer[y]
+    parts, current = [], "\x1b[0m"
+    for x in range(screen.columns):
+        ch = row[x]
+        style = _sgr(ch)
+        if style != current:
+            parts.append(style)
+            current = style
+        parts.append(ch.data)
+    return "".join(parts).rstrip()
+
+
+IMAGE_MARK = "\x00IMG\x00"
+
+
+def render(screen: pyte.Screen, insertions: list | None = None) -> str:
+    """The screen as text: one line per row, SGR codes where the style changes, trailing blanks dropped.
+
+    insertions: (row, ansi_prefix, text, image) tuples - a command shown as typed at that row without having been
+    run (e.g. kitty's icat), followed by its picture as a marker line."""
+    lines = [_row(screen, y) for y in range(screen.lines)]
+    for row, prefix, text, image in sorted(insertions or [], reverse=True):
+        extra = [f"{prefix} {text}"]
+        if image:
+            extra.append(IMAGE_MARK + image)
+        lines[row:row] = extra
     while lines and not re.sub(r"\x1b\[[0-9;]*m", "", lines[-1]).strip():
         lines.pop()
     return "\n".join(lines)
@@ -80,6 +93,7 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
     answers = list(answers)
     script = list(script or [])                     # typed, one per idle moment, into a running shell/prompt
     idle = 0.0
+    insertions: list = []
     env = dict(env, COLUMNS=str(columns), LINES="50")
     pid, fd = pty.fork()
     if pid == 0:                                    # child
@@ -134,6 +148,11 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             shown = cursor_line.rstrip()
             at_prompt = shown.endswith((":", "◑")) and not SECRET_PROMPT_RE.search(shown)
             if script and idle >= 0.8 and at_prompt:
+                while script and script[0].startswith("~"):      # shown as typed, never sent
+                    text, _, image = script.pop(0)[1:].partition(" | ")
+                    prefix = re.sub(r" +((?:\x1b\[[0-9;]*m)*)$", r"\1", _row(screen, screen.cursor.y))
+                    insertions.append((screen.cursor.y, prefix, text.strip(), image.strip()))
+            if script and idle >= 0.8 and at_prompt:
                 word = script.pop(0)
                 typed.append(word)
                 os.write(fd, (word + "\r").encode())
@@ -166,4 +185,4 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
     code = os.waitstatus_to_exitcode(status)
     if timed_out and code == 0:
         code = -9
-    return Result(render(screen), code, typed)
+    return Result(render(screen, insertions), code, typed)

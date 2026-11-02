@@ -6369,35 +6369,34 @@ class TestRollbackDetector(unittest.TestCase):
             if os.path.exists(backup_path):
                 os.remove(backup_path)
 
-    # --- advisory, plaintext generation mirror on the params row (2026-10-13) ------------
+    # --- no plaintext write counter in the file (2026-11-02) ------------------------------
 
-    def test_inspect_reports_generation_without_a_passphrase(self):
-        """LuggageParams.generation: a best-effort, PLAINTEXT mirror of the encrypted
-        central index's own generation, readable via Luggage.inspect() with no passphrase -
-        advisory only, never the authoritative value the real rollback check uses (see
-        test_generation_mirror_never_used_by_the_real_rollback_check below)."""
+    def test_file_never_exposes_a_plaintext_generation(self):
+        """The plaintext params row used to mirror the central index's generation (how many times the
+        file had been written) for anyone holding the file. It is not written any more, and
+        Luggage.inspect() no longer reports it."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=2, kdf="pbkdf2", allow_pbkdf2=True) as l:
-                self.assertEqual(Luggage.inspect(path)["generation"], 0)
+                self.assertNotIn("generation", Luggage.inspect(path))
                 l.secrets["k1"] = _v2_secret("v1")
                 l.secrets["k2"] = _v2_secret("v2")
-            info = Luggage.inspect(path)
-            with Luggage(path=path, passphrase=password) as reopened:
-                cursor = reopened.db_conn.cursor()
-                real_generation = CentralIndex.read(
-                    cursor, reopened.master_aead, format_version=2).generation
-            self.assertEqual(info["generation"], real_generation)
-            self.assertGreater(info["generation"], 0)
+            self.assertNotIn("generation", Luggage.inspect(path))
+            conn = sqlite3.connect(path)
+            try:
+                row = conn.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
+            finally:
+                conn.close()
+            self.assertNotIn(b"generation", bytes(row[0]))
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_generation_mirror_never_used_by_the_real_rollback_check(self):
-        """Tampering with the PLAINTEXT mirror alone (no master key needed) must never fool
-        the real rollback check - it only ever trusts the encrypted CentralIndex.generation,
-        confirming the advisory field carries no authority of its own."""
+    def test_old_plaintext_generation_is_ignored_and_the_real_rollback_check_unaffected(self):
+        """A file written by an earlier 4.0.1 dev build still carries the plaintext field. It is
+        ignored on load (nothing trusts it), a forged value changes nothing, and it is dropped
+        the next time the params row is saved."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -6405,23 +6404,25 @@ class TestRollbackDetector(unittest.TestCase):
                 l.secrets["k"] = _v2_secret("v")
             conn = sqlite3.connect(path)
             try:
-                row = conn.execute(
-                    "SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
-                params = LuggageParams.loads(row[0])
-                params.generation = 999999  # absurdly inflated, no master key needed to do this
+                row = conn.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
+                fields = json.loads(bytes(row[0]))
+                fields["generation"] = 999999            # absurdly inflated, no master key needed to do this
                 conn.execute("UPDATE token_store SET token=? WHERE id=?",
-                             (params.dumps(), Luggage.params_id))
+                             (json.dumps(fields).encode(), Luggage.params_id))
                 conn.commit()
             finally:
                 conn.close()
-            self.assertEqual(Luggage.inspect(path)["generation"], 999999)  # the forged mirror
+            self.assertNotIn("generation", Luggage.inspect(path))
             with Luggage(path=path, passphrase=password) as l:
-                # The real check is unaffected: no PossibleRollbackDetected (nothing on the
-                # encrypted side went backward), and the next write re-syncs the mirror back
-                # to the TRUE value, overwriting the forged one.
-                l.check_rollback_detector()
-                l.secrets["k2"] = _v2_secret("v2")
-            self.assertLess(Luggage.inspect(path)["generation"], 999999)
+                l.check_rollback_detector()               # no PossibleRollbackDetected: nothing trusts the field
+            with Luggage(path=path, passphrase=password) as l:
+                l.change_passphrase(_random_password())   # saves the params row again
+            conn = sqlite3.connect(path)
+            try:
+                row = conn.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
+            finally:
+                conn.close()
+            self.assertNotIn(b"generation", bytes(row[0]))
         finally:
             if os.path.exists(path):
                 os.remove(path)

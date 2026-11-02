@@ -959,13 +959,6 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                         ]))
                     else:
                         rows.append(("Rollback check", "not present", _BOX_WARN_STYLE))
-                # Advisory, uncolored - never the authoritative value a real rollback check
-                # uses (that's always the encrypted index's own generation, which needs the
-                # master key - see LuggageParams.generation's own docstring). Shown so an
-                # external, passphrase-less observer can compare it against their OWN prior
-                # reading of this same field, taken themselves at some earlier point.
-                if info.get("generation") is not None:
-                    rows.append(("Generation (advisory)", str(info["generation"])))
 
     # Lead with identity/trust at a glance (owner's request) - Name, Files, Luggage ID,
     # SHA-256, Format version and Rollback check if present (they won't be if the file

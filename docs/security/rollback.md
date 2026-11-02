@@ -29,7 +29,7 @@ flowchart TD
 - **Updated** at open time and after a re-key, not on every write.
 - **Honest scope**: a local trust anchor, not a cryptographic guarantee. It can only warn if *this machine* has seen
   a newer generation, and it needs the state directory to be outside whatever storage the attacker reaches.
-- `cl info` shows `Generation (advisory)` from the plaintext params. It is forgeable and **never** what the check
-  compares; the check re-derives it from the authenticated index.
+- **The file carries no write counter in plaintext.** The generation lives only inside the encrypted index (and in
+  the signed local record), so someone holding the file cannot tell how often it was edited.
 - `cl info --check` is the read-only version; the API is `Luggage(..., update_rollback_detector=False)` then
   `check_rollback_detector()`.

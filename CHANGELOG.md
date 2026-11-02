@@ -12,6 +12,12 @@
   text, whose later lines printed at a deeper indent. Text with any other line, duplicate keys or no such lines is
   still kept verbatim in one `value` field.
 
+### Changed: no plaintext write counter in the file
+- The plaintext params row no longer mirrors the central index's generation, and `cl info` / `Luggage.inspect()` no longer
+  show `Generation (advisory)`: it told anyone holding the file how many times it had been written. The real rollback
+  check never used it (it reads the encrypted index and the signed local record). Files from earlier dev builds that
+  still carry the field are read as before and lose it the next time their params row is saved.
+
 ### Verified: the FIDO2 keyslot on a real security key (2026-11-02)
 - Enrolling and opening through a real YubiKey works (the owner tested it); until now it had only run against the
   software authenticator.

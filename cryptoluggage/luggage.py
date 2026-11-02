@@ -894,8 +894,8 @@ class LuggageParams:
             })
         if self.luggage_id is not None:
             params_dict["luggage_id"] = self.luggage_id
-        if self.generation is not None:
-            params_dict["generation"] = self.generation
+        # No plaintext "generation" is written any more (2026-11-02): it told anyone holding the file how
+        # many times it had been written. Files that still carry one lose it the next time this row is saved.
         return json.dumps(params_dict).encode("utf-8")
 
     @staticmethod
@@ -948,7 +948,6 @@ class LuggageParams:
                     format_version=param_dict.get("format_version", 1),
                     kdf=param_dict.get("kdf", "pbkdf2"),
                     luggage_id=param_dict.get("luggage_id"),
-                    generation=param_dict.get("generation"),
                     **argon2_kwargs,
                 )
             except InvalidLuggageParamsError:
@@ -1752,29 +1751,6 @@ class CentralIndex:
             token = master_aead.encrypt_binary(link_plaintext, aad=aad)
             cursor.execute("INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
                            (link_id, token))
-        self._sync_generation_to_params_row(cursor)
-
-    def _sync_generation_to_params_row(self, cursor: sqlite3.Cursor) -> None:
-        """Best-effort mirror of this generation into the PLAINTEXT params row (id=-1), so
-        an external observer with no master key can read it - see LuggageParams.generation's
-        own docstring for exactly what this does and does not guarantee (advisory only,
-        never the authoritative value a real rollback check uses). Deliberately swallows any
-        failure here (a corrupted/legacy params row, a missing one, ...): this is a nice-to-
-        have sync, never allowed to block or break the real index write it rides along with.
-        """
-        try:
-            cursor.execute("SELECT token FROM token_store WHERE id = ?", (Luggage.params_id,))
-            row = cursor.fetchone()
-            if row is None:
-                return
-            params = LuggageParams.loads(row[0])
-            if params.generation == self.generation:
-                return
-            params.generation = self.generation
-            cursor.execute("UPDATE token_store SET token = ? WHERE id = ?",
-                           (params.dumps(), Luggage.params_id))
-        except Exception:
-            pass
 
     @classmethod
     def read(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", format_version: int) -> "CentralIndex":
@@ -3879,13 +3855,6 @@ class Luggage:
             raise
         self.db_conn.commit()
         self.params = params
-        # params (as passed in by the caller) generally has no opinion on `generation` - the
-        # authoritative value only lands on disk once _v2_write_keyslots's own index.write()
-        # runs, right before this commit, via CentralIndex._sync_generation_to_params_row.
-        # Re-read it fresh here so self.params.generation (purely advisory - see
-        # LuggageParams.generation's own docstring) does not go stale in THIS process until
-        # the next reopen.
-        self.params.generation = self._v2_current_generation()
         self._unlocked_slot_id = new_slot["slot_id"]
         self._unlocked_slot_type = PassphraseFactor.slot_type
         # The master key did not change, so the signing key the rollback record is signed with
@@ -5574,7 +5543,6 @@ class Luggage:
                 # Advisory only - see LuggageParams.generation's own docstring for exactly
                 # what this does and does not guarantee (never the authoritative value a
                 # real rollback check uses, which always needs the master key instead).
-                info["generation"] = params.generation
                 # Password-less green/blue/unknown signal - see this method's own docstring
                 # for exactly what each means. Reuses the "sha256" already computed above -
                 # never hashes the file twice.

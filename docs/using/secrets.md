@@ -3,13 +3,6 @@
 A secret has a **name** and one or more **identities** (accounts); each identity has typed fields
 (`user`, `pass`, an OTP seed, ...) and optional attached files. Names can contain spaces.
 
-```cl-example
-@fresh
-! printf 'github,"user: me\npass: hunter2"\nbank,"iban: ES00 1234"\n' > accounts.csv
-$ cl create vault.lug --exit-after-create
-$ cl secret import vault.lug accounts.csv
-```
-
 ## List
 
 ```cl-example
@@ -54,17 +47,6 @@ the same menus. For bulk work use [`secret import`](export.md).
 (`--prefix` changes that), to move a long password to a phone without typing.
 
 ![QR screenshot](../assets/qr_screenshot.png)
-
-## Delete
-
-```cl-example
-@fresh
-! printf 'github,"user: me"\nbank,"iban: ES00"\n' > accounts.csv
-! cl create vault.lug --exit-after-create
-! cl secret import vault.lug accounts.csv
-$ cl secret rm vault.lug bank
-$ cl secret ls vault.lug
-```
 
 ## Generate a password
 

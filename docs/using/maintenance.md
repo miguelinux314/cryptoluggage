@@ -55,8 +55,3 @@ A format-1 Luggage (anything from before 4.0.0) is upgraded **only on request**:
 `cl key pass`. It takes a `.bak` first and re-encrypts everything in a single transaction, so an interruption leaves
 the original untouched. There is no downgrade.
 
-```cl-example
-@fresh
-! cl create vault.lug --exit-after-create
-$ cl luggage upgrade vault.lug
-```

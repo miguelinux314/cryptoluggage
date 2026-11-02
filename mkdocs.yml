@@ -20,10 +20,12 @@ theme:
     - navigation.tabs
     - navigation.sections
     - navigation.top
-    - navigation.footer
     - search.highlight
     - content.code.copy
     - toc.follow
+
+extra:
+  generator: false
 
 extra_css:
   - stylesheets/extra.css
@@ -51,9 +53,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Get started:
-      - Install: install.md
-      - Quick start: quickstart.md
+  - Install: install.md
   - Using:
       - Secrets: using/secrets.md
       - Files: using/files.md
@@ -76,5 +76,4 @@ nav:
       - Limits: security/limits.md
   - Reference:
       - Commands: reference/commands.md
-      - Environment: reference/environment.md
       - Changelog: changelog.md

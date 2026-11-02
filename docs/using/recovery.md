@@ -3,14 +3,6 @@
 A spare way in for the day the hardware key is lost or the TPM is reset: a random **160-bit code** written to a
 one-page A4 PDF. Mechanically it is an ordinary passphrase keyslot whose passphrase the machine chose.
 
-```cl-example
-@fresh
-! cl create vault.lug --exit-after-create
-$ cl key add vault.lug --type recovery --output recovery.pdf
-> n
-> OPEN
-```
-
 | | |
 |---|---|
 | Shown on the terminal | **never** |

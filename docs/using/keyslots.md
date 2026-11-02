@@ -29,25 +29,9 @@ $ cl key list vault.lug
 Use the 6-character id, or any unique prefix of 4+ characters. `rm` is short for `remove`. No passphrase is
 asked again: if you lost one way in, you must still be able to clean up its slot.
 
-```cl-example
-@fresh
-! cl create vault.lug --exit-after-create
-! cl key add vault.lug --type pass
-$ cl key list vault.lug
-$ cl key rm vault.lug --slot-id <id2>
-```
-
 !!! warning "The last keyslot cannot be removed"
     A Luggage with no keyslot is unopenable for ever: the master key is random, there is nothing to fall back to.
     Enroll the replacement first.
-
-```cl-example
-@fresh
-@fails
-! cl create vault.lug --exit-after-create
-$ cl key list vault.lug
-$ cl key rm vault.lug --slot-id <id1>
-```
 
 !!! note "Removing is not rotating"
     Revoking a slot removes a way *in*. It does not re-encrypt the Luggage, so it is no remedy for a key someone

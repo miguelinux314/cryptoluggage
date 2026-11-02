@@ -17,14 +17,6 @@
 `check`, `backup`, `compact`, `passgen`, `sign` and the secret/file shortcuts are listed in the
 [shell page](../using/shell.md#shortcuts).
 
-## Live help
-
-The text below is the output of `cl help -v` from this very build.
-
-```cl-example
-$ cl help -v
-```
-
 ## Removed names
 
 No aliases are kept: `keys`, `key-add`, `key-revoke`, `trust-hw-key`, `trust-machine`, `repass`, `passwd`,

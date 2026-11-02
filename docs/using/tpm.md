@@ -14,14 +14,6 @@ dictionary-attack lockout of unrelated objects. Instead cryptoluggage installs a
 its own sealed format; it cannot clear, persist, import, export, sign or quote. Your user joins a separate
 `cryptoluggage-tpm` group that only reaches the daemon's socket. Nothing is stored on the chip between requests.
 
-```mermaid
-flowchart LR
-  cl["cl (your user<br/>group cryptoluggage-tpm)"] -- "unix socket<br/>hello / seal / unseal" --> d["cryptoluggage-tpmd<br/>(SupplementaryGroups=tss)"]
-  d -- "/dev/tpmrm0" --> tpm[(TPM)]
-  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
-  class d acc;
-```
-
 ## Install, check, remove
 
 Debian/systemd for now; elsewhere the script is printed for manual review. Machine-level: no Luggage, no passphrase.
@@ -31,10 +23,6 @@ $ cl tpm install --print-only   # print the script and do nothing else
 $ cl tpm install                # print, ask for INSTALL, then run via sudo
 $ cl tpm info                   # read-only: which route (daemon / direct / none)
 $ cl tpm uninstall              # remove the service; touches no users, groups or keyslots
-```
-
-```cl-example
-$ cl tpm info
 ```
 
 ## Enrol

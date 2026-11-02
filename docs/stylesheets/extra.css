@@ -50,3 +50,5 @@ pre.cl-logo .md-code__nav { display: none; }
 /* Home page: the logo starts right under the tabs (no hidden-title spacer, no top padding). */
 .md-content__inner:has(.cl-hide) { margin-top: 0; padding-top: 0; }
 .md-content__inner:has(.cl-hide)::before { display: none; }
+
+.md-footer, .md-footer-meta { display: none; }

@@ -36,5 +36,4 @@ columns are skipped with a warning naming the row.
 ! cl create vault.lug --exit-after-create
 ! cl file import vault.lug a.txt /a.txt
 $ cl file extract vault.lug / dump
-$ ls dump
 ```

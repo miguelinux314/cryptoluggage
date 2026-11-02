@@ -11,12 +11,6 @@ pip install 'cryptoluggage[pdf]'   # + printable recovery sheets
 | Platform | Linux (primary), macOS, Windows (last resort: [no file permissions](security/limits.md#file-permissions)) |
 | `cl` | same as `python -m cryptoluggage` |
 
-Check what this machine supports:
-
-```cl-example
-$ cl util info --quiet
-```
-
 ??? note "Optional pieces"
     - **FIDO2 key**: `fido2` is a normal dependency; nothing else to install. See [Hardware key](using/fido2.md).
     - **TPM**: Linux only, needs a one-time privileged install of the `cryptoluggage-tpmd` broker. See [TPM](using/tpm.md).

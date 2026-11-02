@@ -7,7 +7,7 @@ PORT      ?= 8000
 RUN        = $(CONTAINER) run --rm $(if $(filter podman,$(CONTAINER)),--userns=keep-id --user $$(id -u):$$(id -g),--user $$(id -u):$$(id -g)) \
              -e HOME=/tmp -e NO_MKDOCS_2_WARNING=true -v "$(CURDIR)":/work:Z -w /work
 
-.PHONY: docs docs-image docs-serve docs-clean
+.PHONY: docs docs-image docs-serve docs-clean serve
 
 docs-image:
 	$(CONTAINER) build -f Containerfile.docs -t $(IMAGE) .
@@ -19,6 +19,9 @@ docs: docs-image
 # Live preview on http://localhost:$(PORT)
 docs-serve: docs-image
 	$(RUN) -p $(PORT):8000 $(IMAGE) mkdocs serve -a 0.0.0.0:8000
+
+# `make serve`: build the image if needed, then serve the manual with live reload in the container
+serve: docs-serve
 
 docs-clean:
 	rm -rf site .cache/cl-example

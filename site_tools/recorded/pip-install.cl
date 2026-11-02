@@ -1,4 +1,6 @@
-@cut ^Get:1 .*InRelease | ^Collecting cryptoluggage => [... apt update and apt install run ...]
+@cut ^Get:1 .*InRelease | ^Installing: => [... apt update runs ...]
+@cut ^Suggested packages: | ^Summary: => -
+@cut ^Get:1 .*libsystemd-shared | ^Collecting cryptoluggage => [... apt install runs ...]
 @cut ^Collecting cryptoluggage | ^Successfully installed => [... pip install runs ...]
 @drop ^(Trying to pull|Getting image|Copying (blob|config)|Writing manifest|WARNING: apt)
 @clean-env

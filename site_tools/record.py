@@ -28,7 +28,8 @@ def _cut(text: str, start: re.Pattern, end: re.Pattern, marker: str = "...") -> 
     for line in text.split("\n"):
         if not skipping and start.search(_plain(line)):
             skipping = True
-            kept.append(marker)
+            if marker != "-":                              # "-" = drop silently, no marker line
+                kept.append(marker)
         if skipping and end.search(_plain(line)):
             skipping = False
         if not skipping:

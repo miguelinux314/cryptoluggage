@@ -26,10 +26,10 @@
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
 /* The logo sits on the page background, no box of its own. */
-pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em; overflow: visible; text-align: left;
+pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em; overflow: visible !important; text-align: left;
   width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
 /* line-height 1 and one font for every glyph: the box-drawing wordmark stays joined, not cut into rows */
-pre.cl-logo code { background: none; padding: 0; overflow: visible; color: var(--cl-accent); font-weight: normal;
+pre.cl-logo code { background: none; padding: 0; overflow: visible !important; color: var(--cl-accent); font-weight: normal;
   font-size: .62rem; line-height: 1; font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace; }
 
 /* Real terminal output. */
@@ -54,7 +54,7 @@ pre.cl-logo .md-code__nav { display: none; }
 
 .md-footer, .md-footer-meta { display: none; }
 
-.cl-icat { height: 9rem; width: auto; display: block; margin: .4em 0; }
+.cl-icat { height: 7.5rem; width: auto; display: block; margin: .4em 0; }
 
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }
@@ -75,3 +75,15 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 .md-source { width: auto; margin-left: 0; }
 .md-source__icon { margin: 0; }
 .md-header__source { width: auto; }
+
+/* Front-page demo: one terminal window, fixed height, scrolling inside. */
+.md-content__inner:has(.cl-hero) > .tabbed-set { position: relative; background: var(--cl-term-bg); border: 1px solid #333;
+  border-radius: 8px; overflow: hidden; margin: 0; }
+.md-content__inner:has(.cl-hero) > .tabbed-set::before { content: ""; position: absolute; left: 16px; top: 18px; z-index: 2;
+  width: 10px; height: 10px; border-radius: 50%; background: #ff5f56; box-shadow: 18px 0 #ffbd2e, 36px 0 #27c93f; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { background: #1a1a1a; margin: 0; max-width: none;
+  padding: 0 .6rem 0 76px; box-shadow: none; }
+.md-content__inner:has(.cl-hero) .tabbed-set .cl-term { height: 500px; overflow-y: auto; margin: 0; border-radius: 0;
+  scrollbar-width: thin; scrollbar-color: #444 var(--cl-term-bg); }
+
+.cl-tagline { margin-top: 1.4rem; }

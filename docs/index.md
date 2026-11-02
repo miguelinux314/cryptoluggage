@@ -36,18 +36,14 @@ hide:
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
-    ! cp "$CL_DOCS_ASSETS/sunset.png" sunset.png
+    ! cp "$CL_DOCS_ASSETS/debian.png" debian.png
     $ cl file import vault.lug notes.txt /notes.txt
-    $ cl file import vault.lug sunset.png /img/sunset.png
+    $ cl file import vault.lug debian.png /img/debian.png
     $ cl file ls vault.lug
     $ cl file cat vault.lug /notes.txt
+    $~ cl file icat vault.lug /img/debian.png
+    % image assets/debian.png
     ```
-
-    <div class="cl-term"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl file icat vault.lug /img/sunset.png</span>
-    Passphrase:
-    <img class="cl-icat" src="assets/sunset.png" alt="the stored image, rendered in the terminal"></code></pre></div>
-
-    `file icat` draws the image in the terminal.
 
 === "4. Unlock with the TPM"
 

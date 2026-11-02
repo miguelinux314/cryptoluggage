@@ -20,7 +20,8 @@ $ cl key add demo.lug --type recovery --output code.pdf
     the typed confirmation of the ``$`` line above it. Passphrase prompts are answered automatically
     and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
     story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
-    says ``@fails``. ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
+    says ``@fails``. ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
+    ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
     ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
     build machine cannot do, e.g. a real TPM) instead of running anything. ``@tpm`` (only while
     recording) lets the sandbox use the machine's TPM.
@@ -167,6 +168,12 @@ class Block:
                 self.fails = True
             elif line.strip() == "@full":
                 self.full = True
+            elif line.startswith("$~ "):                        # shown but not run (needs a kitty terminal, ...)
+                self.steps.append({"cmd": line[3:], "shown": True, "answers": [], "script": [], "norun": True})
+            elif line.startswith("% image "):                  # a picture shown under the last command's output
+                if not self.steps:
+                    raise PluginError("cl-example: '% image' before any command")
+                self.steps[-1]["image"] = line[len("% image "):].strip()
             elif line.startswith("$ "):
                 self.steps.append({"cmd": line[2:], "shown": True, "answers": [], "script": []})
             elif line.startswith("! "):
@@ -241,6 +248,9 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
         for step in block.steps:
             # <id1>, <id2>... = the keyslot ids of the latest `key list` (they are random per run)
             step["cmd"] = re.sub(r"<id(\d+)>", lambda m: ids[int(m.group(1)) - 1], step["cmd"])
+            if step.get("norun"):
+                shown.append({"cmd": step["cmd"], "out": "", "image": step.get("image")})
+                continue
             env = dict(sb.env)
             if block.tpm:
                 env.pop("CRYPTOLUGGAGE_NO_TPM", None)
@@ -261,7 +271,7 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             if found:
                 ids[:] = found
             if step["shown"]:
-                shown.append({"cmd": step["cmd"],
+                shown.append({"cmd": step["cmd"], "image": step.get("image"),
                               "out": _clean(res.output, step["cmd"], block.full, str(sb.cwd))})
         results.append(shown)
     shutil.rmtree(sb.root, ignore_errors=True)
@@ -275,6 +285,8 @@ def _render(shown: list[dict], indent: str) -> str:
         parts.append(f'<span class="cl-cmd"><span class="cl-ps">$</span> {cmd}</span>')
         if step["out"]:
             parts.append(_protect_blank(ansi.to_html(step["out"])))
+        if step.get("image"):
+            parts.append(f'<img class="cl-icat" src="{step["image"]}" alt="">')
     body = "\n".join(parts)
     # inside indented content (tabs) Markdown still sees inline syntax in raw HTML: neutralise it
     for ch in "*_`[]\\":

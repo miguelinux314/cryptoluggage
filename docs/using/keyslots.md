@@ -5,9 +5,9 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 
 | Type | Add with | Needs at unlock | Page |
 |---|---|---|---|
-| passphrase | `key add --type password` (`pass`) | what you remember | this page |
-| FIDO2 key | `key add --type fido` | the key plugged in + touch | [FIDO2](fido2.md) |
-| TPM | `key add --type tpm --mode machine`, `os`, `session` | this machine | [TPM](tpm.md) |
+| passphrase | `key add --password` (`--pass`) | what you remember | this page |
+| FIDO2 key | `key add --fido2` | the key plugged in + touch | [FIDO2](fido2.md) |
+| TPM | `key add --tpm-machine`, `--tpm-os`, `--tpm-session` | this machine | [TPM](tpm.md) |
 
 Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
 
@@ -19,7 +19,7 @@ Adding or removing one is **instant** (nothing is re-encrypted), and changing a 
 ```cl-example
 @fresh
 ! cl create vault.lug --exit-after-create
-$ cl key add vault.lug --type pass
+$ cl key add vault.lug --pass
 $ cl key list vault.lug
 ```
 

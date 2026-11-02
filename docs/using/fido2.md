@@ -9,7 +9,7 @@ non-extractable PRF through the `hmac-secret` extension: the same touch that unl
 `systemd-cryptenroll --fido2-device` derives cryptoluggage's key-encryption key, per Luggage.
 
 ```text
-$ cl key add vault.lug --type fido
+$ cl key add vault.lug --fido2
 Found: YubiKey 5 NFC (AAGUID ...)
 this key has no PIN or biometric capability at all - it will always be touch-only ...
 Opening will need only this key and a touch (no PIN): anyone who can touch it while it is plugged in can open

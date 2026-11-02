@@ -17,11 +17,11 @@ T=~/tmp/claude-cryptoluggage3/tpm-reboot.lug
 |---|---|---|
 | 0.1 | `$CL create $T` (passphrase of your choice) | new Luggage |
 | 0.2 | `$CL tpm info` | `TPM reachable: True`, daemon version shown |
-| 0.3 | The persistent unbound level has no `key add` mode (only machine/os/session), so use the API: `python3 -c "from cryptoluggage import Luggage; from cryptoluggage.tpm_keyslot import Tpm2Factor; import getpass, os; l = Luggage(path=os.path.expanduser('$T'), passphrase=getpass.getpass()); l.enroll_keyslot(Tpm2Factor(bind='none')); l.close()"` | persistent, unbound |
-| 0.4 | `$CL key add $T --type tpm --mode machine` (type `MACHINE`) | PCR-bound, with local auth secret |
-| 0.5 | `$CL key add $T --type tpm --mode machine --no-auth` | PCR-only, no local auth secret |
-| 0.6 | `$CL key add $T --type tpm --mode os` (type `OS`) | PCR-bound (OS level) |
-| 0.7 | `$CL key add $T --type tpm --mode session` (type `REBOOT`) | tmpfs secret, until reboot |
+| 0.3 | The persistent unbound level has no `key add` flag (only --tpm-machine/--tpm-os/--tpm-session), so use the API: `python3 -c "from cryptoluggage import Luggage; from cryptoluggage.tpm_keyslot import Tpm2Factor; import getpass, os; l = Luggage(path=os.path.expanduser('$T'), passphrase=getpass.getpass()); l.enroll_keyslot(Tpm2Factor(bind='none')); l.close()"` | persistent, unbound |
+| 0.4 | `$CL key add $T --tpm-machine` (type `MACHINE`) | PCR-bound, with local auth secret |
+| 0.5 | `$CL key add $T --tpm-machine --no-auth` | PCR-only, no local auth secret |
+| 0.6 | `$CL key add $T --tpm-os` (type `OS`) | PCR-bound (OS level) |
+| 0.7 | `$CL key add $T --tpm-session` (type `REBOOT`) | tmpfs secret, until reboot |
 | 0.8 | `$CL key list $T` | 5 TPM slots + the passphrase slot; HOSTS shows this machine |
 | 0.9 | For the `--no-auth` slot: list the state and runtime dirs (`ls ~/.config/cryptoluggage ${XDG_RUNTIME_DIR}/cryptoluggage`) | no auth-secret file for that slot |
 | 0.10 | `$CL info $T` with no passphrase prompt (TPM auto-unlock) | opens through a TPM slot |

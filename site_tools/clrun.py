@@ -66,6 +66,8 @@ def _row(screen: pyte.Screen, y: int, typed_cells: frozenset = frozenset()) -> s
             parts.append(style)
             current = style
         parts.append(ch.data)
+    if current != "\x1b[0m":              # a row never leaks its colour into the next one
+        parts.append("\x1b[0m")
     return "".join(parts).rstrip()
 
 

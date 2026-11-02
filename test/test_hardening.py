@@ -11936,5 +11936,25 @@ class TestFido2TouchAnnouncements(unittest.TestCase):
         self.assertEqual(self._capture(interaction.acknowledge_touch), "")
 
 
+class TestInfoBoxHidesDefaults(unittest.TestCase):
+    def test_default_kdf_and_master_key_rows_are_not_shown(self):
+        from cryptoluggage.__main__ import print_luggage_info
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:   # default KDF settings
+                info = Luggage.inspect(path)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                print_luggage_info(info, check_updates=False)
+            text = buf.getvalue()
+            for label in ("KDF", "Argon2id memory cost", "Argon2id time cost", "Argon2id parallelism", "Master key"):
+                self.assertNotIn(label, text)
+            self.assertIn("Format version", text)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+
 if __name__ == "__main__":
     unittest.main()

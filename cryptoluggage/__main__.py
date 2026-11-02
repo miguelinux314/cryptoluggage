@@ -650,7 +650,7 @@ def _compact_device_id(device_id: str) -> str:
     return device_id
 
 
-def _print_message_box(text: str, style: str = None) -> None:
+def _print_message_box(text: str, style: str = None, title: str = None) -> None:
     """Print a short interface message (the interactive shell's own dispatch-layer feedback -
     unrecognized command, bad parameters, secret not found - not a command's own output) in
     the same rounded-corner, orange-accent box style as cl info/help, instead of a bare
@@ -659,14 +659,22 @@ def _print_message_box(text: str, style: str = None) -> None:
 
     :param style: text color for the message body (defaults to _BOX_WARN_STYLE - every
       current caller is a "that didn't work" nudge, not a success confirmation).
+    :param title: an optional first line in the bold warning style (e.g. "Warning"), above the body.
+      Body paragraphs starting with "• " are wrapped with a hanging indent, like a bullet list.
     """
     style = style if style is not None else _BOX_WARN_STYLE
     max_width = min(max(shutil.get_terminal_size().columns - 4, 20), 100)
     lines = []
     for paragraph in text.splitlines() or [""]:
-        lines.extend(textwrap.wrap(paragraph, width=max_width) or [""])
-    content_width = max(len(line) for line in lines)
+        if paragraph.startswith("• "):
+            lines.extend(textwrap.wrap(paragraph, width=max_width, subsequent_indent="  ") or [""])
+        else:
+            lines.extend(textwrap.wrap(paragraph, width=max_width) or [""])
+    content_width = max(len(line) for line in [*lines, title or ""])
     fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
+    if title:
+        fragments += [(_BOX_ACCENT_STYLE, "│ "), (_BOX_WARN_STYLE, title.ljust(content_width)),
+                      (_BOX_ACCENT_STYLE, " │\n")]
     for line in lines:
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
         fragments.append((style, line.ljust(content_width)))
@@ -871,11 +879,16 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             # KDF itself is colorless: format_version already carries the OK/WARN nudge above,
             # and `cl create`/`key pass`/`luggage upgrade` all default to the best KDF alongside
             # the best format_version - coloring both would just repeat the same nudge twice.
-            rows.append(("KDF", info["kdf"]))
-            if info["kdf"] == "argon2id":
-                rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
-                rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
-                rows.append(("  Argon2id parallelism", str(info["argon2_parallelism"])))
+            # Only worth a row when it is NOT the default every new Luggage gets (argon2id, 2 GiB, 1 pass, 4 lanes):
+            # an old pbkdf2 file or custom Argon2 settings. A default KDF is not information.
+            _default_kdf = (info["kdf"] == "argon2id" and info.get("argon2_memory_cost_kib") == 2097152
+                            and info.get("argon2_time_cost") == 1 and info.get("argon2_parallelism") == 4)
+            if not _default_kdf:
+                rows.append(("KDF", info["kdf"]))
+                if info["kdf"] == "argon2id":
+                    rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
+                    rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
+                    rows.append(("  Argon2id parallelism", str(info["argon2_parallelism"])))
             # There is deliberately no separate "Envelope" row any more: envelope encryption
             # (a random master key wrapped under keyslots) IS part of what format_version 2
             # means, so the "Format version" row above already says it, and its OK/WARN styling
@@ -895,18 +908,6 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
                     # Luggage.public_keyslot_counts) - inferred, unauthenticated.
                     rows.append(("Keyslots (public)",
                                  _format_keyslot_counts(info["keyslot_counts_public"])))
-                # Only known to a caller with an open session, same as Keyslots/secret count
-                # above - never in a bare `cl info`. The master key is always a freshly
-                # generated CSPRNG value (secrets.token_bytes), wrapped by one or more
-                # keyslots, never derived from the passphrase itself - so its length/entropy
-                # is always the full key size, regardless of how weak or strong the
-                # passphrase is (unlike format_version 1, which has no independent master key
-                # at all: its key comes directly from the passphrase via the KDF, with no
-                # separate "Master key" fact to show).
-                if info.get("master_key_length_bytes") is not None:
-                    key_bits = info["master_key_length_bytes"] * 8
-                    rows.append(("Master key", f"{info['master_key_length_bytes']} bytes "
-                                               f"({key_bits} bits of CSPRNG entropy)"))
             else:
                 rows.append(("Luggage ID", "N/A (format v1)"))
             # Rollback check is shown for every format_version, not just >= 2, so its absence
@@ -3592,33 +3593,37 @@ class Main:
                   f"Nothing to do.")
             return False
 
+        subject = "This enrols this machine's TPM as a way to open the Luggage."
         if require_auth:
             preamble = (
-                "Seals the master key in this TPM, plus a local secret kept outside the Luggage (never "
-                "copied with it). Losing that secret, or moving the Luggage to another machine, "
-                "disables only this keyslot.\n"
-                "Anyone who can run commands as you here opens the Luggage unattended: your screen "
-                "lock is the only barrier.")
+                "• The master key is sealed in the TPM, together with a local secret kept outside the "
+                "Luggage (never copied with it).\n"
+                "• Anyone who can run commands as you on this machine opens the Luggage without typing "
+                "anything: your screen lock is the only barrier.")
+            closing = ("• Losing the local secret, or moving the Luggage to another machine, disables only this "
+                       "keyslot; your other keyslots keep working.")
         else:
             preamble = (
-                "Seals the master key in this TPM with no local secret: the boot state is the only gate.\n"
-                "Anyone who can reach this TPM in that state opens the Luggage unattended.")
+                "• The master key is sealed in the TPM with no local secret: the boot state is the only gate.\n"
+                "• Anyone who can reach this TPM in that state opens the Luggage without typing anything.")
+            closing = ""
         level_texts = {
-            "none": ("No PCR binding: keeps working across updates until the TPM is cleared.", "PERMANENT"),
-            "session": ("No PCR binding; the secret lives in tmpfs: stops working at the next reboot, "
-                        "by design.", "REBOOT"),
-            "machine": ("Lapses on a firmware/UEFI update or a firmware-setting change (boot order, "
-                        "Secure Boot). Survives kernel, bootloader and OS updates.", "MACHINE"),
-            "os": ("Lapses on a bootloader or Secure Boot certificate update. A plain kernel update is "
-                   "fine with GRUB.", "OS"),
+            "none": ("• Nothing breaks it except clearing the TPM.", "PERMANENT"),
+            "session": ("• It stops working at the next reboot, by design.", "REBOOT"),
+            "machine": ("• It stops working after a firmware/UEFI update, or after you change a firmware setting "
+                        "(boot order, Secure Boot). Kernel, bootloader and OS updates don't affect it.", "MACHINE"),
+            "os": ("• It stops working after a bootloader or Secure Boot certificate update. A plain kernel "
+                   "update is fine with GRUB.", "OS"),
         }
         level_key = "session" if (session and bind == "none") else bind
         level_text, confirm_text = level_texts[level_key]
-        message = preamble + "\n" + level_text
+        message = subject + "\n" + preamble + "\n" + level_text
         if session and level_key != "session":
-            message += "\nsession=true: it also stops working at the next reboot."
+            message += "\n• It also stops working at the next reboot (session)."
+        if closing:
+            message += "\n" + closing
         if confirm:       # `cl create --tpm-*` asks its own, stronger HARDWARE confirmation instead
-            _print_message_box(message)
+            _print_message_box(message, style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
                 f"Type exactly the following to proceed:\n{confirm_text}\n> ")
             if typed != confirm_text:

@@ -23,16 +23,17 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     - Built on `sqlite3`, `cryptography`, `python-fido2` and `tpm2-tools`.
 </div>
 
-=== "0. Install"
+=== "0. Install cl"
 
-    Install the command-line tool with pip (from PyPI) then see what it can do. The install line is one chain to copy.
+    Install the command-line tool with pip (from PyPI), optionally set up the TPM service, then see what it can do. The install line is one chain to copy.
 
     ```cl-example
     @recorded pip-install
+    $~ cl tpm install    # optional, only for the TPM keyslot: asks for sudo
     $ cl help
     ```
 
-===+ "1. Create luggage"
+===+ "1. Create luggages"
 
     [Create](using/shell.md) the encrypted luggage file. It can be stored anywhere.
 

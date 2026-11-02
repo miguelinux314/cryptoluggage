@@ -25,11 +25,10 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "0. Install"
 
-    Install the command-line tool with pip (from PyPI), then check it runs.
+    Install the command-line tool with pip (from PyPI) and check it runs: one line to copy.
 
     ```cl-example
     @recorded pip-install
-    $ cl --help
     ```
 
 ===+ "1. Create luggage"

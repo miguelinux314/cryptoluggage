@@ -27,6 +27,7 @@ $ cl key list demo.lug
     ``@tpm`` (only while
     recording) lets the sandbox use the machine's TPM.
     ``@fresh`` starts again from an empty sandbox. ``@show-passphrase`` draws the passphrases typed at hidden prompts (a real terminal shows nothing there).
+    ``@clean-env`` runs the commands without this checkout on PYTHONPATH and without the `cl` shim (for a real install).
     ``@boxes`` keeps the System/Luggage info boxes the CLI prints (the logo is still cut). ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
 
 Results are cached under ``.cache/cl-example`` by (code digest, page history, block), so editing prose
@@ -149,6 +150,7 @@ class Block:
         self.tpm = False
         self.fido2 = False
         self.boxes = False
+        self.clean_env = False
         self.show_passphrase = False
         self.recorded = None
         self.steps: list[dict] = []          # {"cmd", "shown", "answers"}
@@ -164,6 +166,8 @@ class Block:
                 self.recorded = line.split(None, 1)[1].strip()
             elif line.strip() == "@show-passphrase":
                 self.show_passphrase = True
+            elif line.strip() == "@clean-env":
+                self.clean_env = True
             elif line.strip() == "@boxes":
                 self.boxes = True
             elif line.strip() == "@fido2":
@@ -269,6 +273,9 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
                 shown.append({"cmd": step["cmd"], "out": "", "image": step.get("image")})
                 continue
             env = dict(sb.env)
+            if block.clean_env:                          # a user's shell: not this checkout's code, no `cl` shim
+                env.pop("PYTHONPATH", None)
+                env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if p != str(sb.root / "bin"))
             if block.tpm:
                 env.pop("CRYPTOLUGGAGE_NO_TPM", None)
             if block.fido2:                              # the documentation-only software key, see fakekey.py

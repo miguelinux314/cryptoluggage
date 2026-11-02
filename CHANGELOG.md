@@ -12,6 +12,11 @@
   text, whose later lines printed at a deeper indent. Text with any other line, duplicate keys or no such lines is
   still kept verbatim in one `value` field.
 
+### Changed: clearer FIDO2 enrolment and `key list`
+- `key add fido` announces each touch ("Touch your security key now (touch 1)...") and acknowledges it ("Touch 1 received."),
+  so it is clear whether a touch registered.
+- `key list` shows a hardware key's DETAILS as "touch only" or "touch + PIN" (was "uv discouraged, unconfigured").
+
 ### Changed: no plaintext write counter in the file
 - The plaintext params row no longer mirrors the central index's generation, and `cl info` / `Luggage.inspect()` no longer
   show `Generation (advisory)`: it told anyone holding the file how many times it had been written. The real rollback

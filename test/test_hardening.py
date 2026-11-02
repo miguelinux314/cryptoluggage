@@ -11911,5 +11911,30 @@ class TestCompactDeviceId(unittest.TestCase):
         self.assertIsNone(_compact_device_id(None))
 
 
+class TestFido2TouchAnnouncements(unittest.TestCase):
+    def _capture(self, fn):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn()
+        return buf.getvalue()
+
+    def test_plain_prompt_is_unchanged(self):
+        from cryptoluggage.__main__ import CliFido2Interaction
+        interaction = CliFido2Interaction()
+        self.assertEqual(self._capture(interaction.prompt_up), "Touch your security key now...\n")
+        self.assertEqual(self._capture(interaction.acknowledge_touch), "")
+
+    def test_numbered_touches_are_asked_and_acknowledged(self):
+        from cryptoluggage.__main__ import CliFido2Interaction
+        interaction = CliFido2Interaction()
+        interaction.numbered = True
+        out = self._capture(interaction.prompt_up)
+        self.assertEqual(out, "Touch your security key now (touch 1)...\n")
+        out = self._capture(interaction.prompt_up)         # the next ask first acknowledges the previous one
+        self.assertEqual(out, "  Touch 1 received.\nTouch your security key now (touch 2)...\n")
+        self.assertEqual(self._capture(interaction.acknowledge_touch), "  Touch 2 received.\n")
+        self.assertEqual(self._capture(interaction.acknowledge_touch), "")
+
+
 if __name__ == "__main__":
     unittest.main()

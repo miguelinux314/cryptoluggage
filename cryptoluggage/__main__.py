@@ -1476,10 +1476,26 @@ class CliFido2Interaction(Fido2Interaction):
 
     def __init__(self):
         self._pin = None
+        # Enrolment can need two touches; with numbered=True every touch is announced and acknowledged,
+        # so the user always knows whether theirs registered.
+        self.numbered = False
+        self.touches = 0
+        self._acknowledged = 0
 
     def prompt_up(self) -> None:
         _pause_working()
-        print("Touch your security key now...")
+        if not self.numbered:
+            print("Touch your security key now...")
+            return
+        self.acknowledge_touch()
+        self.touches += 1
+        print(f"Touch your security key now (touch {self.touches})...")
+
+    def acknowledge_touch(self) -> None:
+        """Say that the touch asked for last was received (numbered mode only; a no-op otherwise)."""
+        if self.numbered and self._acknowledged < self.touches:
+            self._acknowledged = self.touches
+            print(f"  Touch {self.touches} received.")
 
     def request_pin(self, permissions, rp_id):
         if self._pin is not None:
@@ -3031,7 +3047,8 @@ class Main:
             counts[kind] = counts.get(kind, 0) + 1
             details = []
             if kind == "fido2":
-                details.append(f"uv {slot.get('uv')}, {slot.get('uv_capability')}")
+                # What opening it asks of you: the key's touch, plus its PIN/biometric only when the key itself insists.
+                details.append("touch + PIN" if slot.get("uv") == "required" else "touch only")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
             # creation_date: the current field name; created: what a slot enrolled before the
@@ -3432,9 +3449,12 @@ class Main:
         if typed != confirm_text:
             print("Typed text did not match. No key was enrolled.")
             return False
+        interaction.numbered = True
         try:
             factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
+            interaction.acknowledge_touch()
             slot_id = self.luggage.enroll_keyslot(factor)
+            interaction.acknowledge_touch()
         except KeyslotError as ex:
             _reject_pin_if_needed(interaction, ex)
             print(f"{ex}")

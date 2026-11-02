@@ -1,4 +1,3 @@
-@elide 7 5
+@clean-env
 @fresh
-! python3 -m venv venv; printf '#!/bin/sh\nexec env -u PYTHONPATH "%s" "$@"\n' "$PWD/venv/bin/pip" > ../bin/pip; chmod +x ../bin/pip
-$ pip install cryptoluggage
+$ python3 -m venv venv && . venv/bin/activate && pip install cryptoluggage && cl --help

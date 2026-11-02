@@ -262,8 +262,9 @@ def _system_info_rows(check_updates: bool = False) -> list:
     return rows
 
 
-# The project's established orange accent (see the animated "◐ Luggage ◑" prompt in
-# __main__(), which uses this exact color for its cursor) - used for the box's border and
+# The project's established accent, a darkish red (#d63a3a: 4.5:1 against a black terminal
+# background, 4.6:1 against white; it replaced the earlier orange #ff5500). It is also the color of
+# the animated "◐ Luggage ◑" prompt's cursor (see __main__()) - used for the box's border and
 # every section title, so `cl info`'s output reads as part of the same tool. Muted gray for
 # labels, plain/bold for values by default; OK (green)/WARN (amber) override a row's value
 # style specifically to flag it as up to date vs. worth upgrading (library versions, luggage
@@ -271,7 +272,7 @@ def _system_info_rows(check_updates: bool = False) -> list:
 # itself decides whether the terminal actually supports these colors (and cleanly renders
 # plain, uncolored text - confirmed via manual testing - when output isn't a real terminal,
 # e.g. piped or redirected), so this never breaks scripting/piping cl info's output.
-_BOX_ACCENT_STYLE = "#ff5500 bold"
+_BOX_ACCENT_STYLE = "#d63a3a bold"
 _BOX_LABEL_STYLE = "#aaaaaa bold"
 # Same gray as _BOX_LABEL_STYLE, not bold - for the part of a label that is context rather than
 # the command/subcommand word itself (the "cl <group> " prefix and any trailing arguments/
@@ -299,7 +300,7 @@ _BOX_INFO_STYLE = "#3399ff bold"
 
 # The compact "CRYPTOLUGGAGE" wordmark, copied verbatim from logos.txt's own lines 94-99 (kept
 # as a literal here rather than read from that file at runtime, since logos.txt lives at the
-# repo root, outside the installed package). Shown in the project's orange accent ahead of the
+# repo root, outside the installed package). Shown in the project's red accent ahead of the
 # CLI's top-level welcome screen and `cl help` - see _print_logo.
 _LOGO_LINES = (
     r"  ┌┬──┐ ┌┬──┐ ┌┐ ┌┐ ┌┬──┐ ┌─┬┬─┐ ┌┬──┐",
@@ -363,7 +364,7 @@ _LOGO_PADLOCK_OPEN = (
 def _print_logo(open: bool = False) -> None:
     """Print the padlock (locked by default; the open one when open=True, for a context where
     the Luggage is already known to be unlocked), one blank row, then _LOGO_LINES - all in the
-    orange accent, unconditionally (prompt_toolkit itself falls back to plain text when the
+    red accent, unconditionally (prompt_toolkit itself falls back to plain text when the
     terminal can't show color)."""
     # NB: `open` here is this flag; the builtin open() is not used in this function.
     # print_formatted_text always ends its own output with a newline (like print()), so the
@@ -444,7 +445,7 @@ def _wrap_box_row(row: tuple, label_width: int, value_width: int) -> list:
 
 def _print_box(sections: list, widths: tuple = None) -> None:
     """Print sections (a list of (title, rows) tuples) as a single sober, styled box - real
-    Unicode box-drawing characters (rounded corners) and the project's orange accent via
+    Unicode box-drawing characters (rounded corners) and the project's red accent via
     prompt_toolkit, rather than a plain ASCII +/- box. Each row is (label, value) or
     (label, value, value_style) to override _BOX_VALUE_STYLE for the whole value (e.g. OK/WARN
     coloring); value itself may instead be a list of (style, text) fragments (prompt_toolkit's
@@ -578,7 +579,7 @@ def _print_box(sections: list, widths: tuple = None) -> None:
 
 
 def _print_table(title: "str | None", headers: list, rows: list, footer: str = None) -> None:
-    """Print a tabulated box in the same rounded-corner, orange-accent style as _print_box: an
+    """Print a tabulated box in the same rounded-corner, red-accent style as _print_box: an
     optional centered title (None: no title row), a header row (the column names, in the
     label style) and one line per row, with no lines inside the box - columns are left-aligned
     and separated by blank space, each as wide as its widest cell (headers included) - and an
@@ -637,7 +638,7 @@ def _short_slot_id(slot_id: str) -> str:
 def _print_message_box(text: str, style: str = None) -> None:
     """Print a short interface message (the interactive shell's own dispatch-layer feedback -
     unrecognized command, bad parameters, secret not found - not a command's own output) in
-    the same rounded-corner, orange-accent box style as cl info/help, instead of a bare
+    the same rounded-corner, red-accent box style as cl info/help, instead of a bare
     print(). A separate, simpler box-drawing path from _print_box's - freeform wrapped text,
     no label/value columns or title, since these are plain sentences, not structured rows.
 
@@ -5244,7 +5245,7 @@ def __main__():
             formatted_text = prompt_toolkit.formatted_text.FormattedText([
                 ("#ffe37d bold", "◐ "),
                 ("#aaaaaa bold", prompt[:index]),
-                ("#ff5500 bold", prompt[index]),
+                (_BOX_ACCENT_STYLE, prompt[index]),
                 ("#aaaaaa bold", prompt[index + 1:]),
                 ("#ffe37d bold", " ◑ "),
             ])

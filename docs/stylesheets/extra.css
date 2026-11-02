@@ -27,9 +27,9 @@
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
 /* The logo sits on the page background, no box of its own. */
-pre.cl-logo { background: none; padding: 0; margin: 1.2em auto;
+pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em;
   width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
-pre.cl-logo code { background: none; color: var(--cl-accent); font-weight: bold; font-size: .62rem; }
+pre.cl-logo code { background: none; padding: 0; overflow: visible; color: var(--cl-accent); font-weight: bold; font-size: .62rem; }
 
 /* Real terminal output. */
 .cl-term { background: var(--cl-term-bg); border-radius: 6px; margin: 1em 0; overflow-x: auto; }
@@ -50,3 +50,7 @@ pre.cl-logo code { background: none; color: var(--cl-accent); font-weight: bold;
 
 .cl-hide { display: none; }
 pre.cl-logo .md-code__nav { display: none; }
+
+/* Home page: the logo starts right under the tabs (no hidden-title spacer, no top padding). */
+.md-content__inner:has(.cl-hide) { margin-top: 0; padding-top: 0; }
+.md-content__inner:has(.cl-hide)::before { display: none; }

@@ -3525,17 +3525,11 @@ class Main:
         print(uv_capability_message(factor.uv_capability()))
         confirm_text = "TRUST"
         typed = prompt_toolkit.prompt(
-            "Your passphrase (and any other keyslot) keeps working - nothing is "
-            "re-encrypted. This key's own secret derives the unlock key internally; "
-            "nothing about it is stored in the clear, not even that a hardware key is "
-            "enrolled at all. Opening will need only this key plugged in and a touch - no "
-            "PIN, no password - so anyone who can physically touch this key while it is "
-            "plugged in can open this Luggage; a locked screen is what stands between them "
-            "and it. It survives copying this file elsewhere. A lost or reset key takes "
-            "every Luggage it was ever enrolled into down at once, with no warning and no "
-            "recovery from the key's side (a plain 'ykman fido reset' done for an unrelated "
-            "website login is enough) - enroll a second, backup key while both are in "
-            f"hand. Type exactly the following to proceed:\n{confirm_text}\n> ")
+            "Opening will need only this key and a touch (no PIN): anyone who can touch it while it is "
+            "plugged in can open this Luggage.\n"
+            "A lost or reset key disables its slot in every Luggage it was enrolled in, so keep another "
+            "way in (your passphrase, or a second key).\n"
+            f"Type exactly the following to proceed:\n{confirm_text}\n> ")
         if typed != confirm_text:
             print("Typed text did not match. No key was enrolled.")
             return False

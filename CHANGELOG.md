@@ -8,6 +8,9 @@
   text, whose later lines printed at a deeper indent. Text with any other line, duplicate keys or no such lines is
   still kept verbatim in one `value` field.
 
+### Changed: shorter `key add fido` confirmation
+- The warning before the typed `TRUST` is now two short sentences (touch-only access; a lost or reset key disables its slot in every Luggage) instead of one long paragraph.
+
 ### New: the manual (mkdocs-material)
 - The README is now a short landing page; the full manual lives in `docs/` and is published to GitHub Pages
   (<https://miguelinux314.github.io/cryptoluggage/>): usage, the security model with diagrams, a post-quantum analysis

@@ -8,7 +8,6 @@ hide:
 
 <div class="cl-hero">
 ::cl-logo::
-<p class="cl-tagline">Encrypted vaults for secrets and files, in one portable <code>.lug</code> file.</p>
 </div>
 
 === "1. Create"
@@ -48,7 +47,7 @@ hide:
     Passphrase:
     <img class="cl-icat" src="assets/lock.png" alt="the stored image, rendered in the terminal"></code></pre></div>
 
-    `file icat` draws the image in the terminal[^kitty].
+    `file icat` draws the image in the terminal.
 
 === "4. Unlock with the TPM"
 
@@ -56,8 +55,8 @@ hide:
     @recorded tpm-demo
     ```
 
-[^kitty]: The image is rendered with kitty's graphics protocol, so it needs the kitty terminal.
-
+Encrypted vaults for secrets and files, in one portable `.lug` file.
+{ .cl-tagline }
 
 - **Secrets and files**: manage identities (e.g., site user/passwords) and secret files (documents, images, keys).
 - **Flexible, well-defined access**: passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.

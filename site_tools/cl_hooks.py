@@ -20,11 +20,13 @@ $ cl key list demo.lug
     and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
     story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
     says ``@fails``. ``^~ cmd | PICTURE`` shows a command as typed into the session without running it, then the picture;
+    ``% cut START | END => MARKER`` (after a ``$`` line) replaces a long stretch of that command's output by MARKER;
     ``% run CMD`` (after a ``$`` line) runs CMD instead of the shown command, e.g. a container standing in for
     a fresh machine; ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
     ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
-    build machine cannot do, e.g. a real TPM) instead of running anything. ``@fido2`` runs it against a software security key (site_tools/fakekey.py; docs only).
+    build machine cannot do, e.g. a real TPM) instead of running anything. ``@fake-tpm-install`` lets `cl tpm install` run to its end with sudo answered, never executed (site_tools/fakeinstall.py).
+    ``@fido2`` runs it against a software security key (site_tools/fakekey.py; docs only).
     ``@tpm`` (only while
     recording) lets the sandbox use the machine's TPM.
     ``@fresh`` starts again from an empty sandbox. ``@show-passphrase`` draws the passphrases typed at hidden prompts (a real terminal shows nothing there).
@@ -117,7 +119,7 @@ class Sandbox:
             "#!/bin/sh\n"
             f'exec "{sys.executable}" -c "import platform, runpy, socket, sys; '
             f"platform.node = socket.gethostname = lambda *a: '{FAKE_HOST}'; sys.argv[0] = 'cl'; "
-            f"sys.path.insert(0, '{HERE}'); __import__('os').environ.get('CL_DOCS_FAKE_FIDO2') and __import__('fakekey').install(); "
+            f"sys.path.insert(0, '{HERE}'); __import__('os').environ.get('CL_DOCS_FAKE_FIDO2') and __import__('fakekey').install(); __import__('fakeinstall').install(); "
             "runpy.run_module('cryptoluggage', run_name='__main__', alter_sys=True)\" \"$@\"\n")
         shim.chmod(0o755)
         home = root / "home"
@@ -154,6 +156,7 @@ class Block:
         self.tpm = False
         self.fido2 = False
         self.boxes = False
+        self.fake_tpm_install = False
         self.clean_env = False
         self.show_passphrase = False
         self.recorded = None
@@ -183,6 +186,8 @@ class Block:
                 self.show_passphrase = True
             elif line.strip() == "@clean-env":
                 self.clean_env = True
+            elif line.strip() == "@fake-tpm-install":
+                self.fake_tpm_install = True
             elif line.strip() == "@boxes":
                 self.boxes = True
             elif line.strip() == "@fido2":
@@ -205,6 +210,13 @@ class Block:
                 self.full = True
             elif line.startswith("$~ "):                        # shown but not run (needs a kitty terminal, ...)
                 self.steps.append({"cmd": line[3:], "shown": True, "answers": [], "script": [], "norun": True})
+            elif line.startswith("% cut "):                    # shorten this step's output: A .. (not incl.) B => marker
+                if not self.steps:
+                    raise PluginError("cl-example: '% cut' before any command")
+                m = re.fullmatch(r"% cut (.+?) \| (.+?)(?: => (.+))?", line)
+                if not m:
+                    raise PluginError(f"cl-example: cannot parse {line!r} (use: % cut START | END => MARKER)")
+                self.steps[-1].setdefault("cuts", []).append(m.groups())
             elif line.startswith("% run "):                    # what really runs, when the shown command cannot
                 if not self.steps:
                     raise PluginError("cl-example: '% run' before any command")
@@ -227,6 +239,22 @@ class Block:
 
 
 # ----------------------------------------------------------------------------- output clean-up
+
+def cut_output(text: str, start: str, end: str, marker: str = "...") -> str:
+    """Replace the output from the line matching start up to (not including) the one matching end by marker."""
+    start_re, end_re = re.compile(start), re.compile(end)
+    kept, skipping = [], False
+    for line in text.split("\n"):
+        plain = ansi.strip(line)
+        if not skipping and start_re.search(plain):
+            skipping = True
+            kept.append(marker)
+        if skipping and end_re.search(plain):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept)
+
 
 def _clean(raw: str, cmd: str, full: bool, home: str, boxes: bool = False) -> str:
     """Drop what is noise in a manual (the logo, the info boxes `cl` shows around every command) unless asked."""
@@ -298,6 +326,8 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             if block.tpm:                                 # recording on a machine with a real TPM
                 env.pop("CRYPTOLUGGAGE_NO_TPM", None)
                 env.pop("CRYPTOLUGGAGE_TPM_BACKEND", None)
+            if block.fake_tpm_install:                   # `cl tpm install` that never runs sudo, see fakeinstall.py
+                env["CL_DOCS_FAKE_TPM_INSTALL"] = "1"
             if block.fido2:                              # the documentation-only software key, see fakekey.py
                 env.pop("CRYPTOLUGGAGE_NO_FIDO2", None)
                 env["CL_DOCS_FAKE_FIDO2"] = str(sb.root / "fakekey.json")
@@ -319,8 +349,13 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             if found:
                 ids[:] = found
             if step["shown"]:
-                shown.append({"cmd": step["cmd"], "image": step.get("image"),
-                              "out": _clean(res.output, step["cmd"], block.full, str(sb.cwd), block.boxes)})
+                out = _clean(res.output, step["cmd"], block.full, str(sb.cwd), block.boxes)
+                for start, end, marker in step.get("cuts", []):
+                    out = cut_output(out, start, end, marker or "...")
+                if out.count("\n") > 120:
+                    log.warning("cl-example: `%s` prints %d lines; add a '%% cut' to keep the manual readable",
+                                step["cmd"].split("\n")[0][:60], out.count("\n") + 1)
+                shown.append({"cmd": step["cmd"], "image": step.get("image"), "out": out})
         results.append(recorded + shown)
     shutil.rmtree(sb.root, ignore_errors=True)
     return results
@@ -349,6 +384,8 @@ def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
     # inside indented content (tabs) Markdown still sees inline syntax in raw HTML: neutralise it
     for ch in "*_`[]\\":
         body = body.replace(ch, f"&#{ord(ch)};")
+    # ...and a line that starts like a Markdown block (a # heading, a - list, a > quote, a table row, "1.") is not one
+    body = re.sub(r"(?m)^([ \t]*)([#>+\-|=~:!?]|\d+[.)])", lambda m: m.group(1) + "".join(f"&#{ord(c)};" for c in m.group(2)), body)
     # the terminal is as wide as the widest line of the page's examples (the pty caps that at 96 columns)
     width = f' style="width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
     html_block = f'<div class="cl-term"{width}><pre><code>{body}</code></pre></div>'

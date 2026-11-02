@@ -25,11 +25,14 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "0. Install cl"
 
-    Install the command-line tool with pip (from PyPI), optionally set up the TPM service, then see what it can do. The install line is one chain to copy.
+    Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
 
     ```cl-example
     @recorded pip-install
-    $~ cl tpm install    # optional, only for the TPM keyslot: asks for sudo
+    @fake-tpm-install
+    $ cl tpm install    # optional, only for the TPM keyslot: asks for sudo
+    % cut ^This will install | ^Type exactly => [... lists what it will change and the root script it will run ...]
+    > INSTALL
     $ cl help
     ```
 
@@ -83,7 +86,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "4. TPM unlock"
 
-    [Bind](using/tpm.md#enrol) a key to this machine's TPM, then open it without a passphrase. Great for scripting.
+    [Bind](using/tpm.md#enrol) a key to this machine's TPM (machine, OS and session), then open it without a passphrase. Great for scripting.
 
     ```cl-example
     @recorded tpm-demo

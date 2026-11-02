@@ -1720,6 +1720,27 @@ def _v2_wrap_flat_secret(name: str, value: str) -> "model.Secret":
     return model.Secret(type_or_site=name, identities=[model.Identity(fields={"value": value})])
 
 
+_KEY_VALUE_LINE = re.compile(r"^\s*([^\s:][^:\n]{0,39}?)\s*:\s*(.*?)\s*$")
+
+
+def _v2_secret_from_csv_text(name: str, value: str) -> "model.Secret":
+    """Secret for one row of the legacy headerless name,text CSV. If every non-blank line of
+    the text is `key: value` (keys unique), the lines become sibling typed fields of ONE
+    Identity (e.g. `user`, `pass`); otherwise (any other line, duplicate keys, no lines) the
+    text is kept verbatim in a single "value" field (_v2_wrap_flat_secret), losing nothing."""
+    fields = {}
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        match = _KEY_VALUE_LINE.match(line)
+        if match is None or match.group(1) in fields:
+            return _v2_wrap_flat_secret(name, value)
+        fields[match.group(1)] = match.group(2)
+    if not fields or list(fields) == ["value"]:
+        return _v2_wrap_flat_secret(name, value)
+    return model.Secret(type_or_site=name, identities=[model.Identity(fields=fields)])
+
+
 def _v2_unwrap_flat_secret(name: str, secret: "model.Secret") -> "str | None":
     """Inverse of _v2_wrap_flat_secret: returns the flat string value if secret is EXACTLY in
     that shape (type_or_site == name, exactly one Identity, exactly one field named "value",
@@ -2315,7 +2336,9 @@ class Main:
         - The legacy flat shape (no header, at least two columns: name, value) - each row
           becomes a structured `model.Secret` in the same flat shape `_v2_wrap_flat_secret`/
           `_v2_unwrap_flat_secret` use everywhere else this mapping is needed (one Identity,
-          one field named "value"). Works for format_version 1 and 2 alike.
+          one field named "value"). Works for format_version 1 and 2 alike. In format_version
+          2, if every non-blank line of the text is `key: value`, the lines become sibling
+          fields (`user`, `pass`, ...) of one Identity instead.
         - The richer shape `esecrets` now produces for format_version 2 (header row exactly
           `secret_name,type_or_site,identity_index,fields_json,attachments_json`) - one row
           per (secret, identity), losslessly covering multiple identities/fields/attachments.
@@ -2370,7 +2393,7 @@ class Main:
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
                 return False
         for name, value in rows:
-            self.luggage.secrets[name] = _v2_wrap_flat_secret(name, value) if is_v2 else value
+            self.luggage.secrets[name] = _v2_secret_from_csv_text(name, value) if is_v2 else value
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False, attachments_dir=None, secret=None,

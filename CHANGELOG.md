@@ -2,6 +2,12 @@
 
 ## v4.0.1 - Under development
 
+### Fixed: importing a headerless name,text CSV row
+- `secret import` of a plain two-column CSV row whose text is `key: value` lines (e.g. `user: me` / `pass: x`) now
+  creates one identity with sibling typed fields (`user`, `pass`) instead of a single `value` field holding all the
+  text, whose later lines printed at a deeper indent. Text with any other line, duplicate keys or no such lines is
+  still kept verbatim in one `value` field.
+
 ### New: the manual (mkdocs-material)
 - The README is now a short landing page; the full manual lives in `docs/` and is published to GitHub Pages
   (<https://miguelinux314.github.io/cryptoluggage/>): usage, the security model with diagrams, a post-quantum analysis

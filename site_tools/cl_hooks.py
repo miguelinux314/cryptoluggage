@@ -61,7 +61,7 @@ log = logging.getLogger("mkdocs.hooks.cl_example")
 
 CACHE = REPO / ".cache" / "cl-example"
 FAKE_HOST = "laptop"
-DEFAULT_PASSPHRASE = "tiny purple dragon"
+DEFAULT_PASSPHRASE = "elephant within boa"
 DEFAULT_NEW_PASSPHRASE = "second horse staple"
 FENCE_RE = re.compile(
     r"^(?P<indent>[ \t]*)```cl-example[^\n]*\n(?P<body>.*?)^(?P=indent)```[ \t]*$",

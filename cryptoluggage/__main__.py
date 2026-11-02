@@ -643,6 +643,14 @@ def _short_slot_id(slot_id: str) -> str:
     return slot_id[:_SHORT_SLOT_ID_CHARS]
 
 
+def _compact_device_id(device_id: str) -> str:
+    """The DEVICE column of `key list`: a hardware key's `fido:<product name>:<16 hex>` is cut to
+    `fido:<first 8 hex>` (the unique part), so the table stays narrow. Everything else as it is."""
+    if device_id and device_id.startswith("fido:") and device_id.count(":") >= 2:
+        return "fido:" + device_id.rsplit(":", 1)[1][:8]
+    return device_id
+
+
 def _print_message_box(text: str, style: str = None) -> None:
     """Print a short interface message (the interactive shell's own dispatch-layer feedback -
     unrecognized command, bad parameters, secret not found - not a command's own output) in
@@ -3040,7 +3048,7 @@ class Main:
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
             # "hostnames" (a list) is what dev builds wrote on 2026-11-01 before it became one node.
             host = slot.get("hostname") or next(iter(slot.get("hostnames") or []), None) or "-"
-            rows.append(((short_id, kind, slot.get("device_id") or "-", host, difficulty,
+            rows.append(((short_id, kind, _compact_device_id(slot.get("device_id")) or "-", host, difficulty,
                           "; ".join(details) or "-", created), _BOX_VALUE_STYLE))
         summary = "Summary: " + (_format_keyslot_counts(counts) if counts else "no keyslots") + "."
         if not rows:
@@ -3052,7 +3060,7 @@ class Main:
         print(summary)
         if parse_bool_flag(identify) and identify_attempted:
             if identified_slot_id is not None:
-                print(f"The connected FIDO2 key opens keyslot {identified_slot_id}.")
+                print(f"The connected FIDO2 key opens keyslot {_short_slot_id(identified_slot_id)}.")
             else:
                 print("No enrolled keyslot is opened by the connected FIDO2 key.")
 
@@ -3162,7 +3170,7 @@ class Main:
             except KeyslotError as ex:
                 print(f"{ex}")
                 return False
-            print(f"Enrolled keyslot {slot_id}. It can now open this Luggage on its own.")
+            print(f"Enrolled keyslot {_short_slot_id(slot_id)}. It can now open this Luggage on its own.")
             return True
         finally:
             zero_bytearray(new_passphrase)
@@ -3259,7 +3267,7 @@ class Main:
         finally:
             zero_bytearray(code_bytes)
             code = None
-        print(f"Enrolled recovery keyslot {slot_id} and wrote {output}"
+        print(f"Enrolled recovery keyslot {_short_slot_id(slot_id)} and wrote {output}"
               + (" (password-protected)" if pdf_password else "") + ".\n"
               "Print it now, then delete the file; keep the paper safe. The code is not "
               "stored anywhere else.")
@@ -3534,15 +3542,13 @@ class Main:
             print("Typed text did not match. No key was enrolled.")
             return False
         try:
-            result = factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
+            factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
             slot_id = self.luggage.enroll_keyslot(factor)
         except KeyslotError as ex:
             _reject_pin_if_needed(interaction, ex)
             print(f"{ex}")
             return False
-        touches = 2 if result["created"] else 1
-        print(f"Enrolled keyslot {slot_id} ({touches} touch(es)). It can now open this "
-              f"Luggage on its own.")
+        print(f"Enrolled keyslot {_short_slot_id(slot_id)}. It can now open this Luggage on its own.")
         return True
 
     def add_tpm(self, machine: bool = False, os: bool = False, session: bool = False,
@@ -3720,7 +3726,7 @@ class Main:
             print(f"{ex}")
             return False
         no_auth_suffix = "" if require_auth else ", no local secret file at all"
-        print(f"Enrolled TPM keyslot {slot_id} (bind={bind}, session={session}"
+        print(f"Enrolled TPM keyslot {_short_slot_id(slot_id)} (bind={bind}, session={session}"
               f"{no_auth_suffix}). It can now open this Luggage on its own.")
         return True
 

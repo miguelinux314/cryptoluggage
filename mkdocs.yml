@@ -52,8 +52,7 @@ markdown_extensions:
           format: !!python/name:pymdownx.superfences.fence_code_format
 
 nav:
-  - Home: index.md
-  - Install: install.md
+  - TL;DR: index.md
   - Using:
       - Secrets: using/secrets.md
       - Files: using/files.md

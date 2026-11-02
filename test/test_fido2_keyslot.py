@@ -400,7 +400,7 @@ class TestFido2Keyslot(unittest.TestCase):
             main = Main(luggage=luggage)
             listing = self._capture(main.list_keyslots)
             self.assertIn("fido2", listing)
-            self.assertIn("Shown Product", listing)
+            self.assertRegex(listing, r"fido:[0-9a-f]{8}\b")      # the key's unique id, compact (not the product name)
 
 
 class _AnswerPin(Fido2Interaction):

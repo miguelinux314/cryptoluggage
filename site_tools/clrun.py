@@ -85,8 +85,8 @@ def render(screen: pyte.Screen, insertions: list | None = None, typed: list | No
             cells.update((y, i) for i in range(x, x + len(word)))
     cells = frozenset(cells)
     lines = [_row(screen, y, cells) for y in range(screen.lines)]
-    for n, (row, word) in enumerate(secrets or []):   # a real terminal shows nothing here: say so, once
-        note = f"  \x1b[0m\x1b[38;2;150;150;150m(not displayed in a real terminal)\x1b[0m" if n == 0 else ""
+    for row, word in secrets or []:                   # a real terminal shows nothing here: say so
+        note = "  \x1b[0m\x1b[38;2;150;150;150m(not displayed in a real terminal)\x1b[0m"
         lines[row] = f"{lines[row]} {INPUT_STYLE}{word}\x1b[0m{note}"
     for row, prefix, text, image in sorted(insertions or [], reverse=True):
         extra = [f"{prefix} {INPUT_STYLE}{text}\x1b[0m"]

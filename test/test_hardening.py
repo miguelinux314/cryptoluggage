@@ -10997,7 +10997,7 @@ class TestCommandGroups(unittest.TestCase):
             slot_id = l.list_keyslots()[0]["slot_id"]
             with unittest.mock.patch.object(l, "find_keyslot_for_factor", return_value=slot_id):
                 printed = self._run(main, "key list --identify")
-            self.assertIn(f"The connected FIDO2 key opens keyslot {slot_id}.", printed)
+            self.assertIn(f"The connected FIDO2 key opens keyslot {slot_id[:6]}.", printed)
             with unittest.mock.patch.object(l, "find_keyslot_for_factor", return_value=None):
                 printed = self._run(main, "key list --identify")
             self.assertIn("No enrolled keyslot is opened by the connected FIDO2 key.", printed)
@@ -11899,6 +11899,16 @@ class TestSecretGlobFilterAndFreshRollbackCheck(unittest.TestCase):
             for p in (path, path + ".bak"):
                 if os.path.exists(p):
                     os.remove(p)
+
+
+class TestCompactDeviceId(unittest.TestCase):
+    def test_fido_device_id_is_cut_to_its_unique_part(self):
+        from cryptoluggage.__main__ import _compact_device_id
+        self.assertEqual(_compact_device_id("fido:YubiKey 5 NFC:0123456789abcdef"), "fido:01234567")
+        self.assertEqual(_compact_device_id("fido:Key: with colon:0123456789abcdef"), "fido:01234567")
+        self.assertEqual(_compact_device_id("tpm:laptop"), "tpm:laptop")
+        self.assertEqual(_compact_device_id("we:tb:ra:in"), "we:tb:ra:in")
+        self.assertIsNone(_compact_device_id(None))
 
 
 if __name__ == "__main__":

@@ -1993,8 +1993,9 @@ class Main:
                     text = data.decode("utf-8")
                 except UnicodeDecodeError:
                     text = None
-                if text is None or "\x00" in text:
-                    print("(binary content not shown)")
+                # PDFs, zip-based formats (docx, odt, jar...) and gzip are binary even when they happen to decode
+                if text is None or "\x00" in text or data.startswith((b"%PDF-", b"PK\x03\x04", b"\x1f\x8b")):
+                    print("(binary content not shown; save it with `secret extract`)")
                 elif len(data) > self._MAX_INLINE_TEXT_ATTACHMENT_BYTES:
                     print(f"(text, too long to show inline: {len(data)} bytes)")
                 else:
@@ -2583,19 +2584,106 @@ class Main:
             return False
         print(f"Attached {att_name!r} ({att_type}, {len(data)} bytes) to secret {secret_name!r}.")
 
+    @staticmethod
+    def _write_private_file(data: bytes, output_path: str, overwrite: bool) -> "str | None":
+        """Write data to output_path with mode 0600, never leaving a partial file; without overwrite an existing
+        path is refused. :return: None on success, else a one-line reason."""
+        directory = os.path.dirname(os.path.abspath(output_path))
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".cl-extract-", dir=directory)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp_path, 0o600)
+            if overwrite:
+                os.replace(tmp_path, output_path)
+            else:
+                os.link(tmp_path, output_path)     # fails if the path appeared meanwhile, never overwrites
+        except FileExistsError:
+            return f"{output_path!r} already exists"
+        except OSError as ex:
+            return f"could not write {output_path!r}: {ex.strerror or ex}"
+        finally:
+            if tmp_path is not None and os.path.lexists(tmp_path):
+                os.remove(tmp_path)
+        return None
+
     @autofire.method("sextract", category="secrets", surfaces="shell")
-    def extract_secret_attachment(self, secret, attachment, output_path, identity=None,
-                                  force=False):
-        """Write one attachment's decrypted content to a file on disk (mode 0600).
-        This does not remove the attachment from the luggage.
+    def extract_secret_attachment(self, secret, attachment=None, output_path=None, identity=None,
+                                  force=False, attachments_dir=None):
+        """Write a secret's attachments, decrypted, to disk (mode 0600). They stay in the luggage.
+
+        Either ALL of them into a directory (attachments_dir: every identity unless one is given),
+        named as they are stored; or one attachment, by name, to a file (attachment + output_path).
 
         :param secret: the secret's name or index.
-        :param attachment: the attachment's name or 1-based number within the identity.
-        :param output_path: where to write it.
-        :param identity: which identity: its 1-based number, name or user (default: the first).
-        :param force: if not truthy (the default), refuse to overwrite an existing file at
-          output_path. Pass true/--force to allow overwriting.
+        :param attachment: one attachment's name or 1-based number within the identity (single-file form).
+        :param output_path: where to write that one attachment (single-file form).
+        :param identity: which identity: its 1-based number, name or user (default: the first for a single
+          attachment; every identity for attachments_dir).
+        :param force: if not truthy (the default), refuse to overwrite an existing file.
+          Pass true/--force to allow overwriting.
+        :param attachments_dir: write ALL the secret's attachments into this directory (created if missing).
         """
+        overwrite = parse_bool_flag(force)
+        if attachments_dir is not None:
+            if attachment is not None or output_path is not None:
+                print("Give either --attachments-dir DIR (all attachments) or <attachment> <output_path> "
+                      "(one), not both. Nothing was extracted.")
+                return False
+            if self.luggage.params.format_version != 2:
+                print("Attachments need a format_version 2 luggage.")
+                return False
+            try:
+                secret_name = self.parse_secret_name_or_index(secret)
+            except SecretNotFoundError as ex:
+                print(f"{ex} Nothing was extracted.")
+                return False
+            secret_obj = self.luggage.secrets[secret_name]
+            if identity is None:
+                indexes = list(range(len(secret_obj.identities)))
+            else:
+                one = self._pick_identity(secret_obj, str(identity))
+                if one is None:
+                    print(f"Secret {secret_name!r} has no unambiguous identity {str(identity)!r} "
+                          f"(use its 1-based number, name or user). Nothing was extracted.")
+                    return False
+                indexes = [one]
+            planned = []     # (identity index, attachment name, file name)
+            for index in indexes:
+                for att in secret_obj.identities[index].attachments:
+                    planned.append((index, att.name, os.path.basename(att.name) or "attachment"))
+            if not planned:
+                print(f"Secret {secret_name!r} has no attachments. Nothing was extracted.")
+                return False
+            counts = collections.Counter(file_name for _i, _n, file_name in planned)
+            planned = [(i, n, f if counts[f] == 1 else f"{i + 1}_{f}") for i, n, f in planned]
+            directory = os.path.expanduser(attachments_dir)
+            targets = [os.path.join(directory, f) for _i, _n, f in planned]
+            existing = [t for t in targets if os.path.lexists(t)]
+            if existing and not overwrite:
+                print(f"Already exists: {', '.join(repr(t) for t in existing)}. Pass 'true' as the last argument "
+                      f"(force) (--force on the command line) to overwrite. Nothing was extracted.")
+                return False
+            try:
+                os.makedirs(directory, mode=0o700, exist_ok=True)
+            except OSError as ex:
+                print(f"Could not create {directory!r}: {ex.strerror or ex}. Nothing was extracted.")
+                return False
+            total = 0
+            for (index, att_name, _f), target in zip(planned, targets):
+                data = self.luggage.get_secret_attachment(secret_name, index, att_name)
+                problem = self._write_private_file(data, target, overwrite)
+                if problem:
+                    print(f"Stopped: {problem}. {total} attachment(s) extracted before that.")
+                    return False
+                total += 1
+            print(f"Extracted {total} attachment(s) of {secret_name!r} to {directory}.")
+            return
+        if attachment is None or output_path is None:
+            print("Give --attachments-dir DIR (all attachments), or <attachment> <output_path> (one). "
+                  "Nothing was extracted.")
+            return False
         target = self._resolve_attachment_target(secret, identity)
         if target is None:
             return False
@@ -2607,37 +2695,16 @@ class Main:
                   f"identity. Nothing was extracted.")
             return False
         output_path = os.path.expanduser(output_path)
-        overwrite = parse_bool_flag(force)
         if os.path.lexists(output_path) and not overwrite:
             print(f"{os.path.basename(output_path)!r} already exists at {output_path!r}. "
                   f"Pass 'true' as the last argument (force) (--force on the command line) "
                   f"to overwrite. Nothing was extracted.")
             return False
         data = self.luggage.get_secret_attachment(secret_name, index, att_name)
-        # Written to a private temp file next to the destination, then moved into place, so a
-        # failure never leaves a partial file at output_path. Without force the final step is
-        # a hard link, which fails if the path appeared meanwhile instead of overwriting it.
-        directory = os.path.dirname(os.path.abspath(output_path))
-        tmp_path = None
-        try:
-            fd, tmp_path = tempfile.mkstemp(prefix=".cl-extract-", dir=directory)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(tmp_path, 0o600)
-            if overwrite:
-                os.replace(tmp_path, output_path)
-            else:
-                os.link(tmp_path, output_path)
-        except FileExistsError:
-            print(f"{output_path!r} already exists. Pass 'true' as the last argument (force) "
-                  f"(--force on the command line) to overwrite. Nothing was extracted.")
+        problem = self._write_private_file(data, output_path, overwrite)
+        if problem:
+            print(f"{problem[0].upper() + problem[1:]}. Nothing was extracted.")
             return False
-        except OSError as ex:
-            print(f"Could not write {output_path!r}: {ex.strerror or ex}. Nothing was extracted.")
-            return False
-        finally:
-            if tmp_path is not None and os.path.lexists(tmp_path):
-                os.remove(tmp_path)
         print(f"Extracted {att_name!r} ({len(data)} bytes) to {output_path}.")
 
     @autofire.method("sdetach", category="secrets", surfaces="shell")

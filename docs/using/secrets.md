@@ -48,12 +48,14 @@ guided editor (they take the first identity unless you pass `--identity` with it
 
 - `secret attach <luggage> <secret> <file>` stores a file (`--name` renames it, `--type` sets its type, `--replace`
   overwrites an attachment of the same name);
-- `secret extract <luggage> <secret> <attachment> <output>` writes one attachment to disk with mode 0600 (it refuses
-  to overwrite a file unless `--force`);
+- `secret extract <luggage> <secret> --attachments-dir <dir>` writes **all** the secret's attachments to a directory, named
+  as stored (mode 0600; every identity unless you pass `--identity`). Or `<attachment> <output>` for just one. It refuses
+  to overwrite a file unless `--force`;
 - `secret detach <luggage> <secret> <attachment>` removes it and its stored content (it asks you to type 1 to
   confirm; `--force` skips that).
 
-`<attachment>` is its name or its 1-based number. `secret cat` shows attachments too.
+`<attachment>` is its name or its 1-based number. `secret cat` shows text attachments (images with kitty's icat); anything
+binary, such as a PDF, is listed but not dumped: save it with `secret extract`.
 
 ```cl-example
 @fresh
@@ -61,10 +63,12 @@ guided editor (they take the first identity unless you pass `--identity` with it
 ! cl create vault.lug --exit-after-create
 ! cl secret import vault.lug accounts.csv
 ! printf 'code-1\ncode-2\n' > codes.txt
+! printf 'seed words here\n' > seed.txt
 $ cl secret attach vault.lug github codes.txt
+$ cl secret attach vault.lug github seed.txt
 $ cl secret cat vault.lug github
-$ cl secret extract vault.lug github codes.txt restored.txt
-! cat restored.txt
+$ cl secret extract vault.lug github --attachments-dir restored
+$ ls restored
 $ cl secret detach vault.lug github codes.txt --force
 ```
 

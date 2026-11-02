@@ -19,7 +19,7 @@ flowchart LR
   X --> T["file tree (random id)"]
   X --> B["file blocks (random ids,<br/>doubly linked)"]
   X -. "not listed as decoy" .- Dc["decoys"]
-  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#ff5500,stroke-width:2px;
+  classDef acc fill:#5a2000,stroke:#ff5500,stroke-width:2px;
   class X acc;
 ```
 

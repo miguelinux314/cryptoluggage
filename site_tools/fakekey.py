@@ -31,6 +31,17 @@ class PersistentFakeKey(fake_fido2.FakeCtap2Device):
             self._load(json.loads(self.state_file.read_text()))
         atexit.register(self._save)
 
+    def call(self, cmd, data=b"", event=None, on_keepalive=None):
+        # A real key waits for a touch on makeCredential (0x01) and getAssertion (0x02) and says so over the
+        # keepalive channel; the library then asks the user to touch it. The software key says the same, so the
+        # example shows the real "Touch your security key now" prompts. Only for calls that succeed: a lookup
+        # that finds no credential needs no touch on a real key either.
+        result = super().call(cmd, data, event, on_keepalive)
+        if on_keepalive is not None and data[:1] in (b"\x01", b"\x02") and result[:1] == b"\x00":
+            from fido2.ctap import STATUS
+            on_keepalive(STATUS.UPNEEDED)
+        return result
+
     def _save(self) -> None:
         creds = {}
         for cid, c in self.credentials.items():

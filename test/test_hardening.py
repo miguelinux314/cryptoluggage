@@ -10699,7 +10699,7 @@ class TestCommandGroups(unittest.TestCase):
                                  [("note.txt", "file"), ("key.bin", "binary")])
                 cat_text = self._run(main, "secret cat att")
                 self.assertIn("hello attachment", cat_text)
-                self.assertIn("(binary content not shown)", cat_text)
+                self.assertIn("binary content not shown", cat_text)
                 # x=remove, picked by number; the name and fields survive attachment writes
                 with self._set_answers(["1", "x", "2", "d", "d"]):
                     self._run(main, "secret set att")

@@ -222,14 +222,14 @@ class TestSecretAttachments(unittest.TestCase):
         code, out = self._cl(["secret", "cat", self.lug, "site"])
         self.assertIn("blob.bin", out)
         dest = os.path.join(self.dir, "got.bin")
-        code, out = self._cl(["secret", "extract", self.lug, "site", "blob.bin", dest, "--identity", "bob"])
+        code, out = self._cl(["secret", "extract", self.lug, "site", "--attachment", "blob.bin", "--output-path", dest, "--identity", "bob"])
         self.assertEqual(code, 0, msg=out)
         with open(dest, "rb") as f:
             self.assertEqual(f.read(), BINARY)
-        code, out = self._cl(["secret", "extract", self.lug, "site", "blob.bin", dest, "--identity", "bob"])
+        code, out = self._cl(["secret", "extract", self.lug, "site", "--attachment", "blob.bin", "--output-path", dest, "--identity", "bob"])
         self.assertEqual(code, 1)
         self.assertIn("--force", out)
-        code, out = self._cl(["secret", "extract", self.lug, "site", "blob.bin", dest, "--identity", "bob", "--force"])
+        code, out = self._cl(["secret", "extract", self.lug, "site", "--attachment", "blob.bin", "--output-path", dest, "--identity", "bob", "--force"])
         self.assertEqual(code, 0)
         code, out = self._cl(["secret", "detach", self.lug, "site", "blob.bin", "--identity", "bob"], typed="x")
         self.assertEqual(code, 1)
@@ -240,6 +240,81 @@ class TestSecretAttachments(unittest.TestCase):
         code, out = self._cl(["secret", "detach", self.lug, "nope", "x", "--force"])
         self.assertEqual(code, 1)
         self.assertIn("not found", out)
+
+
+
+class TestExtractAllAttachments(TestSecretAttachments):
+    """secret extract --attachments-dir DIR: every attachment of the secret, no names to give."""
+
+    def _attach_two(self):
+        with self._main() as (main, l):
+            self._run(main, ["secret", "attach", "site", self.txt_file])
+            self._run(main, ["secret", "attach", "site", self.bin_file, "--identity", "2"])
+
+    def test_extracts_all_attachments_of_all_identities(self):
+        self._attach_two()
+        out = os.path.join(self.dir, "out")
+        with self._main() as (main, l):
+            result, text = self._run(main, ["secret", "extract", "site", "--attachments-dir", out])
+        self.assertIsNot(result, False, msg=text)
+        self.assertEqual(sorted(os.listdir(out)), ["blob.bin", "notes.txt"])
+        with open(os.path.join(out, "blob.bin"), "rb") as f:
+            self.assertEqual(f.read(), BINARY)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(out, "notes.txt")).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o700)
+
+    def test_same_name_in_two_identities_gets_the_identity_number_prefix(self):
+        with self._main() as (main, l):
+            self._run(main, ["secret", "attach", "site", self.txt_file])
+            self._run(main, ["secret", "attach", "site", self.txt_file, "--identity", "2"])
+        out = os.path.join(self.dir, "out")
+        with self._main() as (main, l):
+            self._run(main, ["secret", "extract", "site", "--attachments-dir", out])
+        self.assertEqual(sorted(os.listdir(out)), ["1_notes.txt", "2_notes.txt"])
+
+    def test_identity_limits_the_extraction(self):
+        self._attach_two()
+        out = os.path.join(self.dir, "out")
+        with self._main() as (main, l):
+            self._run(main, ["secret", "extract", "site", "--attachments-dir", out, "--identity", "2"])
+        self.assertEqual(os.listdir(out), ["blob.bin"])
+
+    def test_existing_file_refused_without_force_and_nothing_written(self):
+        self._attach_two()
+        out = os.path.join(self.dir, "out")
+        os.makedirs(out)
+        self._write("out/notes.txt", b"mine")
+        with self._main() as (main, l):
+            result, text = self._run(main, ["secret", "extract", "site", "--attachments-dir", out])
+        self.assertIs(result, False)
+        self.assertIn("already exists", text.lower() + "already exists" if "Already exists" in text else text)
+        self.assertEqual(os.listdir(out), ["notes.txt"])
+        with self._main() as (main, l):
+            result, text = self._run(main, ["secret", "extract", "site", "--attachments-dir", out, "--force"])
+        self.assertEqual(sorted(os.listdir(out)), ["blob.bin", "notes.txt"])
+
+    def test_dir_and_single_file_forms_do_not_mix(self):
+        self._attach_two()
+        with self._main() as (main, l):
+            result, text = self._run(main, ["secret", "extract", "site", "notes.txt", "x",
+                                            "--attachments-dir", os.path.join(self.dir, "o")])
+        self.assertIs(result, False)
+        self.assertIn("not both", text)
+
+    def test_no_attachments_is_a_clear_message(self):
+        with self._main() as (main, l):
+            result, text = self._run(main, ["secret", "extract", "site", "--attachments-dir",
+                                            os.path.join(self.dir, "o")])
+        self.assertIs(result, False)
+        self.assertIn("no attachments", text)
+
+    def test_cat_does_not_dump_a_pdf(self):
+        pdf = self._write("doc.pdf", b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n")
+        with self._main() as (main, l):
+            self._run(main, ["secret", "attach", "site", pdf])
+            result, text = self._run(main, ["secret", "cat", "site"])
+        self.assertIn("binary content not shown", text)
+        self.assertNotIn("/Catalog", text)
 
 
 if __name__ == "__main__":

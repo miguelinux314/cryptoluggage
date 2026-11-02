@@ -81,7 +81,7 @@ GROUPS = (
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("attach",), "sattach", "Store a disk file as an attachment of a secret.",
             top_level=("sattach",), bare_flags=("replace",)),
-        Sub(("extract",), "sextract", "Write one attachment of a secret to a disk file.",
+        Sub(("extract",), "sextract", "Write a secret's attachments to disk: all into a directory, or one to a file.",
             top_level=("sextract",), bare_flags=_FORCE_BARE),
         Sub(("detach",), "sdetach", "Remove one attachment from a secret.",
             top_level=("sdetach",), bare_flags=_FORCE_BARE),

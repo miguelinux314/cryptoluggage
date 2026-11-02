@@ -61,15 +61,15 @@ pre.cl-logo .md-code__nav { display: none; }
 .cl-hero { text-align: center; }
 .cl-hero pre.cl-logo { margin-bottom: .6rem; }
 @media screen and (min-width: 1100px) {
-  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 2.2rem; align-items: start; }
+  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content 860px;
+    column-gap: 44px; justify-content: center; align-items: start; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
   .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1; max-width: 24rem; }
   .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 1; margin-top: 0; }
 }
 
 /* Front page has no side navigation: use the room for the demo (no horizontal scroll in the tabs). */
-body:has(.cl-hero) .md-grid { max-width: 96rem; }
+body:has(.cl-hero) .md-grid { max-width: 1320px; }
 
 /* Header: just the repository icon (a link to the repo), no name, version or star/fork counts. */
 .md-source__repository { display: none; }

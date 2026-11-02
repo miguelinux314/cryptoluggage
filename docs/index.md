@@ -46,7 +46,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "2. Add and find secrets"
 
-    [Store](using/secrets.md#create-or-edit) identities, such as a site's user and password, as structured secrets, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
+    [Store](using/secrets.md#create-or-edit) secret identities, such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
     ```cl-example
     $ cl open vault.lug

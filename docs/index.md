@@ -63,7 +63,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "3. Add, view and manage files"
 
-    [Store files and images](using/files.md) in the luggage, then [view and manage](using/files.md) them.
+    [Store files](using/files.md) (including documents and images) in the luggage, then [view and manage](using/files.md) them.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt

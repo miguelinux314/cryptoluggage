@@ -4125,6 +4125,134 @@ def _cli_tpm_uninstall(print_only: bool) -> None:
     sys.exit(result.returncode)
 
 
+class _HardwareCreateFailed(Exception):
+    pass
+
+
+def _remove_failed_creation(path: str) -> None:
+    """Delete a half-made Luggage file (and its .bak / sqlite side files), best effort."""
+    for suffix in ("", ".bak", "-journal", "-wal", "-shm"):
+        try:
+            os.remove(path + suffix)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            print(f"Could not delete {path + suffix}: {ex}. Delete it by hand.")
+
+
+def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | None",
+                                  no_auth: bool):
+    """`cl create <path> --keyslot fido|tpm [--mode machine|os] [--no-auth]`: a Luggage whose
+    ONLY keyslot is a hardware one.
+
+    The library always creates the first keyslot as a passphrase one, so: create with a random
+    throw-away passphrase (never shown or stored), enroll the hardware keyslot through the very
+    same Main.trust_hw_key / Main.add_tpm the interactive `key add` uses (their typed
+    confirmations and touch/PIN interaction included), reopen the file with ONLY that factor to
+    prove it works, and only then revoke the throw-away passphrase slot. Any failure at any step
+    deletes the new file and exits non-zero, so no unopenable or half-made file is left behind.
+
+    :return: the Luggage, opened through the hardware factor, with exactly one keyslot.
+    """
+    if keyslot not in ("fido", "tpm"):
+        print(f"--keyslot accepts only 'fido' or 'tpm', got {keyslot!r}.")
+        sys.exit(-1)
+    if keyslot == "fido":
+        if mode is not None or no_auth:
+            print("--mode and --no-auth only apply to --keyslot tpm.")
+            sys.exit(-1)
+    else:
+        mode = (mode or "").strip().lower()
+        if mode == "session":
+            print("Refusing --mode session: that TPM slot stops working at the next reboot, "
+                  "which would make this Luggage unopenable. Use --mode machine or --mode os.")
+            sys.exit(-1)
+        if mode not in ("machine", "os"):
+            print("--keyslot tpm needs exactly one --mode: machine (bound to the firmware, "
+                  "PCR 0-3) or os (bound to the boot chain, PCR 4,7).")
+            sys.exit(-1)
+    what = "this security key" if keyslot == "fido" else "this machine's TPM"
+    lapse = ("A lost or reset key" if keyslot == "fido" else
+             "A TPM reset or a firmware change" if mode == "machine" else
+             "A TPM reset or a boot-chain (bootloader/Secure Boot) change")
+    confirm_text = "HARDWARE"
+    typed = prompt_toolkit.prompt(
+        f"This Luggage will have NO passphrase: only {what} will open it.\n"
+        f"{lapse} means the data is gone for good.\n"
+        f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+    if typed != confirm_text:
+        print("Typed text did not match. Nothing was created.")
+        sys.exit(-1)
+
+    throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
+    luggage = None
+    try:
+        try:
+            luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
+        except FileExistsError as ex:
+            print(str(ex))
+            sys.exit(-1)
+        passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
+        main = Main(luggage=luggage)
+        if keyslot == "fido":
+            enrolled = main.trust_hw_key()
+        else:
+            enrolled = main.add_tpm(machine=(mode == "machine"), os=(mode == "os"),
+                                    no_auth=no_auth)
+        if not enrolled:
+            raise _HardwareCreateFailed("the hardware keyslot was not enrolled")
+        wanted_type = "fido2" if keyslot == "fido" else "tpm2"
+        new_slots = [slot for slot in luggage.list_keyslots()
+                     if slot["slot_id"] != passphrase_slot]
+        if len(new_slots) != 1 or new_slots[0].get("type") != wanted_type:
+            raise _HardwareCreateFailed("the enrolled keyslot is not the expected one")
+        new_slot_id = new_slots[0]["slot_id"]
+        luggage.close()
+        luggage = None
+
+        print("Checking that the new keyslot opens the Luggage on its own "
+              "(touch the key again if asked)...")
+        try:
+            if keyslot == "fido":
+                try:
+                    luggage = _try_fido2_open(create_path, legacy=False, no_fido2=False,
+                                              force_fido2=True)
+                except SystemExit:
+                    luggage = None
+            else:
+                luggage = cryptoluggage.Luggage(
+                    path=create_path, passphrase=None, try_tpm=True, try_fido2=False)
+        except Exception as ex:
+            raise _HardwareCreateFailed(f"reopening with only the new keyslot failed: {ex}")
+        if luggage is None:
+            raise _HardwareCreateFailed("reopening with only the new keyslot failed")
+        if getattr(luggage, "_unlocked_slot_id", new_slot_id) != new_slot_id:
+            raise _HardwareCreateFailed("the Luggage was not opened by the new keyslot")
+
+        # Only now, with the hardware factor proven, the throw-away passphrase goes. The
+        # LOSE / NOPASS confirmations of `key remove` are replaced by the HARDWARE word typed
+        # above (the session-only refusal is covered by refusing --mode session at the top).
+        luggage.revoke_keyslot(passphrase_slot)
+        remaining = luggage.list_keyslots()
+        if len(remaining) != 1 or remaining[0].get("type") != wanted_type:
+            raise _HardwareCreateFailed("the final keyslot list is not exactly one hardware slot")
+        result, luggage = luggage, None
+        return result
+    except (Exception, KeyboardInterrupt, EOFError) as ex:
+        if luggage is not None:
+            try:
+                luggage.close()
+            except Exception:
+                pass
+        _remove_failed_creation(create_path)
+        reason = str(ex) if isinstance(ex, _HardwareCreateFailed) else (
+            f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__)
+        print(f"Hardware-only Luggage NOT created ({reason}). The new file was deleted.")
+        sys.exit(-1)
+    finally:
+        zero_bytearray(throwaway)
+
+
 def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido2=False,
                           fido2_device_index=None, no_tpm=False):
     """Shared by the open command and the one-shot luggage commands: tries an enrolled TPM keyslot,
@@ -4197,6 +4325,19 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
         if luggage is not None:
             return luggage
         automatic_kind = None
+        public_counts = cryptoluggage.Luggage.public_keyslot_counts(expanded_path)
+        if public_counts is not None and "passphrase" not in public_counts:
+            # A hardware-only Luggage (`cl create --keyslot ...`): there is no passphrase to
+            # fall back to, so prompting for one could only fail after the user typed it.
+            kinds = " or ".join(sorted("a FIDO2 security key" if k == "fido2"
+                                       else "this machine's TPM" if k == "tpm2" else k
+                                       for k in public_counts))
+            print(f"Cannot open {luggage_path}. This Luggage has no passphrase: it opens only "
+                  f"with {kinds}, and that did not work. Check that the key is plugged in (or "
+                  f"the TPM reachable, and the firmware/boot chain unchanged for a machine/os "
+                  f"slot), and that --no-fido2, --no-tpm, CRYPTOLUGGAGE_NO_FIDO2 or "
+                  f"CRYPTOLUGGAGE_NO_TPM are not set.")
+            sys.exit(-1)
         try:
             passphrase = getpass_bytes("Passphrase: ")
         except KeyboardInterrupt:
@@ -4852,6 +4993,22 @@ def _build_invocation_parser():
              "validated, instead of entering the interactive prompt - for invoking `cl "
              "create` as a sub-step from another script/installer that wants the human to "
              "see the same creation/keyslot experience, then get control back.")
+    create_parser.add_argument(
+        "--keyslot", default=None, choices=("fido", "tpm"), dest="keyslot",
+        help="Create the Luggage with NO passphrase: its only keyslot is a FIDO2 security key "
+             "(fido) or this machine's TPM (tpm; also needs --mode). A throw-away passphrase "
+             "is used only while creating, never shown, and is removed once the new keyslot "
+             "is proven to open the Luggage. Needs a typed HARDWARE confirmation; a lost or "
+             "reset key / TPM means the data is gone for good. On any failure the new file "
+             "is deleted.")
+    create_parser.add_argument(
+        "--mode", default=None, dest="mode",
+        help="With --keyslot tpm: machine (bound to the firmware, PCR 0-3) or os (bound to "
+             "the boot chain, PCR 4,7). 'session' is refused (it dies at the next reboot).")
+    create_parser.add_argument(
+        "--no-auth", action="store_true", default=False, dest="no_auth",
+        help="With --keyslot tpm: seal with the PCR match alone, no local auth-secret file "
+             "(same as `key add tpm <mode> --no-auth`).")
     info_parser = invocation_subparsers.add_parser(
         "info",
         description="Show information about a Luggage (or this machine) without opening it.")
@@ -5034,14 +5191,25 @@ def __main__():
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)
+        if options.keyslot is None and (options.mode is not None or options.no_auth):
+            print("--mode and --no-auth only apply together with --keyslot tpm.")
+            sys.exit(-1)
         # Refuses to create anything until the passphrase is fully set up: typed, shown the
         # strength bar, then re-typed and matched - create_new() below is the only thing that
-        # actually touches disk, and it is reached only past all of that.
-        passphrase = getpass_bytes("Passphrase: ")
-        print_strength_bar(passphrase)
-        confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
+        # actually touches disk, and it is reached only past all of that. With --keyslot there
+        # is no passphrase at all: no prompt, no strength bar.
+        if options.keyslot is not None:
+            passphrase = confirmed_passphrase = bytearray()
+            luggage = _create_hardware_only_luggage(
+                create_path, options.keyslot, options.mode, options.no_auth)
+        else:
+            passphrase = getpass_bytes("Passphrase: ")
+            print_strength_bar(passphrase)
+            confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
         try:
-            if passphrase == confirmed_passphrase:
+            if options.keyslot is not None:
+                pass
+            elif passphrase == confirmed_passphrase:
                 try:
                     # No --format-version flag any more (removed 2026-10-10 along with
                     # format_version 2 - see ROADMAP.md): create_new()'s own default

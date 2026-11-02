@@ -46,7 +46,21 @@ $ cl key pass vault.lug
 
 A `.bak` copy is taken first and the new passphrase uses the current strongest KDF.
 
+## A Luggage with a single hardware keyslot
+
+A Luggage can be born with no passphrase at all, its only keyslot being a FIDO2 key or the TPM:
+
+```
+cl create secrets.lug --keyslot fido
+cl create secrets.lug --keyslot tpm --mode machine    # or --mode os; add --no-auth for PCR-only
+```
+
+You type `HARDWARE` first, because a lost or reset key (or a TPM reset, or a firmware / boot-chain change for
+`machine` / `os`) means the data is gone for good. `--mode session` is refused (it would die at the next reboot).
+The new keyslot is proven to open the file on its own before the temporary passphrase used while creating is removed;
+if anything fails, the new file is deleted. Opening it later needs no passphrase.
+
 ## Typed confirmations
 
-Risky actions make you type one word, shown on screen: `REMOVE`, `OPEN`, `TRUST`, `LOSE`, `NOPASS`, `INSTALL`,
+Risky actions make you type one word, shown on screen: `REMOVE`, `OPEN`, `TRUST`, `HARDWARE`, `LOSE`, `NOPASS`, `INSTALL`,
 `ACCEPT`, and the TPM levels `MACHINE`, `OS`, `REBOOT`, `PERMANENT`. `--force` skips it where offered.

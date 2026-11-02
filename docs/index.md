@@ -46,7 +46,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "2. Add and find secrets"
 
-    [Store](using/secrets.md#create-or-edit) secret identities, such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
+    [Store secret identities](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
     ```cl-example
     $ cl open vault.lug
@@ -63,7 +63,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "3. Add, view and manage files"
 
-    [Store](using/files.md) files and images in the luggage, then [view and manage](using/files.md) them.
+    [Store files and images](using/files.md) in the luggage, then [view and manage](using/files.md) them.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt

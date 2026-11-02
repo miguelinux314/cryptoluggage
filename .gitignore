@@ -9,3 +9,7 @@ test/fake_tpm2/_fake_tpm_pcr_state.json
 /ROADMAP.md
 /skills/luggage/
 /.claude/skills/luggage
+
+# Manual build output and cached example runs
+/site/
+/.cache/

@@ -1,0 +1,296 @@
+"""MkDocs hooks for the cryptoluggage manual.
+
+Two page-markdown rewrites, both driven by the real code, so the docs cannot drift from it:
+
+``::cl-logo::``
+    on a line of its own: the locked-padlock logo, taken from the CLI's own constants.
+
+````
+```cl-example
+@passphrase correct horse        # optional; this is the default
+$ cl create demo.lug --exit-after-create
+$ cl key add demo.lug --type recovery --output code.pdf
+> OPEN
+! echo "setup nobody needs to see" > in.csv
+```
+````
+    Runs the commands for real in a throw-away sandbox (own HOME and state directories) under a
+    pseudo-terminal and embeds the output, colours included, under the command. ``$`` lines are shown
+    and run (through bash, so pipes and redirections work), ``!`` lines run silently, ``> WORD`` answers
+    the typed confirmation of the ``$`` line above it. Passphrase prompts are answered automatically
+    and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
+    story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
+    says ``@fails``. ``@fresh`` starts again from an empty sandbox. ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
+
+Results are cached under ``.cache/cl-example`` by (code digest, page history, block), so editing prose
+or unrelated pages does not re-run anything.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+from mkdocs.exceptions import PluginError
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO))
+
+import ansi  # noqa: E402
+import clrun  # noqa: E402
+
+log = logging.getLogger("mkdocs.hooks.cl_example")
+
+CACHE = REPO / ".cache" / "cl-example"
+FAKE_HOST = "laptop"
+DEFAULT_PASSPHRASE = "correct horse battery"
+DEFAULT_NEW_PASSPHRASE = "second horse staple"
+FENCE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)```cl-example[^\n]*\n(?P<body>.*?)^(?P=indent)```[ \t]*$",
+    re.MULTILINE | re.DOTALL)
+LOGO_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-logo::[ \t]*$", re.MULTILINE)
+
+_code_digest: str | None = None
+
+
+def _digest_of_code() -> str:
+    """Hash of everything that can change what an example prints."""
+    global _code_digest
+    if _code_digest is None:
+        h = hashlib.sha256()
+        for f in sorted(list((REPO / "cryptoluggage").rglob("*.py")) + list(HERE.glob("*.py"))):
+            h.update(f.relative_to(REPO).as_posix().encode())
+            h.update(f.read_bytes())
+        _code_digest = h.hexdigest()
+    return _code_digest
+
+
+# ----------------------------------------------------------------------------- logo
+
+def _logo_html(extra_class: str = "") -> str:
+    from cryptoluggage import __main__ as cli
+    lines = [*cli._LOGO_PADLOCK_LOCKED, "", *cli._LOGO_LINES]
+    body = ansi.to_html("\n".join(lines))
+    return f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code>{_protect_blank(body)}</code></pre>'
+
+
+def _protect_blank(text: str) -> str:
+    """Python-Markdown ends an HTML block at a blank line: make every line non-blank."""
+    return "\n".join(line if line.strip() else "&#32;" for line in text.split("\n"))
+
+
+# ----------------------------------------------------------------------------- sandbox
+
+class Sandbox:
+    def __init__(self, root: Path | None = None):
+        # A SHORT path (it is printed in some messages and replaced by "~" afterwards; a long one would be
+        # wrapped by the terminal and no longer match).
+        root = root or Path(tempfile.mkdtemp(prefix="clx-"))
+        self.root = root
+        shutil.rmtree(root, ignore_errors=True)
+        (root / "home").mkdir(parents=True)
+        (root / "bin").mkdir()
+        shim = root / "bin" / "cl"
+        # The hostname shows up in System info and in `key list` (HOST): present a neutral one, so the
+        # published output neither leaks the build machine nor misaligns the boxes.
+        shim.write_text(
+            "#!/bin/sh\n"
+            f'exec "{sys.executable}" -c "import platform, runpy, socket, sys; '
+            f"platform.node = socket.gethostname = lambda *a: '{FAKE_HOST}'; sys.argv[0] = 'cl'; "
+            "runpy.run_module('cryptoluggage', run_name='__main__', alter_sys=True)\" \"$@\"\n")
+        shim.chmod(0o755)
+        home = root / "home"
+        self.cwd = home
+        self.env = dict(
+            os.environ,
+            HOME=str(home), XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
+            XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
+            XDG_RUNTIME_DIR=str(root / "run"),
+            CRYPTOLUGGAGE_CACHE_DIR=str(root / "cache" / "cryptoluggage"),
+            CRYPTOLUGGAGE_NO_UPDATE_CHECK="1", CRYPTOLUGGAGE_NO_TPM="1", CRYPTOLUGGAGE_NO_FIDO2="1",
+            TERM="xterm-256color", PROMPT_TOOLKIT_COLOR_DEPTH="DEPTH_24_BIT",
+            PYTHONPATH=str(REPO), PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        for k in ("XDG_RUNTIME_DIR",):
+            Path(self.env[k]).mkdir(parents=True, mode=0o700)
+        self.env.pop("CRYPTOLUGGAGE_DEBUG", None)
+
+
+# ----------------------------------------------------------------------------- block parsing
+
+class Block:
+    def __init__(self, text: str):
+        self.text = text
+        self.passphrase = DEFAULT_PASSPHRASE
+        self.new_passphrase = DEFAULT_NEW_PASSPHRASE
+        self.fails = False
+        self.full = False
+        self.fresh = False
+        self.steps: list[dict] = []          # {"cmd", "shown", "answers"}
+        for raw in textwrap.dedent(text).splitlines():
+            line = raw.rstrip()
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if line.startswith("@passphrase "):
+                self.passphrase = line.split(None, 1)[1]
+            elif line.startswith("@new-passphrase "):
+                self.new_passphrase = line.split(None, 1)[1]
+            elif line.strip() == "@fresh":
+                self.fresh = True
+            elif line.strip() == "@fails":
+                self.fails = True
+            elif line.strip() == "@full":
+                self.full = True
+            elif line.startswith("$ "):
+                self.steps.append({"cmd": line[2:], "shown": True, "answers": []})
+            elif line.startswith("! "):
+                self.steps.append({"cmd": line[2:], "shown": False, "answers": []})
+            elif line.startswith("> "):
+                if not self.steps:
+                    raise PluginError("cl-example: '> answer' before any command")
+                self.steps[-1]["answers"].append(line[2:])
+            else:
+                raise PluginError(f"cl-example: cannot parse line {line!r} "
+                                  "(start with '$ ' to run and show, '! ' to run silently, '> ' to answer)")
+
+
+# ----------------------------------------------------------------------------- output clean-up
+
+def _clean(raw: str, cmd: str, full: bool, home: str) -> str:
+    """Drop what is noise in a manual (the logo, the info boxes `cl` shows around every command) unless asked."""
+    from cryptoluggage import __main__ as cli
+    lines = raw.split("\n")
+    if not full:
+        plain = [ansi.strip(l).strip() for l in lines]
+        # the logo (padlock + wordmark), wherever it appears
+        first = {l.strip() for l in (cli._LOGO_PADLOCK_LOCKED[0], cli._LOGO_PADLOCK_OPEN[0])}
+        last_logo = cli._LOGO_LINES[-1].strip()
+        i = 0
+        while i < len(plain):
+            if plain[i] in first:
+                end = next((j for j in range(i, min(i + 60, len(plain))) if plain[j] == last_logo), None)
+                if end is not None:
+                    del lines[i:end + 1], plain[i:end + 1]
+                    continue
+            i += 1
+        # the System info / Luggage info boxes, unless the command is about info
+        if not re.search(r"\binfo\b", cmd):
+            keep, i = [], 0
+            while i < len(lines):
+                if plain[i].startswith("╭"):
+                    j = i
+                    while j < len(lines) and not plain[j].startswith("╰"):
+                        j += 1
+                    title = plain[i + 1] if i + 1 < len(lines) else ""
+                    if "System info" in title or "Luggage info" in title:
+                        i = j + 1
+                        continue
+                keep.append(lines[i])
+                i += 1
+            lines = keep
+    text = "\n".join(lines)
+    text = text.replace(home, "~").replace(socket.gethostname(), FAKE_HOST)
+    # tidy: trailing blanks, runs of blank lines, leading blank lines
+    text = "\n".join("" if not ansi.strip(l).strip() else l.rstrip() for l in text.split("\n"))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+    return text
+
+
+# ----------------------------------------------------------------------------- running a page
+
+def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
+    """Run every block of a page in order in one sandbox; returns per block a list of {cmd, out}."""
+    sb = Sandbox()
+    results = []
+    ids: list[str] = []
+    for n, block in enumerate(blocks, 1):
+        if block.fresh and n > 1:                    # a story restarts: empty home again
+            shutil.rmtree(sb.root, ignore_errors=True)
+            sb = Sandbox()
+            ids.clear()
+        shown = []
+        for step in block.steps:
+            # <id1>, <id2>... = the keyslot ids of the latest `key list` (they are random per run)
+            step["cmd"] = re.sub(r"<id(\d+)>", lambda m: ids[int(m.group(1)) - 1], step["cmd"])
+            res = clrun.run(["bash", "-c", step["cmd"]], sb.cwd, sb.env, block.passphrase, step["answers"], block.new_passphrase)
+            expected_fail = block.fails and step is block.steps[-1]
+            if res.returncode != 0 and not expected_fail:
+                raise PluginError(
+                    f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` exited {res.returncode}:\n"
+                    f"{ansi.strip(res.output)[-1500:]}")
+            if len(res.typed) != len(step["answers"]):
+                raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was given "
+                                  f"{step['answers']} but only {res.typed} were asked for")
+            if res.returncode == 0 and expected_fail:
+                raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was expected "
+                                  "to fail (@fails) but exited 0")
+            found = re.findall(r"^│ ([0-9a-f]{6}) {2,}\w", ansi.strip(res.output), re.MULTILINE)
+            if found:
+                ids[:] = found
+            if step["shown"]:
+                shown.append({"cmd": step["cmd"],
+                              "out": _clean(res.output, step["cmd"], block.full, str(sb.cwd))})
+        results.append(shown)
+    shutil.rmtree(sb.root, ignore_errors=True)
+    return results
+
+
+def _render(shown: list[dict], indent: str) -> str:
+    parts = []
+    for step in shown:
+        cmd = ansi.to_html(step["cmd"])
+        parts.append(f'<span class="cl-cmd"><span class="cl-ps">$</span> {cmd}</span>')
+        if step["out"]:
+            parts.append(_protect_blank(ansi.to_html(step["out"])))
+    body = "\n".join(parts)
+    html_block = f'<div class="cl-term"><pre><code>{body}</code></pre></div>'
+    return "\n".join(indent + l for l in html_block.split("\n"))
+
+
+# ----------------------------------------------------------------------------- hook entry points
+
+def on_page_markdown(markdown: str, page, config, files):
+    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
+    matches = list(FENCE_RE.finditer(markdown))
+    if not matches:
+        return markdown
+    blocks = [Block(m.group("body")) for m in matches]
+    page_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", page.file.src_path)
+    cache_file = CACHE / f"{page_key}.json"
+    # key chain: block N depends on the code and on every block before it on this page
+    keys, h = [], hashlib.sha256(_digest_of_code().encode())
+    for b in blocks:
+        h.update(b.text.encode())
+        h.update(FAKE_HOST.encode())
+        keys.append(h.hexdigest())
+    cached = None
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text())
+        except ValueError:
+            cached = None
+    if cached and cached.get("keys") == keys:
+        results = cached["results"]
+    else:
+        log.info("cl-example: running %d block(s) of %s", len(blocks), page.file.src_path)
+        results = _run_page(page_key, blocks)
+        CACHE.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps({"keys": keys, "results": results}))
+    out, last = [], 0
+    for m, shown in zip(matches, results):
+        out.append(markdown[last:m.start()])
+        out.append(_render(shown, m.group("indent")))
+        last = m.end()
+    out.append(markdown[last:])
+    return "".join(out)

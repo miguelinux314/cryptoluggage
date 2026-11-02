@@ -6,7 +6,6 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 | Type | Add with | Needs at unlock | Page |
 |---|---|---|---|
 | passphrase | `key add --type password` (`pass`) | what you remember | this page |
-| recovery code | `key add --type recovery` | the printed sheet | [Recovery](recovery.md) |
 | FIDO2 key | `key add --type fido` | the key plugged in + touch | [FIDO2](fido2.md) |
 | TPM | `key add --type tpm --mode machine`, `os`, `session` | this machine | [TPM](tpm.md) |
 

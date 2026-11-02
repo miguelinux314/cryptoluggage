@@ -115,16 +115,16 @@ GROUPS = (
     Group("key", "keyslot management", (
         Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
-        # type/mode/output are ordinary optional params (default None), so the CLI surface -
+        # type/mode are ordinary optional params (default None), so the CLI surface -
         # unlike the prompt - can only bind them as --flags (the vendored autofire.py's own
         # argparse builder always does this for a non-required parameter, positional or not;
         # not something to special-case without editing that file). usage_shell states the
         # real prompt syntax (bare positional words); usage_cli states the real CLI one.
         Sub(("add",), "key-add",
-            "Add a key: password, tpm <mode>, fido, or recovery - step by step if type/mode "
+            "Add a key: password, tpm <mode>, fido - step by step if type/mode "
             "are left out.",
-            usage_shell="[<type>] [<mode>] [--output PATH] [--no-auth]",
-            usage_cli="[--type TYPE] [--mode MODE] [--output PATH] [--no-auth]"),
+            usage_shell="[<type>] [<mode>] [--no-auth]",
+            usage_cli="[--type TYPE] [--mode MODE] [--no-auth]"),
         Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE,
             aliases=("rm",)),
         Sub(("pass",), "key-pass", "Change the passphrase."),

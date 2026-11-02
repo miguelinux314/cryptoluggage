@@ -13,7 +13,6 @@ the first is covered by 256-bit keys, the second is a passphrase-entropy questio
 | Master key, 256 random bits | Grover | ~2¹²⁸ | **Comfortable** |
 | SHA-256, HKDF | Grover on preimages, BHT on collisions | ~2¹²⁸ / impractical | Fine: used for digests and derivation, not as the sole barrier |
 | Argon2id (passphrase) | Grover over *guesses* | at most a square root of the guess count, and each guess is a 2 GiB memory-hard evaluation | The cost per guess dominates. **Your passphrase entropy is the real variable** |
-| Recovery code, 160 random bits | Grover | ~2⁸⁰ guesses | The smallest margin in the design: a fast KDF, 80 post-quantum bits. Beyond any plausible machine; the only slot where it shows |
 | ML-DSA-87 (FIPS 204, level 5) | none known | n/a | **Post-quantum by design**; chosen so signatures outlive RSA/ECC |
 | RSA / ECC / DH | Shor | broken | **Not used for confidentiality anywhere** |
 
@@ -30,7 +29,7 @@ the first is covered by 256-bit keys, the second is a passphrase-entropy questio
 - **Resting files: nothing to harvest.** Confidentiality is 256-bit symmetric plus passphrase entropy. A future quantum
   computer attacks the passphrase only through Grover, against an Argon2id that does not parallelise cheaply.
 - **Pick the passphrase for the quantum case**: the built-in meter already halves its bit estimate. A long random or
-  diceware-style phrase, or a recovery code as the only passphrase-type slot, removes the question.
+  diceware-style phrase removes the question.
 - **No PQ key exchange is needed**: the tool is local and single-party, so there is no key agreement to protect.
 - The ML-DSA-87 choice means signed records you keep for decades are not at the mercy of Shor either.
 

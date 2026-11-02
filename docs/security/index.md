@@ -49,7 +49,6 @@ All content is AES-256-GCM, each block bound to its own identity, so rows cannot
 | Attack with only the files | Outcome |
 |---|---|
 | Brute-force the passphrase offline | Each guess costs one **Argon2id** run: 2 GiB memory, 4 lanes. Your passphrase entropy is the only variable. |
-| Guess the recovery code | 160 random bits: not feasible. |
 | Use the FIDO2 or TPM slot | Not possible from a copy: the secret lives in the device. |
 | Read secrets from a stolen copy of a *synced* vault | Same as above. Hardware slots are bound to hardware that stays behind. |
 | Quantum computer, now or later | No public-key cryptography protects confidentiality; see [Post-quantum](post-quantum.md). |

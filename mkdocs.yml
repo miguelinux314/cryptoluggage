@@ -58,7 +58,6 @@ nav:
       - Files: using/files.md
       - Keys and unlocking:
           - Keyslots: using/keyslots.md
-          - Recovery code: using/recovery.md
           - Hardware key (FIDO2): using/fido2.md
           - TPM: using/tpm.md
       - Maintenance: using/maintenance.md

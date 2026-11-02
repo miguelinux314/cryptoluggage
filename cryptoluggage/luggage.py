@@ -582,29 +582,6 @@ class PassphraseFactor(AEADKeyslotFactor):
         return "we:tb:ra:in"
 
 
-class RecoveryFactor(PassphraseFactor):
-    """A recovery-code keyslot: mechanically just a PassphraseFactor whose passphrase happens to
-    be a machine-generated, high-entropy code instead of one a human chose (see
-    cryptoluggage.recovery) - wrap()/unwrap()/kek() are all inherited unchanged, since the two
-    are wrapped identically. Only slot_type/device_id differ, so `key list` can tell them apart
-    after unlock; unwrap() never consults slot_type (see KeyslotFactor's own docstring), so
-    opening with the code later works through the ordinary PassphraseFactor path regardless of
-    which class enrolled the slot.
-
-    Note: PUBLIC (pre-unlock) inspection - Luggage.public_keyslot_counts, cl info without a
-    password - cannot tell a recovery slot apart from an ordinary passphrase one, since both
-    have the identical plaintext params/wrapped_key shape; that is by design, the same "type
-    does not show through" property every keyslot has before it is opened.
-    """
-    slot_type = "recovery"
-
-    def device_id(self):
-        # A recovery code lives on a printed sheet, not in anyone's head or on a device -
-        # spells "drypaper" once the colons are dropped, the printed-paper counterpart to
-        # PassphraseFactor's "wetbrain".
-        return "dr:yp:ap:er"
-
-
 # Keyslot types this cryptoluggage version can build a factor for, by the "type" string
 # recorded in a slot's encrypted label. Never used to decide which slot to TRY (slots carry no
 # plaintext type at all - every factor is tried against every slot, see
@@ -613,8 +590,7 @@ class RecoveryFactor(PassphraseFactor):
 # deliberately not listed here: adding Fido2Factor to this dict would need a module-level
 # import of fido2_keyslot (and therefore, indirectly, of the `fido2` package) that every
 # other path through this file would then pay for - see fido2_keyslot.py's own docstring.
-KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor,
-                        RecoveryFactor.slot_type: RecoveryFactor}
+KEYSLOT_FACTOR_TYPES = {PassphraseFactor.slot_type: PassphraseFactor}
 
 
 def _fresh_kdf_params_like(params: "LuggageParams") -> "LuggageParams":
@@ -3476,8 +3452,7 @@ class Luggage:
             # master-key-encrypted label, never in the plaintext structure (see keyslots_id).
             "type": factor.slot_type,
             # Automatically computed at enrollment, never typed by a human: a stable
-            # description of "what backs this key" (a fixed marker for a passphrase/recovery
-            # code, a hostname for the TPM, a device fingerprint for FIDO2) - see each factor's
+            # description of "what backs this key" (a fixed marker for a passphrase, a hostname for the TPM, a device fingerprint for FIDO2) - see each factor's
             # own device_id(). Stored ONLY here, inside the master-key-encrypted label.
             "device_id": factor.device_id(),
             "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),

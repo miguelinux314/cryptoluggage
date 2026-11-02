@@ -31,7 +31,7 @@
 **Encrypted vaults for secrets and files, in one portable `.lug` file.**
 
 - Structured secrets and an encrypted file tree, one file to back up.
-- Several independent ways in: passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.
+- Several independent ways in: passphrase, FIDO2 key, TPM. Any one unlocks.
 - Safe at rest: someone holding every copy of your vaults gets nothing of value, now or against a quantum computer.
 - Scriptable: every command also works one-shot, `cl secret cat vault.lug github`.
 

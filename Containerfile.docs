@@ -14,7 +14,7 @@ RUN pip install -r /tmp/build/docs.requirements.txt \
  && python - <<'PY'
 import subprocess, sys, tomllib
 meta = tomllib.load(open("/tmp/build/pyproject.toml", "rb"))["project"]
-deps = meta["dependencies"] + meta["optional-dependencies"]["pdf"]
+deps = meta["dependencies"]
 subprocess.check_call([sys.executable, "-m", "pip", "install", *deps])
 PY
 

@@ -46,7 +46,6 @@ import cryptography
 import cryptoluggage
 from cryptoluggage import autofire
 from cryptoluggage import model
-from cryptoluggage import recovery
 from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
@@ -3082,21 +3081,20 @@ class Main:
         return None
 
     @autofire.method("key-add", category="keyslots", surfaces="shell", hidden=True)
-    def add_key(self, type: str = None, mode: str = None, output: str = None,
+    def add_key(self, type: str = None, mode: str = None,
                no_auth: bool = False) -> bool:
         """Add a key: a password (a passphrase you type), this machine's tpm, a fido hardware
-        security key, or a printable recovery code.
+        security key.
 
         Step by step when type is not given: asks for the type, then (tpm only) its scope.
         Given directly, skips straight to that type's own flow and its confirmations - e.g.
         `key add tpm machine` enrolls a machine-bound TPM key with no prompts beyond its own
         typed confirmation; `key add` alone is the full guided wizard.
 
-        :param type: "password" (or "pass"), "tpm", "fido" or "recovery" (asked for when not
+        :param type: "password" (or "pass"), "tpm" or "fido" (asked for when not
           given).
         :param mode: only for type "tpm": "machine", "os" or "session" (asked for when not
           given; ignored for every other type).
-        :param output: only for type "recovery": where to write the PDF (ignored otherwise).
         :param no_auth: only for type "tpm", mode "machine"/"os" (2026-10-13, "no extra key"
           opt-in): seals with PCR alone, no local auth-secret file at all - booting into the
           right PCR state is the only gate, nothing to lose/sync/leak. Refused for mode
@@ -3109,8 +3107,7 @@ class Main:
             type = self._ask_choice("What kind of key?", [
                 ("password", "a passphrase you type"),
                 ("tpm", "this machine's TPM"),
-                ("fido", "a FIDO2 hardware security key"),
-                ("recovery", "a printable recovery code (PDF)")])
+                ("fido", "a FIDO2 hardware security key")])
             if type is None:
                 return False
         else:
@@ -3121,10 +3118,8 @@ class Main:
             return self.add_keyslot()
         if type == "fido":
             return self.trust_hw_key()
-        if type == "recovery":
-            return self.add_recovery(output=output)
         if type != "tpm":
-            print(f"Unknown key type {type!r}. Choose one of: password (or pass), tpm, fido, recovery. "
+            print(f"Unknown key type {type!r}. Choose one of: password (or pass), tpm, fido. "
                   "No keyslot was enrolled.")
             return False
         if mode is None:
@@ -3175,103 +3170,6 @@ class Main:
         finally:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
-
-    def add_recovery(self, output: str = None) -> bool:
-        """Add a recovery code: a random passphrase of 160 bits, written to a printable PDF.
-
-        The code is a normal passphrase keyslot the machine generates instead of you. It is
-        shown only on the PDF (never on the terminal, never stored by cryptoluggage), so print
-        it and keep it somewhere physically safe and away from this computer: whoever holds the
-        sheet can open this Luggage. You may protect the PDF itself with a password (AES-256
-        PDF encryption). Remove the key again with `key remove <id>`; when typing the
-        code at the passphrase prompt, case, spaces and dashes do not matter.
-
-        :param output: where to write the PDF (default: ./<luggage>-recovery.pdf; an existing
-          file is never overwritten).
-        :return: True if the keyslot was enrolled and the PDF written; False if aborted.
-        """
-        from cryptoluggage import recovery, recovery_pdf
-        if not self.luggage.envelope_active:
-            print("This is a format_version 1 Luggage, so keyslots cannot be enrolled on it. "
-                  "Run `luggage upgrade` first.")
-            return False
-        if not recovery_pdf.pdf_available():
-            print("The recovery sheet is a PDF and needs the optional fpdf2 package: "
-                  "pip install 'cryptoluggage[pdf]'. No keyslot was enrolled.")
-            return False
-        stem = os.path.splitext(os.path.basename(self.luggage.path))[0]
-        output = os.path.abspath(os.path.expanduser(output or f"{stem}-recovery.pdf"))
-        if os.path.exists(output):
-            print(f"{output} already exists and is never overwritten. No keyslot was enrolled.")
-            return False
-        if not os.path.isdir(os.path.dirname(output)):
-            print(f"The directory of {output} does not exist. No keyslot was enrolled.")
-            return False
-
-        pdf_password = None
-        if _ask_line("Protect the PDF with a password? (AES-256; the viewer will ask for it) "
-                     "[y/N]: ").strip().lower() in ("y", "yes"):
-            first = getpass_bytes(prompt="PDF password: ")
-            second = getpass_bytes(prompt="Repeat it: ")
-            try:
-                if not first or first != second:
-                    print("Empty, or the passwords do not match. No keyslot was enrolled.")
-                    return False
-                warn_if_weak_passphrase(first)
-                pdf_password = bytes(first).decode("utf-8", errors="replace")
-            finally:
-                zero_bytearray(first)
-                zero_bytearray(second)
-
-        confirm_text = "OPEN"
-        typed = prompt_toolkit.prompt(
-            f"A recovery code will be written to {output}. It is shown nowhere else and "
-            "cryptoluggage does not keep it. Whoever holds the printed sheet (or the file"
-            + (", and its password" if pdf_password else "")
-            + ") can open this Luggage with no other password: print it, then delete the "
-            "file, and keep the paper somewhere physically safe, away from this computer. "
-            "If it is ever lost or exposed, remove this key at once with `key "
-            "remove`. Type exactly the following to proceed:\n"
-            f"{confirm_text}\n> ")
-        if typed != confirm_text:
-            print("Typed text did not match. No keyslot was enrolled.")
-            return False
-
-        code = recovery.generate()
-        code_bytes = bytearray(code.encode("ascii"))
-        try:
-            # 160 random bits need no slow KDF; a fast one keeps every passphrase attempt (which
-            # tries all passphrase keyslots) quick.
-            params = cryptoluggage.LuggageParams(kdf="pbkdf2", master_key_iterations=100_000)
-            try:
-                slot_id = self.luggage.enroll_keyslot(
-                    cryptoluggage.RecoveryFactor(code_bytes, params=params))
-            except KeyslotError as ex:
-                print(f"{ex}")
-                return False
-            try:
-                data = recovery_pdf.build(
-                    code, os.path.basename(self.luggage.path), slot_id,
-                    pdf_password=pdf_password)
-                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-            except Exception as ex:
-                # A key whose code was never delivered is worse than none: take it back.
-                self.luggage.revoke_keyslot(slot_id)
-                print(f"Could not write the recovery sheet ({ex}); the keyslot was removed "
-                      "again. Nothing was enrolled.")
-                return False
-        finally:
-            zero_bytearray(code_bytes)
-            code = None
-        print(f"Enrolled recovery keyslot {_short_slot_id(slot_id)} and wrote {output}"
-              + (" (password-protected)" if pdf_password else "") + ".\n"
-              "Print it now, then delete the file; keep the paper safe. The code is not "
-              "stored anywhere else.")
-        return True
 
     def _reauth_guard(self, exempt_slot_id: str = None) -> bool:
         """Broadened non-passphrase-session re-authentication guard (ROADMAP.md, restated
@@ -4292,29 +4190,12 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             print()
             sys.exit(-1)
         with _Working("Unlocking with the passphrase...") as working:
-            try:
-                luggage = cryptoluggage.Luggage(
-                    path=expanded_path,
-                    passphrase=passphrase,
-                    legacy=legacy,
-                    try_fido2=False,
-                    try_tpm=False)
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                # A recovery code may have been typed as printed (dashes, spaces, lower case,
-                # with its check group): retry once with its canonical form.
-                code, status = recovery.parse_entered(bytes(passphrase).decode("utf-8", "replace"))
-                if status == "typo":
-                    print("That looks like a recovery code, but its check group does not "
-                          "match: there is a typo in it.")
-                if code is None or code.encode("ascii") == bytes(passphrase):
-                    raise
-                canonical = bytearray(code.encode("ascii"))
-                try:
-                    luggage = cryptoluggage.Luggage(
-                        path=expanded_path, passphrase=canonical, legacy=legacy,
-                        try_fido2=False, try_tpm=False)
-                finally:
-                    zero_bytearray(canonical)
+            luggage = cryptoluggage.Luggage(
+                path=expanded_path,
+                passphrase=passphrase,
+                legacy=legacy,
+                try_fido2=False,
+                try_tpm=False)
             working.unlocked()
     except cryptoluggage.BadPasswordOrCorruptedException:
         print(f"Cannot open {luggage_path}. Is the password OK?")

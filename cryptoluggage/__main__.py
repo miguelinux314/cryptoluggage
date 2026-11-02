@@ -362,16 +362,16 @@ _LOGO_PADLOCK_OPEN = (
 
 
 def _print_logo(open: bool = False) -> None:
-    """Print the padlock (locked by default; the open one when open=True, for a context where
-    the Luggage is already known to be unlocked), one blank row, then _LOGO_LINES - all in the
-    red accent, unconditionally (prompt_toolkit itself falls back to plain text when the
+    """Print _LOGO_LINES (the CRYPTO/LUGGAGE wordmark), one blank row, then the padlock (locked by
+    default; the open one when open=True, for a context where the Luggage is already known to be
+    unlocked) - all in the red accent, unconditionally (prompt_toolkit itself falls back to plain text when the
     terminal can't show color)."""
     # NB: `open` here is this flag; the builtin open() is not used in this function.
     # print_formatted_text always ends its own output with a newline (like print()), so the
     # LAST line must not carry one of its own too - joined with "\n" between lines only, same
     # as _print_box's own last fragment ("...╯", no trailing "\n").
     padlock = _LOGO_PADLOCK_OPEN if open else _LOGO_PADLOCK_LOCKED
-    lines = [*padlock, "", *_LOGO_LINES]
+    lines = [*_LOGO_LINES, "", *padlock]
     fragments = [(_BOX_ACCENT_STYLE, "\n".join(lines))]
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 

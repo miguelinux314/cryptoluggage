@@ -84,7 +84,7 @@ def _digest_of_code() -> str:
 
 def _logo_html(extra_class: str = "") -> str:
     from cryptoluggage import __main__ as cli
-    lines = [*cli._LOGO_PADLOCK_LOCKED, "", *cli._LOGO_LINES]
+    lines = [*cli._LOGO_LINES, "", *cli._LOGO_PADLOCK_LOCKED]
     body = ansi.to_html("\n".join(lines))
     return f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code>{_protect_blank(body)}</code></pre>'
 
@@ -188,12 +188,12 @@ def _clean(raw: str, cmd: str, full: bool, home: str) -> str:
     lines = raw.split("\n")
     if not full:
         plain = [ansi.strip(l).strip() for l in lines]
-        # the logo (padlock + wordmark), wherever it appears
-        first = {l.strip() for l in (cli._LOGO_PADLOCK_LOCKED[0], cli._LOGO_PADLOCK_OPEN[0])}
-        last_logo = cli._LOGO_LINES[-1].strip()
+        # the logo (wordmark + padlock), wherever it appears
+        first = cli._LOGO_LINES[0].strip()
+        last_logo = cli._LOGO_PADLOCK_LOCKED[-1].strip()
         i = 0
         while i < len(plain):
-            if plain[i] in first:
+            if plain[i] == first:
                 end = next((j for j in range(i, min(i + 60, len(plain))) if plain[j] == last_logo), None)
                 if end is not None:
                     del lines[i:end + 1], plain[i:end + 1]

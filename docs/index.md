@@ -6,10 +6,10 @@ hide:
 
 # cryptoluggage { .cl-hide }
 
+<div class="cl-hero">
 ::cl-logo::
-
-Encrypted vaults for secrets and files, in one portable `.lug` file.
-{ .cl-tagline }
+<p class="cl-tagline">Encrypted vaults for secrets and files, in one portable <code>.lug</code> file.</p>
+</div>
 
 === "1. Create and store"
 
@@ -17,11 +17,11 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     @fresh
     $ cl create vault.lug
     ^ secret set example.org
-    ^ personal
+    ^ example.org
     ^ n
     ^ me@example.org
-    ^
-    ^
+    ^ y
+    ^ n
     ^ quit
     $ cl secret cat vault.lug example.org
     ```

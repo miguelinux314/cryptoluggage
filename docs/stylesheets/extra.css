@@ -54,3 +54,14 @@ pre.cl-logo .md-code__nav { display: none; }
 .md-footer, .md-footer-meta { display: none; }
 
 .cl-icat { height: 7rem; width: auto; display: block; margin: .4em 0; }
+
+/* Home: logo and demo side by side when there is room; stacked otherwise. */
+.cl-hero { text-align: center; }
+.cl-hero pre.cl-logo { margin-bottom: .6rem; }
+@media screen and (min-width: 1100px) {
+  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 2.2rem; align-items: start; }
+  .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
+  .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1; max-width: 24rem; }
+  .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 1; margin-top: 0; }
+}

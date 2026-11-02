@@ -9,6 +9,6 @@
 ^ y
 ^ n
 ^ quit
-$ cl key add vault.lug --type tpm --mode machine
+$ cl key add vault.lug --tpm-machine
 > MACHINE
 $ cl secret cat vault.lug example.org

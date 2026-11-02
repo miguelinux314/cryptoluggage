@@ -99,7 +99,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
     ```cl-example
     @fido2
-    $ cl key add vault.lug --type fido
+    $ cl key add vault.lug --fido2
     > TRUST
     $ cl secret cat vault.lug example.org
     ```

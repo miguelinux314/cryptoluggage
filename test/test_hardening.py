@@ -12013,10 +12013,10 @@ class TestFido2TouchAnnouncements(unittest.TestCase):
         interaction = CliFido2Interaction()
         interaction.numbered = True
         out = self._capture(interaction.prompt_up)
-        self.assertEqual(out, "Touch your security key now (touch 1)...\n")
+        self.assertEqual(out, "Touch your security key now (touch 1/1)...\n")
         out = self._capture(interaction.prompt_up)         # the next ask first acknowledges the previous one
-        self.assertEqual(out, "  Touch 1 received.\nTouch your security key now (touch 2)...\n")
-        self.assertEqual(self._capture(interaction.acknowledge_touch), "  Touch 2 received.\n")
+        self.assertEqual(out, "  Touch 1/1 received.\nTouch your security key now (touch 2/1)...\n")
+        self.assertEqual(self._capture(interaction.acknowledge_touch), "  Touch 2/1 received.\n")
         self.assertEqual(self._capture(interaction.acknowledge_touch), "")
 
 

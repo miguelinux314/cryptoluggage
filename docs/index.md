@@ -34,7 +34,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 ===+ "1. Create luggage"
 
-    Create the encrypted luggage file. It can be stored anywhere.
+    [Create](using/shell.md) the encrypted luggage file. It can be stored anywhere.
 
     ```cl-example
     @fresh
@@ -46,7 +46,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "2. Add and find secrets"
 
-    Store identities, such as a site's user and password, as structured secrets, and show them on demand.
+    [Store](using/secrets.md#create-or-edit) identities, such as a site's user and password, as structured secrets, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
     ```cl-example
     $ cl open vault.lug
@@ -63,7 +63,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "3. Add, view and manage files"
 
-    Store files and images in the luggage.
+    [Store](using/files.md) files and images in the luggage, then [view and manage](using/files.md) them.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
@@ -82,7 +82,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "4. TPM unlock"
 
-    Bind a key to this machine's TPM, then open the luggage without typing a passphrase. Great for scripting via the CLI interface.
+    [Bind](using/tpm.md#enrol) a key to this machine's TPM, then open the luggage without typing a passphrase. Great for scripting via the CLI interface.
 
     ```cl-example
     @recorded tpm-demo
@@ -90,7 +90,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "5. Hardware key"
 
-    Enrol a FIDO2 security key, then open the luggage with a touch instead of a passphrase.
+    [Enrol](using/fido2.md) a FIDO2 security key, then open the luggage with a touch instead of a passphrase.
 
     ```cl-example
     @fido2

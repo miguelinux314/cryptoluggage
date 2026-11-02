@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`cl create <path> --keyslot fido|tpm`: a Luggage whose only keyslot is a hardware one.
+"""`cl create <path> --fido2 | --tpm-machine | --tpm-os`: a Luggage whose only keyslot is a hardware one.
 
 Never touches real hardware: the FIDO2 key is test/fake_fido2.py's software authenticator, the
 TPM is test/fake_tpm2's fake tpm2-tools behind the direct backend (same seams as
@@ -205,30 +205,29 @@ class TestCliSurface(unittest.TestCase):
         for argv in (["create", "-h"], ["luggage", "create", "-h"]):
             result = self._run(*argv)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            for option in ("--keyslot", "--mode", "--no-auth", "--exit-after-create"):
+            for option in ("--fido2", "--tpm-machine", "--tpm-os", "--exit-after-create"):
                 self.assertIn(option, result.stdout, msg=" ".join(argv))
 
-    def test_session_mode_refused_before_anything_is_created(self):
-        path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
-        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
-        result = self._run("create", path, "--keyslot", "tpm", "--mode", "session")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("session", result.stdout)
-        self.assertFalse(os.path.exists(path))
+    def test_truncated_help_flag_still_shows_the_boxed_help(self):
+        for flag in ("--hel", "--he", "--help"):
+            result = self._run("create", flag)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Syntax: cl help", result.stdout, msg=flag)
 
-    def test_mode_without_keyslot_refused(self):
+    def test_the_three_options_exclude_each_other_and_create_nothing(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
-        result = self._run("create", path, "--mode", "os")
+        result = self._run("create", path, "--tpm-os", "--fido2")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(os.path.exists(path))
 
-    def test_invalid_keyslot_kind_refused(self):
+    def test_old_option_names_are_gone(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
-        result = self._run("create", path, "--keyslot", "password")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(os.path.exists(path))
+        for old in (["--keyslot", "tpm"], ["--mode", "os"], ["--no-auth"]):
+            result = self._run("create", path, *old)
+            self.assertNotEqual(result.returncode, 0, msg=old)
+            self.assertFalse(os.path.exists(path))
 
     def test_plain_create_still_makes_one_passphrase_slot(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")

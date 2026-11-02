@@ -2,11 +2,10 @@
 
 ## v4.0.1 - Under development
 
-### New: `cl create --keyslot fido|tpm` (a Luggage with no passphrase)
-- `cl create <path> --keyslot fido` and `cl create <path> --keyslot tpm --mode machine|os [--no-auth]` (also `cl luggage
-  create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation it enrolls the key
+### New: `cl create --fido2 | --tpm-machine | --tpm-os` (a Luggage with no passphrase)
+- `cl create <path> --fido2`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation it enrolls the key
   or TPM with the same flow as `key add`, checks that it opens the file on its own, and only then removes the temporary
-  passphrase used while creating. Any failure deletes the new file. `--mode session` is refused. `cl open` on such a
+  passphrase used while creating. Any failure deletes the new file. A session-only TPM slot is not offered. `cl open` on such a
   Luggage never asks for a passphrase and, if the hardware fails, says so instead of prompting.
 
 ### Removed: recovery-code keyslot

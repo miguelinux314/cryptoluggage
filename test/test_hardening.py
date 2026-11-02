@@ -4709,6 +4709,47 @@ class TestRobustnessNits(unittest.TestCase):
             if os.path.exists(csv_path):
                 os.remove(csv_path)
 
+    def _import_flat_csv_v2(self, rows):
+        """Import headerless name,text rows into a fresh format_version 2 luggage; returns
+        (secrets by name as model.Secret, rendered text by name)."""
+        from cryptoluggage.__main__ import _render_v2_secret
+        path = _tmp_lug_path()
+        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
+        os.close(csv_fd)
+        try:
+            with open(csv_path, "w", newline="") as f:
+                csv.writer(f).writerows(rows)
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
+                                               format_version=2, kdf="pbkdf2",
+                                               allow_pbkdf2=True) as l:
+                Main(luggage=l).import_secret_csv(csv_path)
+                got = {name: l.secrets[name] for name, _ in rows}
+                return got, {name: _render_v2_secret(sec) for name, sec in got.items()}
+        finally:
+            for p in (path, csv_path):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_import_flat_csv_key_value_lines_become_sibling_fields(self):
+        got, rendered = self._import_flat_csv_v2(
+            [["example.org", "user: me@example.org\npass: s3cret"]])
+        secret = got["example.org"]
+        self.assertEqual(len(secret.identities), 1)
+        self.assertEqual(dict(secret.identities[0].fields),
+                         {"user": "me@example.org", "pass": "s3cret"})
+        lines = rendered["example.org"].splitlines()
+        user_line = next(x for x in lines if "user:" in x)
+        pass_line = next(x for x in lines if "pass:" in x)
+        self.assertEqual(len(user_line) - len(user_line.lstrip()),
+                         len(pass_line) - len(pass_line.lstrip()))
+        self.assertNotIn("value:", rendered["example.org"])
+
+    def test_import_flat_csv_without_key_value_lines_keeps_single_value(self):
+        for text in ("just some notes", "user: me\nfree text line", "a: 1\na: 2"):
+            got, _ = self._import_flat_csv_v2([["n", text]])
+            identity = got["n"].identities[0]
+            self.assertEqual(dict(identity.fields), {"value": text})
+
     def test_import_secret_csv_prints_warning_naming_row_number(self):
         password = _random_password()
         path = _tmp_lug_path()

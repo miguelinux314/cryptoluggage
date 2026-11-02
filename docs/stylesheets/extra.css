@@ -82,5 +82,13 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 .md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; height: 500px; margin: 0; overflow: hidden;
   border: 1px solid #333; border-radius: 3px; }
 .md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0;
-  scrollbar-width: thin; scrollbar-color: #444 var(--cl-term-bg); }
+  }
 .cl-tagline { margin-top: 1.4rem; }
+
+/* Terminal scrollbars: fat, light, always visible when there is something to scroll. */
+.cl-term pre { overflow: auto; scrollbar-width: auto; scrollbar-color: #c8c8c8 #262626; }
+.cl-term pre::-webkit-scrollbar { width: 16px; height: 16px; background: #262626; }
+.cl-term pre::-webkit-scrollbar-track { background: #262626; }
+.cl-term pre::-webkit-scrollbar-thumb { background: #c8c8c8; border-radius: 8px; border: 3px solid #262626; }
+.cl-term pre::-webkit-scrollbar-thumb:hover { background: #ffffff; }
+.cl-term pre::-webkit-scrollbar-corner { background: #262626; }

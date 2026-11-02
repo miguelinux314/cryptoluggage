@@ -79,6 +79,12 @@ GROUPS = (
         Sub(("export",), "esecrets", "Export secrets (all, or --secret NAME [--identities a,b]) to an UNENCRYPTED csv.",
             top_level=("esecrets",), bare_flags=_FORCE_BARE),
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
+        Sub(("attach",), "sattach", "Store a disk file as an attachment of a secret.",
+            top_level=("sattach",), bare_flags=("replace",)),
+        Sub(("extract",), "sextract", "Write one attachment of a secret to a disk file.",
+            top_level=("sextract",), bare_flags=_FORCE_BARE),
+        Sub(("detach",), "sdetach", "Remove one attachment from a secret.",
+            top_level=("sdetach",), bare_flags=_FORCE_BARE),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),
     )),
     Group("file", "encrypted file management", (

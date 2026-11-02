@@ -2,6 +2,14 @@
 
 ## v4.0.1 - Under development
 
+### New: `secret attach`, `secret extract`, `secret detach` (scriptable attachments)
+- `cl secret attach <luggage> <secret> <file> [--identity N|NAME] [--name NAME] [--type TYPE] [--replace]` stores a
+  disk file as an attachment, `cl secret extract <luggage> <secret> <attachment> <output> [--identity N|NAME] [--force]`
+  writes one attachment to a new 0600 file (never overwriting without `--force`, never leaving a partial file), and
+  `cl secret detach <luggage> <secret> <attachment> [--identity N|NAME] [--force]` removes one together with its stored
+  content, after a typed "1" confirmation. Previously attachments could only be added in the guided `secret set`
+  editor and retrieved through `secret export --attachments-dir`. They also work at the prompt without the path.
+
 ### New: `cl create --keyslot fido|tpm` (a Luggage with no passphrase)
 - `cl create <path> --keyslot fido` and `cl create <path> --keyslot tpm --mode machine|os [--no-auth]` (also `cl luggage
   create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation it enrolls the key

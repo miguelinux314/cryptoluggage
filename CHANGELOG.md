@@ -2,6 +2,10 @@
 
 ## v4.0.1 - Under development
 
+### Removed: recovery-code keyslot
+- The recovery-code keyslot type (`key add --type recovery`) and its printable PDF sheet are removed, together with the
+  `pdf` extra (fpdf2/pypdf). Nothing about the file format changes: a recovery slot was an ordinary passphrase slot.
+
 ### Fixed: importing a headerless name,text CSV row
 - `secret import` of a plain two-column CSV row whose text is `key: value` lines (e.g. `user: me` / `pass: x`) now
   creates one identity with sibling typed fields (`user`, `pass`) instead of a single `value` field holding all the

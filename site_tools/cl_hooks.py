@@ -9,8 +9,7 @@ Two page-markdown rewrites, both driven by the real code, so the docs cannot dri
 ```cl-example
 @passphrase correct horse        # optional; this is the default
 $ cl create demo.lug --exit-after-create
-$ cl key add demo.lug --type recovery --output code.pdf
-> OPEN
+$ cl key list demo.lug
 ! echo "setup nobody needs to see" > in.csv
 ```
 ````

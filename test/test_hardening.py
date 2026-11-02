@@ -8388,7 +8388,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             for words in (["help", "key"], ["key"], ["key", "-h"], ["key", "--help"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("add [<type>] [<mode>] [--output PATH]", printed, msg=words)
+                self.assertIn("add [<type>] [<mode>] [--no-auth]", printed, msg=words)
                 self.assertIn("remove [slot_id] [force]", printed, msg=words)
                 self.assertNotIn("tpm install", printed, msg=words)  # moved to its own group
                 self.assertNotIn("secret:", printed, msg=words)
@@ -8414,7 +8414,6 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("Usage", printed)
             self.assertIn("key add", printed)
             self.assertIn("password", printed)
-            self.assertIn("recovery", printed)
             self.assertNotIn("cl ", printed)
             printed = self._capture(main.dispatch_tokens, ["help", "tpm", "install"])
             self.assertIn("tpm install", printed)
@@ -8519,7 +8518,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             # found regardless of exactly where a given terminal width happens to wrap them.
             labels = self._flattened_box_labels(result.stdout)
             for sub in ("ls <luggage_path> [--filter]",
-                        "add <luggage_path> [--type TYPE] [--mode MODE] [--output PATH]",
+                        "add <luggage_path> [--type TYPE] [--mode MODE] [--no-auth]",
                         "remove <luggage_path> [--slot-id] [--force]",
                         "install [--print-only]",
                         "verify <luggage_path> <file> <signature_record_file> "
@@ -10146,7 +10145,7 @@ class TestCommandGroups(unittest.TestCase):
                     "key-list", "key-add", "tpm-info", "sign-verify",
                     "sign-info", "secret-info", "file-info", "util-info",
                     "key-passwd", "key-remove-tpm", "key-add-tpm", "key-add-passphrase",
-                    "key-add-hw-key", "key-add-recovery", "key-remove-passphrase",
+                    "key-add-hw-key", "key-remove-passphrase",
                     "key-remove-hw-key", "key-add-guided", "key-tpm-install",
                     "key-tpm-uninstall", "key-tpm-info", "key-rename"):
                 with self.assertRaises(autofire.UnknownCommandError, msg=name):

@@ -11,7 +11,7 @@ nothing is hand-rolled.
 | **Argon2id** | passphrase → key-encryption key. Default 2 GiB, 1 pass, 4 lanes (RFC 9106 "memory not constrained") |
 | **HKDF-SHA256** | the master key → the identity seed, with a fixed domain-separation string |
 | **ML-DSA-87** (FIPS 204) | the Luggage identity: `cl sign`, rollback records. Its public half is `luggage_id` |
-| **SHA-256** | file fingerprints, index digests, the recovery-code typo check |
+| **SHA-256** | file fingerprints, index digests |
 | **CSPRNG** (`secrets`) | the 256-bit master key, all IVs and nonces |
 | FIDO2 `hmac-secret` | a non-extractable PRF inside the key |
 | TPM 2.0 sealing | the master key sealed to the chip, optionally to PCR state |

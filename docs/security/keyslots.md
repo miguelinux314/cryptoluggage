@@ -6,15 +6,13 @@ Envelope encryption, as LUKS does it.
 flowchart LR
   subgraph factors["factors"]
     PW["passphrase<br/>→ Argon2id"]
-    RC["recovery code<br/>(a passphrase the machine chose)"]
     FK["FIDO2 hmac-secret"]
     TP["TPM unseal"]
   end
   PW --> K1["keyslot 1<br/>wrap"]
-  RC --> K2["keyslot 2<br/>wrap"]
-  FK --> K3["keyslot 3<br/>wrap"]
-  TP --> K4["keyslot 4<br/>wrap"]
-  K1 & K2 & K3 & K4 --> M(["master key<br/>256 random bits"])
+  FK --> K2["keyslot 2<br/>wrap"]
+  TP --> K3["keyslot 3<br/>wrap"]
+  K1 & K2 & K3 --> M(["master key<br/>256 random bits"])
   M --> D["secrets · files · index<br/>AES-256-GCM"]
   classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#ff5500,stroke-width:2px;
   class M acc;

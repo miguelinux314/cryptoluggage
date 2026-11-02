@@ -11,11 +11,18 @@ hide:
 <p class="cl-tagline">Encrypted vaults for secrets and files, in one portable <code>.lug</code> file.</p>
 </div>
 
-=== "1. Create and store"
+=== "1. Create"
 
     ```cl-example
     @fresh
     $ cl create vault.lug
+    ^ quit
+    ```
+
+=== "2. Add a secret"
+
+    ```cl-example
+    $ cl open vault.lug
     ^ secret set example.org
     ^ example.org
     ^ n
@@ -26,7 +33,7 @@ hide:
     $ cl secret cat vault.lug example.org
     ```
 
-=== "2. Add files"
+=== "3. Add files"
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
@@ -43,7 +50,7 @@ hide:
 
     `file icat` draws the image in the terminal[^kitty].
 
-=== "3. Unlock with the TPM"
+=== "4. Unlock with the TPM"
 
     ```cl-example
     @recorded tpm-demo

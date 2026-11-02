@@ -26,7 +26,7 @@
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
 /* The logo sits on the page background, no box of its own. */
-pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em; overflow: visible;
+pre.cl-logo { background: none; padding: 0; margin: 0 auto 1.2em; overflow: visible; text-align: left;
   width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
 /* line-height 1 and one font for every glyph: the box-drawing wordmark stays joined, not cut into rows */
 pre.cl-logo code { background: none; padding: 0; overflow: visible; color: var(--cl-accent); font-weight: normal;
@@ -58,7 +58,7 @@ pre.cl-logo .md-code__nav { display: none; }
 
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }
-.cl-hero pre.cl-logo { margin-bottom: .6rem; }
+.cl-hero pre.cl-logo { margin-bottom: .6rem; text-align: left; }   /* the block is centred, its lines must not be */
 @media screen and (min-width: 1100px) {
   .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content 860px;
     column-gap: 44px; justify-content: center; align-items: start; }

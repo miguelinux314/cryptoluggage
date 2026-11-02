@@ -12,8 +12,8 @@ hide:
 Encrypted vaults for secrets and files, in one portable `.lug` file.
 { .cl-tagline }
 
-- **Secrets and files**: identities (site user/passwords), documents, images, keys.
-- **Flexible, well-defined access**: passphrase, recovery code, FIDO2 key, TPM.
+- **Secrets and files**: site identities, documents, images, keys.
+- **Flexible, well-defined access**: passphrase, recovery code, FIDO2, TPM.
 - **Safe at rest**: stolen copies of your vaults reveal nothing useful.
 - **Future-ready**
     - Post-GPU and post-quantum algorithm choices ([security model](security/index.md)).

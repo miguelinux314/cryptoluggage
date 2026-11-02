@@ -3,8 +3,8 @@
     python site_tools/record.py tpm-demo
 
 Reads site_tools/recorded/tpm-demo.cl (the same block syntax as a ```cl-example fence, plus ``@tpm`` and
-``@elide HEAD TAIL`` to keep only the first and last output lines, ``@cut START | END`` to drop the output
-from the line matching START up to the one matching END; ``--retrim`` re-applies them to the saved recording), runs it for
+``@elide HEAD TAIL`` to keep only the first and last output lines, ``@cut START | END [=> MARKER]`` to replace the
+output from the line matching START up to the one matching END by MARKER (default ...); ``--retrim`` re-applies them to the saved recording), runs it for
 real on THIS machine, and writes site_tools/recorded/tpm-demo.json, which a ``@recorded tpm-demo`` block then shows.
 Commit both files. The recording is a snapshot: re-run it when the CLI output changes.
 """
@@ -22,13 +22,13 @@ def _plain(line: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", line)
 
 
-def _cut(text: str, start: re.Pattern, end: re.Pattern) -> str:
-    """Replace the output from the line matching start up to (not including) the one matching end by "..."."""
+def _cut(text: str, start: re.Pattern, end: re.Pattern, marker: str = "...") -> str:
+    """Replace the output from the line matching start up to (not including) the one matching end by marker."""
     kept, skipping = [], False
     for line in text.split("\n"):
         if not skipping and start.search(_plain(line)):
             skipping = True
-            kept.append("...")
+            kept.append(marker)
         if skipping and end.search(_plain(line)):
             skipping = False
         if not skipping:
@@ -40,7 +40,7 @@ if __name__ == "__main__":
     name = sys.argv[1]
     source = (HERE / "recorded" / f"{name}.cl").read_text()
     elide = re.search(r"(?m)^@elide (\d+) (\d+)$", source)          # keep only the first A and last B output lines
-    cuts = re.findall(r"(?m)^@cut (.+?) \| (.+)$", source)           # replace output from line A up to (not incl.) line B by ...
+    cuts = re.findall(r"(?m)^@cut (.+?) \| (.+?)(?: => (.+))?$", source)  # replace output from line A up to (not incl.) B by a marker
     drops = re.findall(r"(?m)^@drop (.+)$", source)                  # drop single lines matching a regex
     block = cl_hooks.Block(re.sub(r"(?m)^@(elide|cut|drop) .*\n", "", source))
     out_file = HERE / "recorded" / f"{name}.json"
@@ -51,8 +51,8 @@ if __name__ == "__main__":
     for step in shown:
         for pattern in drops:
             step["out"] = "\n".join(l for l in step["out"].split("\n") if not re.search(pattern, _plain(l)))
-        for start, end in cuts:
-            step["out"] = _cut(step["out"], re.compile(start), re.compile(end))
+        for start, end, marker in cuts:
+            step["out"] = _cut(step["out"], re.compile(start), re.compile(end), marker or "...")
         if elide:
             head, tail = int(elide.group(1)), int(elide.group(2))
             lines = step["out"].split("\n")

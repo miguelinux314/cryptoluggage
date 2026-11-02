@@ -61,7 +61,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     $ cl secret cat vault.lug example.org
     ```
 
-=== "3. Add and remove files"
+=== "3. Add, view and manage files"
 
     Store files and images in the luggage.
 

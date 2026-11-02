@@ -155,7 +155,18 @@ class Block:
         self.show_passphrase = False
         self.recorded = None
         self.steps: list[dict] = []          # {"cmd", "shown", "answers"}
-        for raw in textwrap.dedent(text).splitlines():
+        raw_lines, pending = [], None
+        for raw in textwrap.dedent(text).splitlines():       # a trailing backslash continues a $ command on the next line
+            if pending is not None:
+                pending += "\n" + raw.rstrip()
+                if not raw.rstrip().endswith("\\"):
+                    raw_lines.append(pending)
+                    pending = None
+            elif raw.rstrip().endswith("\\") and raw.lstrip().startswith(("$ ", "$~ ", "! ")):
+                pending = raw.rstrip()
+            else:
+                raw_lines.append(raw)
+        for raw in raw_lines:
             line = raw.rstrip()
             if not line.strip() or line.lstrip().startswith("#"):
                 continue

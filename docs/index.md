@@ -12,6 +12,8 @@ hide:
 
 === "1. Create"
 
+    Create the encrypted luggage file.
+
     ```cl-example
     @fresh
     $ cl create vault.lug
@@ -19,6 +21,8 @@ hide:
     ```
 
 === "2. Add a secret"
+
+    Add a user/password identity for a site (here, example.org), then show it.
 
     ```cl-example
     $ cl open vault.lug
@@ -34,6 +38,8 @@ hide:
 
 === "3. Add files"
 
+    Store a text file and an image in the luggage, then list and display them.
+
     ```cl-example
     ! echo "meeting notes" > notes.txt
     ! cp "$CL_DOCS_ASSETS/debian.png" debian.png
@@ -46,6 +52,8 @@ hide:
     ```
 
 === "4. Unlock with the TPM"
+
+    Bind a key to this machine's TPM, then open the luggage without typing a passphrase.
 
     ```cl-example
     @recorded tpm-demo

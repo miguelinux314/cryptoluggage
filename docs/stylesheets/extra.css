@@ -76,14 +76,15 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 .md-source__icon { margin: 0; }
 .md-header__source { width: auto; }
 
-/* Front-page demo: one terminal window, fixed height, scrolling inside. */
-.md-content__inner:has(.cl-hero) > .tabbed-set { position: relative; background: var(--cl-term-bg); border: 1px solid #333;
-  border-radius: 8px; overflow: hidden; margin: 0; }
-.md-content__inner:has(.cl-hero) > .tabbed-set::before { content: ""; position: absolute; left: 16px; top: 18px; z-index: 2;
-  width: 10px; height: 10px; border-radius: 50%; background: #ff5f56; box-shadow: 18px 0 #ffbd2e, 36px 0 #27c93f; }
-.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { background: #1a1a1a; margin: 0; max-width: none;
-  padding: 0 .6rem 0 76px; box-shadow: none; }
-.md-content__inner:has(.cl-hero) .tabbed-set .cl-term { height: 500px; overflow-y: auto; margin: 0; border-radius: 0;
+/* Front-page demo: stage buttons on top, a one-line caption, then a fixed-height terminal window. */
+.md-content__inner:has(.cl-hero) > .tabbed-set { margin: 0; }
+.md-content__inner:has(.cl-hero) .tabbed-block > p:first-child { margin: .7em 0 .6em; color: var(--md-default-fg-color--light); }
+.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; height: 500px; margin: 0; overflow: hidden;
+  border: 1px solid #333; border-radius: 8px; }
+.md-content__inner:has(.cl-hero) .cl-term::before { content: ""; flex: none; height: 34px; background:
+  radial-gradient(circle at 20px 50%, #ff5f56 5px, transparent 6px),
+  radial-gradient(circle at 38px 50%, #ffbd2e 5px, transparent 6px),
+  radial-gradient(circle at 56px 50%, #27c93f 5px, transparent 6px), #1a1a1a; }
+.md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0;
   scrollbar-width: thin; scrollbar-color: #444 var(--cl-term-bg); }
-
 .cl-tagline { margin-top: 1.4rem; }

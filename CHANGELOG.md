@@ -2,6 +2,16 @@
 
 ## v4.0.1 - Under development
 
+### New: the manual (mkdocs-material) and a red accent
+- The README is now a short landing page; the full manual lives in `docs/` and is published to GitHub Pages
+  (<https://miguelinux314.github.io/cryptoluggage/>): usage, the security model with diagrams, a post-quantum analysis
+  of every algorithm choice, and the command reference. `make docs` builds it in a podman container
+  (`Containerfile.docs`), `make docs-serve` previews it.
+- Every example in the manual is run for real at build time (`site_tools/`): a fenced block of `$ cl ...` lines is
+  executed in a throw-away sandbox and its actual output, colours included, is embedded, so the docs cannot drift.
+- The CLI accent colour (box borders, logo, prompt cursor) changed from orange `#ff5500` to a darkish red `#d63a3a`
+  that keeps at least 4.5:1 contrast on a black terminal background.
+
 ### New: the creating node's hostname is stored with each keyslot
 - Every keyslot records `hostname` (the node that created it, `platform.node()`) inside its encrypted private_info, shown
   as "host" in `key list`. Informational only: never used to unlock, no way to edit it. A re-keyed passphrase slot

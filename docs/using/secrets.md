@@ -1,0 +1,76 @@
+# Secrets
+
+A secret has a **name** and one or more **identities** (accounts); each identity has typed fields
+(`user`, `pass`, an OTP seed, ...) and optional attached files. Names can contain spaces.
+
+```cl-example
+@fresh
+! printf 'github,"user: me\npass: hunter2"\nbank,"iban: ES00 1234"\n' > accounts.csv
+$ cl create vault.lug --exit-after-create
+$ cl secret import vault.lug accounts.csv
+```
+
+## List
+
+```cl-example
+@fresh
+! printf 'github,"user: me\npass: hunter2"\nbank,"iban: ES00 1234"\n' > accounts.csv
+! cl create vault.lug --exit-after-create
+! cl secret import vault.lug accounts.csv
+$ cl secret ls vault.lug
+$ cl secret ls vault.lug --filter git
+$ cl secret info vault.lug
+```
+
+The `[n]` index can be used instead of the name anywhere a name is accepted.
+
+## Show
+
+```cl-example
+@fresh
+! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
+! cl create vault.lug --exit-after-create
+! cl secret import vault.lug accounts.csv
+$ cl secret cat vault.lug github
+$ cl secret cat vault.lug 0
+```
+
+## Create or edit
+
+`cl secret set vault.lug <name>` is a guided editor for a terminal (there is no output to replay here):
+
+1. a new secret takes its **title from the name you typed**;
+2. it asks the identity's **name**, the **username**, and the **password** (Enter generates a random 64-character one
+   and prints it once);
+3. `Add anything else (extra fields, attachments, more identities)? [y/N]` opens the menus: edit or add identities
+   and fields, rename, attach a disk file, remove.
+
+Every change is saved immediately; Tab completes names and offers earlier usernames. Editing an existing name opens
+the same menus. For bulk work use [`secret import`](export.md).
+
+## QR code for a password
+
+`cl secret qr vault.lug <name>` shows the secret and a QR code of whatever follows each `pass: ` line
+(`--prefix` changes that), to move a long password to a phone without typing.
+
+![QR screenshot](../assets/qr_screenshot.png)
+
+## Delete
+
+```cl-example
+@fresh
+! printf 'github,"user: me"\nbank,"iban: ES00"\n' > accounts.csv
+! cl create vault.lug --exit-after-create
+! cl secret import vault.lug accounts.csv
+$ cl secret rm vault.lug bank
+$ cl secret ls vault.lug
+```
+
+## Generate a password
+
+No Luggage needed.
+
+```cl-example
+$ cl util passgen
+$ cl util passgen --length 8 --alphabet-type alpha
+```

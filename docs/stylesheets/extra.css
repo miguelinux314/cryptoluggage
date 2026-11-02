@@ -1,0 +1,59 @@
+/* Accent: the CLI's own darkish red (#d63a3a: 4.5:1 on black, 4.6:1 on white). */
+:root {
+  --cl-accent: #d63a3a;
+  --cl-accent-text: #b02a2a;        /* links on white: 6.2:1 */
+  --cl-term-bg: #0c0c0c;
+  --cl-term-fg: #e6e6e6;
+  --cl-term-dim: #9a9a9a;
+}
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #ffffff;
+  --md-primary-bg-color: #1a1a1a;
+  --md-primary-bg-color--light: #555555;
+  --md-accent-fg-color: var(--cl-accent-text);
+  --md-typeset-a-color: var(--cl-accent-text);
+  --md-default-bg-color: #ffffff;
+}
+[data-md-color-scheme="slate"] {
+  --md-hue: 0;
+  --md-default-bg-color: #1e1e1e;
+  --md-default-bg-color--light: #2a2a2a;
+  --md-default-fg-color: #e8e8e8;
+  --md-default-fg-color--light: #c8c8c8;
+  --md-primary-fg-color: #262626;
+  --md-primary-bg-color: #f0f0f0;
+  --md-accent-fg-color: #ee5a5a;     /* links on #1e1e1e: 5.4:1 */
+  --md-typeset-a-color: #ee5a5a;
+  --md-code-bg-color: #2a2a2a;
+  --md-footer-bg-color: #262626;
+  --md-footer-bg-color--dark: #1a1a1a;
+}
+.md-header { border-bottom: 2px solid var(--cl-accent); box-shadow: none; }
+[data-md-color-scheme="default"] .md-tabs { background: #fff; color: #1a1a1a; border-bottom: 1px solid #e3e3e3; }
+[data-md-color-scheme="slate"] .md-tabs { background: #262626; }
+.md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
+
+/* The logo: always on black, so the accent keeps its contrast in both themes. */
+pre.cl-logo { background: var(--cl-term-bg); border-radius: 6px; padding: 1.2em 1.6em; margin: 1.2em auto;
+  width: fit-content; max-width: 100%; overflow-x: auto; line-height: 1.15; }
+pre.cl-logo code { background: none; color: var(--cl-accent); font-weight: bold; font-size: .62rem; }
+
+/* Real terminal output. */
+.cl-term { background: var(--cl-term-bg); border-radius: 6px; margin: 1em 0; overflow-x: auto; }
+.cl-term pre { margin: 0; background: none; }
+.cl-term code { background: none; color: var(--cl-term-fg); font-size: .64rem; line-height: 1.3;
+  padding: .9em 1.1em; display: block; white-space: pre; }
+.cl-cmd { color: #ffffff; font-weight: bold; }
+.cl-ps { color: var(--cl-accent); }
+.cl-term .cl-cmd:not(:first-child) { display: inline-block; margin-top: .6em; }
+
+/* Home page tagline and cards */
+.cl-tagline { text-align: center; font-size: 1.05rem; margin: .2em auto 1.4em; max-width: 36rem; }
+.cl-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .8rem; margin: 1.2em 0; }
+.cl-cards > div { border: 1px solid var(--md-default-fg-color--lightest); border-top: 3px solid var(--cl-accent);
+  border-radius: 4px; padding: .6rem .9rem; }
+.cl-cards p { margin: .3em 0; }
+.md-typeset .mermaid { text-align: center; }
+
+.cl-hide { display: none; }
+pre.cl-logo .md-code__nav { display: none; }

@@ -1,0 +1,29 @@
+# Build environment for the manual (podman or docker). Everything the build needs is tracked here:
+#   - the mkdocs stack: docs.requirements.txt (pinned)
+#   - cryptoluggage's own runtime dependencies: read from pyproject.toml, so the `cl` that produces the
+#     examples' output runs against exactly the dependency set a user would install
+# The repository itself is NOT copied in: it is bind-mounted at /work at run time (see the Makefile),
+# so editing docs or code needs no image rebuild.
+FROM docker.io/library/python:3.13-slim
+
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /work
+
+COPY docs.requirements.txt pyproject.toml /tmp/build/
+RUN pip install -r /tmp/build/docs.requirements.txt \
+ && python - <<'PY'
+import subprocess, sys, tomllib
+meta = tomllib.load(open("/tmp/build/pyproject.toml", "rb"))["project"]
+deps = meta["dependencies"] + meta["optional-dependencies"]["pdf"]
+subprocess.check_call([sys.executable, "-m", "pip", "install", *deps])
+PY
+
+# Register the package's metadata (its version shows in `cl info`); the code itself is the bind-mounted one
+# (PYTHONPATH=/work below wins over this installed copy), and `make docs` rebuilds the image each time.
+COPY pyproject.toml README.md LICENSE /tmp/pkg/
+COPY cryptoluggage /tmp/pkg/cryptoluggage
+RUN pip install --no-deps /tmp/pkg && rm -rf /tmp/pkg /tmp/build
+
+# The examples run `cl` (via PYTHONPATH=/work), which wants a real terminal size and UTF-8.
+ENV LANG=C.UTF-8 PYTHONPATH=/work
+CMD ["mkdocs", "build"]

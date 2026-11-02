@@ -1,0 +1,70 @@
+# Keyslots
+
+A Luggage is encrypted under a random **master key**. Each **keyslot** holds a copy of it, wrapped by one
+independent way in. **Any single keyslot opens the whole Luggage**; none is "primary".
+
+| Type | Add with | Needs at unlock | Page |
+|---|---|---|---|
+| passphrase | `key add --type password` (`pass`) | what you remember | this page |
+| recovery code | `key add --type recovery` | the printed sheet | [Recovery](recovery.md) |
+| FIDO2 key | `key add --type fido` | the key plugged in + touch | [FIDO2](fido2.md) |
+| TPM | `key add --type tpm --mode machine`, `os`, `session` | this machine | [TPM](tpm.md) |
+
+Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
+
+## List
+
+`HOST` is the node that created the key (Luggages from before 4.0.1 show `-`). Everything here is stored
+*inside* the encryption: `key list` needs the passphrase.
+
+```cl-example
+@fresh
+! cl create vault.lug --exit-after-create
+$ cl key add vault.lug --type pass
+$ cl key list vault.lug
+```
+
+## Remove
+
+Use the 6-character id, or any unique prefix of 4+ characters. `rm` is short for `remove`. No passphrase is
+asked again: if you lost one way in, you must still be able to clean up its slot.
+
+```cl-example
+@fresh
+! cl create vault.lug --exit-after-create
+! cl key add vault.lug --type pass
+$ cl key list vault.lug
+$ cl key rm vault.lug --slot-id <id2>
+```
+
+!!! warning "The last keyslot cannot be removed"
+    A Luggage with no keyslot is unopenable for ever: the master key is random, there is nothing to fall back to.
+    Enroll the replacement first.
+
+```cl-example
+@fresh
+@fails
+! cl create vault.lug --exit-after-create
+$ cl key list vault.lug
+$ cl key rm vault.lug --slot-id <id1>
+```
+
+!!! note "Removing is not rotating"
+    Revoking a slot removes a way *in*. It does not re-encrypt the Luggage, so it is no remedy for a key someone
+    already extracted. If the master key is what you fear is compromised, make a new Luggage (`luggage backup`).
+
+## Change the passphrase
+
+```cl-example
+@fresh
+! cl create vault.lug --exit-after-create
+$ cl key pass vault.lug
+```
+
+A `.bak` copy is taken first and the new passphrase uses the current strongest KDF. On a format-1 Luggage the same
+command also upgrades it, after a typed `UPGRADE`.
+
+## Typed confirmations
+
+Risky actions make you type one word, shown on screen: `REMOVE`, `OPEN`, `TRUST`, `LOSE`, `NOPASS`, `INSTALL`,
+`UPGRADE`, `ACCEPT`, and the TPM levels `MACHINE`, `OS`, `REBOOT`, `PERMANENT`. `--force` skips it where offered.

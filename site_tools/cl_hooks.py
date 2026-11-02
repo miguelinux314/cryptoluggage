@@ -24,9 +24,11 @@ $ cl key add demo.lug --type recovery --output code.pdf
     ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
     ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
-    build machine cannot do, e.g. a real TPM) instead of running anything. ``@tpm`` (only while
+    build machine cannot do, e.g. a real TPM) instead of running anything. ``@fido2`` runs it against a software security key (site_tools/fakekey.py; docs only).
+    ``@tpm`` (only while
     recording) lets the sandbox use the machine's TPM.
-    ``@fresh`` starts again from an empty sandbox. ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
+    ``@fresh`` starts again from an empty sandbox. ``@show-passphrase`` draws the passphrases typed at hidden prompts (a real terminal shows nothing there).
+    ``@boxes`` keeps the System/Luggage info boxes the CLI prints (the logo is still cut). ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
 
 Results are cached under ``.cache/cl-example`` by (code digest, page history, block), so editing prose
 or unrelated pages does not re-run anything.
@@ -59,7 +61,7 @@ log = logging.getLogger("mkdocs.hooks.cl_example")
 
 CACHE = REPO / ".cache" / "cl-example"
 FAKE_HOST = "laptop"
-DEFAULT_PASSPHRASE = "correct horse battery"
+DEFAULT_PASSPHRASE = "tiny purple dragon"
 DEFAULT_NEW_PASSPHRASE = "second horse staple"
 FENCE_RE = re.compile(
     r"^(?P<indent>[ \t]*)```cl-example[^\n]*\n(?P<body>.*?)^(?P=indent)```[ \t]*$",
@@ -114,6 +116,7 @@ class Sandbox:
             "#!/bin/sh\n"
             f'exec "{sys.executable}" -c "import platform, runpy, socket, sys; '
             f"platform.node = socket.gethostname = lambda *a: '{FAKE_HOST}'; sys.argv[0] = 'cl'; "
+            f"sys.path.insert(0, '{HERE}'); __import__('os').environ.get('CL_DOCS_FAKE_FIDO2') and __import__('fakekey').install(); "
             "runpy.run_module('cryptoluggage', run_name='__main__', alter_sys=True)\" \"$@\"\n")
         shim.chmod(0o755)
         home = root / "home"
@@ -145,6 +148,9 @@ class Block:
         self.full = False
         self.fresh = False
         self.tpm = False
+        self.fido2 = False
+        self.boxes = False
+        self.show_passphrase = False
         self.recorded = None
         self.steps: list[dict] = []          # {"cmd", "shown", "answers"}
         for raw in textwrap.dedent(text).splitlines():
@@ -157,6 +163,12 @@ class Block:
                 self.new_passphrase = line.split(None, 1)[1]
             elif line.startswith("@recorded "):
                 self.recorded = line.split(None, 1)[1].strip()
+            elif line.strip() == "@show-passphrase":
+                self.show_passphrase = True
+            elif line.strip() == "@boxes":
+                self.boxes = True
+            elif line.strip() == "@fido2":
+                self.fido2 = True
             elif line.strip() == "@tpm":
                 self.tpm = True
             elif line.startswith("^~ "):                        # typed in the shown session but not run: "cmd | picture"
@@ -194,7 +206,7 @@ class Block:
 
 # ----------------------------------------------------------------------------- output clean-up
 
-def _clean(raw: str, cmd: str, full: bool, home: str) -> str:
+def _clean(raw: str, cmd: str, full: bool, home: str, boxes: bool = False) -> str:
     """Drop what is noise in a manual (the logo, the info boxes `cl` shows around every command) unless asked."""
     from cryptoluggage import __main__ as cli
     lines = raw.split("\n")
@@ -212,7 +224,7 @@ def _clean(raw: str, cmd: str, full: bool, home: str) -> str:
                     continue
             i += 1
         # the System info / Luggage info boxes, unless the command is about info
-        if not re.search(r"\binfo\b", cmd):
+        if not boxes and not re.search(r"\binfo\b", cmd):
             keep, i = [], 0
             while i < len(lines):
                 if plain[i].startswith("╭"):
@@ -242,8 +254,9 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
     results = []
     ids: list[str] = []
     for n, block in enumerate(blocks, 1):
-        if block.recorded:
-            results.append(json.loads((HERE / "recorded" / f"{block.recorded}.json").read_text()))
+        recorded = json.loads((HERE / "recorded" / f"{block.recorded}.json").read_text()) if block.recorded else []
+        if block.recorded and not block.steps:
+            results.append(recorded)
             continue
         if block.fresh and n > 1:                    # a story restarts: empty home again
             shutil.rmtree(sb.root, ignore_errors=True)
@@ -259,8 +272,11 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
             env = dict(sb.env)
             if block.tpm:
                 env.pop("CRYPTOLUGGAGE_NO_TPM", None)
+            if block.fido2:                              # the documentation-only software key, see fakekey.py
+                env.pop("CRYPTOLUGGAGE_NO_FIDO2", None)
+                env["CL_DOCS_FAKE_FIDO2"] = str(sb.root / "fakekey.json")
             res = clrun.run(["bash", "-c", step["cmd"]], sb.cwd, env, block.passphrase, step["answers"],
-                            block.new_passphrase, script=step["script"])
+                            block.new_passphrase, script=step["script"], show_passphrase=block.show_passphrase)
             expected_fail = block.fails and step is block.steps[-1]
             if res.returncode != 0 and not expected_fail:
                 raise PluginError(
@@ -278,13 +294,13 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
                 ids[:] = found
             if step["shown"]:
                 shown.append({"cmd": step["cmd"], "image": step.get("image"),
-                              "out": _clean(res.output, step["cmd"], block.full, str(sb.cwd))})
-        results.append(shown)
+                              "out": _clean(res.output, step["cmd"], block.full, str(sb.cwd), block.boxes)})
+        results.append(recorded + shown)
     shutil.rmtree(sb.root, ignore_errors=True)
     return results
 
 
-def _render(shown: list[dict], indent: str) -> str:
+def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
     parts = []
     for step in shown:
         cmd = ansi.to_html(step["cmd"])
@@ -307,7 +323,9 @@ def _render(shown: list[dict], indent: str) -> str:
     # inside indented content (tabs) Markdown still sees inline syntax in raw HTML: neutralise it
     for ch in "*_`[]\\":
         body = body.replace(ch, f"&#{ord(ch)};")
-    html_block = f'<div class="cl-term"><pre><code>{body}</code></pre></div>'
+    # the terminal is as wide as the widest line of the page's examples (the pty caps that at 96 columns)
+    width = f' style="width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
+    html_block = f'<div class="cl-term"{width}><pre><code>{body}</code></pre></div>'
     return "\n".join(indent + l for l in html_block.split("\n"))
 
 
@@ -397,10 +415,13 @@ def on_page_markdown(markdown: str, page, config, files):
     if not matches:
         return markdown
     results = _cached(page_key, keys) or _run_and_store(page_key, blocks, keys)
+    cols = max((len(ansi.strip(line)) for shown in results for step in shown
+                for line in [f"$ {step['cmd']}", *step["out"].split("\n")]
+                if not line.startswith(clrun.IMAGE_MARK)), default=0)
     out, last = [], 0
     for m, shown in zip(matches, results):
         out.append(markdown[last:m.start()])
-        out.append(_render(shown, m.group("indent")))
+        out.append(_render(shown, m.group("indent"), min(cols, 100)))
         last = m.end()
     out.append(markdown[last:])
     return "".join(out)

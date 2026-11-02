@@ -10,19 +10,30 @@ hide:
 ::cl-logo::
 </div>
 
-=== "1. Create"
+=== "0. Install"
 
-    Create the encrypted luggage file.
+    Install the command-line tool with pip (from PyPI), then check it runs.
+
+    ```cl-example
+    @recorded pip-install
+    $ cl --help
+    ```
+
+===+ "1. Create luggage"
+
+    Create the encrypted luggage file. It can be stored anywhere.
 
     ```cl-example
     @fresh
+    @boxes
+    @show-passphrase
     $ cl create vault.lug
     ^ quit
     ```
 
-=== "2. Add a secret"
+=== "2. Add and find secrets"
 
-    Add a user/password identity for a site (here, example.org), then show it.
+    Store identities, such as a site's user and password, as structured secrets, and show them on demand.
 
     ```cl-example
     $ cl open vault.lug
@@ -32,13 +43,14 @@ hide:
     ^ me@example.org
     ^ y
     ^ n
+    ^ secret ls *.org
     ^ quit
     $ cl secret cat vault.lug example.org
     ```
 
-=== "3. Add files"
+=== "3. Add and remove files"
 
-    Store files and images in the luggage, too.
+    Store files and images in the luggage.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
@@ -49,15 +61,29 @@ hide:
     ^ file ls
     ^ file cat /notes.txt
     ^~ file icat /img/debian.png | assets/debian.png
+    ^ file rm /notes.txt
+    ^ 1
+    ^ file ls
     ^ quit
     ```
 
-=== "4. Unlock with the TPM"
+=== "4. TPM unlock"
 
     Bind a key to this machine's TPM, then open the luggage without typing a passphrase. Great for scripting via the CLI interface.
 
     ```cl-example
     @recorded tpm-demo
+    ```
+
+=== "5. Hardware key"
+
+    Enrol a FIDO2 security key, then open the luggage with a touch instead of a passphrase.
+
+    ```cl-example
+    @fido2
+    $ cl key add vault.lug --type fido
+    > TRUST
+    $ cl secret cat vault.lug example.org
     ```
 
 Encrypted vaults for secrets and files, in one portable `.lug` file.

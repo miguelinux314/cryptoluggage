@@ -1,0 +1,7 @@
+[
+ {
+  "cmd": "pip install cryptoluggage",
+  "image": null,
+  "out": "Collecting cryptoluggage\n  Downloading cryptoluggage-3.1.4-py3-none-any.whl.metadata (14 kB)\nCollecting cryptography (from cryptoluggage)\n  Downloading cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl.metadata (4.4 kB)\nCollecting sortedcontainers (from cryptoluggage)\n  Downloading sortedcontainers-2.4.0-py2.py3-none-any.whl.metadata (10 kB)\nCollecting prompt_toolkit (from cryptoluggage)\n...\nDownloading sortedcontainers-2.4.0-py2.py3-none-any.whl (29 kB)\nInstalling collected packages: sortedcontainers, wcwidth, qrcode, pycparser, portalocker, prompt\n_toolkit, cffi, cryptography, cryptoluggage\nSuccessfully installed cffi-2.1.1 cryptography-50.0.2 cryptoluggage-3.1.4 portalocker-4.4.2 prom\npt_toolkit-3.0.53 pycparser-3.12 qrcode-8.2 sortedcontainers-2.4.0 wcwidth-0.9.4"
+ }
+]

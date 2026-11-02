@@ -491,7 +491,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("user-verification state has changed", message)
         self.assertIn("recorded 'discouraged', observed 'required'", message)
-        self.assertIn("key add-hw-key", message)
+        self.assertIn("key add fido", message)
 
         # Direction 2: enrolled while UV-escalated, key later drops back to touch-only.
         device = FakeCtap2Device(has_pin_capability=True, pin="1234", always_uv=True,
@@ -511,7 +511,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
     def test_find_keyslot_for_factor_applies_the_same_postcheck(self):
         """A drifted key that _open would refuse must not be vouched for by
         find_keyslot_for_factor either (keys --identify, the revocation re-auth guard) -
-        and, as a consequence, re-running key add-hw-key on it must be able to enroll a fresh
+        and, as a consequence, re-running key add fido on it must be able to enroll a fresh
         slot under the current state instead of refusing with 'already enrolled'."""
         password, path, luggage = self._create_luggage()
         device = FakeCtap2Device(has_pin_capability=True, pin=None, single_cred_random=True)
@@ -613,7 +613,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
         self.assertEqual(device.pin_retries, 7)
         # The CLI drops a memoised PIN the moment the key rejects it - both through the
         # open path's chain-less BadPasswordOrCorruptedException (message only) and through
-        # key add-hw-key's chained KeyslotError.
+        # key add fido's chained KeyslotError.
         from cryptoluggage.__main__ import _reject_pin_if_needed
         interaction = CliFido2Interaction()
         interaction._pin = "9999"

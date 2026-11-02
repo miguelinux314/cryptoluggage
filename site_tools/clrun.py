@@ -53,12 +53,15 @@ def _sgr(char) -> str:
     return "\x1b[%sm" % ";".join(codes) if codes else "\x1b[0m"
 
 
-def _row(screen: pyte.Screen, y: int) -> str:
+INPUT_STYLE = "\x1b[1;38;2;255;85;0m"          # what the user types: bold, in the accent colour
+
+
+def _row(screen: pyte.Screen, y: int, typed_cells: frozenset = frozenset()) -> str:
     row = screen.buffer[y]
     parts, current = [], "\x1b[0m"
     for x in range(screen.columns):
         ch = row[x]
-        style = _sgr(ch)
+        style = INPUT_STYLE if (y, x) in typed_cells else _sgr(ch)
         if style != current:
             parts.append(style)
             current = style
@@ -69,14 +72,24 @@ def _row(screen: pyte.Screen, y: int) -> str:
 IMAGE_MARK = "\x00IMG\x00"
 
 
-def render(screen: pyte.Screen, insertions: list | None = None) -> str:
+def render(screen: pyte.Screen, insertions: list | None = None, typed: list | None = None,
+           secrets: list | None = None) -> str:
     """The screen as text: one line per row, SGR codes where the style changes, trailing blanks dropped.
 
     insertions: (row, ansi_prefix, text, image) tuples - a command shown as typed at that row without having been
     run (e.g. kitty's icat), followed by its picture as a marker line."""
-    lines = [_row(screen, y) for y in range(screen.lines)]
+    cells = set()
+    for y, x, word in typed or []:                  # highlight typed echo, only where the screen really shows it
+        shown = "".join(screen.buffer[y][i].data for i in range(x, min(x + len(word), screen.columns)))
+        if word and shown == word:
+            cells.update((y, i) for i in range(x, x + len(word)))
+    cells = frozenset(cells)
+    lines = [_row(screen, y, cells) for y in range(screen.lines)]
+    for n, (row, word) in enumerate(secrets or []):   # a real terminal shows nothing here: say so, once
+        note = f"  \x1b[0m\x1b[38;2;150;150;150m(not displayed in a real terminal)\x1b[0m" if n == 0 else ""
+        lines[row] = f"{lines[row]} {INPUT_STYLE}{word}\x1b[0m{note}"
     for row, prefix, text, image in sorted(insertions or [], reverse=True):
-        extra = [f"{prefix} {text}"]
+        extra = [f"{prefix} {INPUT_STYLE}{text}\x1b[0m"]
         if image:
             extra.append(IMAGE_MARK + image)
         lines[row:row] = extra
@@ -87,13 +100,15 @@ def render(screen: pyte.Screen, insertions: list | None = None) -> str:
 
 def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[str],
         new_passphrase: str = "second horse staple", columns: int = 96, timeout: float = 60.0,
-        script: list[str] | None = None) -> Result:
+        script: list[str] | None = None, show_passphrase: bool = False) -> Result:
     """Run argv under a pty. Passphrase prompts get `passphrase` (`new_passphrase` for "new ..." prompts);
     "> " and [y/N] prompts get the next of `answers`."""
     answers = list(answers)
     script = list(script or [])                     # typed, one per idle moment, into a running shell/prompt
     idle = 0.0
     insertions: list = []
+    shown_secrets: list = []                        # (row, text): passphrases, to be drawn after their prompt
+    typed_at: list = []                             # (row, col, text) of every non-secret thing we typed
     env = dict(env, COLUMNS=str(columns), LINES="50")
     pid, fd = pty.fork()
     if pid == 0:                                    # child
@@ -131,11 +146,14 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
                 answered = (screen.cursor.y, line)
                 time.sleep(0.05)
                 word = new_passphrase if NEW_PROMPT_RE.search(line) else passphrase
+                if show_passphrase:
+                    shown_secrets.append((screen.cursor.y, word))
                 os.write(fd, (word + "\r").encode())
             elif TYPED_PROMPT_RE.search(line) and answers:
                 answered = (screen.cursor.y, line)
                 time.sleep(0.05)
                 word = answers.pop(0)
+                typed_at.append((screen.cursor.y, screen.cursor.x, word))
                 typed.append(word)
                 os.write(fd, (word + "\r").encode())
         else:
@@ -154,6 +172,7 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
                     insertions.append((screen.cursor.y, prefix, text.strip(), image.strip()))
             if script and idle >= 0.8 and at_prompt:
                 word = script.pop(0)
+                typed_at.append((screen.cursor.y, screen.cursor.x, word))
                 typed.append(word)
                 os.write(fd, (word + "\r").encode())
                 idle = 0.0
@@ -185,4 +204,4 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
     code = os.waitstatus_to_exitcode(status)
     if timed_out and code == 0:
         code = -9
-    return Result(render(screen, insertions), code, typed)
+    return Result(render(screen, insertions, typed_at, shown_secrets), code, typed)

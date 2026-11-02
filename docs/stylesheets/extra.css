@@ -37,8 +37,8 @@ pre.cl-logo code { background: none; padding: 0; overflow: visible !important; c
 .cl-term pre { margin: 0; background: none; }
 .cl-term code { background: none; color: var(--cl-term-fg); font-size: .64rem; line-height: 1.3;
   padding: .9em 1.1em; display: block; white-space: pre; }
-.cl-cmd { color: #ffffff; font-weight: bold; }
-.cl-ps { color: var(--cl-accent); }
+.cl-cmd { color: var(--cl-accent); font-weight: bold; }
+.cl-ps { color: #9575cd; }      /* the prompt symbol: deep purple */
 .cl-term .cl-cmd:not(:first-child) { display: inline-block; margin-top: .6em; }
 
 /* Home page tagline and cards */
@@ -60,7 +60,7 @@ pre.cl-logo .md-code__nav { display: none; }
 .cl-hero { text-align: center; }
 .cl-hero pre.cl-logo { margin-bottom: .6rem; text-align: left; }   /* the block is centred, its lines must not be */
 @media screen and (min-width: 1100px) {
-  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content 860px;
+  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content max-content;
     column-gap: 44px; justify-content: center; align-items: start; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
   .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1; max-width: 24rem; }
@@ -79,7 +79,7 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 /* Front-page demo: stage buttons on top, a one-line caption, then a fixed-height terminal. */
 .md-content__inner:has(.cl-hero) > .tabbed-set { margin: 0; }
 .md-content__inner:has(.cl-hero) .tabbed-block > p:first-child { margin: .7em 0 .6em; color: var(--md-default-fg-color--light); }
-.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; height: 500px; margin: 0; overflow: hidden;
+.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; height: 640px; margin: 0; overflow: hidden;
   border: 1px solid #333; border-radius: 3px; }
 .md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0;
   }
@@ -92,3 +92,12 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 .cl-term pre::-webkit-scrollbar-thumb { background: #c8c8c8; border-radius: 8px; border: 3px solid #262626; }
 .cl-term pre::-webkit-scrollbar-thumb:hover { background: #ffffff; }
 .cl-term pre::-webkit-scrollbar-corner { background: #262626; }
+
+/* Terminal text is sized in one place; the block's width comes from the widest line of the page (inline style). */
+.cl-term { font-family: var(--md-code-font-family, monospace); font-size: 13px; max-width: 100%; box-sizing: border-box; }
+.md-typeset .cl-term pre, .md-typeset .cl-term pre code { font-size: inherit; }
+
+/* Compact stage buttons: all of them visible, never a scrolling label bar. */
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .6em .75em; font-size: .72rem; white-space: nowrap; }
+body:has(.cl-hero) .md-grid { max-width: 1400px; }

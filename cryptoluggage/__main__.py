@@ -9,6 +9,7 @@ import contextlib
 import csv
 import math
 import datetime
+import fnmatch
 import getpass
 import hashlib
 import inspect
@@ -66,8 +67,14 @@ def parse_bool_flag(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "force", "--force")
 
 
+# An import is announced only when it is big enough for its memory use to matter: peak RAM is about 4x the largest
+# file (see _announce_import), so this is a peak of about 64 MiB. Below it the notice is just noise.
+_IMPORT_ANNOUNCE_MIN_LARGEST_FILE = 16 * 1024 * 1024
+
+
 def _announce_import(disk_path: str) -> None:
-    """Say, before an import starts, how much work it is: the number and total size of the
+    """Say, before a LARGE import starts (largest file at least _IMPORT_ANNOUNCE_MIN_LARGEST_FILE; nothing at
+    all for small ones), how much work it is: the number and total size of the
     files, the largest one (each file is read into memory whole, peak RAM about 4x its size and
     the stored copy is about 1.25x as large - measured), and that Ctrl+C cancels only this
     import."""
@@ -87,6 +94,8 @@ def _announce_import(disk_path: str) -> None:
         except OSError:
             return
         what = _format_size_human(largest)
+    if largest < _IMPORT_ANNOUNCE_MIN_LARGEST_FILE:
+        return
     print(f"Importing {disk_path!r}: {what}. Each file is read into memory whole (peak RAM about "
           f"{_format_size_human(4 * largest)} for the largest one) and stored encrypted "
           f"(about {_format_size_human(int(1.25 * largest))} in the luggage). "
@@ -2311,7 +2320,9 @@ class Main:
     def list_secrets(self, filter=None):
         """List all secrets.
 
-        If filter is provided, only secrets that contain that string in the name are shown."""
+        If filter is provided, only secrets that contain that string in the name are shown
+        (case-insensitive). A filter with a wildcard (`*`, `?` or `[...]`) is a glob matched against
+        the whole name instead: `*.org`, `git*`."""
         if not self.luggage.secrets:
             print("No secrets stored.")
             return
@@ -2320,9 +2331,10 @@ class Main:
                 print(f"[{i}] {secret_name}")
         else:
             filter = filter.lower()
+            is_glob = any(ch in filter for ch in "*?[")
             matches_found = False
             for i, secret_name in enumerate(self.luggage.secrets):
-                if filter in secret_name.lower():
+                if fnmatch.fnmatchcase(secret_name.lower(), filter) if is_glob else filter in secret_name.lower():
                     print(f"[{i}] {secret_name}")
                     matches_found = True
             if not matches_found:

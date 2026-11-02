@@ -4412,7 +4412,14 @@ class Luggage:
 
         conn.commit()
         conn.close()
-        return Luggage(path=path, passphrase=passphrase)
+        luggage = Luggage(path=path, passphrase=passphrase)
+        # A brand-new Luggage has no history: the local record the constructor has just written for it
+        # IS the first witness of its current generation, so report the rollback check as what it is -
+        # valid - instead of the "not present" an ordinary first open of someone else's file shows.
+        generation = luggage._v2_current_generation()
+        luggage.rollback_check_at_open = {
+            "rollback_detected": False, "current_generation": generation, "recorded_generation": generation}
+        return luggage
 
     @classmethod
     def _create_new_v2_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase",

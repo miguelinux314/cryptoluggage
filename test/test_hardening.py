@@ -10450,6 +10450,7 @@ class TestCommandGroups(unittest.TestCase):
     def _row_count(luggage):
         return luggage.db_conn.execute("SELECT COUNT(*) FROM token_store").fetchone()[0]
 
+    @unittest.mock.patch("cryptoluggage.__main__._IMPORT_ANNOUNCE_MIN_LARGEST_FILE", 0)   # small test files: always announce
     def test_file_import_announces_the_work_and_how_to_cancel(self):
         with self._lug(format_version=2) as (main, l, password, path):
             tmp_dir = tempfile.mkdtemp()
@@ -11826,6 +11827,78 @@ class TestFileCatIcat(unittest.TestCase):
     def test_registered_in_both_surfaces(self):
         names = {sub.path[0] for g in cli_groups.GROUPS if g.name == "file" for sub in g.subs}
         self.assertTrue({"cat", "icat"} <= names)
+
+
+class TestImportAnnouncement(unittest.TestCase):
+    """The "Importing ...: peak RAM about ..." notice is only worth printing when the memory use is significant."""
+
+    def _announced(self, size):
+        import cryptoluggage.__main__ as cli
+        directory = tempfile.mkdtemp(prefix="cryptoluggage-test-announce-")
+        try:
+            path = os.path.join(directory, "f.bin")
+            with open(path, "wb") as f:
+                f.truncate(size)           # sparse: no real disk or RAM needed
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                cli._announce_import(path)
+            return buffer.getvalue()
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def test_small_import_prints_nothing(self):
+        self.assertEqual(self._announced(14), "")
+        self.assertEqual(self._announced(8 * 1024 * 1024), "")
+
+    def test_large_import_is_announced(self):
+        out = self._announced(32 * 1024 * 1024)
+        self.assertIn("Importing", out)
+        self.assertIn("peak RAM", out)
+
+
+class TestSecretGlobFilterAndFreshRollbackCheck(unittest.TestCase):
+    """`secret ls` accepts * globs; a freshly created Luggage reports its rollback check as valid."""
+
+    def test_secret_ls_filter_substring_and_glob(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(), format_version=2,
+                                               allow_pbkdf2=True) as l:
+                main = Main(luggage=l)
+                for name in ("example.org", "github", "Gitlab.com", "bank"):
+                    l.secrets[name] = _v2_wrap_flat_secret(name, "x")
+
+                def ls(flt):
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        main.list_secrets(flt)
+                    return buf.getvalue()
+
+                def names(flt):
+                    return re.findall(r"^\[\d+\] (.*)$", ls(flt), flags=re.MULTILINE)
+                self.assertEqual(names("*.org"), ["example.org"])
+                self.assertEqual(sorted(names("git*")), ["Gitlab.com", "github"])      # case-insensitive
+                self.assertEqual(names("b?nk"), ["bank"])
+                self.assertIn("No secrets found", ls("*.net"))
+                self.assertEqual(names("hub"), ["github"])                              # plain filters stay substrings
+        finally:
+            for p in (path, path + ".bak"):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_fresh_luggage_reports_a_valid_rollback_check(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(), format_version=2,
+                                               allow_pbkdf2=True) as l:
+                check = l.rollback_check_at_open
+                self.assertFalse(check["rollback_detected"])
+                self.assertEqual(check["recorded_generation"], check["current_generation"])
+                self.assertTrue(l.check_rollback_detector()["recorded_generation"] is not None)
+        finally:
+            for p in (path, path + ".bak"):
+                if os.path.exists(p):
+                    os.remove(p)
 
 
 if __name__ == "__main__":

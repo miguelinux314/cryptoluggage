@@ -17,7 +17,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 - **Safe at rest**: stolen copies of your vaults reveal nothing useful.
 - **Future-ready**
     - Post-GPU and post-quantum algorithm choices ([security model](security/index.md)).
-    - Built on well-tested `sqlite3` and `cryptography` libraries.
+    - Built on well-tested `sqlite3`, `cryptography`, `python-fido2` and `tpm2-tools`.
 </div>
 
 === "0. Install"

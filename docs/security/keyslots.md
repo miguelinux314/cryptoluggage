@@ -16,7 +16,7 @@ flowchart LR
   TP --> K4["keyslot 4<br/>wrap"]
   K1 & K2 & K3 & K4 --> M(["master key<br/>256 random bits"])
   M --> D["secrets · files · index<br/>AES-256-GCM"]
-  classDef acc fill:#d63a3a,color:#fff,stroke:#d63a3a;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
   class M acc;
 ```
 

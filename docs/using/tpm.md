@@ -18,7 +18,7 @@ its own sealed format; it cannot clear, persist, import, export, sign or quote. 
 flowchart LR
   cl["cl (your user<br/>group cryptoluggage-tpm)"] -- "unix socket<br/>hello / seal / unseal" --> d["cryptoluggage-tpmd<br/>(SupplementaryGroups=tss)"]
   d -- "/dev/tpmrm0" --> tpm[(TPM)]
-  classDef acc fill:#d63a3a,color:#fff,stroke:#d63a3a;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
   class d acc;
 ```
 

@@ -9,7 +9,7 @@ flowchart LR
   A[passphrase] --> B[master key] --> C[HKDF] --> D[ML-DSA-87<br/>private key]
   D -- signs --> R["record.json"]
   P["luggage_id<br/>= public key"] -- verifies --> R
-  classDef acc fill:#d63a3a,color:#fff,stroke:#d63a3a;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
   class D acc;
 ```
 

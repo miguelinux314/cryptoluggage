@@ -25,7 +25,7 @@ flowchart TD
   M["random master key (256 bit)"] -- "AES-256-GCM" --> C["confidentiality:<br/>secrets, files, index, private_info"]
   M -- "HKDF-SHA256" --> I["ML-DSA-87 identity seed"]
   I --> S["integrity / authenticity only:<br/>sign, rollback record"]
-  classDef acc fill:#d63a3a,color:#fff,stroke:#d63a3a;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
   class M acc;
 ```
 

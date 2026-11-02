@@ -14,7 +14,7 @@ flowchart TD
   R -- verifies --> G{file generation<br/>vs recorded}
   G -- "≥" --> V["valid (green)"]
   G -- "<" --> I["invalid (red)<br/>typed ACCEPT to proceed"]
-  classDef acc fill:#d63a3a,color:#fff,stroke:#d63a3a;
+  classDef acc fill:#f9dcdc,color:#1a1a1a,stroke:#d63a3a,stroke-width:2px;
   class I acc;
 ```
 

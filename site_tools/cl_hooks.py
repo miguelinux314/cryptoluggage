@@ -261,33 +261,90 @@ def _render(shown: list[dict], indent: str) -> str:
 
 # ----------------------------------------------------------------------------- hook entry points
 
-def on_page_markdown(markdown: str, page, config, files):
-    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
+def _plan(src_path: str, markdown: str):
+    """(page_key, matches, blocks, keys) of a page; keys chain the code digest and every block before it."""
     matches = list(FENCE_RE.finditer(markdown))
-    if not matches:
-        return markdown
     blocks = [Block(m.group("body")) for m in matches]
-    page_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", page.file.src_path)
-    cache_file = CACHE / f"{page_key}.json"
-    # key chain: block N depends on the code and on every block before it on this page
+    page_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", src_path)
     keys, h = [], hashlib.sha256(_digest_of_code().encode())
     for b in blocks:
         h.update(b.text.encode())
         h.update(FAKE_HOST.encode())
         keys.append(h.hexdigest())
-    cached = None
-    if cache_file.exists():
+    return page_key, matches, blocks, keys
+
+
+def _cached(page_key: str, keys: list):
+    try:
+        data = json.loads((CACHE / f"{page_key}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return data["results"] if data.get("keys") == keys else None
+
+
+def _run_and_store(page_key: str, blocks: list, keys: list):
+    results = _run_page(page_key, blocks)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    (CACHE / f"{page_key}.json").write_text(json.dumps({"keys": keys, "results": results}))
+    return results
+
+
+def on_pre_build(config):
+    """Run every page whose examples are not cached, several pages at once (each in its own sandbox).
+
+    Each cl command derives a 2 GiB Argon2id key, so the number of parallel pages is capped
+    (CL_EXAMPLE_JOBS, default 3) to keep memory in check."""
+    import multiprocessing
+    ctx = multiprocessing.get_context("fork")        # children inherit this module: nothing to pickle
+    todo = []
+    for f in sorted(Path(config["docs_dir"]).rglob("*.md")):
+        rel = f.relative_to(config["docs_dir"]).as_posix()
+        page_key, matches, blocks, keys = _plan(rel, f.read_text())
+        if matches and _cached(page_key, keys) is None:
+            todo.append((rel, page_key, blocks, keys))
+    if not todo:
+        return
+    jobs = max(1, int(os.environ.get("CL_EXAMPLE_JOBS", "3")))
+    log.info("cl-example: running %d page(s), %d at a time", len(todo), jobs)
+    CACHE.mkdir(parents=True, exist_ok=True)
+
+    def child(page_key, blocks, keys):
+        err = CACHE / f"{page_key}.err"
+        err.unlink(missing_ok=True)
         try:
-            cached = json.loads(cache_file.read_text())
-        except ValueError:
-            cached = None
-    if cached and cached.get("keys") == keys:
-        results = cached["results"]
-    else:
-        log.info("cl-example: running %d block(s) of %s", len(blocks), page.file.src_path)
-        results = _run_page(page_key, blocks)
-        CACHE.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(json.dumps({"keys": keys, "results": results}))
+            _run_and_store(page_key, blocks, keys)
+        except BaseException as ex:                   # reported by the parent, with the page name
+            err.write_text(str(ex))
+            os._exit(1)
+        os._exit(0)
+
+    running: list = []
+    errors = []
+    while todo or running:
+        while todo and len(running) < jobs:
+            rel, pk, blocks, keys = todo.pop(0)
+            proc = ctx.Process(target=child, args=(pk, blocks, keys))
+            proc.start()
+            running.append((rel, pk, proc))
+        for item in list(running):
+            rel, pk, proc = item
+            proc.join(timeout=0.2)
+            if proc.exitcode is not None:
+                running.remove(item)
+                if proc.exitcode == 0:
+                    log.info("cl-example: %s done", rel)
+                else:
+                    errors.append(f"{rel}: " + (CACHE / f"{pk}.err").read_text())
+    if errors:
+        raise PluginError("cl-example failed:\n" + "\n".join(errors))
+
+
+def on_page_markdown(markdown: str, page, config, files):
+    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
+    page_key, matches, blocks, keys = _plan(page.file.src_path, markdown)
+    if not matches:
+        return markdown
+    results = _cached(page_key, keys) or _run_and_store(page_key, blocks, keys)
     out, last = [], 0
     for m, shown in zip(matches, results):
         out.append(markdown[last:m.start()])

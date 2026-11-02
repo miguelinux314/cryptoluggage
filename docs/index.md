@@ -6,8 +6,18 @@ hide:
 
 # cryptoluggage { .cl-hide }
 
-<div class="cl-hero">
+<div class="cl-hero" markdown>
 ::cl-logo::
+
+Encrypted vaults for secrets and files, in one portable `.lug` file.
+{ .cl-tagline }
+
+- **Secrets and files**: identities (site user/passwords), documents, images, keys.
+- **Flexible, well-defined access**: passphrase, recovery code, FIDO2 key, TPM.
+- **Safe at rest**: stolen copies of your vaults reveal nothing useful.
+- **Future-ready**
+    - Post-GPU and post-quantum algorithm choices ([security model](security/index.md)).
+    - Built on well-tested `sqlite3` and `cryptography`.
 </div>
 
 === "0. Install"
@@ -85,13 +95,3 @@ hide:
     > TRUST
     $ cl secret cat vault.lug example.org
     ```
-
-Encrypted vaults for secrets and files, in one portable `.lug` file.
-{ .cl-tagline }
-
-- **Secrets and files**: manage identities (e.g., site user/passwords) and secret files (documents, images, keys).
-- **Flexible, well-defined access**: passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.
-- **Safe at rest**: stolen copies of every vault on your disks reveal nothing useful.
-- **Future-ready**
-    - Post-GPU and post-quantum algorithm choices (see the [security model](security/index.md)).
-    - Based on well-tested `sqlite3` and `cryptography` libraries.

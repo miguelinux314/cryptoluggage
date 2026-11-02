@@ -59,7 +59,7 @@ pre.cl-logo .md-code__nav { display: none; }
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }
 .cl-hero pre.cl-logo { margin-bottom: .6rem; text-align: left; }   /* the block is centred, its lines must not be */
-@media screen and (min-width: 1100px) {
+@media screen and (min-width: 1480px) {
   .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content max-content;
     column-gap: 44px; justify-content: center; align-items: start; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
@@ -99,5 +99,15 @@ body:has(.cl-hero) .md-grid { max-width: 1320px; }
 
 /* Compact stage buttons: all of them visible, never a scrolling label bar. */
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
-.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .6em .75em; font-size: .72rem; white-space: nowrap; }
-body:has(.cl-hero) .md-grid { max-width: 1400px; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: 7px 8px; font-size: 12px; white-space: nowrap; }
+body:has(.cl-hero) .md-grid { max-width: 1480px; }
+
+/* Home, left column: logo, tagline and the key points, each point on one line. */
+.cl-hero ul { text-align: left; font-size: 12.5px; margin: .2em 0 0; padding-left: 1.2em; }
+.cl-hero li { margin: .15em 0; }
+.cl-hero ul ul { margin: .1em 0; }
+.cl-hero .cl-tagline { margin: .4rem auto .8rem; font-size: 15px; max-width: none; }
+@media screen and (min-width: 1480px) {
+  .md-content__inner:has(.cl-hero) { grid-template-columns: 540px max-content; column-gap: 40px; }
+  .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }
+}

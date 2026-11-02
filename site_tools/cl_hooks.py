@@ -431,6 +431,13 @@ def on_pre_build(config):
         raise PluginError("cl-example failed:\n" + "\n".join(errors))
 
 
+def on_config(config):
+    """The site title carries the version of the cryptoluggage this manual was built from."""
+    import cryptoluggage
+    config["site_name"] = f"cryptoluggage {cryptoluggage.__version__}"
+    return config
+
+
 def on_page_markdown(markdown: str, page, config, files):
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
     page_key, matches, blocks, keys = _plan(page.file.src_path, markdown)

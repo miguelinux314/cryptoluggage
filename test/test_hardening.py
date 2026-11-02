@@ -5581,8 +5581,8 @@ class TestInteractiveInfoCommand(unittest.TestCase):
         """Unlike `cl info` (which needs --check and its own passphrase prompt),
         the interactive `info` command already has an authenticated, open Luggage - so it
         includes the actual rollback-detector comparison for free, with no extra prompt of
-        any kind. A brand-new Luggage genuinely has no prior local record on this machine
-        (create_new's own internal open is the FIRST open) - "not present", not "valid"."""
+        any kind. A brand-new Luggage has no history: the record written for it at creation
+        is its first witness, so the check is "valid" from the start."""
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5593,7 +5593,7 @@ class TestInteractiveInfoCommand(unittest.TestCase):
                         side_effect=AssertionError("info must not prompt for a passphrase")):
                     rows_by_label = {row[0]: row for row in self._luggage_info_rows(main)}
                 self.assertEqual(rows_by_label["Rollback check"],
-                                ("Rollback check", "not present", _BOX_WARN_STYLE))
+                                ("Rollback check", "valid", _BOX_OK_STYLE))
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -5667,10 +5667,9 @@ class TestInteractiveInfoCommand(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
             self.assertIn("Luggage info", result.stdout)
-            # A brand-new Luggage's own internal open IS the first open ever on this
-            # machine - there was genuinely no prior local record, shown as "not present"
-            # (amber warning, no confirmation needed) rather than "valid".
-            self.assertIn("not present", result.stdout)
+            # A brand-new Luggage has no history: the record written at creation is its first
+            # witness, so the first info box already shows a green "valid".
+            self.assertIn("Rollback check : valid", result.stdout)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -10515,6 +10514,7 @@ class TestCommandGroups(unittest.TestCase):
             finally:
                 shutil.rmtree(tmp_dir)
 
+    @unittest.mock.patch("cryptoluggage.__main__._IMPORT_ANNOUNCE_MIN_LARGEST_FILE", 0)   # small test file: still announced
     def test_ctrl_c_while_attaching_leaves_the_identity_unchanged_and_the_menu_open(self):
         with self._lug(format_version=2) as (main, l, password, path):
             l.secrets["att"] = model.Secret(type_or_site="att", identities=[

@@ -15,4 +15,3 @@ pip install 'cryptoluggage[pdf]'   # + printable recovery sheets
     - **FIDO2 key**: `fido2` is a normal dependency; nothing else to install. See [Hardware key](using/fido2.md).
     - **TPM**: Linux only, needs a one-time privileged install of the `cryptoluggage-tpmd` broker. See [TPM](using/tpm.md).
     - **Portable binary**: a one-file `cl` built with PyInstaller, see `packaging/portable/` in the repository.
-    - **Luggages from before 3.1.0**: migrate inside a sandboxed container with `docker/legacy-migrate/migrate-legacy.sh`.

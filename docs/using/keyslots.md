@@ -45,10 +45,9 @@ asked again: if you lost one way in, you must still be able to clean up its slot
 $ cl key pass vault.lug
 ```
 
-A `.bak` copy is taken first and the new passphrase uses the current strongest KDF. On a format-1 Luggage the same
-command also upgrades it, after a typed `UPGRADE`.
+A `.bak` copy is taken first and the new passphrase uses the current strongest KDF.
 
 ## Typed confirmations
 
 Risky actions make you type one word, shown on screen: `REMOVE`, `OPEN`, `TRUST`, `LOSE`, `NOPASS`, `INSTALL`,
-`UPGRADE`, `ACCEPT`, and the TPM levels `MACHINE`, `OS`, `REBOOT`, `PERMANENT`. `--force` skips it where offered.
+`ACCEPT`, and the TPM levels `MACHINE`, `OS`, `REBOOT`, `PERMANENT`. `--force` skips it where offered.

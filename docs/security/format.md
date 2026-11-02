@@ -2,8 +2,6 @@
 
 A Luggage is one SQLite database with one table, `token_store(id, token)`.
 
-## Format 2 (current)
-
 Only three ids are fixed. Everything else lives at a **random 64-bit id, reassigned on every write**.
 
 | id | Holds | Encrypted |
@@ -30,16 +28,9 @@ flowchart LR
   Deleting does not shrink the row count: the row is reused as a decoy later.
 - **The index** is the one entry that changes on every write, and the first thing relocated when it does.
 - **Secrets** are a JSON dictionary of structured `Secret` objects: a type/site plus identities, typed fields and
-  attached files. **No pickle** anywhere in format 2.
+  attached files. **No pickle** anywhere.
 - **`luggage_id`** is the hex of an ML-DSA-87 public key (5184 hex characters), derived from the master key and never
   stored separately.
 - **Large content** is split across a doubly-linked chain of ~4 KiB blocks, so editing part of a file touches only the
   blocks that changed.
 - `format_version` is bound into the authentication of every block.
-
-## Format 1 (legacy, read and upgrade only)
-
-Fixed ids: `-1` params (plaintext JSON since 3.1.0), `-2` the secrets dictionary, `-3` the file tree,
-non-negative ids for file content. Fernet (AES-128-CBC + HMAC) with a key straight from the passphrase. Always opens,
-re-keys and upgrades in place; **creating** one, or one with PBKDF2, is refused. A Luggage from before 3.1.0 needs the
-sandboxed `docker/legacy-migrate/migrate-legacy.sh` first, because its parameters row was a pickle.

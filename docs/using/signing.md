@@ -2,7 +2,7 @@
 
 `cl sign` authenticates the **contents of a file** with the Luggage's **ML-DSA-87** identity (FIPS 204,
 post-quantum). The Luggage's `luggage_id` *is* the public key, so anyone can verify with **no passphrase and no
-Luggage**; producing a signature needs the passphrase. Format 2 only.
+Luggage**; producing a signature needs the passphrase.
 
 ```cl-example
 @fresh

@@ -3,7 +3,7 @@
 The authenticated central index catches rows being deleted, injected or swapped. It cannot catch **the whole file
 being replaced by an older, valid, complete copy**: that copy was genuine when made, just stale.
 
-So opening (or re-keying) a format-2 Luggage also checks and updates a small **local record**, outside the file:
+So opening (or re-keying) a Luggage also checks and updates a small **local record**, outside the file:
 one snapshot of the Luggage's public info plus the index **generation** counter, signed with the Luggage's
 ML-DSA-87 identity.
 
@@ -33,4 +33,3 @@ flowchart TD
   compares; the check re-derives it from the authenticated index.
 - `cl info --check` is the read-only version; the API is `Luggage(..., update_rollback_detector=False)` then
   `check_rollback_detector()`.
-- Format 1 has no detector.

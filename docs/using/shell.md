@@ -26,7 +26,7 @@ Passphrase:
 | `srm`, `rmsecret` | `secret rm` | `ecp` | `file extract` |
 | `qr` | `secret qr` | `mv`, `fmv` | `file mv` |
 | `es`, `esecrets` | `secret export` | `rm`, `frm` | `file rm` |
-| `is`, `isecrets` | `secret import` | `upgrade-format` | `luggage upgrade` |
+| `is`, `isecrets` | `secret import` | | |
 
 Every command, alias and flag is kebab-case.
 

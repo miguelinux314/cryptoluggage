@@ -6,15 +6,14 @@
 
 ## Secrets as CSV
 
-Format 2 writes one row per (secret, identity), with a header:
+The CSV has one row per (secret, identity), with a header:
 
 ```text
 secret_name,type_or_site,identity_index,fields_json,attachments_json
 ```
 
 `attachments_json` lists attached files (`name`, `type`, `file`); their **content** is never in the CSV. If any secret
-has attachments, give `--attachments-dir DIR` (`/dev/null` discards the content but keeps the names). A plain,
-headerless two-column CSV (the format-1 shape) is still read as it always was.
+has attachments, give `--attachments-dir DIR` (`/dev/null` discards the content but keeps the names).
 
 ```cl-example
 @fresh

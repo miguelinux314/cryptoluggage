@@ -9,9 +9,8 @@ the first is covered by 256-bit keys, the second is a passphrase-entropy questio
 
 | Primitive | Quantum attack | Effect | Verdict |
 |---|---|---|---|
-| AES-256-GCM (format 2) | Grover on the key | 2²⁵⁶ → ~2¹²⁸ | **Comfortable**, the reason the master key is 256 bits |
+| AES-256-GCM | Grover on the key | 2²⁵⁶ → ~2¹²⁸ | **Comfortable**, the reason the master key is 256 bits |
 | Master key, 256 random bits | Grover | ~2¹²⁸ | **Comfortable** |
-| AES-128-CBC + HMAC (format 1 only) | Grover | ~2⁶⁴ | **Thinnest symmetric margin**: one more reason to `luggage upgrade` |
 | SHA-256, HKDF | Grover on preimages, BHT on collisions | ~2¹²⁸ / impractical | Fine: used for digests and derivation, not as the sole barrier |
 | Argon2id (passphrase) | Grover over *guesses* | at most a square root of the guess count, and each guess is a 2 GiB memory-hard evaluation | The cost per guess dominates. **Your passphrase entropy is the real variable** |
 | Recovery code, 160 random bits | Grover | ~2⁸⁰ guesses | The smallest margin in the design: a fast KDF, 80 post-quantum bits. Beyond any plausible machine; the only slot where it shows |
@@ -32,7 +31,6 @@ the first is covered by 256-bit keys, the second is a passphrase-entropy questio
   computer attacks the passphrase only through Grover, against an Argon2id that does not parallelise cheaply.
 - **Pick the passphrase for the quantum case**: the built-in meter already halves its bit estimate. A long random or
   diceware-style phrase, or a recovery code as the only passphrase-type slot, removes the question.
-- **Format 2 is the post-quantum posture.** Format 1's AES-128 is the one place Grover bites; upgrading is one command.
 - **No PQ key exchange is needed**: the tool is local and single-party, so there is no key agreement to protect.
 - The ML-DSA-87 choice means signed records you keep for decades are not at the mercy of Shor either.
 

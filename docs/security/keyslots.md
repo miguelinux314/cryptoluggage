@@ -1,6 +1,6 @@
 # Keyslots and the master key
 
-Envelope encryption, as LUKS does it. Format 2 has it always; format 1 has none.
+Envelope encryption, as LUKS does it.
 
 ```mermaid
 flowchart LR
@@ -47,9 +47,8 @@ sequenceDiagram
 
 | | |
 |---|---|
-| **Part of format 2, not a switch** | one concept fewer: format 2 = AES-256-GCM + authenticated index + keyslots, always |
+| **Part of the format, not a switch** | one concept fewer: AES-256-GCM + authenticated index + keyslots, always |
 | **The wrap does not bind the format version** | a future format upgrade can never mean "re-enrol every hardware key, including the one not with you" |
 | **The keyslot row is covered by the central index** (by digest) | someone with write access cannot forge a *working* slot (that needs the master key), but a deleted or corrupted one is detected at the next open |
 | **No master-key rotation** | it would drop every slot whose device is absent. If the master key itself is suspect, the remedy is a new Luggage |
-| **Nothing changes unasked** | a format-1 Luggage keeps its ways until you run `luggage upgrade` |
 | **Last slot cannot be removed** | no slot means no way in, ever |

@@ -83,7 +83,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "4. TPM unlock"
 
-    [Bind](using/tpm.md#enrol) a key to this machine's TPM, then open the luggage without typing a passphrase. Great for scripting via the CLI interface.
+    [Bind](using/tpm.md#enrol) a key to this machine's TPM, then open it without a passphrase. Great for scripting.
 
     ```cl-example
     @recorded tpm-demo

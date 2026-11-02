@@ -41,6 +41,33 @@ $ cl secret cat vault.lug 0
 Every change is saved immediately; Tab completes names and offers earlier usernames. Editing an existing name opens
 the same menus. For bulk work use [`secret import`](export.md).
 
+## Attachments
+
+An identity can carry attached files, stored encrypted inside the luggage. Three commands handle them without the
+guided editor (they take the first identity unless you pass `--identity` with its 1-based number, name or user):
+
+- `secret attach <luggage> <secret> <file>` stores a file (`--name` renames it, `--type` sets its type, `--replace`
+  overwrites an attachment of the same name);
+- `secret extract <luggage> <secret> <attachment> <output>` writes one attachment to disk with mode 0600 (it refuses
+  to overwrite a file unless `--force`);
+- `secret detach <luggage> <secret> <attachment>` removes it and its stored content (it asks you to type 1 to
+  confirm; `--force` skips that).
+
+`<attachment>` is its name or its 1-based number. `secret cat` shows attachments too.
+
+```cl-example
+@fresh
+! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
+! cl create vault.lug --exit-after-create
+! cl secret import vault.lug accounts.csv
+! printf 'code-1\ncode-2\n' > codes.txt
+$ cl secret attach vault.lug github codes.txt
+$ cl secret cat vault.lug github
+$ cl secret extract vault.lug github codes.txt restored.txt
+! cat restored.txt
+$ cl secret detach vault.lug github codes.txt --force
+```
+
 ## QR code for a password
 
 `cl secret qr vault.lug <name>` shows the secret and a QR code of whatever follows each `pass: ` line

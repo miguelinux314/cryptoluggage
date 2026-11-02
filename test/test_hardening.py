@@ -8043,7 +8043,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 names = {cmd.name for cmd in Main(luggage=l).fire.commands(surface="shell")}
                 self.assertEqual(names, {
                     # kept top-level names
-                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "tree", "ls",
+                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "sattach", "sextract", "sdetach", "tree", "ls",
                     "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
@@ -8233,7 +8233,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         don't fit its resource=-driven open/call/exit-code/close shape) - they are
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
-            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "secret-info",
+            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "sattach", "sextract", "sdetach", "secret-info",
             "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
@@ -10063,7 +10063,8 @@ class TestCommandGroups(unittest.TestCase):
         expected = {
             "secret ls": "sls", "secret cat": "scat", "secret set": "sset", "secret rm": "srm",
             "secret qr": "qr", "secret export": "esecrets", "secret import": "isecrets",
-            "secret info": "secret-info", "file ls": "ls", "file tree": "tree",
+            "secret info": "secret-info", "secret attach": "sattach", "secret extract": "sextract",
+            "secret detach": "sdetach", "file ls": "ls", "file tree": "tree",
             "file import": "icp", "file extract": "ecp", "file mv": "mv", "file rm": "frm",
             "file info": "file-info", "luggage info": "info", "luggage upgrade": "upgrade-format",
             "luggage compact": "compact", "luggage check": "check", "luggage backup": "backup",

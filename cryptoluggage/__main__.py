@@ -2513,6 +2513,160 @@ class Main:
         """Delete a secret from the luggage given its name or its index."""
         del self.luggage.secrets[self.parse_secret_name_or_index(secret_key)]
 
+    def _resolve_attachment_target(self, secret, identity):
+        """(secret_name, identity_index) for the one-shot attachment commands, or None after
+        printing a one-line reason. secret: a name or index; identity: None (the first), a
+        1-based number, or an identity name / user field."""
+        if self.luggage.params.format_version != 2:
+            print("Attachments need a format_version 2 luggage.")
+            return None
+        try:
+            secret_name = self.parse_secret_name_or_index(secret)
+        except SecretNotFoundError as ex:
+            print(f"{ex} Nothing was changed.")
+            return None
+        secret_obj = self.luggage.secrets[secret_name]
+        if identity is None:
+            return secret_name, 0
+        index = self._pick_identity(secret_obj, str(identity))
+        if index is None:
+            print(f"Secret {secret_name!r} has no unambiguous identity {str(identity)!r} "
+                  f"(use its 1-based number, name or user). Nothing was changed.")
+            return None
+        return secret_name, index
+
+    @staticmethod
+    def _pick_attachment(identity_obj, attachment: str):
+        """The attachment name designated by a name or a 1-based number, or None."""
+        return Main._pick_from(str(attachment), [a.name for a in identity_obj.attachments])
+
+    @autofire.method("sattach", category="secrets", surfaces="shell")
+    def attach_to_secret(self, secret, disk_file, identity=None, name=None, type=None,
+                         replace=False):
+        """Store a disk file as an attachment of an existing secret's identity.
+
+        :param secret: the secret's name or index.
+        :param disk_file: the file to attach.
+        :param identity: which identity: its 1-based number, name or user (default: the first).
+        :param name: the attachment's name (default: the file's basename).
+        :param type: the attachment's type (default: file).
+        :param replace: if not truthy (the default), refuse when an attachment with that name
+          already exists on the identity. Pass true/--replace to replace it.
+        """
+        target = self._resolve_attachment_target(secret, identity)
+        if target is None:
+            return False
+        secret_name, index = target
+        disk_path = os.path.expanduser(disk_file)
+        if not os.path.isfile(disk_path):
+            print(f"{disk_path!r} is not a file. Nothing was attached.")
+            return False
+        att_name = name or os.path.basename(disk_path)
+        att_type = type or "file"
+        identity_obj = self.luggage.secrets[secret_name].identities[index]
+        if (any(a.name == att_name for a in identity_obj.attachments)
+                and not parse_bool_flag(replace)):
+            print(f"Secret {secret_name!r} already has an attachment named {att_name!r}. Pass "
+                  f"'true' as the last argument (--replace on the command line) to replace it. "
+                  f"Nothing was attached.")
+            return False
+        _announce_import(disk_path)
+        try:
+            with open(disk_path, "rb") as f:
+                data = f.read()
+            self.luggage.set_secret_attachment(secret_name, index, att_name, att_type, data)
+        except KeyboardInterrupt:
+            print("\nAttaching cancelled; the identity is unchanged.")
+            return False
+        except OSError as ex:
+            print(f"Could not read {disk_path!r}: {ex.strerror or ex}. Nothing was attached.")
+            return False
+        print(f"Attached {att_name!r} ({att_type}, {len(data)} bytes) to secret {secret_name!r}.")
+
+    @autofire.method("sextract", category="secrets", surfaces="shell")
+    def extract_secret_attachment(self, secret, attachment, output_path, identity=None,
+                                  force=False):
+        """Write one attachment's decrypted content to a file on disk (mode 0600).
+        This does not remove the attachment from the luggage.
+
+        :param secret: the secret's name or index.
+        :param attachment: the attachment's name or 1-based number within the identity.
+        :param output_path: where to write it.
+        :param identity: which identity: its 1-based number, name or user (default: the first).
+        :param force: if not truthy (the default), refuse to overwrite an existing file at
+          output_path. Pass true/--force to allow overwriting.
+        """
+        target = self._resolve_attachment_target(secret, identity)
+        if target is None:
+            return False
+        secret_name, index = target
+        identity_obj = self.luggage.secrets[secret_name].identities[index]
+        att_name = self._pick_attachment(identity_obj, attachment)
+        if att_name is None:
+            print(f"Secret {secret_name!r} has no attachment {str(attachment)!r} on that "
+                  f"identity. Nothing was extracted.")
+            return False
+        output_path = os.path.expanduser(output_path)
+        overwrite = parse_bool_flag(force)
+        if os.path.lexists(output_path) and not overwrite:
+            print(f"{os.path.basename(output_path)!r} already exists at {output_path!r}. "
+                  f"Pass 'true' as the last argument (force) (--force on the command line) "
+                  f"to overwrite. Nothing was extracted.")
+            return False
+        data = self.luggage.get_secret_attachment(secret_name, index, att_name)
+        # Written to a private temp file next to the destination, then moved into place, so a
+        # failure never leaves a partial file at output_path. Without force the final step is
+        # a hard link, which fails if the path appeared meanwhile instead of overwriting it.
+        directory = os.path.dirname(os.path.abspath(output_path))
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".cl-extract-", dir=directory)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp_path, 0o600)
+            if overwrite:
+                os.replace(tmp_path, output_path)
+            else:
+                os.link(tmp_path, output_path)
+        except FileExistsError:
+            print(f"{output_path!r} already exists. Pass 'true' as the last argument (force) "
+                  f"(--force on the command line) to overwrite. Nothing was extracted.")
+            return False
+        except OSError as ex:
+            print(f"Could not write {output_path!r}: {ex.strerror or ex}. Nothing was extracted.")
+            return False
+        finally:
+            if tmp_path is not None and os.path.lexists(tmp_path):
+                os.remove(tmp_path)
+        print(f"Extracted {att_name!r} ({len(data)} bytes) to {output_path}.")
+
+    @autofire.method("sdetach", category="secrets", surfaces="shell")
+    def detach_secret_attachment(self, secret, attachment, identity=None, force=False):
+        """Remove one attachment (and its stored content) from a secret's identity.
+
+        :param secret: the secret's name or index.
+        :param attachment: the attachment's name or 1-based number within the identity.
+        :param identity: which identity: its 1-based number, name or user (default: the first).
+        :param force: if truthy, do not ask for confirmation.
+        """
+        target = self._resolve_attachment_target(secret, identity)
+        if target is None:
+            return False
+        secret_name, index = target
+        identity_obj = self.luggage.secrets[secret_name].identities[index]
+        att_name = self._pick_attachment(identity_obj, attachment)
+        if att_name is None:
+            print(f"Secret {secret_name!r} has no attachment {str(attachment)!r} on that "
+                  f"identity. Nothing was removed.")
+            return False
+        if not parse_bool_flag(force) and prompt_toolkit.prompt(
+                f"About to remove attachment {att_name!r} from secret {secret_name!r}. "
+                f"Type 1 to confirm: ") != "1":
+            print("Typed text did not match. (Nothing was removed)")
+            return False
+        self.luggage.remove_secret_attachment(secret_name, index, att_name)
+        print(f"Removed attachment {att_name!r} from secret {secret_name!r}.")
+
     @autofire.method("secret-info", category="secrets", surfaces="shell", hidden=True)
     def secret_info(self):
         """Show how many secrets this Luggage holds and the total size of their values.
@@ -4902,6 +5056,7 @@ def _make_cli_wrapper(method_name: str):
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
     "export_secret_csv", "delete_secret", "secret_info",
+    "attach_to_secret", "extract_secret_attachment", "detach_secret_attachment",
     "print_tree", "print_file_list", "cat_file", "icat_file", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",

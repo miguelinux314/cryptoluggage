@@ -55,7 +55,6 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 - **Secrets and files**: manage identities (e.g., site user/passwords) and secret files (documents, images, keys).
 - **Flexible, well-defined access**: passphrase, printed recovery code, FIDO2 key, TPM. Any one unlocks.
 - **Safe at rest**: stolen copies of every vault on your disks reveal nothing useful.
-- **Scriptable**: every command works one-shot, `cl secret cat vault.lug github`.
 - **Future-ready**
     - Post-GPU and post-quantum algorithm choices (see the [security model](security/index.md)).
     - Based on well-tested `sqlite3` and `cryptography` libraries.

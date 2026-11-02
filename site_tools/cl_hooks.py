@@ -20,7 +20,11 @@ $ cl key add demo.lug --type recovery --output code.pdf
     the typed confirmation of the ``$`` line above it. Passphrase prompts are answered automatically
     and never shown. All blocks of one page share one sandbox, in page order, so a page can tell a
     story (create, add, list, remove). A command that exits non-zero fails the build, unless the block
-    says ``@fails``. ``@fresh`` starts again from an empty sandbox. ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
+    says ``@fails``. ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
+    ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
+    build machine cannot do, e.g. a real TPM) instead of running anything. ``@tpm`` (only while
+    recording) lets the sandbox use the machine's TPM.
+    ``@fresh`` starts again from an empty sandbox. ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
 
 Results are cached under ``.cache/cl-example`` by (code digest, page history, block), so editing prose
 or unrelated pages does not re-run anything.
@@ -121,7 +125,7 @@ class Sandbox:
             CRYPTOLUGGAGE_NO_UPDATE_CHECK="1", CRYPTOLUGGAGE_NO_TPM="1", CRYPTOLUGGAGE_NO_FIDO2="1",
             TERM="xterm-256color", PROMPT_TOOLKIT_COLOR_DEPTH="DEPTH_24_BIT",
             PYTHONPATH=str(REPO), PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-            PYTHONDONTWRITEBYTECODE="1",
+            PYTHONDONTWRITEBYTECODE="1", CL_DOCS_ASSETS=str(REPO / "docs" / "assets"),
         )
         for k in ("XDG_RUNTIME_DIR",):
             Path(self.env[k]).mkdir(parents=True, mode=0o700)
@@ -138,6 +142,8 @@ class Block:
         self.fails = False
         self.full = False
         self.fresh = False
+        self.tpm = False
+        self.recorded = None
         self.steps: list[dict] = []          # {"cmd", "shown", "answers"}
         for raw in textwrap.dedent(text).splitlines():
             line = raw.rstrip()
@@ -147,6 +153,14 @@ class Block:
                 self.passphrase = line.split(None, 1)[1]
             elif line.startswith("@new-passphrase "):
                 self.new_passphrase = line.split(None, 1)[1]
+            elif line.startswith("@recorded "):
+                self.recorded = line.split(None, 1)[1].strip()
+            elif line.strip() == "@tpm":
+                self.tpm = True
+            elif line == "^" or line.startswith("^ "):          # a bare ^ types just Enter
+                if not self.steps:
+                    raise PluginError("cl-example: '^ input' before any command")
+                self.steps[-1]["script"].append(line[2:])
             elif line.strip() == "@fresh":
                 self.fresh = True
             elif line.strip() == "@fails":
@@ -154,9 +168,9 @@ class Block:
             elif line.strip() == "@full":
                 self.full = True
             elif line.startswith("$ "):
-                self.steps.append({"cmd": line[2:], "shown": True, "answers": []})
+                self.steps.append({"cmd": line[2:], "shown": True, "answers": [], "script": []})
             elif line.startswith("! "):
-                self.steps.append({"cmd": line[2:], "shown": False, "answers": []})
+                self.steps.append({"cmd": line[2:], "shown": False, "answers": [], "script": []})
             elif line.startswith("> "):
                 if not self.steps:
                     raise PluginError("cl-example: '> answer' before any command")
@@ -216,6 +230,9 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
     results = []
     ids: list[str] = []
     for n, block in enumerate(blocks, 1):
+        if block.recorded:
+            results.append(json.loads((HERE / "recorded" / f"{block.recorded}.json").read_text()))
+            continue
         if block.fresh and n > 1:                    # a story restarts: empty home again
             shutil.rmtree(sb.root, ignore_errors=True)
             sb = Sandbox()
@@ -224,15 +241,19 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
         for step in block.steps:
             # <id1>, <id2>... = the keyslot ids of the latest `key list` (they are random per run)
             step["cmd"] = re.sub(r"<id(\d+)>", lambda m: ids[int(m.group(1)) - 1], step["cmd"])
-            res = clrun.run(["bash", "-c", step["cmd"]], sb.cwd, sb.env, block.passphrase, step["answers"], block.new_passphrase)
+            env = dict(sb.env)
+            if block.tpm:
+                env.pop("CRYPTOLUGGAGE_NO_TPM", None)
+            res = clrun.run(["bash", "-c", step["cmd"]], sb.cwd, env, block.passphrase, step["answers"],
+                            block.new_passphrase, script=step["script"])
             expected_fail = block.fails and step is block.steps[-1]
             if res.returncode != 0 and not expected_fail:
                 raise PluginError(
                     f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` exited {res.returncode}:\n"
                     f"{ansi.strip(res.output)[-1500:]}")
-            if len(res.typed) != len(step["answers"]):
+            if len(res.typed) != len(step["answers"]) + len(step["script"]):
                 raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was given "
-                                  f"{step['answers']} but only {res.typed} were asked for")
+                                  f"{step['answers'] + step['script']} but only {res.typed} were typed")
             if res.returncode == 0 and expected_fail:
                 raise PluginError(f"cl-example on page {page_key!r}, block {n}: `{step['cmd']}` was expected "
                                   "to fail (@fails) but exited 0")
@@ -255,6 +276,9 @@ def _render(shown: list[dict], indent: str) -> str:
         if step["out"]:
             parts.append(_protect_blank(ansi.to_html(step["out"])))
     body = "\n".join(parts)
+    # inside indented content (tabs) Markdown still sees inline syntax in raw HTML: neutralise it
+    for ch in "*_`[]\\":
+        body = body.replace(ch, f"&#{ord(ch)};")
     html_block = f'<div class="cl-term"><pre><code>{body}</code></pre></div>'
     return "\n".join(indent + l for l in html_block.split("\n"))
 

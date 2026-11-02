@@ -52,3 +52,5 @@ pre.cl-logo .md-code__nav { display: none; }
 .md-content__inner:has(.cl-hide)::before { display: none; }
 
 .md-footer, .md-footer-meta { display: none; }
+
+.cl-icat { height: 7rem; width: auto; display: block; margin: .4em 0; }

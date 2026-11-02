@@ -73,10 +73,13 @@ def render(screen: pyte.Screen) -> str:
 
 
 def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[str],
-        new_passphrase: str = "second horse staple", columns: int = 96, timeout: float = 60.0) -> Result:
+        new_passphrase: str = "second horse staple", columns: int = 96, timeout: float = 60.0,
+        script: list[str] | None = None) -> Result:
     """Run argv under a pty. Passphrase prompts get `passphrase` (`new_passphrase` for "new ..." prompts);
     "> " and [y/N] prompts get the next of `answers`."""
     answers = list(answers)
+    script = list(script or [])                     # typed, one per idle moment, into a running shell/prompt
+    idle = 0.0
     env = dict(env, COLUMNS=str(columns), LINES="50")
     pid, fd = pty.fork()
     if pid == 0:                                    # child
@@ -104,6 +107,7 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             if not chunk:
                 break
             pump(chunk)
+            idle = 0.0
             # the prompt is the line the cursor is on
             line = "".join(screen.buffer[screen.cursor.y][x].data
                            for x in range(screen.columns)).rstrip()
@@ -125,6 +129,15 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             if done:
                 status = st
                 break
+            idle += 0.2
+            cursor_line = "".join(screen.buffer[screen.cursor.y][x].data for x in range(screen.columns))
+            shown = cursor_line.rstrip()
+            at_prompt = shown.endswith((":", "◑")) and not SECRET_PROMPT_RE.search(shown)
+            if script and idle >= 0.8 and at_prompt:
+                word = script.pop(0)
+                typed.append(word)
+                os.write(fd, (word + "\r").encode())
+                idle = 0.0
     timed_out = False
     if status is None:
         # EOF on the pty normally means the child is exiting; give it a moment, then stop it

@@ -108,7 +108,7 @@ version bump: a few of these are breaking behavior changes, called out below.
   [--identities a,b]` exports one secret, or only the chosen identities.
 - Also in this series: `file cat` / `file icat`, `secret import --replace`, `cl create --exit-after-create`, the
   password-less rollback quick status in `cl info` (valid / unverified), the local state directory moved to
-  `$XDG_CONFIG_HOME/cryptoluggage`, and a portable one-file `cl` build (`packaging/portable/`, Linux tested).
+  `$XDG_CONFIG_HOME/cryptoluggage`.
 
 > **Naming note (2026-10-13):** the structural-privacy/PQ-identity redesign described throughout this section was
 > numbered `format_version` **4** from when it first shipped until today, when it was renumbered to **2** for

@@ -1,5 +1,0 @@
-# PyInstaller build/output - never committed, only the spec files/scripts/README are tracked.
-build/
-dist/
-*.spec.bak
-__pycache__/

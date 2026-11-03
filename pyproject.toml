@@ -28,11 +28,6 @@ classifiers = [
     "Operating System :: OS Independent"
 ]
 
-[project.optional-dependencies]
-# Build the portable one-file `cl` binary (see packaging/portable/). Not a runtime dependency
-# of cryptoluggage itself - only needed to build the binary, never to run it.
-portable = ["pyinstaller"]
-
 [project.urls]
 Homepage = "https://github.com/miguelinux314/cryptoluggage"
 

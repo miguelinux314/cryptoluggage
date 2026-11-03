@@ -72,13 +72,13 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
-    ! cp "$CL_DOCS_ASSETS/debian.png" debian.png
+    ! cp "$CL_DOCS_ASSETS/cryptoluggage.png" cryptoluggage.png
     $ cl open vault.lug
     ^ file import notes.txt /notes.txt
-    ^ file import debian.png /img/debian.png
+    ^ file import cryptoluggage.png /img/cryptoluggage.png
     ^ file ls
     ^ file cat /notes.txt
-    ^~ file icat /img/debian.png | assets/debian.png
+    ^~ file icat /img/cryptoluggage.png | assets/cryptoluggage.png
     ^ file rm /notes.txt
     ^ 1
     ^ file ls

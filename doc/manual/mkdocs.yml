@@ -3,7 +3,7 @@ site_description: Encrypted vaults for secrets and files, in a single portable .
 site_url: https://miguelinux314.github.io/cryptoluggage/
 repo_url: https://github.com/miguelinux314/cryptoluggage
 repo_name: cryptoluggage
-docs_dir: docs
+docs_dir: content
 site_dir: site
 strict: true
 
@@ -35,7 +35,7 @@ extra_javascript:
 
 # Examples marked ```cl-example run the real `cl` and embed its output; ::cl-logo:: draws the logo.
 hooks:
-  - site_tools/cl_hooks.py
+  - tools/cl_hooks.py
 
 markdown_extensions:
   - admonition

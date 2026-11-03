@@ -3,13 +3,9 @@ __pycache__
 venv
 test/fake_tpm2/_fake_tpm_pcr_state.json
 
-# Claude Code session artifacts - kept locally, never committed (2026-10-17, owner's call:
-# "claude stuff should've never been commited" - purged from history the same session).
-/CLAUDE.md
-/ROADMAP.md
-/skills/luggage/
-/.claude/skills/luggage
+# Everything Claude: config, CLAUDE.md, roadmap, review notes, skills, worktrees. Never committed.
+/.claude/
 
 # Manual build output and cached example runs
-/site/
+/doc/manual/site/
 /.cache/

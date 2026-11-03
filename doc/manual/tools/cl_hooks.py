@@ -24,9 +24,9 @@ $ cl key list demo.lug
     ``% run CMD`` (after a ``$`` line) runs CMD instead of the shown command, e.g. a container standing in for
     a fresh machine; ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
-    ``@recorded NAME`` shows the output recorded by ``python site_tools/record.py NAME`` (for what the
-    build machine cannot do, e.g. a real TPM) instead of running anything. ``@fake-tpm-install`` lets `cl tpm install` run to its end with sudo answered, never executed (site_tools/fakeinstall.py).
-    ``@fido2`` runs it against a software security key (site_tools/fakekey.py; docs only).
+    ``@recorded NAME`` shows the output recorded by ``python doc/manual/tools/record.py NAME`` (for what the
+    build machine cannot do, e.g. a real TPM) instead of running anything. ``@fake-tpm-install`` lets `cl tpm install` run to its end with sudo answered, never executed (doc/manual/tools/fakeinstall.py).
+    ``@fido2`` runs it against a software security key (doc/manual/tools/fakekey.py; docs only).
     ``@tpm`` (only while
     recording) lets the sandbox use the machine's TPM.
     ``@fresh`` starts again from an empty sandbox. ``@show-passphrase`` draws the passphrases typed at hidden prompts (a real terminal shows nothing there).
@@ -53,7 +53,7 @@ from pathlib import Path
 from mkdocs.exceptions import PluginError
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
+REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO))
 
@@ -136,7 +136,7 @@ class Sandbox:
             CRYPTOLUGGAGE_TPM_BACKEND="daemon",
             TERM="xterm-256color", PROMPT_TOOLKIT_COLOR_DEPTH="DEPTH_24_BIT",
             PYTHONPATH=str(REPO), PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-            PYTHONDONTWRITEBYTECODE="1", CL_DOCS_ASSETS=str(REPO / "docs" / "assets"),
+            PYTHONDONTWRITEBYTECODE="1", CL_DOCS_ASSETS=str(HERE.parent / "content" / "assets"),
         )
         for k in ("XDG_RUNTIME_DIR",):
             Path(self.env[k]).mkdir(parents=True, mode=0o700)

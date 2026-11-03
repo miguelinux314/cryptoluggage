@@ -4509,7 +4509,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
               "stored parameters through a restricted unpickler, which is never fully "
               "safe against a file tampered with by someone without the passphrase. Run "
               "it inside the sandboxed Docker tool instead:\n\n"
-              "  docker/legacy-migrate/migrate-legacy.sh "
+              "  container/legacy-migrate/migrate-legacy.sh "
               f"{luggage_path}\n\n"
               "That performs the same one-time migration (and needs your passphrase "
               "too), isolated in a network-disabled container so a worst-case exploit of "
@@ -5189,7 +5189,7 @@ def _build_invocation_parser():
         "--legacy", action="store_true", default=False,
         help="One-time migration for a Luggage created with cryptoluggage < 3.1.0. Not "
              "available directly here (unpickling attacker-influenced bytes is never fully "
-             "safe on the host) - see docker/legacy-migrate/ to run it sandboxed instead.")
+             "safe on the host) - see container/legacy-migrate/ to run it sandboxed instead.")
     open_parser.add_argument(
         "--no-fido2", action="store_true", default=False, dest="no_fido2",
         help="Never try an enrolled FIDO2 keyslot automatically - go straight to the "

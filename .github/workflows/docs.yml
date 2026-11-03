@@ -5,8 +5,7 @@ name: Docs
 on:
   push:
     branches: [main, master]
-    paths: ["docs/**", "mkdocs.yml", "site_tools/**", "cryptoluggage/**", "Containerfile.docs",
-            "docs.requirements.txt", "pyproject.toml", "CHANGELOG.md", ".github/workflows/docs.yml"]
+    paths: ["doc/manual/**", "container/docs/**", "cryptoluggage/**", "pyproject.toml", "CHANGELOG.md", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -27,13 +26,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/cl-example
-          key: cl-example-${{ hashFiles('cryptoluggage/**', 'site_tools/**', 'pyproject.toml', 'docs/**') }}
+          key: cl-example-${{ hashFiles('cryptoluggage/**', 'doc/manual/**', 'pyproject.toml') }}
           restore-keys: cl-example-
       - name: Build the manual (examples run the real cl)
         run: make docs CONTAINER=podman
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: doc/manual/site
 
   deploy:
     needs: build

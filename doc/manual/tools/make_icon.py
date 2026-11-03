@@ -1,6 +1,6 @@
 """Render the CLI's padlock art (the same constant the logo uses) to the site icon PNGs.
 
-    python site_tools/make_icon.py        # rewrites docs/assets/lock.png (header) and favicon.png
+    python doc/manual/tools/make_icon.py        # rewrites doc/manual/content/assets/lock.png (header) and favicon.png
 
 The art is drawn in a monospace font at a large size, cropped to its ink, padded to a square and scaled down.
 Re-run it only if the padlock art or the accent colour changes; the PNGs are committed.
@@ -11,7 +11,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
+REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
 from cryptoluggage import __main__ as cli  # noqa: E402
 
@@ -36,6 +36,6 @@ def render(size: int) -> Image.Image:
 
 
 if __name__ == "__main__":
-    out = REPO / "docs" / "assets"
+    out = HERE.parent / "content" / "assets"
     render(128).save(out / "lock.png")
     render(48).save(out / "favicon.png")

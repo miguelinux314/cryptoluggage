@@ -1,11 +1,11 @@
 """Record the output of an example the build machine cannot run (a real TPM, ...).
 
-    python site_tools/record.py tpm-demo
+    python doc/manual/tools/record.py tpm-demo
 
-Reads site_tools/recorded/tpm-demo.cl (the same block syntax as a ```cl-example fence, plus ``@tpm`` and
+Reads doc/manual/tools/recorded/tpm-demo.cl (the same block syntax as a ```cl-example fence, plus ``@tpm`` and
 ``@elide HEAD TAIL`` to keep only the first and last output lines, ``@cut START | END [=> MARKER]`` to replace the
 output from the line matching START up to the one matching END by MARKER (default ...); ``--retrim`` re-applies them to the saved recording), runs it for
-real on THIS machine, and writes site_tools/recorded/tpm-demo.json, which a ``@recorded tpm-demo`` block then shows.
+real on THIS machine, and writes doc/manual/tools/recorded/tpm-demo.json, which a ``@recorded tpm-demo`` block then shows.
 Commit both files. The recording is a snapshot: re-run it when the CLI output changes.
 """
 import json

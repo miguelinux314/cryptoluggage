@@ -45,7 +45,7 @@ cl create vault.lug
 **<https://miguelinux314.github.io/cryptoluggage/>**: quick start, usage, the security model with diagrams,
 post-quantum analysis, command reference. Every example in the manual is run for real when it is built.
 
-Source of the manual: [`docs/`](docs/), built with `make docs` (podman). Release history: [`CHANGELOG.md`](CHANGELOG.md).
+Source of the manual: [`doc/manual/`](doc/manual/), built with `make docs` (podman). Release history: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Licence
 

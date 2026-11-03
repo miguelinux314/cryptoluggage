@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs inside the sandboxed container built from this directory's Dockerfile (see
+"""Runs inside the sandboxed container built from this directory's Containerfile (see
 ROADMAP.md item 17 and migrate-legacy.sh). Performs the one-time --legacy migration of a
 pre-3.1.0 Luggage: opens it with legacy=True (restricted-unpickle of the params row), which
 on success immediately rewrites the params row in the safe JSON format. Everything this

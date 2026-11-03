@@ -3,9 +3,10 @@
 # format. See ROADMAP.md item 17: `cl open --legacy` refuses to run directly on the host
 # because unpickling the params row is never fully safe against a tampered file, even through
 # the restricted unpickler; this script does the same migration inside a network-disabled
-# Docker container instead, so a worst-case exploit is confined to that one mounted file.
+# container instead (podman or docker), so a worst-case exploit is confined to that one mounted file.
 #
-# Usage: docker/legacy-migrate/migrate-legacy.sh <path-to-luggage.lug>
+# Usage: container/legacy-migrate/migrate-legacy.sh <path-to-luggage.lug>
+# The container engine is podman if installed, else docker; force one with CONTAINER=docker (or podman).
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -23,10 +24,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 IMAGE_TAG="cryptoluggage-legacy-migrate"
 
+CONTAINER="${CONTAINER:-}"
+if [[ -z "$CONTAINER" ]]; then
+    if command -v podman >/dev/null 2>&1; then CONTAINER=podman
+    elif command -v docker >/dev/null 2>&1; then CONTAINER=docker
+    else
+        echo "Error: neither podman nor docker is installed (or set CONTAINER=<engine>)." >&2
+        exit 1
+    fi
+fi
+
 CONFIRMATION_SENTENCE="I confirm this Luggage was created with cryptoluggage < 3.1.0, I am ENTIRELY SURE it has not been tampered with, and I understand that migrating it is unsafe otherwise"
 
 echo "This loads $LUGGAGE_PATH's stored parameters through a restricted unpickler, inside an"
-echo "isolated, network-disabled Docker container. This is only safe if the file has not been"
+echo "isolated, network-disabled $CONTAINER container. This is only safe if the file has not been"
 echo "tampered with by someone without the passphrase. To proceed, type the following"
 echo "sentence exactly:"
 echo
@@ -42,11 +53,11 @@ BACKUP_PATH="${LUGGAGE_PATH}.bak"
 cp -p "$LUGGAGE_PATH" "$BACKUP_PATH"
 echo "Backed up $LUGGAGE_PATH to $BACKUP_PATH before migrating."
 
-docker build -q -f "$SCRIPT_DIR/Dockerfile" -t "$IMAGE_TAG" "$REPO_ROOT" >/dev/null
+"$CONTAINER" build -q -f "$SCRIPT_DIR/Containerfile" -t "$IMAGE_TAG" "$REPO_ROOT" >/dev/null
 
 # --network none: the container cannot reach anything outside itself even in a worst case.
 # Only the single target file is mounted (read-write, since the migration rewrites it in
 # place) - nothing else on the host is reachable from inside the container.
-docker run --rm -i --network none \
+"$CONTAINER" run --rm -i --network none \
     -v "$LUGGAGE_PATH:/data/luggage.lug" \
     "$IMAGE_TAG" /data/luggage.lug

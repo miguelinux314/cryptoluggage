@@ -52,12 +52,17 @@
 ### Changed: shorter `key add fido` confirmation
 - The warning before the typed `TRUST` is now two short sentences (touch-only access; a lost or reset key disables its slot in every Luggage) instead of one long paragraph.
 
+### Layout
+- The manual's sources moved to `doc/manual/` (`content/` pages, `tools/` build hooks, `source/` original images);
+  container files live under `container/` (`docs/Containerfile`, `legacy-migrate/Containerfile`) and work with podman
+  or docker alike (`CONTAINER=docker make docs`; `migrate-legacy.sh` picks podman, else docker).
+
 ### New: the manual (mkdocs-material)
-- The README is now a short landing page; the full manual lives in `docs/` and is published to GitHub Pages
+- The README is now a short landing page; the full manual lives in `doc/manual/` and is published to GitHub Pages
   (<https://miguelinux314.github.io/cryptoluggage/>): usage, the security model with diagrams, a post-quantum analysis
   of every algorithm choice. `make docs` builds it in a podman container
-  (`Containerfile.docs`), `make docs-serve` previews it.
-- Every example in the manual is run for real at build time (`site_tools/`): a fenced block of `$ cl ...` lines is
+  (`container/docs/Containerfile`), `make docs-serve` previews it.
+- Every example in the manual is run for real at build time (`doc/manual/tools/`): a fenced block of `$ cl ...` lines is
   executed in a throw-away sandbox and its actual output, colours included, is embedded, so the docs cannot drift.
 
 ### New: the creating node's hostname is stored with each keyslot

@@ -638,6 +638,37 @@ _SHORT_SLOT_ID_CHARS = 6        # 3 bytes of the 16-byte slot id, as shown by `k
 _MIN_SLOT_ID_PREFIX_CHARS = 4
 
 
+_alternate_screen_active = False
+
+
+def _enter_alternate_screen() -> None:
+    """Start the interactive shell on the terminal's alternate screen (what vim/less use): whatever the session
+    prints, secrets included, is gone when the shell ends, and never enters the normal screen or its scrollback.
+    Only on a real terminal; a `dumb` terminal or the Linux console (no alternate screen) is left alone."""
+    global _alternate_screen_active
+    term = os.environ.get("TERM", "")
+    if _alternate_screen_active or not sys.stdout.isatty() or term in ("", "dumb"):
+        return
+    sys.stdout.write("\x1b[?1049h" if not term.startswith("linux") else "")
+    sys.stdout.write("\x1b[2J\x1b[H")
+    sys.stdout.flush()
+    _alternate_screen_active = True
+
+
+def _leave_alternate_screen() -> None:
+    """Back to the normal screen, restored as it was. On a terminal without an alternate screen (the Linux
+    console) the screen is cleared instead, so the session's output does not stay visible either."""
+    global _alternate_screen_active
+    if not _alternate_screen_active:
+        return
+    _alternate_screen_active = False
+    if os.environ.get("TERM", "").startswith("linux"):
+        sys.stdout.write("\x1b[2J\x1b[H\x1b[3J")
+    else:
+        sys.stdout.write("\x1b[?1049l")
+    sys.stdout.flush()
+
+
 def _fallback_suffix(path) -> str:
     """" - falling back to a passphrase." unless the Luggage has no passphrase slot (hardware-only), where
     there is nothing to fall back to and the closing message says so."""
@@ -4103,6 +4134,7 @@ class Main:
         # file-unlock to the next cyclic GC pass instead of running it deterministically here,
         # same reasoning as SecretsDict/EncryptedFS's weakref back-references to Luggage.
         self.luggage.close()
+        _leave_alternate_screen()
         print("Bye")
         sys.exit(0)
 
@@ -5633,37 +5665,42 @@ def __main__():
     speed = 1
     session = prompt_toolkit.PromptSession()
     main = Main(luggage=luggage)
-    # Show the same System info/Luggage info boxes `info` prints, once, right as the
-    # interactive session starts - immediate context (format version, KDF, size, signature
-    # chain...) about the Luggage just opened/created, without the user having to ask.
-    main._print_session_info(quiet=False, include_system=not banner_printed)
-    print()
-    print_upgrade_recommendation_if_needed(luggage)
-    print_tpm_os_incompatibility_warning_if_needed(luggage)
-    if exit_after_create:
-        # `cl create` ends here: the human has seen the creation/keyslot output, and must open the
-        # Luggage again before adding anything, which re-checks the passphrase or key just set.
-        main.exit_luggage()
-    while True:
-        try:
-            prompt = "Luggage"
-            formatted_text = prompt_toolkit.formatted_text.FormattedText([
-                ("#ffe37d bold", "◐ "),
-                ("#aaaaaa bold", prompt[:index]),
-                (_BOX_ACCENT_STYLE, prompt[index]),
-                ("#aaaaaa bold", prompt[index + 1:]),
-                ("#ffe37d bold", " ◑ "),
-            ])
-            index += speed
-            speed = -speed if not 0 < index < len(prompt) - 1 else speed
-
-            commands = shlex.split(
-                session.prompt(formatted_text, auto_suggest=prompt_toolkit.auto_suggest.AutoSuggestFromHistory()))
-            if not commands:
-                continue
-            _dispatch_prompt_line(main, commands)
-        except (KeyboardInterrupt, EOFError):
+    if not exit_after_create:
+        _enter_alternate_screen()
+    try:
+        # Show the same System info/Luggage info boxes `info` prints, once, right as the
+        # interactive session starts - immediate context (format version, KDF, size, signature
+        # chain...) about the Luggage just opened/created, without the user having to ask.
+        main._print_session_info(quiet=False, include_system=not banner_printed)
+        print()
+        print_upgrade_recommendation_if_needed(luggage)
+        print_tpm_os_incompatibility_warning_if_needed(luggage)
+        if exit_after_create:
+            # `cl create` ends here: the human has seen the creation/keyslot output, and must open the
+            # Luggage again before adding anything, which re-checks the passphrase or key just set.
             main.exit_luggage()
+        while True:
+            try:
+                prompt = "Luggage"
+                formatted_text = prompt_toolkit.formatted_text.FormattedText([
+                    ("#ffe37d bold", "◐ "),
+                    ("#aaaaaa bold", prompt[:index]),
+                    (_BOX_ACCENT_STYLE, prompt[index]),
+                    ("#aaaaaa bold", prompt[index + 1:]),
+                    ("#ffe37d bold", " ◑ "),
+                ])
+                index += speed
+                speed = -speed if not 0 < index < len(prompt) - 1 else speed
+
+                commands = shlex.split(
+                    session.prompt(formatted_text, auto_suggest=prompt_toolkit.auto_suggest.AutoSuggestFromHistory()))
+                if not commands:
+                    continue
+                _dispatch_prompt_line(main, commands)
+            except (KeyboardInterrupt, EOFError):
+                main.exit_luggage()
+    finally:
+        _leave_alternate_screen()
 
 
 def _dispatch_prompt_line(main: Main, commands: list) -> None:

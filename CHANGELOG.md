@@ -7,6 +7,10 @@
   `cryptoluggage-fido2-user-v1`. Existing credentials keep working: unlock finds any resident credential of the
   relying party, and enrolment reuses one if present.
 
+### Changed: the interactive shell runs on the alternate screen
+- `cl open`'s prompt uses the terminal's alternate screen, so nothing it printed (secrets included) stays in the screen or
+  scrollback after you quit. One-shot commands print as before. No effect without a terminal or on a `dumb` terminal.
+
 ### Changed: `cl create` exits after creating
 - `cl create` makes the Luggage and exits; `--exit-after-create` is removed (it is the only behaviour now). Open the new
   Luggage with `cl open`, which re-checks the passphrase or key just set before anything is added.

@@ -56,6 +56,8 @@
 - The manual's sources moved to `doc/manual/` (`content/` pages, `tools/` build hooks, `source/` original images);
   container files live under `container/` (`docs/Containerfile`, `legacy-migrate/Containerfile`) and work with podman
   or docker alike (`CONTAINER=docker make docs`; `migrate-legacy.sh` picks podman, else docker).
+- `make dist [REF=<tag>]` builds the sdist and wheel for PyPI from a clean `git archive` inside a container (twine check,
+  wheel-contents check, install-and-run smoke test); uploading stays manual.
 
 ### New: the manual (mkdocs-material)
 - The README is now a short landing page; the full manual lives in `doc/manual/` and is published to GitHub Pages

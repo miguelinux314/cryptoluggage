@@ -1,0 +1,12 @@
+# Builds the distributions that get uploaded to PyPI (sdist + wheel), in a clean, throw-away environment.
+# Podman or docker; see `make dist` in the Makefile. The source arrives as a `git archive` tar on stdin, so only
+# tracked files of the chosen commit are ever built: no build/, egg-info, untracked or ignored files can leak in.
+# Uploading is NOT done here (twine upload stays a manual step, with your token, outside any container).
+FROM docker.io/library/python:3.13-slim
+
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+RUN pip install build twine
+
+COPY container/release/build.sh /usr/local/bin/cl-release-build.sh
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/cl-release-build.sh"]

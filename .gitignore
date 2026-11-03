@@ -10,3 +10,5 @@ test/fake_tpm2/_fake_tpm_pcr_state.json
 /doc/manual/site/
 /.cache/
 *.egg-info/
+/dist/
+/build/

@@ -7,7 +7,7 @@ PORT      ?= 8000
 RUN        = $(CONTAINER) run --rm $(if $(filter podman,$(CONTAINER)),--userns=keep-id --user $$(id -u):$$(id -g),--user $$(id -u):$$(id -g)) \
              -e HOME=/tmp -e NO_MKDOCS_2_WARNING=true -v "$(CURDIR)":/work:Z -w /work
 
-.PHONY: docs docs-image docs-serve docs-clean serve
+.PHONY: docs docs-image docs-serve docs-clean serve dist
 
 docs-image:
 	$(CONTAINER) build -f container/docs/Containerfile -t $(IMAGE) .
@@ -31,3 +31,15 @@ serve: docs-serve
 
 docs-clean:
 	rm -rf doc/manual/site .cache/cl-example
+
+# Distributions for PyPI (sdist + wheel), built from a clean `git archive` of REF (default HEAD) inside a container,
+# checked (twine check, wheel contents, install-and-run smoke test) and written to ./dist/. Upload is manual:
+#   twine upload dist/cryptoluggage-<version>*
+REF ?= HEAD
+DIST_IMAGE ?= cryptoluggage-dist
+dist:
+	$(CONTAINER) build -f container/release/Containerfile -t $(DIST_IMAGE) .
+	mkdir -p dist
+	git archive --format=tar $(REF) | $(CONTAINER) run --rm -i \
+	    $(if $(filter podman,$(CONTAINER)),--userns=keep-id )--user $$(id -u):$$(id -g) -e HOME=/tmp \
+	    -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct $(REF)) -v "$(CURDIR)/dist":/out:Z $(DIST_IMAGE)

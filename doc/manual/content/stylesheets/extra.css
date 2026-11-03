@@ -54,7 +54,7 @@ pre.cl-logo .md-code__nav { display: none; }
 
 .md-footer, .md-footer-meta { display: none; }
 
-.cl-icat { height: 7.5rem; width: auto; display: block; margin: .4em 0; }
+.md-typeset img.cl-icat { height: 7.5rem; width: auto; display: block; margin: .4em 0; }
 
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }
@@ -113,3 +113,17 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
   .md-content__inner:has(.cl-hero) { grid-template-columns: 680px max-content; column-gap: 40px; }
   .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }
 }
+
+/* The selected tab is always in the accent colour (Material only does that while the hidden radio has keyboard focus). */
+.tabbed-set:has(> input:nth-child(1):checked) > .tabbed-labels > :nth-child(1) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(2):checked) > .tabbed-labels > :nth-child(2) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(3):checked) > .tabbed-labels > :nth-child(3) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(4):checked) > .tabbed-labels > :nth-child(4) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(5):checked) > .tabbed-labels > :nth-child(5) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(6):checked) > .tabbed-labels > :nth-child(6) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(7):checked) > .tabbed-labels > :nth-child(7) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(8):checked) > .tabbed-labels > :nth-child(8) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(9):checked) > .tabbed-labels > :nth-child(9) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(10):checked) > .tabbed-labels > :nth-child(10) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(11):checked) > .tabbed-labels > :nth-child(11) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(12):checked) > .tabbed-labels > :nth-child(12) { color: var(--md-accent-fg-color) !important; }

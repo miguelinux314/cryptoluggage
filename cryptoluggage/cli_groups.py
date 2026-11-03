@@ -72,8 +72,11 @@ class Group:
 _FORCE_BARE = ("force",)
 _KEY_ADD_OLD_TYPE_MESSAGE = (
     "`key add` no longer takes a type or a mode (--type/--mode, `tpm machine`, `fido`): use one "
-    "of --password (or --pass), --fido2, --tpm-machine, --tpm-os or --tpm-session. No keyslot "
-    "was enrolled.")
+    "of --password (or --pass), --fido2-nopin, --fido2-pin, --tpm-machine, --tpm-os or "
+    "--tpm-session. No keyslot was enrolled.")
+_KEY_ADD_FIDO2_MESSAGE = (
+    "`--fido2` no longer exists: use --fido2-nopin (touch only) or --fido2-pin (touch + the key's "
+    "PIN). No keyslot was enrolled.")
 
 GROUPS = (
     Group("secret", "secret management", (
@@ -112,7 +115,7 @@ GROUPS = (
     )),
     Group("luggage", "vault file management", (
         Sub(("create",), "create", "Create a new luggage and start the prompt.", shell=False,
-            usage_cli="<luggage_path> [--fido2 | --tpm-machine | --tpm-os] [--exit-after-create]",
+            usage_cli="<luggage_path> [--fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os] [--exit-after-create]",
             top_level=("create",)),
         Sub(("open",), "open", "Open a luggage and start the prompt.", shell=False,
             top_level=("open",),
@@ -130,20 +133,21 @@ GROUPS = (
     Group("key", "keyslot management", (
         Sub(("list",), "key-list", "List the keyslots, with a summary by type.",
             bare_flags=("identify",)),
-        # One boolean per keyslot kind; bare words (`key add fido2`, `key add pass`) become the
+        # One boolean per keyslot kind; bare words (`key add fido2-nopin`, `key add pass`) become the
         # flags on both surfaces. The removed --type/--mode/`tpm machine` spellings fail with
         # one clear line.
         Sub(("add",), "key-add",
-            "Add a key: --password, --fido2, --tpm-machine, --tpm-os or --tpm-session "
+            "Add a key: --password, --fido2-nopin, --fido2-pin, --tpm-machine, --tpm-os or --tpm-session "
             "(none: step by step).",
-            bare_flags=("password", "pass=password", "fido2", "tpm-machine", "tpm-os",
+            bare_flags=("password", "pass=password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os",
                         "tpm-session", "no-auth"),
             removed_words=tuple(
                 [(t, _KEY_ADD_OLD_TYPE_MESSAGE) for t in ("--type", "--mode", "tpm", "fido",
-                                                          "machine", "os", "session")]),
-            usage_shell="[--password | --fido2 | --tpm-machine | --tpm-os | --tpm-session] "
+                                                          "machine", "os", "session")]
+                + [(t, _KEY_ADD_FIDO2_MESSAGE) for t in ("--fido2", "fido2")]),
+            usage_shell="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session] "
                         "[--no-auth]",
-            usage_cli="[--password | --fido2 | --tpm-machine | --tpm-os | --tpm-session] "
+            usage_cli="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session] "
                       "[--no-auth]"),
         Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE,
             aliases=("rm",)),

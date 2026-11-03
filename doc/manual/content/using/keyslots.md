@@ -6,7 +6,8 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 | Type | Add with | Needs at unlock | Page |
 |---|---|---|---|
 | passphrase | `key add --password` (`--pass`) | what you remember | this page |
-| FIDO2 key | `key add --fido2` | the key plugged in + touch | [FIDO2](fido2.md) |
+| FIDO2 key, touch only | `key add --fido2-nopin` | the key plugged in + touch | [FIDO2](fido2.md) |
+| FIDO2 key, touch + PIN | `key add --fido2-pin` | the key plugged in + touch + its PIN | [FIDO2](fido2.md) |
 | TPM | `key add --tpm-machine`, `--tpm-os`, `--tpm-session` | this machine | [TPM](tpm.md) |
 
 Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
@@ -51,11 +52,11 @@ A `.bak` copy is taken first and the new passphrase uses the current strongest K
 A Luggage can be born with no passphrase at all, its only keyslot being a FIDO2 key or the TPM:
 
 ```
-cl create secrets.lug --fido2
+cl create secrets.lug --fido2-nopin    # or --fido2-pin
 cl create secrets.lug --tpm-machine    # or --tpm-os
 ```
 
-With `--tpm-machine` / `--tpm-os` you type `HARDWARE` first; with `--fido2` the touch is the confirmation (a warning is shown first). A lost or reset key (or a TPM reset, or a firmware / boot-chain change for
+With `--tpm-machine` / `--tpm-os` you type `HARDWARE` first; with `--fido2-nopin` / `--fido2-pin` the touch is the confirmation (a warning is shown first). A lost or reset key (or a TPM reset, or a firmware / boot-chain change for
 `--tpm-machine` / `--tpm-os`) means the data is gone for good. A session-only TPM slot is not offered (it would die at the next reboot).
 The new keyslot is proven to open the file on its own before the temporary passphrase used while creating is removed;
 if anything fails, the new file is deleted. Opening it later needs no passphrase.

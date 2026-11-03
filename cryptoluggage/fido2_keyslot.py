@@ -76,7 +76,7 @@ class Fido2NotAvailableError(Exception):
 class Fido2NoCredentialError(KeyslotError):
     """This device answered, but holds no cryptoluggage-shaped resident credential (CTAP
     NO_CREDENTIALS on a discovery/KEK assertion). An ordinary, expected outcome both for an
-    unrelated device during `cl open`'s trial and for `key add --fido2`'s own discovery step
+    unrelated device during `cl open`'s trial and for `key add --fido2-nopin|--fido2-pin`'s own discovery step
     (see enroll_or_reuse_credential) - callers that care about the distinction catch this
     specifically; everyone else can treat it like any other KeyslotError."""
 
@@ -154,8 +154,8 @@ def _classify_uv_capability(info) -> str:
 
 _UV_CAPABILITY_MESSAGES = {
     "none": "no PIN or biometric, touch-only.",
-    "unconfigured": "no PIN set, touch-only. A PIN set later can stop this slot: re-run `key add --fido2`.",
-    "active": "PIN or biometric required: every unlock will ask for it.",
+    "unconfigured": "no PIN set, touch-only. A PIN set later can stop this slot: re-run `key add --fido2-nopin`.",
+    "active": "a PIN or biometric is set (a touch-only slot does not use it).",
 }
 
 
@@ -290,7 +290,8 @@ class Fido2Factor(AEADKeyslotFactor):
 
     def __init__(self, interaction: "Fido2Interaction" = None, device=None,
                  timeout_ms: int = None,
-                 allow_low_pin_retries: bool = False, device_source=None):
+                 allow_low_pin_retries: bool = False, device_source=None,
+                 uv: str = "discouraged", after: "Fido2Factor" = None):
         """
         :param interaction: a Fido2Interaction (or duck-type-compatible object). Defaults to
           a silent, refusing Fido2Interaction() - see its docstring.
@@ -302,8 +303,21 @@ class Fido2Factor(AEADKeyslotFactor):
           `cl open --fido2`/`key add --fido2`, never the automatic `cl open` attempt).
         :param device_source: callable returning an iterable of candidate CtapDevices -
           test injection point. Defaults to real hidraw enumeration (lazy fido2 import).
+        :param uv: the userVerification this factor asks for, for the whole of its life:
+          "discouraged" (touch only: the user-facing `fido2-nopin` kind) or "required" (touch +
+          the key's PIN: `fido2-pin`). A CTAP 2.1 key keeps a separate hmac-secret secret per
+          state, so the two kinds open different slots of the same credential. Opening a Luggage
+          tries a "discouraged" factor first and a "required" one second (see Luggage._open).
+        :param after: the factor tried before this one in the same open. If it ended on a PIN
+          rejection, this one refuses to run, so a wrong PIN is never offered twice (each offer
+          costs one of the key's few PIN retries).
         """
         super().__init__()
+        self.after = after               # the earlier-mode factor of the same open (see below)
+        self.pin_rejected = False        # the key rejected a PIN offered by this factor
+        if uv not in ("discouraged", "required"):
+            raise ValueError(f"uv must be 'discouraged' or 'required', got {uv!r}")
+        self.uv = uv
         self.interaction = interaction if interaction is not None else Fido2Interaction()
         self.timeout_ms = timeout_ms if timeout_ms is not None else unlock_timeout_ms()
         self.allow_low_pin_retries = allow_low_pin_retries
@@ -405,11 +419,14 @@ class Fido2Factor(AEADKeyslotFactor):
         _require_fido2()
         from fido2.client import ClientError
         from fido2.ctap import CtapError
+        if self.after is not None and self.after.pin_rejected:
+            self.last_error = "the key rejected the PIN just now - not offering it again"
+            raise KeyslotError("The key rejected the PIN; not trying again.")
         client = self._client()
         options = {
             "rpId": FIDO2_RP_ID,
             "challenge": secrets.token_bytes(32),
-            "userVerification": "discouraged",
+            "userVerification": self.uv,
             "timeout": self.timeout_ms,
             "extensions": {"hmacGetSecret": {
                 "salt1": _kek_salt(luggage_id), "salt2": _device_id_salt()}},
@@ -426,6 +443,8 @@ class Fido2Factor(AEADKeyslotFactor):
                     "This device holds no cryptoluggage credential.") from ex
             detail = _describe_client_error(ex, cancellation)
             self.last_error = f"{type(ex).__name__}: {detail}"
+            self.pin_rejected = any(name in str(detail) for name in (
+                "PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED"))
             raise KeyslotError(f"FIDO2 assertion failed: {detail}") from ex
 
         assertions = selection.get_assertions()
@@ -510,7 +529,7 @@ class Fido2Factor(AEADKeyslotFactor):
             f"this key answered (user verification {uv_words}) but its output opened no "
             f"keyslot - it is not enrolled in this Luggage, or its PIN/UV state changed "
             f"since it was enrolled (then: open another way, `key remove` the old slot and "
-            f"re-run `key add --fido2`)")
+            f"re-run `key add --fido2-nopin` / `--fido2-pin`)")
         return None
 
     def device_id(self):
@@ -545,7 +564,7 @@ class Fido2Factor(AEADKeyslotFactor):
         "other" CredRandom (CTAP 2.1 keeps one per UV state), which happens if the key's
         alwaysUv policy (or firmware) drifted after enrollment. Silently trusting a
         mismatched candidate would mean deriving from state the enrollment-time check never
-        saw - fail cleanly instead, naming `key add --fido2` as the fix."""
+        saw - fail cleanly instead, naming `key add --fido2-nopin` / `--fido2-pin` as the fix."""
         observed_uv = self._last_unwrap_uv.get(slot_id)
         if observed_uv is None:
             return
@@ -559,7 +578,7 @@ class Fido2Factor(AEADKeyslotFactor):
                 f"This FIDO2 keyslot's user-verification state has changed since it was "
                 f"enrolled (recorded {recorded!r}, observed {observed!r} just now) - "
                 f"{uv_capability_message(label.get('uv_capability', 'unconfigured'))} "
-                f"Open this Luggage another way (your passphrase), re-run `key add --fido2` to "
+                f"Open this Luggage another way (your passphrase), re-run `key add --fido2-nopin` / `--fido2-pin` to "
                 f"re-enroll this key under its current state, then `key remove` the old slot.")
 
     def forget(self):
@@ -576,25 +595,39 @@ class Fido2Factor(AEADKeyslotFactor):
 
     # --- enrollment (key add --fido2) ---------------------------------------------------------
 
-    def enroll_or_reuse_credential(self, luggage_id) -> dict:
+    def enroll_or_reuse_credential(self, luggage_id, require_uv_match: bool = False) -> dict:
         """The enrollment discovery rule (ROADMAP.md - mandatory): never call makeCredential
         without first proving no cryptoluggage credential exists on this device. Tries the
         ordinary KEK assertion first (which, on a device that already holds the credential,
         IS the enrollment - one touch, no separate discovery round trip); only on
         Fido2NoCredentialError does it create one, then re-asserts as verification (a second
         touch). :return: {"created": bool} - created=True means a fresh credential was
-        minted just now (2 touches); False means an existing one was reused (1 touch)."""
+        minted just now (2 touches); False means an existing one was reused (1 touch).
+
+        :param require_uv_match: refuse (KeyslotError) unless the assertion actually performed
+          user verification exactly when this factor's `uv` asks for it - a "discouraged" factor
+          escalated by the key (alwaysUv) or a "required" one that was not verified would
+          otherwise record a uv state that is not the one the user chose."""
         try:
             self._assert_cached(luggage_id)
-            return {"created": False}
+            result = {"created": False}
         except Fido2NoCredentialError:
-            pass
-        self.creating = True
-        self._create_credential()
-        # The verification assertion: proves this exact unlock path reproduces a KEK,
-        # rather than trusting the makeCredential response alone.
-        self._assert_cached(luggage_id)
-        return {"created": True}
+            self.creating = True
+            self._create_credential()
+            # The verification assertion: proves this exact unlock path reproduces a KEK,
+            # rather than trusting the makeCredential response alone.
+            self._assert_cached(luggage_id)
+            result = {"created": True}
+        if require_uv_match:
+            observed = self._assertion_cache[luggage_id][0].uv
+            if observed != (self.uv == "required"):
+                self.last_error = "user verification did not match the requested mode"
+                raise KeyslotError(
+                    "This key " + ("asked for a PIN although a touch-only slot was requested "
+                                   "(it enforces user verification)." if observed else
+                                   "did not verify a PIN although a PIN slot was requested.")
+                    + " No keyslot was enrolled.")
+        return result
 
     def _create_credential(self):
         _require_fido2()
@@ -606,7 +639,7 @@ class Fido2Factor(AEADKeyslotFactor):
             "challenge": secrets.token_bytes(32),
             "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
             "authenticatorSelection": {
-                "residentKey": "required", "userVerification": "discouraged"},
+                "residentKey": "required", "userVerification": self.uv},
             "timeout": DEFAULT_ENROLL_TIMEOUT_MS,
             "extensions": {"hmacCreateSecret": True},
         }

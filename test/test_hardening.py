@@ -8388,8 +8388,9 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             for words in (["help", "key"], ["key"], ["key", "-h"], ["key", "--help"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("add [--password | --fido2 |", printed, msg=words)
-                self.assertIn("--tpm-session] [--no-auth]", printed, msg=words)
+                self.assertIn("add [--password | --fido2-nopin |", printed, msg=words)
+                self.assertIn("--tpm-session]", printed, msg=words)
+                self.assertIn("[--no-auth]", printed, msg=words)
                 self.assertIn("remove [slot_id] [force]", printed, msg=words)
                 self.assertNotIn("tpm install", printed, msg=words)  # moved to its own group
                 self.assertNotIn("secret:", printed, msg=words)
@@ -8519,7 +8520,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             # found regardless of exactly where a given terminal width happens to wrap them.
             labels = self._flattened_box_labels(result.stdout)
             for sub in ("ls <luggage_path> [--filter]",
-                        "add <luggage_path> [--password | --fido2 | --tpm-machine | --tpm-os | "
+                        "add <luggage_path> [--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | "
                         "--tpm-session] [--no-auth]",
                         "remove <luggage_path> [--slot-id] [--force]",
                         "install [--print-only]",
@@ -8561,7 +8562,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         result = self._cl("help", "key", "add")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("cl key add", result.stdout)
-        self.assertIn("<luggage_path> [--password | --fido2 |", result.stdout)
+        self.assertIn("<luggage_path> [--password | --fido2-nopin |", result.stdout)
         self.assertNotIn("System info", result.stdout)
         result = self._cl("key", "remove", "-h")
         self.assertIn("cl key remove <luggage_path> [--slot-id] [--force]", result.stdout)
@@ -10113,8 +10114,8 @@ class TestCommandGroups(unittest.TestCase):
         # CLI's first argument (the path) is never rewritten.
         res = cli_groups.resolve(["key", "add", "tpm-machine"], "shell")
         self.assertEqual(res.args, ["--tpm-machine"])
-        res = cli_groups.resolve(["key", "add", "x.lug", "fido2", "--pass", "no-auth"], "cli")
-        self.assertEqual(res.args, ["x.lug", "--fido2", "--password", "--no-auth"])
+        res = cli_groups.resolve(["key", "add", "x.lug", "fido2-nopin", "--pass", "no-auth"], "cli")
+        self.assertEqual(res.args, ["x.lug", "--fido2-nopin", "--password", "--no-auth"])
         res = cli_groups.resolve(["key", "add", "pass"], "shell")
         self.assertEqual(res.args, ["--password"])
         res = cli_groups.resolve(["key", "add", "tpm-os.lug", "--tpm-os"], "cli")
@@ -10995,7 +10996,7 @@ class TestCommandGroups(unittest.TestCase):
                 for line in ("key list identify", "key list --identify", "key list true"):
                     probe.reset_mock()
                     self._run(main, line)
-                    self.assertEqual(probe.call_count, 1, msg=line)
+                    self.assertEqual(probe.call_count, 2, msg=line)
                 probe.reset_mock()
                 self._run(main, "key list")
                 probe.assert_not_called()
@@ -11138,14 +11139,15 @@ class TestCommandGroups(unittest.TestCase):
                 printed = self._run(main, "key add")
             self.assertEqual(prompt.call_count, 3)
             self.assertIn("What kind of key?", printed)
-            for kind in ("password", "tpm", "fido"):
+            for kind in ("password", "tpm", "fido2-nopin", "fido2-pin"):
                 self.assertIn(kind, printed)
             self.assertEqual(len(l.list_keyslots()), 2)
 
     def test_guided_add_accepts_type_names_and_routes_each_type(self):
         for answer, method, params, expected in (
                 ("password", "add_keyslot", (), {}),
-                ("fido2", "trust_hw_key", (), {}),
+                ("fido2-nopin", "trust_hw_key", (), {"pin": False}),
+                ("fido2-pin", "trust_hw_key", (), {"pin": True}),
                 ("2", "add_tpm", ("machine", "os", "session"), None)):
             with self._lug() as (main, l, password, path):
                 with self._recording(method, params=params) as calls:
@@ -11585,7 +11587,8 @@ class TestCommandGroups(unittest.TestCase):
             for flag, method, expected in (
                     ("--password", "add_keyslot", {}),
                     ("--pass", "add_keyslot", {}),
-                    ("--fido2", "trust_hw_key", {}),
+                    ("--fido2-nopin", "trust_hw_key", {"pin": False}),
+                    ("--fido2-pin", "trust_hw_key", {"pin": True}),
                     ("--tpm-machine", "add_tpm", dict(machine=True, os=False, session=False,
                                                        no_auth=False)),
                     ("--tpm-os", "add_tpm", dict(machine=False, os=True, session=False,
@@ -11612,9 +11615,10 @@ class TestCommandGroups(unittest.TestCase):
                 pass
             for method in ("add_keyslot", "trust_hw_key", "add_tpm"):
                 for args, fragment in (
-                        (["--fido2", "--tpm-os"], "at most one kind"),
-                        (["--password", "--fido2"], "at most one kind"),
-                        (["--fido2", "--no-auth"], "--no-auth only applies"),
+                        (["--fido2-nopin", "--tpm-os"], "at most one kind"),
+                        (["--password", "--fido2-pin"], "at most one kind"),
+                        (["--fido2-nopin", "--fido2-pin"], "at most one kind"),
+                        (["--fido2-pin", "--no-auth"], "--no-auth only applies"),
                         (["--password", "--no-auth"], "--no-auth only applies"),
                         (["--tpm-session", "--no-auth"], "cannot be combined")):
                     with self._recording(method, params=()) as calls:
@@ -11627,6 +11631,14 @@ class TestCommandGroups(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertIn("no longer takes a type or a mode", out)
             self.assertNotIn("Traceback", out)
+            # the removed --fido2 spelling: one line naming the two new options
+            with self._recording("trust_hw_key", params=()) as calls:
+                code, out = self._cl_run(["key", "add", path, "--fido2"], [password])
+            self.assertNotEqual(code, 0)
+            self.assertEqual(calls, [])
+            self.assertIn("--fido2-nopin", out)
+            self.assertIn("--fido2-pin", out)
+            self.assertNotIn("Traceback", out)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -11634,14 +11646,20 @@ class TestCommandGroups(unittest.TestCase):
     def test_prompt_key_add_kinds_and_refusals(self):
         with self._lug() as (main, l, password, path):
             with self._recording("trust_hw_key", params=()) as calls:
-                self._run(main, "key add fido2")
-                self.assertEqual(len(calls), 1)
+                self._run(main, "key add fido2-nopin")
+                self._run(main, "key add fido2-pin")
+                self.assertEqual(calls, [{"pin": False}, {"pin": True}])
+                with self.assertRaisesRegex(cli_groups.GroupError, "--fido2-nopin"):
+                    self._run(main, "key add fido2")
+                with self.assertRaisesRegex(cli_groups.GroupError, "--fido2-nopin"):
+                    self._run(main, "key add --fido2")
+                self.assertEqual(len(calls), 2)
             with self._recording("add_tpm", params=()) as calls:
                 self._run(main, "key add --tpm-os --no-auth")
                 self.assertEqual(calls, [dict(machine=False, os=True, session=False,
                                               no_auth=True)])
                 del calls[:]
-                printed = self._run(main, "key add tpm-machine fido2")
+                printed = self._run(main, "key add tpm-machine fido2-pin")
                 self.assertIn("at most one kind", printed)
                 with self.assertRaisesRegex(cli_groups.GroupError, "no longer takes"):
                     self._run(main, "key add fido --tpm-os")
@@ -11846,7 +11864,7 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn("Unknown subcommand 'nope' for 'key'", text)
             self.assertIn("Type 'help key'", text)
             self.assertIn("Type 'help luggage'", run("help luggage open"))
-            text = run("key add fido2 extra1")
+            text = run("key add fido2-pin extra1")
             self.assertIn("Invalid parameters for command 'key add'", text)
             self.assertIn("Type 'help key add'", text)
             self.assertIn("Type 'help tpm install'", run("tpm install a b"))

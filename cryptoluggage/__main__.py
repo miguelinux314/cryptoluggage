@@ -1485,36 +1485,37 @@ class CliFido2Interaction(Fido2Interaction):
     already documents for getpass.getpass() fallbacks.
     """
 
+    # What each touch is for, by phase (set by the enrolment/creation flow; None = a plain unlock).
+    _PHASE_TEXT = {
+        "create": "to create this key's cryptoluggage credential",
+        "check": "again, to check the new credential",
+        "enrol": "to add it to this Luggage",
+        "verify": "to check that it opens this Luggage on its own",
+    }
+
     def __init__(self):
         self._pin = None
-        # Enrolment can need two touches; with numbered=True every touch is announced and acknowledged,
-        # so the user always knows whether theirs registered.
-        self.numbered = False
-        self.touches = 0
-        self._acknowledged = 0
-        self.factor = None          # the Fido2Factor being enrolled: tells whether a credential is being created
-        self.extra_touches = 0      # touches the caller will still ask for after enrolment (e.g. a check)
-        self.fixed_total = None     # overrides the computed total (the check that follows an enrolment)
-
-    def _total_touches(self) -> int:
-        if self.fixed_total is not None:
-            return self.fixed_total
-        return (2 if getattr(self.factor, "creating", False) else 1) + self.extra_touches
+        # With announce=True (enrolment and creation) every touch says what it is for and is acknowledged once
+        # received, so the user always knows what is happening and whether their touch registered.
+        self.announce = False
+        self.phase = None
+        self._pending = False
 
     def prompt_up(self) -> None:
         _pause_working()
-        if not self.numbered:
+        if not self.announce:
             print("Touch your security key now...")
             return
         self.acknowledge_touch()
-        self.touches += 1
-        print(f"Touch your security key now (touch {self.touches}/{self._total_touches()})...")
+        why = self._PHASE_TEXT.get(self.phase)
+        print("Touch your security key now" + (f" {why}" if why else "") + "...")
+        self._pending = True
 
     def acknowledge_touch(self) -> None:
-        """Say that the touch asked for last was received (numbered mode only; a no-op otherwise)."""
-        if self.numbered and self._acknowledged < self.touches:
-            self._acknowledged = self.touches
-            print(f"  Touch {self.touches}/{self._total_touches()} received.")
+        """Say that the touch asked for last was received (announce mode only; a no-op otherwise)."""
+        if self.announce and self._pending:
+            self._pending = False
+            print("  Touch received.")
 
     def request_pin(self, permissions, rp_id):
         if self._pin is not None:
@@ -3055,9 +3056,7 @@ class Main:
     def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place.
 
-        format_version 1 -> 2 (the only remaining target - the original format_version 2 was
-        removed entirely 2026-10-10 and this redesign renumbered from 4 to 2 on 2026-10-13,
-        see ROADMAP.md), keeping the same passphrase. Takes a backup first. This
+        format_version 1 -> 2, keeping the same passphrase. Takes a backup first. This
         also gives the Luggage a random master key wrapped under an initial passphrase
         keyslot and an ML-DSA-87 identity, so `key list`/`key add --password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
@@ -3669,8 +3668,7 @@ class Main:
             print(f"  {_short_slot_id(slot['slot_id'])}  {slot.get('type')}{device_note}  created {created}")
         return False
 
-    def trust_hw_key(self, confirm: bool = True, interaction=None, extra_touches: int = 0,
-                     pin: bool = False) -> bool:
+    def trust_hw_key(self, confirm: bool = True, interaction=None, pin: bool = False) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
         Without pin (`key add --fido2-nopin`) opening it is touch-only, no PIN (see README's
@@ -3687,8 +3685,7 @@ class Main:
 
         :param confirm: ask the typed TRUST confirmation (False when the caller, `cl create --fido2`, has
           already asked for a stronger one that covers the same warnings).
-        :param interaction: share one CliFido2Interaction with the caller, so touch numbers continue.
-        :param extra_touches: touches the caller will ask for after this enrolment (counted in "touch n/N").
+        :param interaction: share one CliFido2Interaction with the caller, so its touch messages stay consistent.
         :param pin: enroll the touch + PIN kind (userVerification required) instead of touch only.
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
@@ -3699,8 +3696,6 @@ class Main:
         interaction = interaction or CliFido2Interaction()
         factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS,
                              uv="required" if pin else "discouraged")
-        interaction.factor = factor
-        interaction.extra_touches = extra_touches
         try:
             info = factor.info()
         except Fido2NotAvailableError as ex:
@@ -3746,7 +3741,8 @@ class Main:
             if typed != confirm_text:
                 print("Typed text did not match. No key was enrolled.")
                 return False
-        interaction.numbered = True
+        interaction.announce = True
+        interaction.phase = "enrol"
         try:
             factor.enroll_or_reuse_credential(self.luggage.params.luggage_id, require_uv_match=True)
             interaction.acknowledge_touch()
@@ -4490,10 +4486,9 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             sys.exit(-1)
         passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
         main = Main(luggage=luggage)
-        touch_interaction = CliFido2Interaction()      # one object: touches are numbered across the whole flow
+        touch_interaction = CliFido2Interaction()      # one object for the whole flow
         if keyslot == "fido":
-            enrolled = main.trust_hw_key(confirm=False, interaction=touch_interaction, extra_touches=1,
-                                         pin=(mode == "pin"))
+            enrolled = main.trust_hw_key(confirm=False, interaction=touch_interaction, pin=(mode == "pin"))
         else:
             enrolled = main.add_tpm(machine=(mode == "machine"), os=(mode == "os"),
                                     no_auth=no_auth, confirm=False)
@@ -4511,8 +4506,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         print("Verifying that it opens the Luggage on its own...")
         try:
             if keyslot == "fido":
-                # A PIN slot is found by the second, PIN-mode attempt: one extra touch (the touch-only try).
-                touch_interaction.fixed_total = touch_interaction.touches + (2 if mode == "pin" else 1)
+                # (A PIN slot is found by the second, PIN-mode attempt: one extra touch, the touch-only try.)
+                touch_interaction.phase = "verify"
                 try:
                     luggage = _try_fido2_open(create_path, legacy=False, no_fido2=False,
                                               force_fido2=True, interaction=touch_interaction)
@@ -4811,7 +4806,7 @@ def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = N
     name (an internal one for the grouped commands) in the box title and usage line."""
     positionals = [a for a in parser._actions if not a.option_strings]
     optionals = [a for a in parser._actions
-                if a.option_strings and "-h" not in a.option_strings]
+                if a.option_strings and "-h" not in a.option_strings and a.help != argparse.SUPPRESS]
     usage_bits = [(f"[{a.dest}]" if a.nargs == "?" else f"<{a.dest}>") for a in positionals]
     usage_bits += [f"[{a.option_strings[-1]}]" for a in optionals]
     arg_rows = [(a.dest, a.help) for a in positionals if a.help]

@@ -12029,15 +12029,17 @@ class TestFido2TouchAnnouncements(unittest.TestCase):
         self.assertEqual(self._capture(interaction.prompt_up), "Touch your security key now...\n")
         self.assertEqual(self._capture(interaction.acknowledge_touch), "")
 
-    def test_numbered_touches_are_asked_and_acknowledged(self):
+    def test_announced_touches_say_what_they_are_for_and_are_acknowledged(self):
         from cryptoluggage.__main__ import CliFido2Interaction
         interaction = CliFido2Interaction()
-        interaction.numbered = True
+        interaction.announce = True
+        interaction.phase = "create"
         out = self._capture(interaction.prompt_up)
-        self.assertEqual(out, "Touch your security key now (touch 1/1)...\n")
+        self.assertEqual(out, "Touch your security key now to create this key's cryptoluggage credential...\n")
+        interaction.phase = "check"
         out = self._capture(interaction.prompt_up)         # the next ask first acknowledges the previous one
-        self.assertEqual(out, "  Touch 1/1 received.\nTouch your security key now (touch 2/1)...\n")
-        self.assertEqual(self._capture(interaction.acknowledge_touch), "  Touch 2/1 received.\n")
+        self.assertEqual(out, "  Touch received.\nTouch your security key now again, to check the new credential...\n")
+        self.assertEqual(self._capture(interaction.acknowledge_touch), "  Touch received.\n")
         self.assertEqual(self._capture(interaction.acknowledge_touch), "")
 
 

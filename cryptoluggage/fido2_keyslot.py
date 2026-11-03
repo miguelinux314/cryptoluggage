@@ -613,9 +613,11 @@ class Fido2Factor(AEADKeyslotFactor):
             result = {"created": False}
         except Fido2NoCredentialError:
             self.creating = True
+            self._phase("create")
             self._create_credential()
             # The verification assertion: proves this exact unlock path reproduces a KEK,
             # rather than trusting the makeCredential response alone.
+            self._phase("check")
             self._assert_cached(luggage_id)
             result = {"created": True}
         if require_uv_match:
@@ -628,6 +630,11 @@ class Fido2Factor(AEADKeyslotFactor):
                                    "did not verify a PIN although a PIN slot was requested.")
                     + " No keyslot was enrolled.")
         return result
+
+    def _phase(self, name: str) -> None:
+        """Tell an interaction that has a `phase` attribute (the CLI's) what the next touch is for."""
+        if hasattr(self.interaction, "phase"):
+            self.interaction.phase = name
 
     def _create_credential(self):
         _require_fido2()

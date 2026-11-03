@@ -3678,8 +3678,7 @@ class Main:
                   "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
             return False
         product = factor.product_name or "this security key"
-        print(f"Found: {product} (AAGUID {info.aaguid})")
-        print(uv_capability_message(factor.uv_capability()))
+        print(f"Key: {product}, {uv_capability_message(factor.uv_capability())}")
         if confirm:
             confirm_text = "TRUST"
             typed = prompt_toolkit.prompt(
@@ -4400,17 +4399,19 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     lapse = ("a lost or reset key" if keyslot == "fido" else
              "a TPM reset or a firmware change" if mode == "machine" else
              "a TPM reset or a boot-chain (bootloader/Secure Boot) change")
-    access = ("with a touch (no PIN): anyone who can touch the plugged-in key can open it"
+    access = ("anyone who can touch the plugged-in key can open it (no PIN)"
               if keyslot == "fido" else
-              "unattended: anyone who can run commands as you on this machine can open it")
-    warning = (f"This Luggage will have NO passphrase: only {what} will open it, {access}.\n"
-               f"If {lapse}, the data is gone for good.")
+              "anyone who can run commands as you on this machine can open it, unattended")
+    _print_message_box(
+        f"NO passphrase: only {what} will open this Luggage.\n"
+        f"• {access[0].upper() + access[1:]}.\n"
+        f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.",
+        style="", title="Warning")
     if keyslot == "fido":
-        # The touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out).
-        print(warning)
+        pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
     else:
         confirm_text = "HARDWARE"
-        typed = prompt_toolkit.prompt(f"{warning}\nType exactly the following to proceed:\n{confirm_text}\n> ")
+        typed = prompt_toolkit.prompt(f"Type exactly the following to proceed:\n{confirm_text}\n> ")
         if typed != confirm_text:
             print("Typed text did not match. Nothing was created.")
             sys.exit(-1)
@@ -4442,7 +4443,7 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         luggage.close()
         luggage = None
 
-        print("Now checking that the new keyslot opens the Luggage on its own.")
+        print("Verifying that it opens the Luggage on its own...")
         try:
             if keyslot == "fido":
                 touch_interaction.fixed_total = touch_interaction.touches + 1

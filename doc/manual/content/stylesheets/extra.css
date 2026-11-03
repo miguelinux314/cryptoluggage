@@ -100,7 +100,9 @@ pre.cl-logo .md-code__nav { display: none; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .5em .7em; white-space: nowrap; }
 /* only the page content gets the extra width: header and tab menu stay exactly as on every other page */
 body:has(.cl-hero) .md-main .md-grid { max-width: 1620px; }
-body:has(.cl-hero) .md-main__inner { margin-top: 0; }   /* no gap between the header and the front-page content */
+body:has(.cl-hero) .md-main__inner { margin-top: 0; margin-bottom: 0; }
+body:has(.cl-hero) .md-content__inner { margin-bottom: 0; padding-bottom: 0; }
+body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap between the header and the front-page content */
 
 /* Home, left column: logo, tagline and the key points, each point on one line. */
 .cl-hero ul { text-align: left; margin: .2em 0 0; padding-left: 1.2em; }

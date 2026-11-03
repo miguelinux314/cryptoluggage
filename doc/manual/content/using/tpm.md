@@ -14,15 +14,36 @@ dictionary-attack lockout of unrelated objects. Instead cryptoluggage installs a
 its own sealed format; it cannot clear, persist, import, export, sign or quote. Your user joins a separate
 `cryptoluggage-tpm` group that only reaches the daemon's socket. Nothing is stored on the chip between requests.
 
-## Install, check, remove
+## Command group `tpm`
+
+```cl-example
+$ cl help tpm
+```
+
+### install
 
 Debian/systemd for now; elsewhere the script is printed for manual review. Machine-level: no Luggage, no passphrase.
+`cl tpm install --print-only` prints the script and does nothing else; without it, the script is printed, `INSTALL` is
+asked, then it runs via sudo.
 
-```text
-$ cl tpm install --print-only   # print the script and do nothing else
-$ cl tpm install                # print, ask for INSTALL, then run via sudo
-$ cl tpm info                   # read-only: which route (daemon / direct / none)
-$ cl tpm uninstall              # remove the service; touches no users, groups or keyslots
+```cl-example
+$ cl tpm install -h
+```
+
+### uninstall
+
+Removes the service; it touches no users, groups or keyslots.
+
+```cl-example
+$ cl tpm uninstall -h
+```
+
+### info
+
+Read-only: which route this machine has (daemon / direct / none).
+
+```cl-example
+$ cl tpm info -h
 ```
 
 ## Enrol

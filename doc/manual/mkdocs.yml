@@ -57,6 +57,8 @@ markdown_extensions:
 nav:
   - TL;DR: index.md
   - Manual:
+      - Create and open: using/start.md
+      - Interactive shell: using/shell.md
       - Secrets: using/secrets.md
       - Files: using/files.md
       - Keys and unlocking:
@@ -66,7 +68,7 @@ nav:
       - Maintenance: using/maintenance.md
       - Signing: using/signing.md
       - Export and import: using/export.md
-      - Interactive shell: using/shell.md
+      - Utilities: using/utilities.md
   - Security model:
       - Model: security/index.md
       - Cryptography: security/crypto.md

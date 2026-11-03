@@ -60,7 +60,7 @@
   wheel-contents check, install-and-run smoke test); uploading stays manual.
 
 ### New: the manual (mkdocs-material)
-- The README is now a short landing page; the full manual lives in `doc/manual/` and is published to GitHub Pages
+- The README is now a short landing page; the full manual lives in `doc/manual/` and is published to GitHub Pages from a separate `gh-pages` branch (only the sources are in the main branches)
   (<https://miguelinux314.github.io/cryptoluggage/>): usage, the security model with diagrams, a post-quantum analysis
   of every algorithm choice. `make docs` builds it in a podman container
   (`container/docs/Containerfile`), `make docs-serve` previews it.

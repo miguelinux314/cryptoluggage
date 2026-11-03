@@ -1,24 +1,24 @@
 name: Docs
 
-# Builds the manual in the same podman container used locally (`make docs`) and publishes it to GitHub Pages.
-# One-time repository setting: Settings > Pages > Source = "GitHub Actions".
+# Builds the manual in the same container used locally (`make docs`) and publishes the HTML to the `gh-pages` branch.
+# The sources (doc/manual/) are the only thing kept on the main branches; the built site lives only on gh-pages.
+# One-time repository setting: Settings > Pages > Source = "Deploy from a branch" > gh-pages / (root).
 on:
   push:
     branches: [main, master]
-    paths: ["doc/manual/**", "container/docs/**", "cryptoluggage/**", "pyproject.toml", "CHANGELOG.md", ".github/workflows/docs.yml"]
+    paths: ["doc/manual/**", "container/docs/**", "cryptoluggage/**", "pyproject.toml", "CHANGELOG.md",
+            ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-and-publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,16 +30,12 @@ jobs:
           restore-keys: cl-example-
       - name: Build the manual (examples run the real cl)
         run: make docs CONTAINER=podman
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: doc/manual/site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Publish to the gh-pages branch
+        run: |
+          cd doc/manual/site
+          touch .nojekyll
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" \
+              commit -q -m "Manual built from ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages

@@ -112,7 +112,7 @@ GROUPS = (
     )),
     Group("luggage", "vault file management", (
         Sub(("create",), "create", "Create a new luggage and start the prompt.", shell=False,
-            usage_cli="<luggage_path> [--fido2 | --tpm-machine | --tpm-os] [--exit-after-create]",
+            usage_cli="<luggage_path> [--fido2 | --tpm-machine | --tpm-os]",
             top_level=("create",)),
         Sub(("open",), "open", "Open a luggage and start the prompt.", shell=False,
             top_level=("open",),

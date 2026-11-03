@@ -18,7 +18,7 @@ Adding or removing one is **instant** (nothing is re-encrypted), and changing a 
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl key add vault.lug --pass
 $ cl key list vault.lug
 ```
@@ -40,7 +40,7 @@ asked again: if you lost one way in, you must still be able to clean up its slot
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl key pass vault.lug
 ```
 

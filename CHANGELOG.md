@@ -7,6 +7,10 @@
   `cryptoluggage-fido2-user-v1`. Existing credentials keep working: unlock finds any resident credential of the
   relying party, and enrolment reuses one if present.
 
+### Changed: `cl create` exits after creating
+- `cl create` makes the Luggage and exits; `--exit-after-create` is removed (it is the only behaviour now). Open the new
+  Luggage with `cl open`, which re-checks the passphrase or key just set before anything is added.
+
 ### Verified on real hardware: FIDO2 enrolment and unlock
 - Tested successfully with a real YubiKey (no PIN set, touch-only) on a real Luggage, besides the software authenticator
   used by the test suite. Not yet exercised on real hardware: PIN-protected keys and several keys on one Luggage.

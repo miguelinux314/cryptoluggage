@@ -7,7 +7,7 @@ Luggage**; producing a signature needs the passphrase.
 ```cl-example
 @fresh
 ! echo "release notes" > report.txt
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl sign vault.lug report.txt > record.json
 $ cl sign verify report.txt record.json --luggage-path vault.lug
 ```

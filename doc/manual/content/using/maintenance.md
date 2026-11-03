@@ -8,7 +8,7 @@
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl info vault.lug --quiet
 ```
 
@@ -21,7 +21,7 @@ injected or swapped by someone with write access (but no passphrase) is found.
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl luggage check vault.lug
 ```
 
@@ -32,7 +32,7 @@ id differs, TPM and FIDO2 slots do **not** carry over; enrol them again on the c
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl luggage backup vault.lug copy.lug
 $ cl luggage info copy.lug
 ```
@@ -45,6 +45,6 @@ never half. Run it by hand any time (`--lazy` obeys the thresholds):
 
 ```cl-example
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl luggage compact vault.lug
 ```

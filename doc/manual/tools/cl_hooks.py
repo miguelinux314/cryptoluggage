@@ -8,7 +8,7 @@ Two page-markdown rewrites, both driven by the real code, so the docs cannot dri
 ````
 ```cl-example
 @passphrase correct horse        # optional; this is the default
-$ cl create demo.lug --exit-after-create
+$ cl create demo.lug
 $ cl key list demo.lug
 ! echo "setup nobody needs to see" > in.csv
 ```

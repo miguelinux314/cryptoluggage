@@ -1,7 +1,7 @@
 # Interactive shell
 
-`cl open vault.lug` (or `cl create`) asks for the passphrase, shows the System and Luggage info boxes, and lands on
-a prompt. Every command exists both one-shot (`cl <group> <cmd> <path> ...`) and inside the shell
+`cl open vault.lug` asks for the passphrase, shows the System and Luggage info boxes, and lands on
+a prompt. (`cl create` makes the Luggage and exits; open it afterwards.) Every command exists both one-shot (`cl <group> <cmd> <path> ...`) and inside the shell
 (`<group> <cmd> ...`, no path: the Luggage is open; options are plain words, `--flags` work too).
 
 ```text

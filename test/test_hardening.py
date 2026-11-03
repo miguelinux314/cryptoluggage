@@ -7931,21 +7931,19 @@ class TestCliCreateDefaults(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_create_exit_after_create_never_enters_the_interactive_prompt(self):
-        """--exit-after-create (2026-10-17, relayed via a peer session on the owner's
-        behalf for "michelle"'s install assistant, which wants to invoke `cl create` as a
-        sub-step and get control back right after the human finishes it) must exit cleanly
+    def test_cli_create_never_enters_the_interactive_prompt(self):
+        """`cl create` (the old --exit-after-create behaviour, now the only one, 2026-11-03) must exit cleanly
         with code 0 right after creation/validation - WITHOUT ever reaching the interactive
         prompt loop. Proven directly, not just inferred from a clean exit code (which an
         ordinary EOF on stdin would also eventually produce): the two passphrase lines are
         written WITHOUT ever closing stdin - if this process were waiting on the
         interactive prompt for more input, it would just sit there (no EOF) and the wait()
-        below would time out; exiting on its own proves --exit-after-create's own code path
+        below would time out; exiting on its own proves the exit path
         ran, not an EOF fallback."""
         password = _random_cli_password()
         path = _tmp_lug_path()
         proc = subprocess.Popen(
-            [sys.executable, "-m", "cryptoluggage", "create", path, "--exit-after-create"],
+            [sys.executable, "-m", "cryptoluggage", "create", path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True)
         try:
@@ -7956,7 +7954,7 @@ class TestCliCreateDefaults(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-                self.fail("cl create --exit-after-create did not exit on its own within "
+                self.fail("cl create did not exit on its own within "
                          "30s - it must have entered the interactive prompt instead")
             out = proc.stdout.read()
             self.assertEqual(proc.returncode, 0, msg=out)
@@ -7972,14 +7970,13 @@ class TestCliCreateDefaults(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_create_without_exit_after_create_still_defaults_to_false(self):
-        """Confirms the new flag is opt-in: `cl create -h` must mention it, and omitting it
-        keeps the exact previous behavior (argparse's own default=False)."""
+    def test_cli_create_has_no_exit_after_create_flag_any_more(self):
+        """The flag is gone: exiting after creation is the only behaviour."""
         result = subprocess.run(
             [sys.executable, "-m", "cryptoluggage", "create", "-h"],
             text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("--exit-after-create", result.stdout)
+        self.assertNotIn("--exit-after-create", result.stdout)
 
     def test_cli_open_has_no_exit_after_create_flag(self):
         """--exit-after-create is create-only (the owner's request was specifically about

@@ -6,7 +6,7 @@ Paths *inside* the Luggage start at `/`; the syntax mirrors `cp`.
 ```cl-example
 @fresh
 ! mkdir -p tree/sub && echo one > tree/a.txt && echo two > tree/sub/b.txt && echo logo > pic.png
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 $ cl file import vault.lug tree /archive/tree
 $ cl file import vault.lug pic.png /img/pic.png
 $ cl file ls vault.lug
@@ -22,7 +22,7 @@ Extracted files are written `0600`, and nothing is overwritten unless you pass `
 ```cl-example
 @fresh
 ! echo hello > note.txt
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl file import vault.lug note.txt /docs/note.txt
 $ cl file extract vault.lug /docs/note.txt out.txt
 $ cl file extract vault.lug / everything

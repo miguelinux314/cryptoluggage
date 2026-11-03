@@ -638,6 +638,18 @@ _SHORT_SLOT_ID_CHARS = 6        # 3 bytes of the 16-byte slot id, as shown by `k
 _MIN_SLOT_ID_PREFIX_CHARS = 4
 
 
+def _fallback_suffix(path) -> str:
+    """" - falling back to a passphrase." unless the Luggage has no passphrase slot (hardware-only), where
+    there is nothing to fall back to and the closing message says so."""
+    try:
+        counts = cryptoluggage.Luggage.public_keyslot_counts(path)
+    except Exception:
+        counts = None
+    if counts is not None and "passphrase" not in counts:
+        return "."
+    return " - falling back to a passphrase."
+
+
 def _short_slot_id(slot_id: str) -> str:
     return slot_id[:_SHORT_SLOT_ID_CHARS]
 
@@ -4209,10 +4221,10 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         return luggage
     except cryptoluggage.BadPasswordOrCorruptedException as ex:
         _reject_pin_if_needed(interaction, ex)
-        working.finish(f"Error ({ex}) - falling back to a passphrase.")
+        working.finish(f"Error ({ex}){_fallback_suffix(expanded_path)}")
         return None
     except KeyboardInterrupt:
-        working.finish("Cancelled - falling back to a passphrase.")
+        working.finish("Cancelled" + _fallback_suffix(expanded_path))
         return None
     except BaseException:
         # Anything else (rollback, luggage in use, ...) is reported by the caller's own
@@ -4555,7 +4567,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                 reason = getattr(ex, "factor_detail", None)
                 working.finish("Error"
                                + (f" ({reason})" if reason else "")
-                               + " - falling back to a passphrase.")
+                               + _fallback_suffix(expanded_path))
             except BaseException:
                 # Anything else (rollback, luggage in use, ...) is reported by the handlers
                 # below; finish this status line first so their message starts on a fresh line.
@@ -4576,11 +4588,13 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             kinds = " or ".join(sorted("a FIDO2 security key" if k == "fido2"
                                        else "this machine's TPM" if k == "tpm2" else k
                                        for k in public_counts))
-            print(f"Cannot open {luggage_path}. This Luggage has no passphrase: it opens only "
-                  f"with {kinds}, and that did not work. Check that the key is plugged in (or "
-                  f"the TPM reachable, and the firmware/boot chain unchanged for a machine/os "
-                  f"slot), and that --no-fido2, --no-tpm, CRYPTOLUGGAGE_NO_FIDO2 or "
-                  f"CRYPTOLUGGAGE_NO_TPM are not set.")
+            _print_message_box(
+                f"This Luggage has no passphrase: it opens only with {kinds}, and that did not work.\n"
+                "• Check that the key is plugged in (or the TPM reachable, and the firmware/boot chain "
+                "unchanged for a machine/os slot).\n"
+                "• Check that --no-fido2, --no-tpm, CRYPTOLUGGAGE_NO_FIDO2 and CRYPTOLUGGAGE_NO_TPM are "
+                "not set.",
+                style=_BOX_VALUE_STYLE, title=f"Cannot open {luggage_path}")
             sys.exit(-1)
         try:
             passphrase = getpass_bytes("Passphrase: ")
@@ -5232,12 +5246,6 @@ def _build_invocation_parser():
             "speedup too. A rough nudge, not a certified score: it ignores dictionary "
             "attacks, and is not accurate for a weaker kdf or cost setting."))
     create_parser.add_argument("luggage_path")
-    create_parser.add_argument(
-        "--exit-after-create", action="store_true", default=False, dest="exit_after_create",
-        help="Exit cleanly (code 0) right after the Luggage is created and its passphrase "
-             "validated, instead of entering the interactive prompt - for invoking `cl "
-             "create` as a sub-step from another script/installer that wants the human to "
-             "see the same creation/keyslot experience, then get control back.")
     hardware_only = create_parser.add_argument_group(
         "no passphrase",
         "Create the Luggage with NO passphrase: its only keyslot is a hardware one. A throw-away "
@@ -5419,8 +5427,8 @@ def __main__():
 
     invocation_parser, _ = _build_invocation_parser()
     options = invocation_parser.parse_args([name, *args])
-    # Only ever set True by the "create" branch below (--exit-after-create) - every other
-    # command keeps entering the interactive prompt exactly as before.
+    # Only ever set True by the "create" branch below: `cl create` makes the Luggage and exits (open it afterwards
+    # with `cl open`, which re-checks the passphrase or key just set); every other command enters the prompt.
     exit_after_create = False
     if options.command == "open":
         luggage = _open_luggage_or_exit(
@@ -5428,7 +5436,7 @@ def __main__():
             force_fido2=options.force_fido2, fido2_device_index=options.fido2_device_index,
             no_tpm=options.no_tpm)
     elif options.command == "create":
-        exit_after_create = options.exit_after_create
+        exit_after_create = True
         # Check existence BEFORE ever prompting for a passphrase: create_new() itself would
         # catch this too (its own O_EXCL open), but only after the user has already typed and
         # confirmed one for nothing - a wasted, sensitive-input round trip for a mistake this
@@ -5577,10 +5585,8 @@ def __main__():
     print_upgrade_recommendation_if_needed(luggage)
     print_tpm_os_incompatibility_warning_if_needed(luggage)
     if exit_after_create:
-        # --exit-after-create: the human has seen the exact same creation/keyslot
-        # experience as any other `cl create` - a caller driving this as a sub-step (e.g.
-        # another tool's install wizard) can now resume, instead of this process sitting on
-        # the interactive prompt waiting for more input it was never going to send.
+        # `cl create` ends here: the human has seen the creation/keyslot output, and must open the
+        # Luggage again before adding anything, which re-checks the passphrase or key just set.
         main.exit_luggage()
     while True:
         try:

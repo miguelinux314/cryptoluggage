@@ -18,7 +18,7 @@ has attachments, give `--attachments-dir DIR` (`/dev/null` discards the content 
 ```cl-example
 @fresh
 ! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl secret import vault.lug accounts.csv
 $ cl secret export vault.lug backup.csv
 $ cat backup.csv
@@ -32,7 +32,7 @@ columns are skipped with a warning naming the row.
 ```cl-example
 @fresh
 ! echo one > a.txt
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl file import vault.lug a.txt /a.txt
 $ cl file extract vault.lug / dump
 ```

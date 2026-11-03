@@ -46,7 +46,6 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     @boxes
     @show-passphrase
     $ cl create vault.lug
-    ^ quit
     ```
 
 === "2. Keep secrets"

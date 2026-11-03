@@ -213,7 +213,7 @@ class TestCliSurface(unittest.TestCase):
         for argv in (["create", "-h"], ["luggage", "create", "-h"]):
             result = self._run(*argv)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            for option in ("--fido2", "--tpm-machine", "--tpm-os", "--exit-after-create"):
+            for option in ("--fido2", "--tpm-machine", "--tpm-os"):
                 self.assertIn(option, result.stdout, msg=" ".join(argv))
 
     def test_truncated_help_flag_still_shows_the_boxed_help(self):
@@ -241,7 +241,7 @@ class TestCliSurface(unittest.TestCase):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
         password = "correct-horse-battery-staple-9271"
-        result = self._run("create", path, "--exit-after-create",
+        result = self._run("create", path,
                            stdin=f"{password}\n{password}\n")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertEqual(Luggage.public_keyslot_counts(path), {"passphrase": 1})

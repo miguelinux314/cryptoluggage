@@ -8,7 +8,7 @@ A secret has a **name** and one or more **identities** (accounts); each identity
 ```cl-example
 @fresh
 ! printf 'github,"user: me\npass: hunter2"\nbank,"iban: ES00 1234"\n' > accounts.csv
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl secret import vault.lug accounts.csv
 $ cl secret ls vault.lug
 $ cl secret ls vault.lug --filter git
@@ -22,7 +22,7 @@ The `[n]` index can be used instead of the name anywhere a name is accepted.
 ```cl-example
 @fresh
 ! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl secret import vault.lug accounts.csv
 $ cl secret cat vault.lug github
 $ cl secret cat vault.lug 0
@@ -60,7 +60,7 @@ binary, such as a PDF, is listed but not dumped: save it with `secret extract`.
 ```cl-example
 @fresh
 ! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl secret import vault.lug accounts.csv
 ! printf 'code-1\ncode-2\n' > codes.txt
 ! printf 'seed words here\n' > seed.txt

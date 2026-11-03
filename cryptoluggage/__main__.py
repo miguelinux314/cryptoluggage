@@ -2977,14 +2977,17 @@ class Main:
         needs_format_upgrade = self.luggage.params.format_version < best_format_version
         if needs_format_upgrade:
             confirm_text = "UPGRADE"
-            typed = prompt_toolkit.prompt(
+            _print_message_box(
                 f"This Luggage is at format_version {self.luggage.params.format_version}; "
                 f"changing its passphrase will also upgrade it to format_version "
-                f"{_format_version_label(best_format_version)} - a structural, one-way "
-                "change (see ROADMAP.md: random node ids reshuffled on every write, decoy "
-                "writes, an ML-DSA-87 identity, a structured secret model - there is no "
-                "downgrade path back). A full backup is taken first regardless. Type exactly "
-                f"the following to proceed:\n{confirm_text}\n> ")
+                f"{_format_version_label(best_format_version)}.\n"
+                "• A structural, one-way change (see ROADMAP.md: random node ids reshuffled on "
+                "every write, decoy writes, an ML-DSA-87 identity, a structured secret model).\n"
+                "• There is no downgrade path back.\n"
+                "• A full backup is taken first regardless.",
+                style=_BOX_VALUE_STYLE, title="Warning")
+            typed = prompt_toolkit.prompt(
+                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
             if typed != confirm_text:
                 print("Typed text did not match. Passphrase unchanged.")
                 return False
@@ -3555,12 +3558,12 @@ class Main:
                 device_id = next(iter(device_ids))
                 product = fido2_remaining[0].get("product") or "this key"
                 confirm_text = "LOSE"
-                prompt_text = (
+                warning_text = (
                     f"After this, the only way to open this Luggage will be {product!r} "
-                    f"(device {device_id}) - no passphrase, no backup key. Losing, "
-                    f"resetting, or breaking it (including automatically, after 8 wrong "
-                    f"PIN attempts from ANY application) loses this Luggage permanently. "
-                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                    f"(device {device_id}).\n"
+                    "• No passphrase, no backup key.\n"
+                    "• Losing, resetting, or breaking it (including automatically, after 8 wrong "
+                    "PIN attempts from ANY application) loses this Luggage permanently.")
             else:
                 confirm_text = "NOPASS"
                 names = ", ".join(
@@ -3572,16 +3575,17 @@ class Main:
                        for slot in remaining):
                     # Tier 4 (ROADMAP.md): layered onto tier 3, not a blocking tier of its own.
                     os_bound_warning = (
-                        " Warning: the only remaining slot is a TPM slot bound to the boot "
-                        "chain (bind=os), the binding most likely to lapse soon - any routine "
+                        "\n• The only remaining slot is a TPM slot bound to the boot "
+                        "chain (bind=os), the binding most likely to lapse soon: any routine "
                         "bootloader/Secure Boot update can silently stop it working, so it "
                         "should not be relied on as a real fallback.")
-                prompt_text = (
+                warning_text = (
                     f"After this, this Luggage will have no passphrase - only: {names}."
-                    f"{os_bound_warning} "
-                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                    f"{os_bound_warning}")
             if not parse_bool_flag(force):
-                typed = prompt_toolkit.prompt(prompt_text)
+                _print_message_box(warning_text, style=_BOX_VALUE_STYLE, title="Warning")
+                typed = prompt_toolkit.prompt(
+                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
                 if typed != confirm_text:
                     print("Typed text did not match. Keyslot not revoked.")
                     return False
@@ -3681,10 +3685,13 @@ class Main:
         print(f"Key: {product}, {uv_capability_message(factor.uv_capability())}")
         if confirm:
             confirm_text = "TRUST"
+            _print_message_box(
+                "Opening will need only this key and a touch (no PIN).\n"
+                "• Anyone who can touch it while it is plugged in can open this Luggage.\n"
+                "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
+                "so keep another way in.",
+                style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
-                "Opening will need only this key and a touch (no PIN): anyone who can touch it while it is "
-                "plugged in can open this Luggage. A lost or reset key disables its slot in every Luggage "
-                "it was enrolled in, so keep another way in.\n"
                 f"Type exactly the following to proceed:\n{confirm_text}\n> ")
             if typed != confirm_text:
                 print("Typed text did not match. No key was enrolled.")
@@ -4286,19 +4293,20 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
               "follows for manual review/adaptation (same as --print-only):\n")
         print(script)
         sys.exit(-1)
-    print(
+    _print_message_box(
         "This will install cryptoluggage-tpmd, a small system service, so this account can "
         "use a TPM keyslot without holding raw access to the TPM itself. It will:\n"
-        f"  - create the files shown in the script below under {units.INSTALL_DIR}, "
-        "/etc/systemd/system/, and /etc/sysusers.d/;\n"
-        f"  - create system user {units.DAEMON_USER!r}, and ONLY it joins the tss group - "
-        "the daemon's only privilege beyond being a normal service;\n"
-        f"  - add YOUR user ({user!r}) to the {units.CLIENT_GROUP!r} group, NOT tss, so you "
-        "can reach the service's socket;\n"
-        "  - enable and start the service via systemd.\n"
-        "This is fully reversible: `cl tpm uninstall` removes the service but touches no "
-        "users, groups, or enrolled TPM keyslots - they simply stop working until "
-        "reinstalled; your passphrase (and any hardware-key keyslot) is unaffected.\n")
+        f"• Create the files shown in the script below under {units.INSTALL_DIR}, "
+        "/etc/systemd/system/, and /etc/sysusers.d/.\n"
+        f"• Create system user {units.DAEMON_USER!r}, and ONLY it joins the tss group - "
+        "the daemon's only privilege beyond being a normal service.\n"
+        f"• Add YOUR user ({user!r}) to the {units.CLIENT_GROUP!r} group, NOT tss, so you "
+        "can reach the service's socket.\n"
+        "• Enable and start the service via systemd.\n"
+        "• Be fully reversible: `cl tpm uninstall` removes the service but touches no "
+        "users, groups, or enrolled TPM keyslots (they simply stop working until "
+        "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
+        style=_BOX_VALUE_STYLE, title="Warning")
     print("--- install script (this is exactly what will run, via sudo) ---")
     print(script)
     print("--- end of script ---\n")
@@ -4332,10 +4340,12 @@ def _cli_tpm_uninstall(print_only: bool) -> None:
     if print_only:
         print(script)
         return
-    print("This removes the cryptoluggage-tpmd service and its systemd/sysusers files. It "
-          "does NOT remove any user, group, or enrolled TPM keyslot - they simply stop "
-          "working until reinstalled; your passphrase (and any hardware-key keyslot) is "
-          "unaffected.\n")
+    _print_message_box(
+        "This removes the cryptoluggage-tpmd service and its systemd/sysusers files.\n"
+        "• It does NOT remove any user, group, or enrolled TPM keyslot; they simply stop "
+        "working until reinstalled.\n"
+        "• Your passphrase (and any hardware-key keyslot) is unaffected.",
+        style=_BOX_VALUE_STYLE, title="Warning")
     print("--- uninstall script ---")
     print(script)
     print("--- end of script ---\n")

@@ -12,10 +12,12 @@ non-extractable PRF through the `hmac-secret` extension: the same touch that unl
 $ cl key add vault.lug --fido2
 Found: YubiKey 5 NFC (AAGUID ...)
 this key has no PIN or biometric capability at all - it will always be touch-only ...
-Opening will need only this key and a touch (no PIN): anyone who can touch it while it is plugged in can open
-this Luggage.
-A lost or reset key disables its slot in every Luggage it was enrolled in, so keep another way in (your
-passphrase, or a second key).
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Warning                                                                                              │
+│ Opening will need only this key and a touch (no PIN).                                                │
+│ • Anyone who can touch it while it is plugged in can open this Luggage.                              │
+│ • A lost or reset key disables its slot in every Luggage it was enrolled in, so keep another way in. │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Type exactly the following to proceed:
 TRUST
 > TRUST

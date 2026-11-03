@@ -154,7 +154,7 @@ def _classify_uv_capability(info) -> str:
 
 _UV_CAPABILITY_MESSAGES = {
     "none": "no PIN or biometric, touch-only.",
-    "unconfigured": "no PIN set, touch-only. A PIN set later can stop this slot: re-run `key add --fido2-nopin`.",
+    "unconfigured": "no PIN set, touch-only. A PIN set later does not affect it; turning on Always UV would.",
     "active": "a PIN or biometric is set (a touch-only slot does not use it).",
 }
 

@@ -1,4 +1,4 @@
-# Changelog for the cryptoluggage3 project
+# Changelog for the cryptoluggage project
 
 ## v4.0.1 - Under development
 

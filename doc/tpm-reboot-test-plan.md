@@ -8,7 +8,7 @@ Use a throwaway Luggage only, never the real one. Keep its passphrase slot so a 
 
 ```
 CL="python3 -m cryptoluggage"      # from the dev worktree; or plain `cl` once reinstalled
-T=~/tmp/claude-cryptoluggage3/tpm-reboot.lug
+T=~/tmp/claude-cryptoluggage/tpm-reboot.lug
 ```
 
 ## 0. Before the reboot (set up, record, reboot)

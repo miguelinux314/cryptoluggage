@@ -2,6 +2,11 @@
 
 ## v4.0.1 - Under development
 
+### Changed: FIDO2 credential user id
+- New FIDO2 credentials use user id `rincewind` (relying-party id still `cryptoluggage`), replacing the former
+  `cryptoluggage-fido2-user-v1`. Existing credentials keep working: unlock finds any resident credential of the
+  relying party, and enrolment reuses one if present.
+
 ### Verified on real hardware: FIDO2 enrolment and unlock
 - Tested successfully with a real YubiKey (no PIN set, touch-only) on a real Luggage, besides the software authenticator
   used by the test suite. Not yet exercised on real hardware: PIN-protected keys and several keys on one Luggage.

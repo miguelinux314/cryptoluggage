@@ -4303,7 +4303,7 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         f"• Add YOUR user ({user!r}) to the {units.CLIENT_GROUP!r} group, NOT tss, so you "
         "can reach the service's socket.\n"
         "• Enable and start the service via systemd.\n"
-        "• Be fully reversible: `cl tpm uninstall` removes the service but touches no "
+        "• It is fully reversible: `cl tpm uninstall` removes the service but touches no "
         "users, groups, or enrolled TPM keyslots (they simply stop working until "
         "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
         style=_BOX_VALUE_STYLE, title="Warning")

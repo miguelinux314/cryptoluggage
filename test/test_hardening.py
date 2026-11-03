@@ -8467,10 +8467,10 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertNotIn("Main commands", result.stdout)
         for name in ("create", "open", "info", "help"):
             self.assertIn(name, result.stdout)
-        for name in ("secret", "file"):
+        for name in ("secret", "file", "sign"):
             self.assertIn(name, result.stdout)
         for name in self.GROUP_NAMES:
-            if name not in ("secret", "file"):
+            if name not in ("secret", "file", "sign"):
                 self.assertNotIn(name, result.stdout)
         self.assertNotIn("System info", result.stdout)
         self.assertNotIn("Insufficient commands", result.stdout)
@@ -8495,16 +8495,17 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertNotIn(";", result.stdout)
 
     def test_cli_dash_h_and_help_show_groups_without_the_banner(self):
-        """The default (non-verbose) `cl help` shows only the command groups now - no
-        secret/file top-level shortcuts inline any more (still reachable via -v, or
-        `cl help secret`/`cl help file`)."""
+        """The default (non-verbose) `cl help` shows the same everyday set as the bare `cl` screen
+        (create, open, info, help, secret, file, sign); the other groups are one `-v` away."""
         for args in (("-h",), ("--help",), ("help",)):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout)
             self.assertIn("Syntax: cl help <command>", result.stdout)
-            for name in self.GROUP_NAMES:
+            for name in ("create", "open", "info", "secret", "file", "sign"):
                 self.assertIn(name, result.stdout)
-            self.assertIn("secret management", result.stdout)
+            for name in ("luggage", "key", "tpm", "util"):
+                self.assertNotIn(name, result.stdout.replace("Luggage", ""))
+            self.assertIn("Secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)
             self.assertNotIn("add-passphrase", result.stdout)
             self.assertNotIn("scat", result.stdout)

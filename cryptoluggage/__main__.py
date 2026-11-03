@@ -4879,7 +4879,7 @@ _CLI_HANDWRITTEN_TOPLEVEL = {
     "open": "Open a Luggage (interactive prompt).",
     "create": "Create a new Luggage.",
     "info": "Inspect a Luggage or this machine, without opening it.",
-    "help": "All command groups (-v expands them, or name one).",
+    "help": "Every command group (-v expands them, or name one).",
 }
 
 # The four commands actually needed to get going, in the order a new user meets them - create
@@ -4887,7 +4887,14 @@ _CLI_HANDWRITTEN_TOPLEVEL = {
 _MAIN_COMMANDS_ORDER = ("create", "open", "info", "help")
 
 # The everyday command groups shown on the welcome screen (the others are one `cl help` away).
-_MAIN_GROUPS_ORDER = ("secret", "file")
+_MAIN_GROUPS_ORDER = ("secret", "file", "sign")
+
+
+def _main_rows() -> list:
+    """The everyday commands and groups: what the bare `cl` screen and `cl help` list."""
+    groups = {group.name: group for group in cli_groups.GROUPS}
+    return ([(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER]
+            + [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:]) for name in _MAIN_GROUPS_ORDER])
 
 
 def _print_cli_welcome(error: str = None) -> None:
@@ -4904,10 +4911,7 @@ def _print_cli_welcome(error: str = None) -> None:
         print(flush=True)
     _print_logo()
     print(flush=True)
-    groups = {group.name: group for group in cli_groups.GROUPS}
-    rows = ([(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER]
-            + [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:]) for name in _MAIN_GROUPS_ORDER])
-    _print_box([("Syntax: cl <command>", rows)])
+    _print_box([("Syntax: cl <command>", _main_rows())])
 
 
 def _sub_usage(sub: "cli_groups.Sub", cmd, surface: str) -> str:
@@ -5013,7 +5017,10 @@ def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> Non
     # (the result of running `help`) leads to next.
     prefix = "cl " if surface == "cli" else ""
     title = f"Syntax: {prefix}help <command>"
-    _print_box([(title, [(g.name, g.purpose) for g in cli_groups.GROUPS])])
+    # On the command line: the same everyday set as the bare `cl` screen (`help -v`, or `help <group>`, for the
+    # rest); at the prompt, where create/open do not exist, the groups.
+    rows = _main_rows() if surface == "cli" else [(g.name, g.purpose) for g in cli_groups.GROUPS]
+    _print_box([(title, rows)])
     print(flush=True)
 
 

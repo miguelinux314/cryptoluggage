@@ -107,14 +107,14 @@ class TestFidoOnlyCreate(_Base):
         luggage.close()
         getpass.assert_not_called()
         bar.assert_not_called()
-        self.assertIn("NO passphrase", self.prompts[0])
-        self.assertIn("HARDWARE", self.prompts[0])
+        self.assertEqual(self.prompts, [])           # the touch is the confirmation: no typed word
+        self.assertIn("NO passphrase", out)
 
-    def test_wrong_confirmation_word_leaves_no_file(self):
-        luggage, out, code = self._create("fido", typed=("nope",))
-        self.assertIsNone(luggage)
-        self.assertNotEqual(code, 0)
-        self._assert_no_files()
+    def test_fido_asks_no_typed_confirmation(self):
+        luggage, out, code = self._create("fido", typed=())
+        self.assertIsNone(code, msg=out)
+        luggage.close()
+        self.assertEqual(self.prompts, [])
 
     def test_failed_enrolment_leaves_no_file(self):
         with unittest.mock.patch.object(Main, "trust_hw_key", return_value=False):
@@ -159,6 +159,12 @@ class TestTpmOnlyCreate(_Base):
             self.assertEqual(slots[0]["pcr_binding"], binding)
         finally:
             reopened.close()
+
+    def test_wrong_confirmation_word_leaves_no_file(self):
+        luggage, out, code = self._create("tpm", mode="machine", typed=("nope",))
+        self.assertIsNone(luggage)
+        self.assertNotEqual(code, 0)
+        self._assert_no_files()
 
     def test_machine(self):
         self._check("machine", "MACHINE", "machine")

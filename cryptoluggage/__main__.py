@@ -4403,14 +4403,17 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     access = ("with a touch (no PIN): anyone who can touch the plugged-in key can open it"
               if keyslot == "fido" else
               "unattended: anyone who can run commands as you on this machine can open it")
-    confirm_text = "HARDWARE"
-    typed = prompt_toolkit.prompt(
-        f"This Luggage will have NO passphrase: only {what} will open it, {access}.\n"
-        f"If {lapse}, the data is gone for good.\n"
-        f"Type exactly the following to proceed:\n{confirm_text}\n> ")
-    if typed != confirm_text:
-        print("Typed text did not match. Nothing was created.")
-        sys.exit(-1)
+    warning = (f"This Luggage will have NO passphrase: only {what} will open it, {access}.\n"
+               f"If {lapse}, the data is gone for good.")
+    if keyslot == "fido":
+        # The touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out).
+        print(warning)
+    else:
+        confirm_text = "HARDWARE"
+        typed = prompt_toolkit.prompt(f"{warning}\nType exactly the following to proceed:\n{confirm_text}\n> ")
+        if typed != confirm_text:
+            print("Typed text did not match. Nothing was created.")
+            sys.exit(-1)
 
     throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
     luggage = None
@@ -5228,12 +5231,12 @@ def _build_invocation_parser():
         "no passphrase",
         "Create the Luggage with NO passphrase: its only keyslot is a hardware one. A throw-away "
         "passphrase is used only while creating, never shown, and is removed once the new keyslot is "
-        "proven to open the Luggage. Needs a typed HARDWARE confirmation; a lost or reset key, a TPM "
+        "proven to open the Luggage. The TPM kinds need a typed HARDWARE confirmation, --fido2 is confirmed by the touch; a lost or reset key, a TPM "
         "reset or (for the TPM ones) a firmware/boot change means the data is gone for good. On any "
         "failure the new file is deleted.").add_mutually_exclusive_group()
     hardware_only.add_argument(
         "--fido2", action="store_true", default=False, dest="fido2",
-        help="No passphrase: the only keyslot is a FIDO2 security key. Asks for a typed HARDWARE; a lost or reset key loses the data for good.")
+        help="No passphrase: the only keyslot is a FIDO2 security key. Asks for no typed word (the touch confirms); a lost or reset key loses the data for good.")
     hardware_only.add_argument(
         "--tpm-machine", action="store_true", default=False, dest="tpm_machine",
         help="No passphrase: the only keyslot is this machine's TPM, bound to the firmware (PCR 0-3). Asks for a typed HARDWARE; a TPM reset or firmware change loses the data for good.")

@@ -23,7 +23,7 @@
   editor and retrieved through `secret export --attachments-dir`. They also work at the prompt without the path.
 
 ### New: `cl create --fido2 | --tpm-machine | --tpm-os` (a Luggage with no passphrase)
-- `cl create <path> --fido2`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation it enrolls the key
+- `cl create <path> --fido2`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation (TPM kinds; `--fido2` is confirmed by the touch) it enrolls the key
   or TPM with the same flow as `key add`, checks that it opens the file on its own, and only then removes the temporary
   passphrase used while creating. Any failure deletes the new file. A session-only TPM slot is not offered. `cl open` on such a
   Luggage never asks for a passphrase and, if the hardware fails, says so instead of prompting.

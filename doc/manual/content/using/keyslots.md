@@ -55,7 +55,7 @@ cl create secrets.lug --fido2
 cl create secrets.lug --tpm-machine    # or --tpm-os
 ```
 
-You type `HARDWARE` first, because a lost or reset key (or a TPM reset, or a firmware / boot-chain change for
+With `--tpm-machine` / `--tpm-os` you type `HARDWARE` first; with `--fido2` the touch is the confirmation (a warning is shown first). A lost or reset key (or a TPM reset, or a firmware / boot-chain change for
 `--tpm-machine` / `--tpm-os`) means the data is gone for good. A session-only TPM slot is not offered (it would die at the next reboot).
 The new keyslot is proven to open the file on its own before the temporary passphrase used while creating is removed;
 if anything fails, the new file is deleted. Opening it later needs no passphrase.

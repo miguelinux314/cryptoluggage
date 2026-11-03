@@ -1,0 +1,11 @@
+# Container builds (podman and docker both read this file) send only what the Containerfiles COPY; the repository
+# itself is bind-mounted at run time.
+*
+!pyproject.toml
+!doc/manual/requirements.txt
+!container/docs/entrypoint.sh
+!container/legacy-migrate
+!cryptoluggage
+!setup.py
+!README.md
+!LICENSE

@@ -9,3 +9,4 @@ test/fake_tpm2/_fake_tpm_pcr_state.json
 # Manual build output and cached example runs
 /doc/manual/site/
 /.cache/
+*.egg-info/

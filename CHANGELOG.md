@@ -15,11 +15,21 @@
 - Tested successfully with a real YubiKey (no PIN set, touch-only) on a real Luggage, besides the software authenticator
   used by the test suite. Not yet exercised on real hardware: PIN-protected keys and several keys on one Luggage.
 
+### Changed: FIDO2 keyslots are `fido2-nopin` and `fido2-pin`
+- `cl key add <luggage> --fido2-nopin | --fido2-pin` and `cl create <path> --fido2-nopin | --fido2-pin` replace `--fido2`, which is
+  refused with a one-line message naming the two. `fido2-nopin` is touch only (refused on a key that forces a PIN, `alwaysUv`);
+  `fido2-pin` is touch + the key's PIN (refused if the key has no PIN: set one with `ykman fido access change-pin`; cryptoluggage never
+  sets it). A key has one PIN; both kinds share one credential (a CTAP 2.1 key keeps a secret per mode). Unlock tries touch-only first
+  and, if no slot opens, retries asking for the PIN and one more touch; a wrong PIN is offered once, never twice. The on-disk slot
+  type stays `fido2` (no format change; existing slots keep working) and `key list` shows `fido2-nopin` / `fido2-pin`. At the
+  prompt the bare words are `key add fido2-nopin|fido2-pin`. Implemented and tested against the software authenticator only:
+  PIN-protected keys are not yet verified on real hardware.
+
 ### Changed: `cl key add` takes one flag per kind of key
-- `cl key add <luggage> --password | --fido2 | --tpm-machine | --tpm-os | --tpm-session` (`--pass` is a short form of
-  `--password`) replaces `--type` / `--mode`, in the same style as `cl create --fido2 | --tpm-machine | --tpm-os`. At most
+- `cl key add <luggage> --password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session` (`--pass` is a short form of
+  `--password`) replaces `--type` / `--mode`, in the same style as `cl create --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os`. At most
   one kind may be given; `--no-auth` still only goes with `--tpm-machine` / `--tpm-os`. With no kind, `key add` is still the
-  guided step-by-step wizard. At the prompt the same kinds are bare words or flags (`key add fido2`, `key add tpm-machine`,
+  guided step-by-step wizard. At the prompt the same kinds are bare words or flags (`key add fido2-nopin`, `key add tpm-machine`,
   `key add --tpm-os`, `key add pass`). The old spellings (`--type`, `--mode`, `key add tpm machine`, `key add fido`) are
   refused with a one-line message pointing at the new flags.
 
@@ -31,8 +41,8 @@
   content, after a typed "1" confirmation. Previously attachments could only be added in the guided `secret set`
   editor and retrieved through `secret export --attachments-dir`. They also work at the prompt without the path.
 
-### New: `cl create --fido2 | --tpm-machine | --tpm-os` (a Luggage with no passphrase)
-- `cl create <path> --fido2`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation (TPM kinds; `--fido2` is confirmed by the touch) it enrolls the key
+### New: `cl create --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os` (a Luggage with no passphrase)
+- `cl create <path> --fido2-nopin`, `--fido2-pin`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation (TPM kinds; the FIDO2 kinds are confirmed by the touch) it enrolls the key
   or TPM with the same flow as `key add`, checks that it opens the file on its own, and only then removes the temporary
   passphrase used while creating. Any failure deletes the new file. A session-only TPM slot is not offered. `cl open` on such a
   Luggage never asks for a passphrase and, if the hardware fails, says so instead of prompting.

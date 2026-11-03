@@ -69,7 +69,7 @@ flowchart LR
   Even if two Luggages did share a salt, each keyslot wraps its own master key, so a shared unlock key would open
   nothing extra.
 - **Touches.** The first Luggage on a key takes two: one creates the credential, one derives the secret. Every later
-  Luggage reuses the credential and takes one. Hardware-only `cl create --fido2` adds one to verify by reopening.
+  Luggage reuses the credential and takes one. Hardware-only `cl create --fido2-nopin` / `--fido2-pin` adds one to verify by reopening.
   Enrolment looks for the existing credential first, because creating a second one with the same ids could replace
   the first on some keys and break every earlier Luggage.
 - **Destroying it.** `cl key remove` deletes the slot in the `.lug` only; the credential stays. With a PIN set,

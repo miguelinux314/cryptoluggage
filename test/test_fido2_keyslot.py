@@ -385,8 +385,8 @@ class TestFido2Keyslot(unittest.TestCase):
             main = Main(luggage=luggage)
             with unittest.mock.patch(
                     "cryptoluggage.__main__.Fido2Factor",
-                    side_effect=lambda interaction, timeout_ms=None: Fido2Factor(
-                        device=device, interaction=interaction)), \
+                    side_effect=lambda interaction, timeout_ms=None, **kw: Fido2Factor(
+                        device=device, interaction=interaction, **kw)), \
                 unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                     return_value="TRUST"):
                 self.assertTrue(main.trust_hw_key())
@@ -885,6 +885,197 @@ class TestFido2KeyslotReview(unittest.TestCase):
             listed = {s["slot_id"] for s in luggage.list_keyslots()}
             self.assertIn(slot_id, listed)
             self.assertNotIn("forged", listed)
+
+
+class TestFido2NopinAndPinKinds(unittest.TestCase):
+    """`fido2-nopin` (touch only) and `fido2-pin` (touch + the key's PIN): one credential, two
+    hmac-secret secrets, chosen per slot. Software authenticator only - NOT verified on a
+    real PIN-protected key."""
+
+    def setUp(self):
+        self._paths = []
+
+    def tearDown(self):
+        for path in self._paths:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def _create_luggage(self):
+        path = _tmp_lug_path()
+        self._paths.append(path)
+        luggage = Luggage._create_new_for_tests(
+            path=path, passphrase=_random_password(), format_version=2, kdf="pbkdf2",
+            allow_pbkdf2=True)
+        return path, luggage
+
+    @staticmethod
+    def _trust(luggage, device, pin_kind, typed_pin="1234"):
+        """Main.trust_hw_key(pin=...) against the fake device; returns (ok, output)."""
+        main = Main(luggage=luggage)
+        buf = io.StringIO()
+        with unittest.mock.patch(
+                "cryptoluggage.__main__.Fido2Factor",
+                side_effect=lambda interaction, timeout_ms=None, **kw: Fido2Factor(
+                    device=device, interaction=interaction, **kw)), \
+            unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
+                                return_value="TRUST"), \
+            unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                side_effect=lambda *a, **k: bytearray(typed_pin.encode())), \
+                contextlib.redirect_stdout(buf):
+            ok = main.trust_hw_key(pin=pin_kind)
+        return ok, buf.getvalue()
+
+    @staticmethod
+    def _open(path, device, interaction=None):
+        return Luggage(path=path, passphrase=None, try_fido2=True,
+                       fido2_interaction=interaction or Fido2Interaction(), fido2_device=device)
+
+    def test_nopin_slot_on_a_key_with_a_pin_set_is_touch_only(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=False)
+            self.assertTrue(ok, msg=out)
+            slot = [s for s in luggage.list_keyslots() if s["type"] == "fido2"][0]
+            self.assertEqual(slot["uv"], "discouraged")
+        interaction = _AnswerPin("1234")
+        touches = device.touch_count
+        opened = self._open(path, device, interaction)
+        try:
+            self.assertEqual(opened._unlocked_slot_type, "fido2")
+        finally:
+            opened.close()
+        self.assertEqual(device.touch_count, touches + 1)       # one touch, no PIN
+        self.assertEqual(interaction.pin_requests, 0)
+
+    def test_pin_slot_needs_the_pin_and_a_second_touch(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=True)
+            self.assertTrue(ok, msg=out)
+            slot = [s for s in luggage.list_keyslots() if s["type"] == "fido2"][0]
+            self.assertEqual(slot["uv"], "required")
+        # No PIN offered: the touch-only attempt opens nothing and the PIN attempt cannot run.
+        with self.assertRaises(BadPasswordOrCorruptedException):
+            self._open(path, device, Fido2Interaction())
+        touches = device.touch_count
+        interaction = _AnswerPin("1234")
+        opened = self._open(path, device, interaction)
+        try:
+            self.assertEqual(opened._unlocked_slot_type, "fido2")
+        finally:
+            opened.close()
+        self.assertEqual(device.touch_count, touches + 2)       # touch-only try, then the PIN try
+        self.assertGreaterEqual(interaction.pin_requests, 1)
+
+    def test_one_credential_serves_both_kinds_in_one_luggage(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=False)[0])
+            created = device.make_credential_count
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+            self.assertEqual(device.make_credential_count, created)      # credential reused
+            kinds = sorted(s["uv"] for s in luggage.list_keyslots() if s["type"] == "fido2")
+            self.assertEqual(kinds, ["discouraged", "required"])
+            nopin_id = [s["slot_id"] for s in luggage.list_keyslots() if s.get("uv") == "discouraged"][0]
+        # Touch-only is tried first, so it wins when both exist.
+        opened = self._open(path, device, _AnswerPin("1234"))
+        try:
+            self.assertEqual(opened._unlocked_slot_id, nopin_id)
+        finally:
+            opened.close()
+
+    def test_unlock_order_pin_only_luggage_falls_back_to_the_pin(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            pin_id = None
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+            pin_id = [s["slot_id"] for s in luggage.list_keyslots() if s.get("uv") == "required"][0]
+        opened = self._open(path, device, _AnswerPin("1234"))
+        try:
+            self.assertEqual(opened._unlocked_slot_id, pin_id)
+        finally:
+            opened.close()
+
+    def test_pin_kind_refused_when_the_key_has_no_pin(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin=None)
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=True)
+            self.assertFalse(ok)
+            self.assertIn("no PIN set", out)
+            self.assertIn("ykman fido access change-pin", out)
+            self.assertEqual([s["type"] for s in luggage.list_keyslots()], ["passphrase"])
+        self.assertEqual(device.touch_count, 0)
+
+    def test_nopin_kind_refused_when_the_key_enforces_uv(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234", always_uv=True)
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=False)
+            self.assertFalse(ok)
+            self.assertIn("alwaysUv", out)
+            self.assertEqual([s["type"] for s in luggage.list_keyslots()], ["passphrase"])
+        self.assertEqual(device.touch_count, 0)
+
+    def test_pin_kind_works_on_an_always_uv_key(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234", always_uv=True)
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=True)
+            self.assertTrue(ok, msg=out)
+
+    def test_wrong_pin_at_enrolment_enrolls_nothing(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=True, typed_pin="0000")
+            self.assertFalse(ok)
+            self.assertEqual([s["type"] for s in luggage.list_keyslots()], ["passphrase"])
+        self.assertLess(device.pin_retries, 8)
+
+    def test_wrong_pin_at_unlock_burns_exactly_one_retry(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+        self.assertEqual(device.pin_retries, 8)
+        with self.assertRaises(BadPasswordOrCorruptedException):
+            self._open(path, device, _AnswerPin("9999"))
+        self.assertEqual(device.pin_retries, 7)
+
+    def test_pin_slot_opened_by_touch_only_try_on_a_single_secret_key_is_refused(self):
+        """On a key with one CredRandom the touch-only try also unwraps a PIN slot; the UV
+        post-check must refuse it with the clear message."""
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234", single_cred_random=True)
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+        with self.assertRaises(BadPasswordOrCorruptedException) as caught:
+            self._open(path, device, _AnswerPin("1234"))
+        self.assertIn("user-verification state has changed", str(caught.exception))
+        self.assertIn("--fido2-nopin", str(caught.exception))
+
+    def test_key_list_shows_the_two_kinds(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=False)[0])
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                Main(luggage=luggage).list_keyslots()
+        listing = buf.getvalue()
+        self.assertIn("fido2-nopin", listing)
+        self.assertIn("fido2-pin", listing)
+        self.assertRegex(listing, r"fido:[0-9a-f]{8}\b")
+
+    def test_factor_rejects_an_unknown_uv_mode(self):
+        with self.assertRaises(ValueError):
+            Fido2Factor(uv="sometimes")
 
 
 if __name__ == "__main__":

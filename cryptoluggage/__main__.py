@@ -716,6 +716,7 @@ def _format_version_label(format_version: int) -> str:
 
 
 _KEYSLOT_KIND_NAMES = {"passphrase": "passphrase", "fido2": "fido2 (hardware key)",
+                       "fido2-nopin": "fido2-nopin", "fido2-pin": "fido2-pin",
                        "tpm2": "tpm2 (TPM)", "unreadable": "unreadable"}
 
 
@@ -1565,6 +1566,22 @@ def _reject_pin_if_needed(interaction: "CliFido2Interaction", ex: Exception) -> 
             interaction.reject_pin()
             return
         cause = getattr(cause, "cause", None) or cause.__cause__
+
+
+_FIDO2_REMOVED_MESSAGE = ("`--fido2` no longer exists: use --fido2-nopin (touch only) or --fido2-pin "
+                          "(touch + the key's PIN). Nothing was created or enrolled.")
+
+
+def _find_fido2_slot(luggage, interaction, prefer_pin: bool = False):
+    """The slot_id a connected FIDO2 key opens, trying the touch-only mode first and the PIN mode
+    second (or the other way round with prefer_pin), or None. Raises what find_keyslot_for_factor
+    raises."""
+    modes = ("required", "discouraged") if prefer_pin else ("discouraged", "required")
+    for uv in modes:
+        found = luggage.find_keyslot_for_factor(Fido2Factor(interaction=interaction, uv=uv))
+        if found is not None:
+            return found
+    return None
 
 
 def _fido2_udev_diagnostic() -> str:
@@ -3159,7 +3176,7 @@ class Main:
         The copy is independent: it has its own id and master key and is opened with a new
         password that is asked for here (twice) - not with this Luggage's. Because its id
         differs, this Luggage's TPM and hardware-key keyslots do not exist on the copy and
-        cannot open it: enroll them again on the copy with `key add --tpm-machine` / `key add --fido2`.
+        cannot open it: enroll them again on the copy with `key add --tpm-machine` / `key add --fido2-nopin|--fido2-pin`.
         :param force: if not truthy (the default), refuse to overwrite an existing file at
           dest_path. Pass true/--force to allow overwriting.
         """
@@ -3179,7 +3196,7 @@ class Main:
             "The backup is a new, independent Luggage with a different id: it is opened with "
             "the new password you enter now, not with this Luggage's keys. Any TPM key will "
             "not work on it (its id differs), and neither will hardware-key keyslots; enroll "
-            "them again on the copy with `key add --tpm-machine` / `key add --fido2`.")
+            "them again on the copy with `key add --tpm-machine` / `key add --fido2-nopin|--fido2-pin`.")
         if hardware:
             found = " and ".join(f"{n} {name}" for name, n in (
                 ("TPM keyslot(s)", hardware.get("tpm2")),
@@ -3267,8 +3284,7 @@ class Main:
         identify_attempted = False
         if parse_bool_flag(identify):
             try:
-                identified_slot_id = self.luggage.find_keyslot_for_factor(
-                    Fido2Factor(interaction=CliFido2Interaction()))
+                identified_slot_id = _find_fido2_slot(self.luggage, CliFido2Interaction())
                 identify_attempted = True
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not identify a connected FIDO2 key: {ex}")
@@ -3289,13 +3305,15 @@ class Main:
                 counts["unreadable"] = counts.get("unreadable", 0) + 1
                 continue
             kind = slot.get("type")
-            counts[kind] = counts.get(kind, 0) + 1
             details = []
             if kind == "fido2":
-                # What opening it asks of you: the key's touch, plus its PIN/biometric only when the key itself insists.
-                details.append("touch + PIN" if slot.get("uv") == "required" else "touch only")
+                # What opening it asks of you: the key's touch, plus its PIN only for a fido2-pin slot.
+                pin_slot = slot.get("uv") == "required"
+                kind = "fido2-pin" if pin_slot else "fido2-nopin"
+                details.append("touch + PIN" if pin_slot else "touch only")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
+            counts[kind] = counts.get(kind, 0) + 1
             # creation_date: the current field name; created: what a slot enrolled before the
             # rename still carries.
             created = str(slot.get("creation_date") or slot.get("created") or "-")
@@ -3336,11 +3354,12 @@ class Main:
         return None
 
     @autofire.method("key-add", category="keyslots", surfaces="shell", hidden=True)
-    def add_key(self, password: bool = False, fido2: bool = False, tpm_machine: bool = False,
+    def add_key(self, password: bool = False, fido2_nopin: bool = False,
+                fido2_pin: bool = False, tpm_machine: bool = False,
                 tpm_os: bool = False, tpm_session: bool = False,
                 no_auth: bool = False) -> bool:
-        """Add a key: a password (a passphrase you type), a FIDO2 hardware security key, or this
-        machine's TPM.
+        """Add a key: a password (a passphrase you type), a FIDO2 hardware security key (touch
+        only, or touch + its PIN), or this machine's TPM.
 
         Step by step when no kind is given: asks for the kind, then (tpm only) its scope.
         Given directly (at most one), skips straight to that kind's own flow and its
@@ -3348,7 +3367,8 @@ class Main:
         prompts beyond its own typed confirmation; `key add` alone is the full guided wizard.
 
         :param password: add a passphrase keyslot (`pass` is accepted as a short form).
-        :param fido2: add a FIDO2 hardware security key.
+        :param fido2_nopin: add a FIDO2 security key that opens with a touch only.
+        :param fido2_pin: add a FIDO2 security key that opens with a touch and the key's PIN (the key must already have one).
         :param tpm_machine: add a TPM key bound to the firmware (PCR 0-3).
         :param tpm_os: add a TPM key bound to the boot chain (PCR 4,7).
         :param tpm_session: add a TPM key that works until the next reboot.
@@ -3359,14 +3379,15 @@ class Main:
           the other kinds.
         :return: True if a key was enrolled; False if aborted.
         """
-        chosen = [name for name, on in (("--password", password), ("--fido2", fido2),
+        chosen = [name for name, on in (("--password", password), ("--fido2-nopin", fido2_nopin),
+                                        ("--fido2-pin", fido2_pin),
                                         ("--tpm-machine", tpm_machine), ("--tpm-os", tpm_os),
                                         ("--tpm-session", tpm_session)) if on]
         if len(chosen) > 1:
             print(f"Give at most one kind of key, got {', '.join(chosen)}. "
                   "No keyslot was enrolled.")
             return False
-        if no_auth and (password or fido2 or tpm_session):
+        if no_auth and (password or fido2_nopin or fido2_pin or tpm_session):
             if tpm_session:
                 print("--no-auth cannot be combined with --tpm-session: 'session' only means "
                       "anything because the local auth secret (tmpfs) is what expires at "
@@ -3381,7 +3402,8 @@ class Main:
             kind = self._ask_choice("What kind of key?", [
                 ("password", "a passphrase you type"),
                 ("tpm", "this machine's TPM"),
-                ("fido2", "a FIDO2 hardware security key")])
+                ("fido2-nopin", "a FIDO2 security key, touch only"),
+                ("fido2-pin", "a FIDO2 security key, touch + its PIN")])
             if kind is None:
                 return False
             if kind == "tpm":
@@ -3396,11 +3418,12 @@ class Main:
                 tpm_machine, tpm_os, tpm_session = (scope == "machine", scope == "os",
                                                     scope == "session")
             else:
-                password, fido2 = kind == "password", kind == "fido2"
+                password = kind == "password"
+                fido2_nopin, fido2_pin = kind == "fido2-nopin", kind == "fido2-pin"
         if password:
             return self.add_keyslot()
-        if fido2:
-            return self.trust_hw_key()
+        if fido2_nopin or fido2_pin:
+            return self.trust_hw_key(pin=fido2_pin)
         return self.add_tpm(machine=tpm_machine, os=tpm_os, session=tpm_session,
                             no_auth=no_auth)
 
@@ -3479,8 +3502,10 @@ class Main:
             # never held a reference to in the first place (_master_key_from_keyslots
             # returns only the winning slot_type string - see its own docstring).
             try:
-                matched = self.luggage.find_keyslot_for_factor(
-                    Fido2Factor(interaction=CliFido2Interaction()))
+                session_slot = next((slot for slot in self.luggage.list_keyslots()
+                                     if slot.get("slot_id") == self.luggage._unlocked_slot_id), {})
+                matched = _find_fido2_slot(self.luggage, CliFido2Interaction(),
+                                           prefer_pin=session_slot.get("uv") == "required")
             except (KeyslotError, Fido2NotAvailableError) as ex:
                 print(f"Could not re-verify this session's FIDO2 key: {ex}")
                 return False
@@ -3647,11 +3672,14 @@ class Main:
             print(f"  {_short_slot_id(slot['slot_id'])}  {slot.get('type')}{device_note}  created {created}")
         return False
 
-    def trust_hw_key(self, confirm: bool = True, interaction=None, extra_touches: int = 0) -> bool:
+    def trust_hw_key(self, confirm: bool = True, interaction=None, extra_touches: int = 0,
+                     pin: bool = False) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
-        Opening with it is touch-only, no PIN, by default (see README's "Hardware key
-        (FIDO2)" section for the accepted risk this implies).
+        Without pin (`key add --fido2-nopin`) opening it is touch-only, no PIN (see README's
+        "Hardware key (FIDO2)" section for the accepted risk this implies); refused on a key that
+        enforces user verification (alwaysUv). With pin (`--fido2-pin`) opening needs the touch and
+        the key's PIN; refused when the key has no PIN set (cryptoluggage never sets one).
 
         The key's own secret (its cryptoluggage credential's hmac-secret output) derives the
         unlock key internally - nothing about it is stored in the clear, not even that a
@@ -3664,6 +3692,7 @@ class Main:
           already asked for a stronger one that covers the same warnings).
         :param interaction: share one CliFido2Interaction with the caller, so touch numbers continue.
         :param extra_touches: touches the caller will ask for after this enrolment (counted in "touch n/N").
+        :param pin: enroll the touch + PIN kind (userVerification required) instead of touch only.
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
         if not self.luggage.envelope_active:
@@ -3671,7 +3700,8 @@ class Main:
                   "cannot be enrolled on it. Run `luggage upgrade` first.")
             return False
         interaction = interaction or CliFido2Interaction()
-        factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS)
+        factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS,
+                             uv="required" if pin else "discouraged")
         interaction.factor = factor
         interaction.extra_touches = extra_touches
         try:
@@ -3693,14 +3723,25 @@ class Main:
             print("This device does not support resident (discoverable) credentials, which "
                   "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
             return False
+        if pin and not info.options.get("clientPin"):
+            print("This key has no PIN set, so it cannot be a fido2-pin key. Set one with "
+                  "`ykman fido access change-pin` and try again (or use --fido2-nopin). "
+                  "No keyslot was enrolled.")
+            return False
+        if not pin and info.options.get("alwaysUv"):
+            print("This key enforces user verification (alwaysUv), so it cannot give a touch-only "
+                  "slot. Use --fido2-pin, or turn alwaysUv off (`ykman fido config toggle-always-uv`). "
+                  "No keyslot was enrolled.")
+            return False
         product = factor.product_name or "this security key"
-        print(f"Key: {product}, {uv_capability_message(factor.uv_capability())}")
+        print(f"Key: {product}, " + ("PIN set." if pin else uv_capability_message(factor.uv_capability())))
         if confirm:
             confirm_text = "TRUST"
             _print_message_box(
-                "Opening will need only this key and a touch (no PIN).\n"
-                "• Anyone who can touch it while it is plugged in can open this Luggage.\n"
-                "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
+                ("Opening will need this key, a touch and its PIN.\n" if pin else
+                 "Opening will need only this key and a touch (no PIN).\n"
+                 "• Anyone who can touch it while it is plugged in can open this Luggage.\n")
+                + "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
                 "so keep another way in.",
                 style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
@@ -3710,7 +3751,7 @@ class Main:
                 return False
         interaction.numbered = True
         try:
-            factor.enroll_or_reuse_credential(self.luggage.params.luggage_id)
+            factor.enroll_or_reuse_credential(self.luggage.params.luggage_id, require_uv_match=True)
             interaction.acknowledge_touch()
             slot_id = self.luggage.enroll_keyslot(factor)
             interaction.acknowledge_touch()
@@ -4388,8 +4429,8 @@ def _remove_failed_creation(path: str) -> None:
 
 def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | None",
                                   no_auth: bool):
-    """`cl create <path> --fido2 | --tpm-machine | --tpm-os`: a Luggage whose ONLY keyslot is a
-    hardware one.
+    """`cl create <path> --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os`: a Luggage whose
+    ONLY keyslot is a hardware one (for "fido", mode is "nopin" or "pin").
 
     The library always creates the first keyslot as a passphrase one, so: create with a random
     throw-away passphrase (never shown or stored), enroll the hardware keyslot through the very
@@ -4404,8 +4445,11 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         print(f"Only a FIDO2 key or the TPM can be the sole keyslot, got {keyslot!r}.")
         sys.exit(-1)
     if keyslot == "fido":
-        if mode is not None or no_auth:
+        if no_auth:
             print("--no-auth only applies to the TPM keyslot.")
+            sys.exit(-1)
+        if mode not in ("nopin", "pin"):
+            print("A FIDO2 keyslot needs --fido2-nopin (touch only) or --fido2-pin (touch + the key's PIN).")
             sys.exit(-1)
     else:
         mode = (mode or "").strip().lower()
@@ -4421,7 +4465,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     lapse = ("a lost or reset key" if keyslot == "fido" else
              "a TPM reset or a firmware change" if mode == "machine" else
              "a TPM reset or a boot-chain (bootloader/Secure Boot) change")
-    access = ("anyone who can touch the plugged-in key can open it (no PIN)"
+    access = (("anyone who can touch the plugged-in key can open it (no PIN)" if mode == "nopin" else
+               "anyone with the plugged-in key and its PIN can open it")
               if keyslot == "fido" else
               "anyone who can run commands as you on this machine can open it, unattended")
     _print_message_box(
@@ -4450,7 +4495,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         main = Main(luggage=luggage)
         touch_interaction = CliFido2Interaction()      # one object: touches are numbered across the whole flow
         if keyslot == "fido":
-            enrolled = main.trust_hw_key(confirm=False, interaction=touch_interaction, extra_touches=1)
+            enrolled = main.trust_hw_key(confirm=False, interaction=touch_interaction, extra_touches=1,
+                                         pin=(mode == "pin"))
         else:
             enrolled = main.add_tpm(machine=(mode == "machine"), os=(mode == "os"),
                                     no_auth=no_auth, confirm=False)
@@ -4468,7 +4514,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         print("Verifying that it opens the Luggage on its own...")
         try:
             if keyslot == "fido":
-                touch_interaction.fixed_total = touch_interaction.touches + 1
+                # A PIN slot is found by the second, PIN-mode attempt: one extra touch (the touch-only try).
+                touch_interaction.fixed_total = touch_interaction.touches + (2 if mode == "pin" else 1)
                 try:
                     luggage = _try_fido2_open(create_path, legacy=False, no_fido2=False,
                                               force_fido2=True, interaction=touch_interaction)
@@ -5254,8 +5301,13 @@ def _build_invocation_parser():
         "reset or (for the TPM ones) a firmware/boot change means the data is gone for good. On any "
         "failure the new file is deleted.").add_mutually_exclusive_group()
     hardware_only.add_argument(
-        "--fido2", action="store_true", default=False, dest="fido2",
-        help="No passphrase: the only keyslot is a FIDO2 security key. Asks for no typed word (the touch confirms); a lost or reset key loses the data for good.")
+        "--fido2-nopin", action="store_true", default=False, dest="fido2_nopin",
+        help="No passphrase: the only keyslot is a FIDO2 security key, opened by a touch only. Asks for no typed word (the touch confirms); a lost or reset key loses the data for good.")
+    hardware_only.add_argument(
+        "--fido2-pin", action="store_true", default=False, dest="fido2_pin",
+        help="No passphrase: the only keyslot is a FIDO2 security key, opened by a touch and its PIN (the key must already have a PIN). Asks for no typed word (the touch confirms); a lost or reset key loses the data for good.")
+    hardware_only.add_argument(
+        "--fido2", action="store_true", default=False, dest="fido2_removed", help=argparse.SUPPRESS)
     hardware_only.add_argument(
         "--tpm-machine", action="store_true", default=False, dest="tpm_machine",
         help="No passphrase: the only keyslot is this machine's TPM, bound to the firmware (PCR 0-3). Asks for a typed HARDWARE; a TPM reset or firmware change loses the data for good.")
@@ -5446,8 +5498,12 @@ def __main__():
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)
+        if options.fido2_removed:
+            print(_FIDO2_REMOVED_MESSAGE)
+            sys.exit(-1)
         hardware_keyslot, hardware_mode = (
-            ("fido", None) if options.fido2 else
+            ("fido", "nopin") if options.fido2_nopin else
+            ("fido", "pin") if options.fido2_pin else
             ("tpm", "machine") if options.tpm_machine else
             ("tpm", "os") if options.tpm_os else (None, None))
         # Refuses to create anything until the passphrase is fully set up: typed, shown the

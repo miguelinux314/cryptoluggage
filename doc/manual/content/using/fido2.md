@@ -9,7 +9,7 @@ non-extractable PRF through the `hmac-secret` extension: the same touch that unl
 `systemd-cryptenroll --fido2-device` derives cryptoluggage's key-encryption key, per Luggage.
 
 ```text
-$ cl key add vault.lug --fido2
+$ cl key add vault.lug --fido2-nopin
 Found: YubiKey 5 NFC (AAGUID ...)
 this key has no PIN or biometric capability at all - it will always be touch-only ...
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -26,12 +26,15 @@ Enrolled keyslot 9c4e1a. It can now open this Luggage on its own.
 
 | Fact | Consequence |
 |---|---|
-| Touch-only by default | possession + touch is the whole boundary; set a PIN on the key yourself for more |
+| `fido2-nopin` | touch only: possession + touch is the whole boundary. Refused on a key that forces a PIN (`alwaysUv`) |
+| `fido2-pin` | touch + the key's PIN. The key must already have a PIN (`ykman fido access change-pin`); cryptoluggage never sets one |
+| One PIN per key | there is no separate admin password. A CTAP 2.1 key keeps one secret per mode on the same credential, so each Luggage chooses touch-only or PIN per slot |
 | One resident credential per key, shared by every Luggage | **resetting the key kills every FIDO2 slot at once** (`ykman fido reset`, or 8 wrong PINs from *any* application) |
 | `key rm` removes this Luggage's wrapped copy only | the credential on the key stays; `ykman fido credentials delete` removes it everywhere |
-| `alwaysUv` keys | the enrolment tells you whether the key is always-touch, could gain a PIN later (a risk: the slot would silently stop working), or already needs one |
+| Key policy changes | the enrolment says whether the key has a PIN or not. A slot whose recorded mode differs from what the key now does is refused with a clear message; re-enrol it |
 
-`cl open` tries an enrolled key before asking for a passphrase, falling back to the prompt on failure or Ctrl-C.
+`cl open` tries an enrolled key before asking for a passphrase, falling back to the prompt on failure or Ctrl-C. It cannot know
+a slot's mode beforehand, so it tries touch-only first; if no slot opens, it asks for the PIN and one more touch.
 
 | Option | |
 |---|---|

@@ -5872,9 +5872,15 @@ class Luggage:
             if (try_fido2 and fido2_interaction is not None
                     and not os.environ.get("CRYPTOLUGGAGE_NO_FIDO2")):
                 from .fido2_keyslot import Fido2Factor
+                # Unlock cannot know a slot's mode (labels are encrypted): touch-only first,
+                # then - only if no slot opened - the PIN mode (PIN prompt + another touch).
+                touch_only = Fido2Factor(
+                    interaction=fido2_interaction, device=fido2_device,
+                    device_source=fido2_device_source, uv="discouraged")
+                factors.append(touch_only)
                 factors.append(Fido2Factor(
                     interaction=fido2_interaction, device=fido2_device,
-                    device_source=fido2_device_source))
+                    device_source=fido2_device_source, uv="required", after=touch_only))
             if not factors:
                 raise ValueError(
                     "No unlock factor given: pass a passphrase, or leave try_tpm=True, or give "
@@ -5893,9 +5899,9 @@ class Luggage:
             # winning slot's label is decrypted here, with the master key just unwrapped
             # above, and handed to the matching factor instance from OUR OWN factors list
             # (never the string _master_key_from_keyslots returns) for one last look.
-            winning_factor = next(
-                (factor for factor in factors if factor.slot_type == self._unlocked_slot_type),
-                None)
+            winning_factors = [factor for factor in factors
+                               if factor.slot_type == self._unlocked_slot_type]
+            winning_factor = winning_factors[0] if winning_factors else None
             # Skip the extra label decrypt entirely for a factor that does not override this
             # hook (PassphraseFactor, today) - no behavior change, and no cost, on the
             # ubiquitous passphrase-only path.
@@ -5905,7 +5911,10 @@ class Luggage:
                 (slot for slot in slots if slot.get("slot_id") == self._unlocked_slot_id), None
             ) if needs_post_check else None
             if winning_slot is not None:
-                self._run_post_unlock_check(winning_factor, winning_slot, master_key)
+                # Several factors may share a slot_type (the two FIDO2 modes): each one only
+                # knows the slots it opened itself, so the check is a no-op for the others.
+                for factor in winning_factors:
+                    self._run_post_unlock_check(factor, winning_slot, master_key)
         else:
             if passphrase is None:
                 raise ValueError("This is a format_version 1 Luggage: it requires a passphrase.")

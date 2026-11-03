@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`cl create <path> --fido2 | --tpm-machine | --tpm-os`: a Luggage whose only keyslot is a hardware one.
+"""`cl create <path> --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os`: a Luggage whose only keyslot is a hardware one.
 
 Never touches real hardware: the FIDO2 key is test/fake_fido2.py's software authenticator, the
 TPM is test/fake_tpm2's fake tpm2-tools behind the direct backend (same seams as
@@ -68,7 +68,8 @@ class _Base(test_tpmd.FakeTpmTestCase):
                 "cryptoluggage.__main__.Fido2Factor",
                 side_effect=lambda interaction=None, timeout_ms=None, **kw: Fido2Factor(
                     device=device, interaction=interaction,
-                    allow_low_pin_retries=kw.get("allow_low_pin_retries", False))), \
+                    allow_low_pin_retries=kw.get("allow_low_pin_retries", False),
+                    uv=kw.get("uv", "discouraged"))), \
             unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt",
                                 side_effect=answer), \
                 contextlib.redirect_stdout(out):
@@ -86,7 +87,7 @@ class _Base(test_tpmd.FakeTpmTestCase):
 class TestFidoOnlyCreate(_Base):
     def test_one_fido_slot_opens_with_the_device_and_no_passphrase(self):
         device = FakeCtap2Device(product_name="Fake Key")
-        luggage, out, code = self._create("fido", device=device)
+        luggage, out, code = self._create("fido", mode="nopin", device=device)
         self.assertIsNone(code, msg=out)
         luggage.close()
         slots = Luggage.public_keyslot_counts(self.path)
@@ -102,7 +103,7 @@ class TestFidoOnlyCreate(_Base):
     def test_no_passphrase_prompt_and_no_strength_bar(self):
         with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes") as getpass, \
                 unittest.mock.patch("cryptoluggage.__main__.print_strength_bar") as bar:
-            luggage, out, code = self._create("fido")
+            luggage, out, code = self._create("fido", mode="nopin")
         self.assertIsNone(code, msg=out)
         luggage.close()
         getpass.assert_not_called()
@@ -111,14 +112,14 @@ class TestFidoOnlyCreate(_Base):
         self.assertIn("NO passphrase", out)
 
     def test_fido_asks_no_typed_confirmation(self):
-        luggage, out, code = self._create("fido", typed=())
+        luggage, out, code = self._create("fido", mode="nopin", typed=())
         self.assertIsNone(code, msg=out)
         luggage.close()
         self.assertEqual(self.prompts, [])
 
     def test_failed_enrolment_leaves_no_file(self):
         with unittest.mock.patch.object(Main, "trust_hw_key", return_value=False):
-            luggage, out, code = self._create("fido")
+            luggage, out, code = self._create("fido", mode="nopin")
         self.assertIsNone(luggage)
         self.assertNotEqual(code, 0)
         self.assertIn("NOT created", out)
@@ -126,10 +127,48 @@ class TestFidoOnlyCreate(_Base):
 
     def test_failed_verification_leaves_no_file(self):
         with unittest.mock.patch("cryptoluggage.__main__._try_fido2_open", return_value=None):
-            luggage, out, code = self._create("fido")
+            luggage, out, code = self._create("fido", mode="nopin")
         self.assertIsNone(luggage)
         self.assertNotEqual(code, 0)
         self.assertIn("reopening", out)
+        self._assert_no_files()
+
+    def test_pin_kind_makes_one_pin_slot_that_needs_the_pin(self):
+        device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                 side_effect=lambda *a, **k: bytearray(b"1234")):
+            luggage, out, code = self._create("fido", mode="pin", device=device)
+        self.assertIsNone(code, msg=out)
+        try:
+            slots = luggage.list_keyslots()
+            self.assertEqual([(s["type"], s["uv"]) for s in slots], [("fido2", "required")])
+        finally:
+            luggage.close()
+        self.assertEqual(self.prompts, [])           # still no typed word
+        self.assertIn("PIN", out)
+
+    def test_pin_kind_on_a_key_without_a_pin_leaves_no_file(self):
+        device = FakeCtap2Device(product_name="Fake Key", pin=None)
+        luggage, out, code = self._create("fido", mode="pin", device=device)
+        self.assertIsNone(luggage)
+        self.assertNotEqual(code, 0)
+        self.assertIn("ykman fido access change-pin", out)
+        self._assert_no_files()
+        self.assertEqual(device.touch_count, 0)
+
+    def test_nopin_kind_on_an_always_uv_key_leaves_no_file(self):
+        device = FakeCtap2Device(product_name="Fake Key", pin="1234", always_uv=True)
+        luggage, out, code = self._create("fido", mode="nopin", device=device)
+        self.assertIsNone(luggage)
+        self.assertNotEqual(code, 0)
+        self.assertIn("alwaysUv", out)
+        self._assert_no_files()
+
+    def test_fido_needs_one_of_the_two_modes(self):
+        luggage, out, code = self._create("fido", typed=())
+        self.assertIsNone(luggage)
+        self.assertNotEqual(code, 0)
+        self.assertIn("--fido2-nopin", out)
         self._assert_no_files()
 
     def test_mode_and_no_auth_refused_for_fido(self):
@@ -213,7 +252,7 @@ class TestCliSurface(unittest.TestCase):
         for argv in (["create", "-h"], ["luggage", "create", "-h"]):
             result = self._run(*argv)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            for option in ("--fido2", "--tpm-machine", "--tpm-os"):
+            for option in ("--fido2-nopin", "--fido2-pin", "--tpm-machine", "--tpm-os"):
                 self.assertIn(option, result.stdout, msg=" ".join(argv))
 
     def test_truncated_help_flag_still_shows_the_boxed_help(self):
@@ -225,9 +264,20 @@ class TestCliSurface(unittest.TestCase):
     def test_the_three_options_exclude_each_other_and_create_nothing(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
-        result = self._run("create", path, "--tpm-os", "--fido2")
+        result = self._run("create", path, "--tpm-os", "--fido2-nopin")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(os.path.exists(path))
+
+    def test_removed_fido2_spelling_is_refused_in_one_line(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        for argv in (["create", path, "--fido2"], ["luggage", "create", path, "--fido2"]):
+            result = self._run(*argv)
+            self.assertNotEqual(result.returncode, 0, msg=argv)
+            self.assertIn("--fido2-nopin", result.stdout, msg=result.stdout + result.stderr)
+            self.assertIn("--fido2-pin", result.stdout)
+            self.assertNotIn("Traceback", result.stdout + result.stderr)
+            self.assertFalse(os.path.exists(path))
 
     def test_old_option_names_are_gone(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")
@@ -249,7 +299,7 @@ class TestCliSurface(unittest.TestCase):
 
 class TestOpenWithoutPassphraseSlot(_Base):
     def test_open_failure_is_a_clear_message_not_a_prompt_or_traceback(self):
-        luggage, out, code = self._create("fido")
+        luggage, out, code = self._create("fido", mode="nopin")
         self.assertIsNone(code, msg=out)
         luggage.close()
         from cryptoluggage.__main__ import _open_luggage_or_exit

@@ -12,7 +12,13 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 
 Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
 
-## List
+## Command group `key`
+
+```cl-example
+$ cl help key
+```
+
+### list
 
 `HOST` is the node that created the key (Luggages from before 4.0.1 show `-`). Everything here is stored
 *inside* the encryption: `key list` needs the passphrase.
@@ -24,7 +30,22 @@ $ cl key add vault.lug --pass
 $ cl key list vault.lug
 ```
 
-## Remove
+```cl-example
+$ cl key list -h
+```
+
+### add
+
+Adds a keyslot: `--password` (short `--pass`) for a second passphrase, or one of the hardware options in the table
+above. With no option it walks you through the choice. The hardware kinds are covered in [FIDO2](fido2.md) and
+[TPM](tpm.md); the example above added a passphrase one.
+
+```cl-example
+$ cl key add -h
+```
+
+
+### remove
 
 Use the 6-character id, or any unique prefix of 4+ characters. `rm` is short for `remove`. No passphrase is
 asked again: if you lost one way in, you must still be able to clean up its slot.
@@ -37,7 +58,11 @@ asked again: if you lost one way in, you must still be able to clean up its slot
     Revoking a slot removes a way *in*. It does not re-encrypt the Luggage, so it is no remedy for a key someone
     already extracted. If the master key is what you fear is compromised, make a new Luggage (`luggage backup`).
 
-## Change the passphrase
+```cl-example
+$ cl key remove -h
+```
+
+### pass
 
 ```cl-example
 @fresh
@@ -46,6 +71,11 @@ $ cl key pass vault.lug
 ```
 
 A `.bak` copy is taken first and the new passphrase uses the current strongest KDF.
+
+```cl-example
+$ cl key pass -h
+```
+
 
 ## A Luggage with a single hardware keyslot
 

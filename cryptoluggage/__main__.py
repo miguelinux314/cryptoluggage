@@ -1409,7 +1409,7 @@ _ACTIVE_WORKING = None
 class _Working:
     """A one-line status for a step that can take a while (a key touch, a TPM round trip, the
     passphrase's key derivation): `Trying the TPM... ◓ 1.4s` animating on a real terminal, then
-    replaced in place by the outcome (`*click*`, followed by the open-padlock logo / `Error (...)`). Without a terminal
+    replaced in place by the outcome (`*click*` / `Error (...)`). Without a terminal
     (piped, redirected, tests) nothing animates: the label is printed once and the outcome
     appended, so captured output stays plain text.
 
@@ -1484,11 +1484,8 @@ class _Working:
         self._stream.flush()
 
     def unlocked(self) -> None:
-        """Finishes the status line with "*click*", then - a blank row below it, no other
-        text - the open-padlock logo: the one visual cue that this Luggage is now unlocked."""
+        """Finishes the status line with "*click*" (no logo: the output stays concise)."""
         self.finish(_UNLOCKED_TEXT)
-        print(flush=True)
-        _print_logo(open=True)
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if not self._finished:

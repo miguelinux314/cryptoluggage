@@ -1,10 +1,7 @@
 # Interactive shell
 
 `cl open vault.lug` asks for the passphrase, shows the System and Luggage info boxes, and lands on
-a prompt. (`cl create` makes the Luggage and exits; open it afterwards.)
-
-The shell runs on the terminal's alternate screen (like `vim` or `less`): when you quit, everything it showed, secrets
-included, is gone from the screen and the scrollback. One-shot commands such as `cl secret cat` print normally. Every command exists both one-shot (`cl <group> <cmd> <path> ...`) and inside the shell
+a prompt. (`cl create` makes the Luggage and exits; open it afterwards.) Every command exists both one-shot (`cl <group> <cmd> <path> ...`) and inside the shell
 (`<group> <cmd> ...`, no path: the Luggage is open; options are plain words, `--flags` work too).
 
 ```text

@@ -1,4 +1,4 @@
-@cut ^Get:1 .*InRelease | ^Installing: => -
+@cut ^Get:1 .*InRelease | ^Installing: => [... apt update and apt install run ...]
 @cut ^Installing dependencies: | ^Collecting cryptoluggage => -
 @cut ^Collecting cryptoluggage | ^Successfully installed => [... pip install runs ...]
 @drop ^(Trying to pull|Getting image|Copying (blob|config)|Writing manifest|WARNING: apt)

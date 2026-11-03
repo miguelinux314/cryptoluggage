@@ -37,6 +37,25 @@ def _cut(text: str, start: re.Pattern, end: re.Pattern, marker: str = "...") -> 
     return "\n".join(kept)
 
 
+def _unwrap(text: str, cols: int = 96) -> str:    # 96 = the recording terminal's width (clrun.run)
+    """The terminal hard-wraps at cols, which can split a word (`prom` / `pt_toolkit`). Join a line that is exactly
+    cols wide with the next one, then re-wrap the joined text at word boundaries."""
+    import textwrap
+    out, buffer = [], ""
+    for line in text.split("\n"):
+        buffer += line
+        if len(_plain(line)) == cols and "\x1b" not in line:
+            continue
+        out.extend(textwrap.wrap(buffer, width=cols, break_long_words=False, break_on_hyphens=False) or [""]
+                   if len(buffer) > cols else [buffer])
+        buffer = ""
+    if buffer:
+        out.append(buffer)
+    # no blank line right before a "[... ...]" marker
+    out = [l for i, l in enumerate(out) if not (l == "" and i + 1 < len(out) and out[i + 1].startswith("[..."))]
+    return "\n".join(out)
+
+
 if __name__ == "__main__":
     name = sys.argv[1]
     source = (HERE / "recorded" / f"{name}.cl").read_text()
@@ -59,6 +78,6 @@ if __name__ == "__main__":
             lines = step["out"].split("\n")
             if len(lines) > head + tail:
                 step["out"] = "\n".join([*lines[:head], "...", *lines[-tail:]])
-        step["out"] = re.sub(r"\n{3,}", "\n\n", step["out"]).strip("\n")
+        step["out"] = _unwrap(re.sub(r"\n{3,}", "\n\n", step["out"]).strip("\n"))
     out_file.write_text(json.dumps(shown, indent=1, ensure_ascii=False))
     print(f"recorded {len(shown)} step(s) -> recorded/{name}.json")

@@ -414,6 +414,7 @@ class KebabFlagFire(autofire.AutoFire):
                             for s in new:
                                 sp._option_string_actions[s] = a
                             a.option_strings = new
+        autofire.raise_usage_errors(parser)
         return parser
 
 

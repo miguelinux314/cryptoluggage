@@ -7990,7 +7990,9 @@ class TestCliCreateDefaults(unittest.TestCase):
                 [sys.executable, "-m", "cryptoluggage", "open", path, "--exit-after-create"],
                 input=f"{password}\n", text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("unrecognized arguments", result.stdout + result.stderr)
+            self.assertIn("cl open: unknown option", result.stdout)
+            self.assertIn("--exit-after-create", result.stdout)
+            self.assertNotIn("usage:", result.stdout + result.stderr)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -11770,28 +11772,104 @@ class TestCommandGroups(unittest.TestCase):
                 if os.path.exists(p):
                     os.remove(p)
 
-    def test_cli_argparse_errors_use_the_visible_command_names(self):
-        """argparse's own usage/error lines (missing or unrecognized arguments) must name
-        commands as the user types them, never by the internal registry names, and never
-        list the internal names as choices."""
+    def test_cli_usage_errors_are_styled_boxes_with_the_command_card(self):
+        """Missing, extra or unknown arguments end in an error box naming the command as the
+        user types it, then that command's help card - never argparse's raw usage/error text,
+        never an internal registry name - and exit status 2."""
         import cryptoluggage.__main__ as main_module
         internal = [c.name for c in main_module.cli_fire.commands(surface="cli")
                     if cli_groups.is_hidden(c)]
         self.assertTrue(internal)
-        for argv, expected in ((["sign", "verify", "x.lug"], "usage: cl sign verify"),
-                               (["key", "remove", "x.lug", "a", "b", "c"],
-                                "usage: cl <group> <subcommand>"),
-                               (["key", "add", "x.lug", "a", "b", "c", "d"],
-                                "usage: cl <group> <subcommand>"),
-                               (["secret", "cat", "x.lug"], "usage: cl scat")):
+        for argv, title, body, card_usage in (
+                (["icat"], "cl icat: missing arguments", "Missing: luggage_path, virtual_path.",
+                 "cl icat <luggage_path> <virtual_path> [--width]"),
+                (["secret", "cat"], "cl secret cat: missing arguments",
+                 "Missing: luggage_path, secret_key.", "cl secret cat <luggage_path> <secret_key>"),
+                (["secret", "cat", "x.lug"], "cl secret cat: missing arguments",
+                 "Missing: secret_key.", "cl secret cat <luggage_path> <secret_key>"),
+                (["sign", "verify", "x.lug"], "cl sign verify: missing arguments",
+                 "Missing:", "cl sign verify"),
+                (["key", "remove", "x.lug", "a", "b", "c"], "cl key remove: too many arguments",
+                 "Unexpected:", "cl key remove"),
+                (["key", "add", "x.lug", "--nope"], "cl key add: unknown option",
+                 "Unknown option: --nope.", "cl key add <luggage_path>"),
+                (["open"], "cl open: missing arguments", "Missing: luggage_path.",
+                 "cl open <luggage_path>"),
+                (["open", "x.lug", "--zz"], "cl open: unknown option", "Unknown option: --zz.",
+                 "cl open <luggage_path>")):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code, out = self._cl_run(argv, [])
             text = out + err.getvalue()
             self.assertEqual(code, 2, msg=argv)
-            self.assertIn(expected, text, msg=argv)
+            self.assertIn(title, text, msg=argv)
+            self.assertIn(body, text, msg=argv)
+            self.assertIn(card_usage, text, msg=argv)
+            self.assertIn("Usage", text, msg=argv)
+            self.assertNotIn("usage:", text, msg=argv)
+            self.assertNotIn("error:", text, msg=argv)
             for name in internal:
                 self.assertNotIn(name, text, msg=(argv, name))
+
+    def test_leaf_card_has_description_arguments_and_example_rows(self):
+        def run(*args):
+            return subprocess.run([sys.executable, "-m", "cryptoluggage", *args],
+                                  capture_output=True, text=True)
+        result = run("file", "icat", "-h")
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        out = result.stdout
+        # Summary, Description (inside the box now), Usage, one row per argument AND option,
+        # Example - in that order.
+        order = [out.index(word) for word in
+                 ("Summary", "Description", "Usage", "luggage_path :", "virtual_path :",
+                  "--width :", "Example")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("kitty terminal's `kitten`", out.split("Usage")[0])
+        self.assertIn("cl file icat vault.lug /img/logo.png --width 40", out)
+        self.assertEqual(out.rstrip().splitlines()[-1][0], "╰")      # nothing below the box
+        # A command with nothing to describe has no Description row, and no repeated rows.
+        out = run("secret", "cat", "-h").stdout
+        self.assertNotIn("Description", out)
+        self.assertIn("secret_key : name or index of the secret.", out)
+        self.assertIn("Example : cl secret cat vault.lug github", out)
+        # The options of a flag-style command are rows too (and `key add`'s example).
+        out = run("key", "add", "-h").stdout
+        self.assertIn("--tpm-machine :", out)
+        self.assertIn("Example : cl key add vault.lug --password", out)
+
+    def test_prompt_leaf_card_has_no_cl_prefix_and_no_luggage_path(self):
+        main = Main(luggage=None)
+
+        def capture(tokens):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main.dispatch_tokens(tokens)
+            return buf.getvalue()
+        if True:
+            printed = capture(["help", "icat"])
+            self.assertIn("Description", printed)
+            self.assertIn("Usage : icat <virtual_path> [width]", printed)
+            self.assertIn("Example : icat /img/logo.png 40", printed)
+            self.assertNotIn("cl ", printed)
+            self.assertNotIn("luggage_path", printed)
+            printed = capture(["help", "ecp"])
+            self.assertIn("Example : ecp /img/logo.png ./logo.png --force", printed)
+
+    def test_every_parameter_of_every_command_has_a_description(self):
+        """The card shows one row per argument and option; none may be blank."""
+        import cryptoluggage.__main__ as main_module
+        commands = [(c, "cli") for c in main_module.cli_fire.commands(surface="cli")]
+        commands += [(c, "shell") for c in main_module.cli_fire.commands(surface="shell")]
+        commands += [(c, "shell") for c in Main(luggage=None).fire.commands(surface="shell")]
+        checked = 0
+        for cmd, surface in commands:
+            _, doc_rows = main_module._split_docstring_params(
+                main_module._summary_and_detail(cmd)[1])
+            rows = main_module._command_arg_rows(cmd, surface, doc_rows, with_resource=True)
+            for label, text in rows:
+                self.assertTrue(text and text.strip(), msg=(cmd.name, label))
+                checked += 1
+        self.assertGreater(checked, 50)
 
     def test_force_word_and_backup_refusal_exit_code(self):
         """README: `secret export out.csv force` at the prompt; `file extract`/`luggage backup`

@@ -2,6 +2,13 @@
 
 ## v4.0.1 - Under development
 
+### Changed: command help cards list every argument; usage errors are boxes
+- The help card of a single command (`cl file icat -h`, `cl help scat`, and the same at the prompt) is now one box with
+  Summary, Description (the rest of the docstring, no longer printed below the box), Usage, one row per argument and option,
+  and a copy-pasteable Example. A command run with missing, extra or unknown arguments (`cl icat`, `cl secret cat`) prints a
+  one-line error box (`cl icat: missing arguments`) followed by that card, and exits with status 2 as before; argparse's raw
+  `usage:` / `error:` text is gone.
+
 ### Changed: FIDO2 credential user id
 - New FIDO2 credentials use user id `rincewind` (relying-party id still `cryptoluggage`), replacing the former
   `cryptoluggage-fido2-user-v1`. Existing credentials keep working: unlock finds any resident credential of the

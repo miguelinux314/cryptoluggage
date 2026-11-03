@@ -4755,47 +4755,159 @@ def _split_docstring_params(detail: str) -> tuple:
     return "\n".join(text_lines).strip(), params
 
 
+# Short descriptions of the standard parameter names, used for a command's card when its
+# docstring has no `:param` line for that name (the docstring text always wins). Every
+# parameter of every registered command must have one way or the other (tested).
+_PARAM_DESCRIPTIONS = {
+    "luggage_path": "the .lug file (Luggage) to work on.",
+    "secret_key": "name or index of the secret.",
+    "secret": "name or index of the secret.",
+    "virtual_path": "path of the file or directory inside the Luggage.",
+    "source_path": "path inside the Luggage of the file or directory to move.",
+    "target_path": "path inside the Luggage to move it into.",
+    "output_path": "path on disk to write to.",
+    "disk_path": "path on disk of the file or directory to import.",
+    "disk_file": "path on disk of the file to attach.",
+    "csv_path": "path on disk of the CSV file.",
+    "dest_path": "path on disk of the new file to write.",
+    "file": "path on disk of the file.",
+    "attachments_dir": "directory on disk for attachment files.",
+    "filter": "only show entries containing this text.",
+    "prefix": "text a line must start with to be used (default: pass:).",
+    "kdf": "key derivation function for the upgraded Luggage (default: this version's strongest).",
+    "force": "skip the confirmation.",
+    "replace": "replace what is already there instead of refusing.",
+    "identity": "which identity: its 1-based number, name or user.",
+    "identities": "identities to use, by name or username (comma-separated for several).",
+    "attachment": "name or 1-based number of the attachment.",
+    "name": "name to give it.",
+    "type": "type to give it.",
+    "width": "maximum width, in terminal cells (columns).",
+    "length": "number of characters.",
+    "alphabet_type": "which characters to use: full, alpha or safe.",
+    "slot_id": "id of the keyslot (see `key list`).",
+    "lazy": "only if the automatic thresholds are already met.",
+    "identify": "also say which keyslot a connected FIDO2 key opens.",
+    "password": "a passphrase keyslot.",
+    "fido2_nopin": "a FIDO2 security key that opens with a touch only.",
+    "fido2_pin": "a FIDO2 security key that opens with a touch and its PIN.",
+    "tpm_machine": "a TPM key bound to the firmware.",
+    "tpm_os": "a TPM key bound to the boot chain.",
+    "tpm_session": "a TPM key that works until the next reboot.",
+    "no_auth": "seal with PCR alone, without a local auth-secret file.",
+    "quiet": "skip the PyPI lookup for the latest released versions.",
+    "print_only": "print the script and do nothing else.",
+    "verbose": "expand every group with all its subcommands.",
+    "command": "a command group or command to show.",
+    "subcommand": "a subcommand of that group.",
+    "subsubcommand": "a command under that subcommand (e.g. `help key add tpm`).",
+}
+
+# Sample values for the Example row of a card, per parameter name. A parameter with no entry
+# here (or an option whose value has none) is left out of the example.
+_PARAM_SAMPLES = {
+    "luggage_path": "vault.lug", "secret_key": "github", "secret": "github",
+    "virtual_path": "/img/logo.png", "source_path": "/docs/a.txt", "target_path": "/archive",
+    "output_path": "./logo.png", "disk_path": "./logo.png", "disk_file": "./key.pem",
+    "csv_path": "secrets.csv", "dest_path": "backup.lug", "file": "./note.txt",
+    "attachments_dir": "./attachments", "filter": "git", "prefix": "pass:",
+    "identity": "1", "identities": "work", "attachment": "key.pem", "name": "key.pem",
+    "type": "file", "width": "40", "length": "24", "alphabet_type": "safe",
+    "slot_id": "a1b2c3",
+}
+
+
+def _command_arg_rows(cmd: "autofire.Command", surface: str, doc_rows: list,
+                      with_resource: bool) -> list:
+    """(label, description) for every argument AND option of cmd: on the command line the
+    optional ones are labelled as the flags they are (`--width`), at the prompt by bare name.
+    The description is the docstring `:param` text when there is one, else the standard text
+    for that parameter name. Docstring entries naming no parameter are kept at the end."""
+    docs = dict(doc_rows)
+    params = (tuple(cmd.resource_params) if with_resource else ()) + tuple(cmd.params)
+    rows = []
+    for p in params:
+        label = f"--{_kebab(p.name)}" if (surface == "cli" and not p.required) else p.name
+        rows.append((label, docs.pop(p.name, None) or _PARAM_DESCRIPTIONS.get(p.name, "")))
+    rows.extend(docs.items())
+    return rows
+
+
+def _example_from_usage(usage: str, takes_value) -> "str | None":
+    """A copy-pasteable example line from a usage line: every `<name>` becomes its sample value
+    and the first optional group (`[--width]`, `[--password | --fido2-nopin]`, `[width]`) its
+    first alternative, with a sample value when the option takes one. takes_value(option
+    name) says whether that option takes a value. None if a needed sample is missing."""
+    optional = re.search(r"\[([^\[\]]*)\]", usage)
+    required_part = re.sub(r"\s*\[[^\[\]]*\]", "", usage)
+    missing = False
+
+    def sample(match):
+        nonlocal missing
+        value = _PARAM_SAMPLES.get(match.group(1))
+        missing = missing or value is None
+        return value or ""
+
+    line = re.sub(r"<(\w+)>", sample, required_part)
+    if missing:
+        return None
+    if optional is not None:
+        option = optional.group(1).split("|")[0].strip()
+        bare = option.lstrip("-").replace("-", "_")
+        if option.startswith("--"):
+            value = _PARAM_SAMPLES.get(bare)
+            if not takes_value(bare):
+                line += " " + option
+            elif value is not None:
+                line += f" {option} {value}"
+        elif takes_value(bare):                       # the prompt: a positional value
+            if _PARAM_SAMPLES.get(bare) is not None:
+                line += " " + _PARAM_SAMPLES[bare]
+        else:                                         # the prompt: a flag word
+            line += " --" + _kebab(bare)
+    return " ".join(line.split())
+
+
 def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
-                            arg_rows: list) -> None:
-    """One command's `-h`/`--help`/`help <command>` card, boxed like cl info - a Summary/
-    Usage/per-argument box, and the full detail text (if any) wrapped below. Shared by the
-    cli_fire-driven and Main-registered commands (see _print_autofire_command_help) and the
-    hand-written ones (open/create/info/tpm ... - see _print_argparse_command_help).
+                            arg_rows: list, example: str = None) -> None:
+    """One command's `-h`/`--help`/`help <command>` card, boxed like cl info: Summary, the
+    Description (the rest of the docstring, as short paragraphs), Usage, one row per argument
+    and option, and an Example line - each group only when it has content, separated by a
+    blank row. Shared by the cli_fire-driven and Main-registered commands (see
+    _print_autofire_command_help) and the hand-written ones (open/create/info/tpm ... - see
+    _print_argparse_command_help).
 
     Like every other screen in this family, the box title states how you got this exact card
     ("Syntax: cl help create", "Syntax: help key add"), not the bare command name - name is
     expected to already carry its own "cl "/"" surface prefix (see _print_help), which is
     stripped back off here only to rebuild the title; the real command line is still the
-    Usage row below. Summary, Usage and the per-argument rows are kept as three visually
-    separate groups (one blank row between them, no added labels) so a card with several
-    options doesn't read as one long undifferentiated list.
+    Usage row below.
 
-    Unlike cl info's rows (short, fixed-shape values), a flag's help= text can be a full
-    sentence - left un-wrapped here, since _print_box itself wraps a label or value onto
-    continuation lines whenever the box would otherwise overflow the terminal (see
-    _wrap_box_row), at whatever width the real terminal has room for - doing it here too, at
-    a second, fixed width, would just wrap the same text twice."""
+    A flag's help= text can be a full sentence - left un-wrapped here, since _print_box itself
+    wraps a label or value onto continuation lines whenever the box would otherwise overflow
+    the terminal (see _wrap_box_row)."""
     prefix = "cl " if name.startswith("cl ") else ""
     title = f"Syntax: {prefix}help {name[len(prefix):]}"
     groups = [[("Summary", summary)]] if summary else []
+    paragraphs = [" ".join(par.split()) for par in re.split(r"\n\s*\n", detail or "") if par.strip()]
+    if paragraphs:
+        description = [("Description", paragraphs[0])]
+        for paragraph in paragraphs[1:]:
+            description += [_BOX_BLANK_ROW, ("", paragraph)]
+        groups.append(description)
     groups.append([("Usage", usage)])
     if arg_rows:
         groups.append(list(arg_rows))
+    if example:
+        groups.append([("Example", example)])
     rows = []
     for index, group_rows in enumerate(groups):
         if index > 0:
             rows.append(_BOX_BLANK_ROW)
         rows.extend(group_rows)
     # subheader=None: unlike the group/overview screens (a literal list of commands under a
-    # "Commands:"/"Subcommands:" sub-header), a single command's card has no such list - just
-    # the blank row under the title before its own Summary/Usage/options groups.
+    # "Commands:"/"Subcommands:" sub-header), a single command's card has no such list.
     _print_box([(title, rows, None)])
-    if detail:
-        print()
-        # Paragraph breaks (blank lines) in a docstring are kept; line breaks inside a
-        # paragraph are re-flowed.
-        width = shutil.get_terminal_size().columns
-        print("\n\n".join(textwrap.fill(par, width=width) for par in re.split(r"\n\s*\n", detail)))
 
 
 def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = None) -> None:
@@ -4809,11 +4921,16 @@ def _print_argparse_command_help(parser: argparse.ArgumentParser, title: str = N
                 if a.option_strings and "-h" not in a.option_strings and a.help != argparse.SUPPRESS]
     usage_bits = [(f"[{a.dest}]" if a.nargs == "?" else f"<{a.dest}>") for a in positionals]
     usage_bits += [f"[{a.option_strings[-1]}]" for a in optionals]
-    arg_rows = [(a.dest, a.help) for a in positionals if a.help]
+    arg_rows = [(a.dest, a.help or _PARAM_DESCRIPTIONS.get(a.dest, "")) for a in positionals
+                if a.help or a.dest in _PARAM_DESCRIPTIONS]
     arg_rows += [("/".join(a.option_strings), a.help or "") for a in optionals]
     name = title or parser.prog
-    _print_command_help_box(name, parser.description or "", "",
-                            (name + " " + " ".join(usage_bits)).strip(), arg_rows)
+    usage = (name + " " + " ".join(usage_bits)).strip()
+    # Only the required part: a hand-written command's first option is not necessarily one to
+    # suggest (open's is --legacy).
+    required_usage = re.sub(r"\s*\[[^\[\]]*\]", "", usage)
+    _print_command_help_box(name, parser.description or "", "", usage, arg_rows,
+                            example=_example_from_usage(required_usage, lambda n: False))
 
 
 def _kebab(name: str) -> str:
@@ -4844,10 +4961,14 @@ def _print_autofire_command_help(cmd: "autofire.Command", prefix: str = "",
     if usage is None:
         head = [f"<{p.name}>" for p in cmd.resource_params if p.required]
         usage = f"{prefix}{cmd.name} " + " ".join(head + [_params_usage(cmd, surface)])
+    usage = usage.strip()
     summary, full_detail = _summary_and_detail(cmd)
-    detail, arg_rows = _split_docstring_params(full_detail)
-    _print_command_help_box(title or prefix + "/".join(cmd.names), summary, detail,
-                            usage.strip(), arg_rows)
+    detail, doc_rows = _split_docstring_params(full_detail)
+    arg_rows = _command_arg_rows(cmd, surface, doc_rows, with_resource="<luggage_path>" in usage)
+    value_params = {p.name for p in cmd.params if not p.is_flag}
+    example = _example_from_usage(usage, lambda n: n in value_params)
+    _print_command_help_box(title or prefix + "/".join(cmd.names), summary, detail, usage,
+                            arg_rows, example=example)
 
 
 def _summary_and_detail(cmd: "autofire.Command") -> tuple:
@@ -5035,7 +5156,7 @@ def _top_level_group_equivalent(name: str) -> "str | None":
 
 
 def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoFire = None,
-                invocation_parsers: dict = None, via_help: bool = True) -> None:
+                invocation_parsers: dict = None, via_help: bool = True, logo: bool = True) -> None:
     """Help for both surfaces. No words: the group overview (verbose: expanded). One group
     name: that group's section. `<group> <subcommand>` or a top-level command name: one
     command's card. Raises autofire.UnknownCommandError / cli_groups.GroupError for a word
@@ -5043,11 +5164,12 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
 
     :param via_help: whether this call came from the user actually typing `help`/`-h` on
       `help` itself, as opposed to a bare group name or a trailing `-h` after some other
-      command - only affects a group section's own title wording (see _group_section)."""
+      command - only affects a group section's own title wording (see _group_section).
+    :param logo: whether the command-line screens open with the logo (False under an error box)."""
     words = list(words)
     fire = fire if fire is not None else cli_fire
     prefix = "cl " if surface == "cli" else ""
-    if surface == "cli":
+    if surface == "cli" and logo:
         # Every CLI help screen - the bare overview, a group's section, `-h` after a specific
         # command, a single command's card - opens with the logo, so `cl help` (in any of its
         # shapes) always reads as the same screen family. The syntax itself is no longer a
@@ -5389,6 +5511,7 @@ def _build_invocation_parser():
     tpm_uninstall_parser.add_argument(
         "--print-only", action="store_true", default=False, dest="print_only",
         help="Print the uninstall script and do nothing else.")
+    autofire.raise_usage_errors(invocation_parser)
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
         "sign-export-identity": sign_export_identity_parser,
@@ -5408,6 +5531,36 @@ def _command_words(tokens) -> list:
     if resolution.kind == "command" and resolution.sub.path:
         return [resolution.group.name, *resolution.sub.path]
     return [tokens[0]]
+
+
+def _usage_error_title_and_body(message: str) -> tuple:
+    """(what went wrong in a few words, one body line) for the text of an argparse error."""
+    required = re.match(r"the following arguments are required: (.*)", message)
+    if required:
+        return "missing arguments", f"Missing: {required.group(1)}."
+    unrecognized = re.match(r"unrecognized arguments: (.*)", message)
+    if unrecognized:
+        items = unrecognized.group(1).split()
+        if all(item.startswith("-") for item in items):
+            return "unknown option", f"Unknown option: {' '.join(items)}."
+        if not any(item.startswith("-") for item in items):
+            return "too many arguments", f"Unexpected: {' '.join(items)}."
+        return "unexpected arguments", f"Unexpected: {' '.join(items)}."
+    return "invalid arguments", message[:1].upper() + message[1:].rstrip(".") + "."
+
+
+def _exit_with_usage_error(words, message: str) -> None:
+    """A command run with missing, extra or unknown arguments: a styled error box naming the
+    command and what is wrong, then that command's help card (no raw argparse text), and the
+    same exit status argparse used, 2."""
+    what, body = _usage_error_title_and_body(message)
+    sys.stdout.flush()
+    _print_message_box(body, title=f"cl {' '.join(words)}: {what}")
+    try:
+        _print_help("cli", list(words), via_help=False, logo=False)
+    except (autofire.UnknownCommandError, cli_groups.GroupError):
+        pass
+    sys.exit(2)
 
 
 def _run_help_or_exit(words, verbose: bool, via_help: bool = True) -> None:
@@ -5479,10 +5632,17 @@ def __main__():
         with contextlib.redirect_stdout(sys.stderr) if banner_to_stderr else contextlib.nullcontext():
             _print_system_banner()
     if cli_command is not None:
-        sys.exit(cli_fire.run_cli([name, *args], prog="cl"))
+        try:
+            exit_code = cli_fire.run_cli([name, *args], prog="cl")
+        except autofire.UsageError as ex:
+            _exit_with_usage_error(words, ex.message)
+        sys.exit(exit_code)
 
     invocation_parser, _ = _build_invocation_parser()
-    options = invocation_parser.parse_args([name, *args])
+    try:
+        options = invocation_parser.parse_args([name, *args])
+    except autofire.UsageError as ex:
+        _exit_with_usage_error(words, ex.message)
     # Only ever set True by the "create" branch below: `cl create` makes the Luggage and exits (open it afterwards
     # with `cl open`, which re-checks the passphrase or key just set); every other command enters the prompt.
     exit_after_create = False

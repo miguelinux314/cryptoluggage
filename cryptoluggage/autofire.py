@@ -105,6 +105,29 @@ class ArgumentError(CommandError):
         self.param = param
 
 
+class UsageError(Exception):
+    """Raised, instead of argparse's own print-usage-and-exit, by a parser whose `error` was
+    redirected with `raise_usage_errors` - so the caller can show its own styled error and
+    help card. message is argparse's text, e.g. "the following arguments are required: a, b"."""
+
+    def __init__(self, message: str, prog: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.prog = prog
+
+
+def raise_usage_errors(parser: argparse.ArgumentParser) -> None:
+    """Make parser (and every subparser under it) raise UsageError rather than print argparse's
+    usage/error text and exit with status 2."""
+    def error(message, _parser=parser):
+        raise UsageError(message, _parser.prog)
+    parser.error = error
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in {id(p): p for p in action.choices.values()}.values():
+                raise_usage_errors(sub)
+
+
 @dataclasses.dataclass(frozen=True)
 class Param:
     name: str

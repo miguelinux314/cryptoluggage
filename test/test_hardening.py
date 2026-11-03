@@ -8457,7 +8457,8 @@ class TestAutoFireIntegration(unittest.TestCase):
 
     def test_cli_bare_shows_the_welcome_screen_not_the_full_group_overview(self):
         """A bare `cl` no longer shows the group listing (that's what `cl help` is for) - just
-        the logo, the syntax line, and a small box with the four commands needed to get going."""
+        the logo, a small box with the four commands needed to get going, and one with the two
+        everyday groups (secret, file); `cl help` lists the rest."""
         result = self._cl()
         self.assertNotEqual(result.returncode, 0, msg=result.stdout)
         # The syntax is the box's own title now, not a separate line above it.
@@ -8465,9 +8466,12 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertNotIn("Main commands", result.stdout)
         for name in ("create", "open", "info", "help"):
             self.assertIn(name, result.stdout)
+        self.assertIn("Syntax: cl <group> <subcommand>", result.stdout)
+        for name in ("secret", "file"):
+            self.assertIn(name, result.stdout)
         for name in self.GROUP_NAMES:
-            self.assertNotIn(name, result.stdout)
-        self.assertNotIn("secret management", result.stdout)
+            if name not in ("secret", "file"):
+                self.assertNotIn(name, result.stdout)
         self.assertNotIn("System info", result.stdout)
         self.assertNotIn("Insufficient commands", result.stdout)
 

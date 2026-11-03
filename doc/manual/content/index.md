@@ -31,7 +31,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     @recorded pip-install
     @fake-tpm-install
     $ cl tpm install    # optional, only for the TPM keyslot: asks for sudo
-    % cut ^This will install | ^Type exactly => [... lists what it will change and the root script it will run ...]
+    % cut ^--- install script | ^Type exactly => [... the root script it will run ...]
     > INSTALL
     $ cl info --quiet
     $ cl help

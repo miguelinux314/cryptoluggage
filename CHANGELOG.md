@@ -2,6 +2,10 @@
 
 ## v4.0.1 - Under development
 
+### Verified on real hardware: FIDO2 enrolment and unlock
+- Tested successfully with a real YubiKey (no PIN set, touch-only) on a real Luggage, besides the software authenticator
+  used by the test suite. Not yet exercised on real hardware: PIN-protected keys and several keys on one Luggage.
+
 ### Changed: `cl key add` takes one flag per kind of key
 - `cl key add <luggage> --password | --fido2 | --tpm-machine | --tpm-os | --tpm-session` (`--pass` is a short form of
   `--password`) replaces `--type` / `--mode`, in the same style as `cl create --fido2 | --tpm-machine | --tpm-os`. At most

@@ -15,5 +15,5 @@ def pytest_terminal_summary(terminalreporter):
             "NOT RUN: real-TPM tests. Run them as your normal user (in the cryptoluggage-tpm "
             "group):\n  CRYPTOLUGGAGE_HW_TESTS=1 python3 -m pytest -v test/test_tpm_hardware.py")
     terminalreporter.write_line(
-        "NOT TESTED ON HARDWARE: the FIDO2 keyslot has only run against the software "
-        "authenticator (hw key pending).")
+        "FIDO2: these tests use the software authenticator; enrolment and unlock were also verified by hand "
+        "with a real YubiKey on a real Luggage (2026-11-02).")

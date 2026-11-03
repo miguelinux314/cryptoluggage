@@ -4881,10 +4881,10 @@ def _find_command(fire: autofire.AutoFire, name: str, surface: str):
 # One-line summaries of the top-level commands cli_fire does not register (hand-written
 # argparse subparsers, or handled before argparse).
 _CLI_HANDWRITTEN_TOPLEVEL = {
-    "open": "Open an existing Luggage and start the interactive prompt.",
-    "create": "Create a new Luggage (then `cl open` it).",
-    "info": "Show information about a Luggage (or this machine) without opening it.",
-    "help": "Show the command groups (-v expands them; a group or command name shows one).",
+    "open": "Open a Luggage (interactive prompt).",
+    "create": "Create a new Luggage.",
+    "info": "Inspect a Luggage or this machine, without opening it.",
+    "help": "All command groups (-v expands them, or name one).",
 }
 
 # The four commands actually needed to get going, in the order a new user meets them - create
@@ -4909,14 +4909,10 @@ def _print_cli_welcome(error: str = None) -> None:
         print(flush=True)
     _print_logo()
     print(flush=True)
-    _print_box([("Syntax: cl <command>",
-                [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER])])
-    # The two everyday groups too, in a box of their own; `cl help` lists the rest.
     groups = {group.name: group for group in cli_groups.GROUPS}
-    _print_box([("Syntax: cl <group> <subcommand>",
-                [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:])
-                 for name in _MAIN_GROUPS_ORDER] + [("...", "`cl help` lists every group")],
-                "Groups:")])
+    rows = ([(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER]
+            + [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:]) for name in _MAIN_GROUPS_ORDER])
+    _print_box([("Syntax: cl <command>", rows)])
 
 
 def _sub_usage(sub: "cli_groups.Sub", cmd, surface: str) -> str:

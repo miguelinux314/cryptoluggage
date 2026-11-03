@@ -1118,7 +1118,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             lug.enroll_keyslot(Tpm2Factor(bind="os"))
             passphrase_slot = self._passphrase_slot(lug)
             out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
-            self.assertIn("bind=os", mocks[0].call_args.args[0])
+            self.assertIn("bind=os", re.sub(r"\s*[│\n]\s*", " ", out))
             self.assertEqual(len(lug.list_keyslots()), 2)
 
     @contextlib.contextmanager

@@ -4928,51 +4928,51 @@ def _sub_command(sub: "cli_groups.Sub", fire: autofire.AutoFire, surface: str):
 
 
 def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: str,
-                   via_help: bool = True) -> tuple:
+                   via_help: bool = True, full: bool = False) -> tuple:
+    """A group's section of the help. By default a reference card: one row per subcommand - the words to type,
+    then only its required arguments (never <luggage_path>, never options) - and a one-line summary; `-h` on a
+    subcommand shows its full syntax and options. With full=True (`help -v`), every row is the complete,
+    copy-paste-ready command line."""
     rows = []
     for sub in group.subs:
         if (surface == "shell" and not sub.shell) or (surface == "cli" and not sub.cli):
             continue
         usage = _sub_usage(sub, _sub_command(sub, fire, surface), surface)
-        # On the CLI, each row is copy-paste-ready on its own: <luggage_path> is inserted
-        # right after the subcommand words, ahead of that subcommand's own arguments - the
-        # prompt never shows it (it is implicit there, inside an already-open session). Not
-        # inserted when the sub's own usage already names it (open/create/info's usage_cli
-        # overrides already do, in their own words/brackets) - never doubled.
-        path_word = (["<luggage_path>"] if surface == "cli" and not sub.machine_level
-                    and "luggage_path" not in (usage or "") else [])
-        # On the CLI, the row is the actual, complete command line - "cl <group> " ahead of
-        # the subcommand words, not just the words after it - so it can be typed or pasted
-        # verbatim; the prompt never shows "cl" (or the group name) at all, since you type
-        # the bare subcommand there. Only the subcommand word(s) themselves are bold - the "cl
-        # <group> " prefix and any trailing <luggage_path>/options are the plain label style,
-        # so the one word that answers "what do I type" stands out from its surroundings.
-        row_prefix = f"cl {group.name} " if surface == "cli" else ""
         subcommand = " ".join(sub.path)
+        if not full:
+            needed = [w for w in re.findall(r"<[^<>]+>", usage or "") if w != "<luggage_path>"]
+            subcommand = subcommand or (f"cl {group.name}" if surface == "cli" else group.name)
+            label = [(_BOX_LABEL_STYLE, subcommand),
+                     (_BOX_LABEL_PLAIN_STYLE, (" " + " ".join(needed)) if needed else "")]
+            rows.append((label, sub.summary))
+            continue
+        # Full: the row is the actual, complete command line - "cl <group> " ahead of the subcommand words -
+        # so it can be typed or pasted verbatim; <luggage_path> goes right after the subcommand words, ahead of
+        # that subcommand's own arguments (the prompt never shows it, nor "cl", nor the group name), unless the
+        # sub's own usage already names it. Only the subcommand word(s) are bold.
+        path_word = (["<luggage_path>"] if surface == "cli" and not sub.machine_level
+                     and "luggage_path" not in (usage or "") else [])
+        row_prefix = f"cl {group.name} " if surface == "cli" else ""
         after_words = [*path_word] + ([usage] if usage else [])
-        # A leading space only between the subcommand word and what follows - row_prefix
-        # already ends in its own space, and a group's own bare command (empty sub.path, e.g.
-        # `cl sign <file>`) has no subcommand word to separate from what follows at all.
         after = ((" " if subcommand else "") + " ".join(after_words)) if after_words else ""
         label = [(_BOX_LABEL_PLAIN_STYLE, row_prefix),
-                (_BOX_LABEL_STYLE, subcommand),
-                (_BOX_LABEL_PLAIN_STYLE, after)]
+                 (_BOX_LABEL_STYLE, subcommand),
+                 (_BOX_LABEL_PLAIN_STYLE, after)]
         summary = sub.summary
-        extra = [t for t in sub.top_level if t not in [group.name, *sub.path]]
+        extra = [x for x in sub.top_level if x not in [group.name, *sub.path]]
         if extra:
             summary += f" (= {', '.join(extra)})"
         if sub.aliases:
             summary += f" (short: {', '.join(sub.aliases)})"
         rows.append((label, summary))
     prefix = "cl " if surface == "cli" else ""
-    # Only state "cl help <group> <subcommand>" when this screen was actually reached via the
-    # `help` command - reached instead via a bare group name or a trailing `-h` (this screen
-    # is shared by all three, see _print_group_section's docstring), the syntax that matches
-    # how the user actually got here is "<group> <subcommand> -h", not "help ...": showing
-    # "help" they never typed, for a path they didn't take, was confusing (found live).
+    # "cl help <group> <subcommand>" only when this screen was actually reached via the `help` command; reached
+    # via a bare group name or a trailing `-h`, the syntax that matches how the user got here is
+    # "<group> <subcommand>" - never show "help" they did not type.
     title = (f"Syntax: {prefix}help {group.name} <subcommand>" if via_help else
-            f"Syntax: {prefix}{group.name} <subcommand>")
-    return (title, rows, "Subcommands:")
+             f"Syntax: {prefix}{group.name} <subcommand>")
+    heading = "Subcommands:" if full else "Subcommands (add -h to one for its full syntax and options):"
+    return (title, rows, heading)
 
 
 def _top_level_shortcuts(fire: autofire.AutoFire, surface: str) -> list:
@@ -5004,7 +5004,7 @@ def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
 
 def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> None:
     if verbose:
-        sections = [_group_section(g, fire, surface) for g in cli_groups.GROUPS]
+        sections = [_group_section(g, fire, surface, full=True) for g in cli_groups.GROUPS]
         sections.append(("Top-level shortcuts", _top_level_shortcuts(fire, surface)))
         _print_box(sections)
         print(flush=True)

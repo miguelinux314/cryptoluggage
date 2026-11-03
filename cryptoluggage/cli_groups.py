@@ -87,12 +87,12 @@ GROUPS = (
         Sub(("rm",), "srm", "Delete a secret, given its name or index.", top_level=("srm",)),
         Sub(("qr",), "qr", "Show a secret and a QR code for its 'prefix: value' lines.",
             top_level=("qr",)),
-        Sub(("export",), "esecrets", "Export secrets (all, or --secret NAME [--identities a,b]) to an UNENCRYPTED csv.",
+        Sub(("export",), "esecrets", "Export secrets to an UNENCRYPTED csv.",
             top_level=("esecrets",), bare_flags=_FORCE_BARE),
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
         Sub(("attach",), "sattach", "Store a disk file as an attachment of a secret.",
             top_level=("sattach",), bare_flags=("replace",)),
-        Sub(("extract",), "sextract", "Write a secret's attachments to disk: all into a directory, or one to a file.",
+        Sub(("extract",), "sextract", "Write a secret's attachments to disk.",
             top_level=("sextract",), bare_flags=_FORCE_BARE),
         Sub(("detach",), "sdetach", "Remove one attachment from a secret.",
             top_level=("sdetach",), bare_flags=_FORCE_BARE),
@@ -114,10 +114,10 @@ GROUPS = (
         Sub(("info",), "file-info", "Number of files and folders and their stored size."),
     )),
     Group("luggage", "vault file management", (
-        Sub(("create",), "create", "Create a new luggage.", shell=False,
+        Sub(("create",), "create", "Create a new luggage (then open it).", shell=False,
             usage_cli="<luggage_path> [--fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os]",
             top_level=("create",)),
-        Sub(("open",), "open", "Open a luggage and start the prompt.", shell=False,
+        Sub(("open",), "open", "Open a luggage (interactive prompt).", shell=False,
             top_level=("open",),
             usage_cli="<luggage_path> [options]"),
         Sub(("info",), "info", "Show the Luggage info box (needs no passphrase).",
@@ -137,8 +137,7 @@ GROUPS = (
         # flags on both surfaces. The removed --type/--mode/`tpm machine` spellings fail with
         # one clear line.
         Sub(("add",), "key-add",
-            "Add a key: --password, --fido2-nopin, --fido2-pin, --tpm-machine, --tpm-os or --tpm-session "
-            "(none: step by step).",
+            "Add a keyslot: --password, --fido2-nopin, --fido2-pin or --tpm-*; none = step by step.",
             bare_flags=("password", "pass=password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os",
                         "tpm-session", "no-auth"),
             removed_words=tuple(
@@ -169,11 +168,10 @@ GROUPS = (
     # identity (format_version 2 only) - the symmetric sign()/verify_signature() primitive
     # and `sign info` are no longer CLI-exposed (see ROADMAP.md).
     Group("sign", "data signing and verification", (
-        Sub((), "sign", "Sign a file's contents with this Luggage's ML-DSA-87 identity.",
+        Sub((), "sign", "Sign a file with this Luggage's identity.",
             top_level=("sign",)),
         Sub(("verify",), "sign-verify",
-            "Verify an identity signature using only a public key - no passphrase, no "
-            "Luggage file needed.",
+            "Verify a signature with a public key only.",
             # Shell: this session already has exactly one identity to verify against
             # (self.luggage.params.luggage_id) - no override flags, no choice to make (owner's
             # request: "each luggage uses its own and peace"). The CLI one-shot form has no
@@ -183,8 +181,7 @@ GROUPS = (
             usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
                       "--public-key HEX | --public-key-file FILE)"),
         Sub(("export-identity",), "sign-export-identity",
-            "Export a format_version 2 Luggage's ML-DSA-87 identity public key to a file "
-            "(no passphrase needed).",
+            "Export the identity's public key (no passphrase).",
             usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
     )),
     Group("util", "system utilities", (

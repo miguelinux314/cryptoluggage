@@ -8385,16 +8385,17 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             for words in (["help", "key"], ["key"], ["key", "-h"], ["key", "--help"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("add [--password | --fido2-nopin |", printed, msg=words)
-                self.assertIn("--tpm-session]", printed, msg=words)
-                self.assertIn("[--no-auth]", printed, msg=words)
-                self.assertIn("remove [slot_id] [force]", printed, msg=words)
+                # A reference card: the words to type, no options (those are one `-h` away).
+                for word in ("list", "add", "remove", "pass"):
+                    self.assertIn(word, printed, msg=words)
+                self.assertNotIn("[force]", printed, msg=words)       # no per-command option lists
                 self.assertNotIn("tpm install", printed, msg=words)  # moved to its own group
                 self.assertNotIn("secret:", printed, msg=words)
                 self.assertNotIn("secret management", printed, msg=words)
             for words in (["help", "tpm"], ["tpm"]):
                 printed = self._capture(main.dispatch_tokens, words)
-                self.assertIn("install [--print-only]", printed, msg=words)
+                self.assertIn("install", printed, msg=words)
+                self.assertNotIn("--print-only", printed, msg=words)
             printed = self._capture(main.dispatch_tokens, ["help", "sign"])
             self.assertIn("verify <file> <signature>", printed)
             self.assertIn("Syntax: help sign <subcommand>", printed)
@@ -11844,9 +11845,11 @@ class TestCommandGroups(unittest.TestCase):
         # carries <luggage_path>.
         code, out = self._cl_run(["help", "key"])
         self.assertIn("Syntax: cl help key <subcommand>", out)
-        self.assertIn("<luggage_path>", out)
+        self.assertNotIn("<luggage_path>", out)          # the card leaves it out; `help -v` shows full lines
         code, out = self._cl_run(["help", "secret"])
         self.assertIn("Syntax: cl help secret <subcommand>", out)
+        self.assertNotIn("<luggage_path>", out)
+        code, out = self._cl_run(["help", "-v"])
         self.assertIn("<luggage_path>", out)
 
     def test_prompt_loop_messages_name_the_words_the_user_typed(self):

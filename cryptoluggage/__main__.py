@@ -732,7 +732,7 @@ def _print_message_box(text: str, style: str = None, title: str = None) -> None:
     content_width = max(len(line) for line in [*lines, title or ""])
     fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
     if title:
-        fragments += [(_BOX_ACCENT_STYLE, "│ "), (_BOX_WARN_STYLE, title.ljust(content_width)),
+        fragments += [(_BOX_ACCENT_STYLE, "│ "), (_KEY_STYLE, title.ljust(content_width)),
                       (_BOX_ACCENT_STYLE, " │\n")]
     for line in lines:
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
@@ -1211,10 +1211,11 @@ def warn_if_weak_passphrase(passphrase):
     only slows down guessing a given passphrase - it cannot make a short/guessable one safe.
     Accepts a str or a bytes-like object (see getpass_bytes)."""
     if len(passphrase) < MIN_RECOMMENDED_PASSPHRASE_LENGTH:
-        print(f"Warning: that passphrase is only {len(passphrase)} characters long. "
-              f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended - a strong key-derivation "
-              f"function slows down guessing a given passphrase, but cannot make a short or "
-              f"guessable one safe. Consider `passgen` for a strong random one.")
+        _print_message_box(
+            f"That passphrase is only {len(passphrase)} characters long. "
+            f"{MIN_RECOMMENDED_PASSPHRASE_LENGTH}+ is recommended: a strong key-derivation "
+            f"function slows down guessing, but cannot make a short or guessable passphrase "
+            f"safe. Consider `passgen` for a strong random one.", title="Warning")
 
 
 _STRENGTH_BAR_WIDTH = 16
@@ -1501,6 +1502,14 @@ def _print_titled_text_box(title: str, text: str) -> None:
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
+def _confirm_prompt(confirm_text: str):
+    """The prompt of a typed confirmation: `Type exactly the following to proceed:` styled like
+    a field name, the word to type after it on the same line in the regular colour."""
+    return prompt_toolkit.formatted_text.FormattedText([
+        (_KEY_STYLE, "Type exactly the following to proceed:"), ("", f" {confirm_text}\n"),
+        (_BOX_ACCENT_STYLE, "> ")])
 
 
 def _ask_line(prompt_text, note: str = "") -> str:
@@ -2422,7 +2431,7 @@ class Main:
                 "• A full backup is taken first regardless.",
                 style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
-                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                _confirm_prompt(confirm_text))
             if typed != confirm_text:
                 print("Typed text did not match. Passphrase unchanged.")
                 return False
@@ -2682,7 +2691,7 @@ class Main:
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             return
         identified_slot_id = None
         identify_attempted = False
@@ -2805,25 +2814,19 @@ class Main:
         if not chosen:
             kind = self._ask_choice("What kind of key?", [
                 ("password", "a passphrase you type"),
-                ("tpm", "this machine's TPM"),
+                ("tpm-machine", "this machine's TPM; lapses if the firmware changes (PCR 0-3)"),
+                ("tpm-os", "this machine's TPM; lapses if the boot chain changes (PCR 4,7)"),
+                ("tpm-session", "this machine's TPM; works until the next reboot"),
                 ("fido2-nopin", "a FIDO2 security key, touch only"),
                 ("fido2-pin", "a FIDO2 security key, touch + its PIN")])
             if kind is None:
                 return False
-            if kind == "tpm":
-                scope = self._ask_choice("Scope of the TPM key?", [
-                    ("machine", "lapses if the firmware changes (PCR 0-3)"),
-                    ("os", "lapses if the boot chain changes (PCR 4,7)"),
-                    ("session", "works until the next reboot")])
-                if scope is None:
-                    return False
-                if no_auth and scope == "session":
-                    return self.add_key(tpm_session=True, no_auth=True)   # prints the refusal
-                tpm_machine, tpm_os, tpm_session = (scope == "machine", scope == "os",
-                                                    scope == "session")
-            else:
-                password = kind == "password"
-                fido2_nopin, fido2_pin = kind == "fido2-nopin", kind == "fido2-pin"
+            if no_auth and kind == "tpm-session":
+                return self.add_key(tpm_session=True, no_auth=True)   # prints the refusal
+            tpm_machine, tpm_os, tpm_session = (kind == "tpm-machine", kind == "tpm-os",
+                                                kind == "tpm-session")
+            password = kind == "password"
+            fido2_nopin, fido2_pin = kind == "fido2-nopin", kind == "fido2-pin"
         if password:
             return self.add_keyslot()
         if fido2_nopin or fido2_pin:
@@ -2850,7 +2853,7 @@ class Main:
             try:
                 slot_id = self.luggage.enroll_keyslot(PassphraseFactor(new_passphrase))
             except KeyslotError as ex:
-                print(f"{ex}")
+                _print_message_box(str(ex))
                 return False
             print(f"Enrolled keyslot {_short_slot_id(slot_id)}. It can now open this Luggage on its own.")
             return True
@@ -2931,7 +2934,7 @@ class Main:
             try:
                 slots = self.luggage.list_keyslots()
             except KeyslotError as ex:
-                print(f"{ex}")
+                _print_message_box(str(ex))
                 return None
         text = (text or "").strip().lower()
         ids = [slot.get("slot_id") for slot in slots]
@@ -2978,7 +2981,7 @@ class Main:
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             return False
         remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
         if remaining and not any(slot.get("type") == "passphrase" for slot in remaining):
@@ -3026,14 +3029,14 @@ class Main:
             if not parse_bool_flag(force):
                 _print_message_box(warning_text, style=_BOX_VALUE_STYLE, title="Warning")
                 typed = prompt_toolkit.prompt(
-                    f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                    _confirm_prompt(confirm_text))
                 if typed != confirm_text:
                     print("Typed text did not match. Keyslot not revoked.")
                     return False
         try:
             self.luggage.revoke_keyslot(slot_id)
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             return False
         print(f"Revoked keyslot {slot_id}.")
         return True
@@ -3056,7 +3059,7 @@ class Main:
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             return False
         if slot_id:
             full_id = self._resolve_slot_id(slot_id, slots)
@@ -3110,7 +3113,7 @@ class Main:
             print(str(ex))
             return False
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             hint = _fido2_udev_diagnostic()
             if hint:
                 print(hint)
@@ -3145,7 +3148,7 @@ class Main:
                 "so keep another way in.",
                 style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
-                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                _confirm_prompt(confirm_text))
             if typed != confirm_text:
                 print("Typed text did not match. No key was enrolled.")
                 return False
@@ -3311,7 +3314,7 @@ class Main:
         if confirm:       # `cl create --tpm-*` asks its own, stronger HARDWARE confirmation instead
             _print_message_box(message, style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
-                f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+                _confirm_prompt(confirm_text))
             if typed != confirm_text:
                 print("Typed text did not match. No keyslot was enrolled.")
                 return False
@@ -3319,7 +3322,7 @@ class Main:
         try:
             slot_id = self.luggage.enroll_keyslot(factor)
         except KeyslotError as ex:
-            print(f"{ex}")
+            _print_message_box(str(ex))
             return False
         no_auth_suffix = "" if require_auth else ", no local secret file at all"
         print(f"Enrolled TPM keyslot {_short_slot_id(slot_id)} (bind={bind}, session={session}"
@@ -3503,8 +3506,11 @@ class Main:
         # Main and its Luggage - relying on refcounting alone would defer the actual close()/
         # file-unlock to the next cyclic GC pass instead of running it deterministically here,
         # same reasoning as SecretsDict/EncryptedFS's weakref back-references to Luggage.
+        self._close_and_exit("Bye")
+
+    def _close_and_exit(self, message: str) -> None:
         self.luggage.close()
-        print("Bye")
+        print(message)
         sys.exit(0)
 
     @autofire.method("util-info", category="util", surfaces="shell", hidden=True)
@@ -3765,7 +3771,7 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     print(script)
     print("--- end of script ---\n")
     typed = prompt_toolkit.prompt(
-        f"Type exactly the following to proceed:\n{units.INSTALL_CONFIRM_TEXT}\n> ")
+        _confirm_prompt(units.INSTALL_CONFIRM_TEXT))
     if typed != units.INSTALL_CONFIRM_TEXT:
         print("Typed text did not match. Nothing was installed.")
         sys.exit(-1)
@@ -3804,7 +3810,7 @@ def _cli_tpm_uninstall(print_only: bool) -> None:
     print(script)
     print("--- end of script ---\n")
     confirm_text = "REMOVE"
-    typed = prompt_toolkit.prompt(f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+    typed = prompt_toolkit.prompt(_confirm_prompt(confirm_text))
     if typed != confirm_text:
         print("Typed text did not match. Nothing was uninstalled.")
         sys.exit(-1)
@@ -3879,7 +3885,7 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
     else:
         confirm_text = "HARDWARE"
-        typed = prompt_toolkit.prompt(f"Type exactly the following to proceed:\n{confirm_text}\n> ")
+        typed = prompt_toolkit.prompt(_confirm_prompt(confirm_text))
         if typed != confirm_text:
             print("Typed text did not match. Nothing was created.")
             sys.exit(-1)
@@ -5231,7 +5237,7 @@ def __main__():
     if exit_after_create:
         # `cl create` ends here: the human has seen the creation/keyslot output, and must open the
         # Luggage again before adding anything, which re-checks the passphrase or key just set.
-        main.exit_luggage()
+        main._close_and_exit(f"Luggage created at {os.path.abspath(luggage.path)}.")
     while True:
         try:
             prompt = "Luggage"

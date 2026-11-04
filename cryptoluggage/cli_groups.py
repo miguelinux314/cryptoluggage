@@ -132,7 +132,7 @@ GROUPS = (
         # flags on both surfaces. The removed --type/--mode/`tpm machine` spellings fail with
         # one clear line.
         Sub(("add",), "key-add",
-            "Add a keyslot: --password, --fido2-nopin, --fido2-pin or --tpm-*; none = step by step.",
+            "Add a keyslot; the kind is a flag, or a menu if omitted.",
             bare_flags=("password", "pass=password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os",
                         "tpm-session", "no-auth"),
             removed_words=tuple(

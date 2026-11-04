@@ -42,7 +42,7 @@ FIDO2_SLOT_TYPE = "fido2"
 # Permanent constants (ROADMAP.md): never change once anything is enrolled - changing any
 # of these orphans every enrolled key with no migration path.
 FIDO2_RP_ID = "cryptoluggage"
-FIDO2_USER_ID = b"rincewind"
+FIDO2_USER_ID = b"cryptoluggage"
 FIDO2_ORIGIN = "https://cryptoluggage.invalid"
 
 _FIDO2_KEK_SALT_DOMAIN = b"cryptoluggage-fido2-kek-salt-v1\x00"
@@ -642,7 +642,7 @@ class Fido2Factor(AEADKeyslotFactor):
         client = self._client()
         options = {
             "rp": {"id": FIDO2_RP_ID, "name": "cryptoluggage"},
-            "user": {"id": FIDO2_USER_ID, "name": "rincewind"},
+            "user": {"id": FIDO2_USER_ID, "name": "cryptoluggage"},
             "challenge": secrets.token_bytes(32),
             "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
             "authenticatorSelection": {

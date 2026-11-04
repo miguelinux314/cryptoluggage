@@ -7566,7 +7566,7 @@ class TestCliCreateDefaults(unittest.TestCase):
                          "30s - it must have entered the interactive prompt instead")
             out = proc.stdout.read()
             self.assertEqual(proc.returncode, 0, msg=out)
-            self.assertIn("Bye", out)
+            self.assertIn("Luggage created at", out)
             info = Luggage.inspect(path)
             self.assertEqual(info["format_version"], LuggageParams.current_format_version)
             self.assertTrue(info["rollback_record_present"])

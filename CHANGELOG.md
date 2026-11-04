@@ -20,7 +20,7 @@
   `usage:` / `error:` text is gone.
 
 ### Changed: FIDO2 credential user id
-- New FIDO2 credentials use user id `rincewind` (relying-party id still `cryptoluggage`), replacing the former
+- New FIDO2 credentials use user id and name `cryptoluggage` (relying-party id `cryptoluggage` too), replacing the former
   `cryptoluggage-fido2-user-v1`. Existing credentials keep working: unlock finds any resident credential of the
   relying party, and enrolment reuses one if present.
 

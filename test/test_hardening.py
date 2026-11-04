@@ -8100,6 +8100,10 @@ class TestAutoFireIntegration(unittest.TestCase):
                           "user: bob"])
         self.assertEqual([r[1] for r in rows], [5, 9, 0, 0, 0, 5])
 
+    def test_scat_box_drops_blank_lines_at_the_start_and_end(self):
+        from cryptoluggage.__main__ import _tabulate_fields
+        self.assertEqual([r[0] for r in _tabulate_fields("\n\n  \nuser: me\n\n")], ["user: me"])
+
     def test_tidy_text_removes_indentation_and_collapses_blank_lines(self):
         self.assertEqual(model.tidy_text("\n\n  a: 1  \n\n\n\n    b: 2\n\n"), "a: 1\n\nb: 2")
         self.assertEqual(model.tidy_text(""), "")

@@ -1337,7 +1337,7 @@ def _tabulate_fields(text: str) -> list:
     field, if there is one in the same block (a blank line ends the block), and is indented to
     sit under its value."""
     parsed = []
-    for line in text.splitlines():
+    for line in text.strip("\n\r \t").splitlines():
         match = _KEY_LINE.match(line)
         if match is not None:
             parsed.append(("field", match.group(1).strip(), match.group(2).strip()))

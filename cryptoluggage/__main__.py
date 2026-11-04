@@ -885,14 +885,20 @@ def _print_info_boxes(boxes: list) -> None:
         right.extend(_fragment_lines(fragments))
     left = [*_LOGO_LINES, "", *_LOGO_PADLOCK_LOCKED]
     left_width = max(len(line) for line in left)
-    right_width = max(_plain_length(line) for line in right)
+    right_width = max((_plain_length(line) for line in right), default=0)
     gap = 3
     out = sys.stdout
     if shutil.get_terminal_size().columns >= left_width + gap + right_width:
         _BOX_PRELUDE = None
-        for row in range(max(len(left), len(right))):
-            fragments = [(_BOX_ACCENT_STYLE, (left[row] if row < len(left) else "").ljust(left_width + gap))]
-            fragments.extend(right[row] if row < len(right) else [])
+        # Whichever column is shorter is centred vertically against the other.
+        rows = max(len(left), len(right))
+        left_top, right_top = (rows - len(left)) // 2, (rows - len(right)) // 2
+        for row in range(rows):
+            left_index, right_index = row - left_top, row - right_top
+            text = left[left_index] if 0 <= left_index < len(left) else ""
+            fragments = [(_BOX_ACCENT_STYLE, text.ljust(left_width + gap))]
+            if 0 <= right_index < len(right):
+                fragments.extend(right[right_index])
             print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=out)
         return
     if _BOX_PRELUDE is not None:

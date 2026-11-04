@@ -1857,17 +1857,16 @@ class Main:
                 event.current_buffer.insert_text(
                     _generate_password(length=length, alphabet_type=alphabet))
 
-        def toolbar():
+        def message():
+            head = f"Editing secret '{secret_name}'. ESC,Enter to save. Ctrl+C to cancel. "
             if not picking["open"]:
-                return "Ctrl+G: insert a generated password"
-            return "Insert at cursor: " + "   ".join(
+                return head + "Ctrl+G inserts a generated password.\n\n"
+            return head + "\nInsert at the cursor (Ctrl+G cancels): " + "   ".join(
                 f"{n}) {label}" for n, (label, _l, _a) in enumerate(_PASSWORD_CHOICES, start=1)
-            ) + "   (Ctrl+G: cancel)"
+            ) + "\n\n"
 
         return prompt_toolkit.prompt(
-            f"Editing secret '{secret_name}'. ESC,Enter to save. Ctrl+C to cancel. "
-            f"Ctrl+G inserts a generated password.\n\n",
-            multiline=True, default=initial, key_bindings=bindings, bottom_toolbar=toolbar)
+            message, multiline=True, default=initial, key_bindings=bindings)
 
     @autofire.method("sls", "slist", category="secrets", surfaces="shell")
     def list_secrets(self, filter=None):

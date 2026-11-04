@@ -2412,19 +2412,25 @@ class Main:
         if not self.luggage.secrets:
             print("No secrets stored.")
             return
-        if not filter:
-            for i, secret_name in enumerate(self.luggage.secrets):
-                print(f"[{i}] {secret_name}")
-        else:
+        names = list(self.luggage.secrets)
+        if filter:
             filter = filter.lower()
             is_glob = any(ch in filter for ch in "*?[")
-            matches_found = False
-            for i, secret_name in enumerate(self.luggage.secrets):
-                if fnmatch.fnmatchcase(secret_name.lower(), filter) if is_glob else filter in secret_name.lower():
-                    print(f"[{i}] {secret_name}")
-                    matches_found = True
-            if not matches_found:
-                print(f"No secrets found matching filter {filter!r}.")
+            shown = [(i, n) for i, n in enumerate(names)
+                     if (fnmatch.fnmatchcase(n.lower(), filter) if is_glob else filter in n.lower())]
+        else:
+            shown = list(enumerate(names))
+        # Indices are right-aligned to the widest one shown, so the names line up.
+        width = len(str(shown[-1][0])) if shown else 0
+        # A "/" within the first 10 characters is a delimiter: those names are padded on the
+        # left so all their delimiters line up vertically. Other names are left as they are.
+        prefix_lengths = {n: n.index("/") for _i, n in shown if "/" in n[:10]}
+        pad = max(prefix_lengths.values(), default=0)
+        for i, secret_name in shown:
+            indent = " " * (pad - prefix_lengths[secret_name]) if secret_name in prefix_lengths else ""
+            print(f"[{i:>{width}}] {indent}{secret_name}")
+        if filter and not shown:
+            print(f"No secrets found matching filter {filter!r}.")
 
     @autofire.method("isecrets", "is", category="secrets", surfaces="shell")
     def import_secret_csv(self, csv_path, attachments_dir=None, replace=False):

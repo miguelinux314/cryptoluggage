@@ -8298,6 +8298,24 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_sls_aligns_indices_and_slash_delimiters(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=_random_password(),
+                                    format_version=2) as l:
+                for n in ["a/b", "id/seguridad", "luggage/tentador", "plain",
+                          "no-delimiter-within-ten/x"] + [f"z{i}" for i in range(7)]:
+                    l.secrets[n] = _v2_wrap_flat_secret(n, "v")
+                lines = self._capture(Main(luggage=l).list_secrets).splitlines()
+            self.assertEqual(lines[0], "[ 0]       a/b")
+            self.assertEqual(lines[2], "[ 2] luggage/tentador")
+            self.assertTrue(any(x == "[ 4] plain" for x in lines))
+            self.assertTrue(any(x.endswith("] no-delimiter-within-ten/x") and "  no-" not in x
+                                for x in lines))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_secret_mv_renames_and_never_overwrites(self):
         password = _random_password()
         path = _tmp_lug_path()

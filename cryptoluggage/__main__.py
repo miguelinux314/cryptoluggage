@@ -671,7 +671,7 @@ def _print_table(title: "str | None", headers: list, rows: list, footer: str = N
                       (_BOX_ACCENT_STYLE, " " * left_pad + title
                        + " " * (inner - len(title) - left_pad)),
                       (_BOX_ACCENT_STYLE, " │\n")]
-    fragments += _row([(_BOX_LABEL_STYLE, h) for h in headers])
+    fragments += _row([(_TABLE_HEADER_STYLE, h) for h in headers])
     for cells, row_style in normalized:
         fragments += _row([(row_style, c) for c in cells])
     if footer is not None:
@@ -1418,6 +1418,8 @@ def _styled_prompt(text: str, note: str = ""):
 _KEY_MAX_WIDTH = 30
 _KEY_LINE = re.compile(r"^(\s*[^\s:][^:\n]{0,%d}:)(.*)$" % (_KEY_MAX_WIDTH - 2))
 _KEY_STYLE = "#ff9933 bold"
+# Column headers of tables (key list ...): the same orange, paler.
+_TABLE_HEADER_STYLE = "#ffc58a bold"
 
 
 def _key_fragments(line: str) -> list:

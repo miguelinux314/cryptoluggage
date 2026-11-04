@@ -98,20 +98,6 @@ Reads a CSV of that format into the Luggage (`--replace` overwrites same-named s
 $ cl secret import -h
 ```
 
-### flatten
-
-Older Luggages may hold secrets in a structured shape (identities with fields). `cl secret flatten vault.lug` turns
-each into text: one `key: value` line per field, one block per identity, an identity's name on a line above its
-pairs only when it differs from its `user`. The text has no indentation and blank-line runs become one blank line;
-`--tidy` applies the same cleanup to secrets that are already plain text. Nothing is converted if a secret has attachments (they are listed).
-Before converting it saves the resulting texts as `{name: text}` JSON in `<luggage>.flattened.json` (unencrypted, `0600`, `--json-path`
-changes it); `cl secret import` reads that file back. It asks you to type the number of secrets to confirm (`--force` skips
-that).
-
-```cl-example
-$ cl secret flatten -h
-```
-
 ### info
 
 ```cl-example

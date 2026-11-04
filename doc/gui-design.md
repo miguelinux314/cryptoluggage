@@ -88,7 +88,6 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 - Left: the list, `[n] name` style, with `/` delimiters aligned like `sls`. `+ New` button on the list header.
 - Right: clicking a name loads its text in an editable monospace area. Buttons: **Save** (the commit), **Revert**, **Rename**, **Delete** (asks to confirm), **Generate...** (the four password kinds; the result is inserted at the cursor) and **Copy** (copies the selected text or the value after the cursor's `pass:` line; the clipboard is cleared after 20 s).
 - The text is fetched only when selected and dropped from memory when another secret is chosen or the Luggage is locked. Unsaved changes prompt before leaving.
-- Secrets still in the old structured shape show their text form read-only with a banner "run `cl secret flatten`".
 
 **Files tab**
 - Search box on top (name filter; matching nodes are shown with their folders expanded).

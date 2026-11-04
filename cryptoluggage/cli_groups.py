@@ -91,8 +91,6 @@ GROUPS = (
         Sub(("export",), "esecrets", "Export secrets to an UNENCRYPTED csv.",
             top_level=("esecrets",), bare_flags=_FORCE_BARE),
         Sub(("import",), "isecrets", "Import secrets from a csv file.", top_level=("isecrets",)),
-        Sub(("flatten",), "sflatten", "Convert old structured secrets to plain text.",
-            top_level=("sflatten",), bare_flags=_FORCE_BARE),
         Sub(("info",), "secret-info", "Number of secrets and their total size."),
     )),
     Group("file", "encrypted file management", (

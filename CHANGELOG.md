@@ -8,11 +8,8 @@
   attachment API and the richer CSV shape (the CSV is name and text again).
 - `cl secret set` is a text editor again; `Ctrl+G` lists a few kinds of generated password and inserts the chosen one
   at the cursor.
-- `cl secret flatten <luggage> [--tidy]` (`sflatten`) converts secrets stored in the structured shape to text: one `key: value`
-  line per field, one block per identity, an identity's name above its pairs only when it differs from its `user`.
-  The text has no indentation and runs of blank lines become one; `--tidy` does the same to secrets that are
-  already plain text. It first saves the resulting texts as `{name: text}` JSON file (`<luggage>.flattened.json`, or `--json-path`) that
-  `cl secret import` can read back, and refuses (listing them) if any secret has attachments. `cl secret qr` works again.
+- `cl secret cat` shows the text in an orange border titled with the secret name (terminal only; piped output is
+  the bare text), with the `field:` names right-aligned in bright orange and the values in one column.
 
 ### Changed: command help cards list every argument; usage errors are boxes
 - `cl secret mv <luggage> <name or index> <new name>` (`smv`) renames a secret and refuses to overwrite an existing one.

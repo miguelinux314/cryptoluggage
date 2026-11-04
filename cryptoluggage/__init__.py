@@ -13,7 +13,6 @@ from .luggage import AEADKeyslotFactor
 from .luggage import PassphraseFactor
 from .luggage import verify_identity_signature
 from . import model
-from .model import Secret
 from .model import Node
 from .model import File
 from .model import Dir

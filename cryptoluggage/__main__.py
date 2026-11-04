@@ -1332,9 +1332,9 @@ class _KeyValueLexer(prompt_toolkit.lexers.Lexer):
 
 def _tabulate_fields(text: str) -> list:
     """The lines of a secret as (plain line, length of its coloured `field:` prefix) with the
-    values of consecutive `field: value` lines lined up in one column (field names are at most
-    _KEY_MAX_WIDTH characters). A line that is not a `field: value` one belongs to the previous
-    field, if there is one in the same block (a blank line ends the block), and is indented to
+    names right-aligned (so the colons line up) and the values of consecutive `field: value` lines in one column (field names are at most
+    _KEY_MAX_WIDTH characters). The column is shared by all blocks. A line that is not a `field: value` one belongs to the
+    previous field, if there is one in the same block (a blank line ends the block), and is indented to
     sit under its value."""
     parsed = []
     for line in text.strip("\n\r \t").splitlines():
@@ -1345,15 +1345,16 @@ def _tabulate_fields(text: str) -> list:
             parsed.append(("text", line, None))
     out = []
     block = []
+    # One column for the whole text, so every block lines up with the others.
+    all_keys = [len(item[1]) for item in parsed if item[0] == "field"]
+    column = max(all_keys) + 1 if all_keys else 0
 
     def flush():
-        keys = [len(item[1]) for item in block if item[0] == "field"]
-        column = max(keys) + 1 if keys else 0
         seen_field = False
         for kind, first, second in block:
             if kind == "field":
                 seen_field = True
-                out.append(((first.ljust(column) + second).rstrip() if second else first, len(first)))
+                out.append(((first.rjust(column - 1) + " " + second).rstrip(), column - 1))
             elif seen_field:
                 out.append((textwrap.indent(first.strip(), " " * column), 0))
             else:
@@ -1854,11 +1855,7 @@ class Main:
         """Show the contents of a secret, given its name or index.
         """
         secret_name = self.parse_secret_name_or_index(param=secret_key)
-        try:
-            _print_titled_text_box(secret_name, self._secret_text(secret_name))
-        except ValueError as ex:
-            print(ex)
-            return False
+        _print_titled_text_box(secret_name, self.luggage.secrets[secret_name])
 
     @autofire.method("qr", category="secrets", surfaces="shell")
     def print_secret_qr(self, secret_key, prefix="pass:"):
@@ -1875,12 +1872,7 @@ class Main:
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
         rexp = r"\s*" + str(prefix.replace(" ", r"\s*")) + r"\s*(.+)\s*"
-        try:
-            qr_text = self._secret_text(secret_name)
-        except ValueError as ex:
-            print(ex)
-            return False
-        for line in qr_text.splitlines():
+        for line in self.luggage.secrets[secret_name].splitlines():
             print(line)
             match = re.match(rexp, line, re.IGNORECASE)
             if match:
@@ -1902,26 +1894,11 @@ class Main:
             secret_name = self.parse_secret_name_or_index(param=secret_key)
         except SecretNotFoundError as ex:
             secret_name = secret_key
-        try:
-            initial = self._secret_text(secret_name) if secret_name in self.luggage.secrets else ""
-        except ValueError as ex:
-            print(f"{ex} Nothing was changed.")
-            return False
+        initial = self.luggage.secrets.get(secret_name, "")
         try:
             self.luggage.secrets[secret_name] = self._edit_text(secret_name, initial)
         except KeyboardInterrupt:
             print(f"Aborting editing of secret '{secret_name}'")
-
-    def _secret_text(self, secret_name: str) -> str:
-        """A secret's text. A value still in the old structured shape is shown as `key: value`
-        lines (see `secret flatten`); ValueError if that is not possible (attachments)."""
-        value = self.luggage.secrets[secret_name]
-        if isinstance(value, str):
-            return value
-        try:
-            return model.secret_to_text(value)
-        except ValueError:
-            raise ValueError(f"Secret {secret_name!r} has attachments, which are no longer supported.")
 
     def _edit_text(self, secret_name: str, initial: str):
         """The multiline editor for one secret's text. Ctrl+S (or ESC then Enter) saves, Ctrl+C cancels, and
@@ -2005,8 +1982,7 @@ class Main:
 
     @autofire.method("isecrets", "is", category="secrets", surfaces="shell")
     def import_secret_csv(self, csv_path, replace=False):
-        """Import a CSV of secrets into the luggage: two columns per row, name and text. A `.json`
-        file saved by `secret flatten` is read too (its structured secrets become text).
+        """Import a CSV of secrets into the luggage: two columns per row, name and text.
 
         :param replace: if not truthy (the default), importing a secret name that already
           exists in this luggage asks for a typed confirmation of how many would be
@@ -2014,8 +1990,6 @@ class Main:
           outright.
         """
         replace = parse_bool_flag(replace)
-        if str(csv_path).lower().endswith(".json"):
-            return self._import_structured_json(os.path.expanduser(csv_path), replace)
         with open(os.path.expanduser(csv_path), "r") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
         rows = []
@@ -2033,26 +2007,6 @@ class Main:
                 return False
         for name, value in rows:
             self.luggage.secrets[name] = value
-
-    def _import_structured_json(self, json_path: str, replace: bool):
-        """Import the JSON file `secret flatten` saved: {name: text} (a structured entry becomes text)."""
-        try:
-            with open(json_path) as f:
-                loaded = json.load(f)
-            texts = {name: obj if isinstance(obj, str)
-                     else model.secret_to_text(model.Secret.from_jsonable(obj))
-                     for name, obj in loaded.items()}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
-            print(f"Cannot read {json_path!r} as saved structured secrets ({ex}). Nothing was imported.")
-            return False
-        existing = sum(1 for n in texts if n in self.luggage.secrets)
-        if existing and not replace and str(existing) != prompt_toolkit.prompt(
-                f"About to overwrite {existing} elements. Type {existing} to confirm: "):
-            print("Typed text did not match. (Nothing was inserted nor overwriten)")
-            return False
-        for name, text in texts.items():
-            self.luggage.secrets[name] = text
-        return True
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False, secret=None):
@@ -2075,12 +2029,8 @@ class Main:
             print(f"{csv_path!r} already exists. Pass 'true' as the second argument (force) "
                   f"(--force on the command line) to overwrite. Nothing was exported.")
             return False
-        try:
-            rows_to_write = [(n, self._secret_text(n)) for n in sorted(self.luggage.secrets)
-                             if only_secret is None or n == only_secret]
-        except ValueError as ex:
-            print(f"{ex} Nothing was exported.")
-            return False
+        rows_to_write = [(n, v) for n, v in sorted(self.luggage.secrets.items())
+                         if only_secret is None or n == only_secret]
         fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
@@ -2121,62 +2071,12 @@ class Main:
         print(f"Renamed {old_name!r} to {new_name!r}.")
         return True
 
-    @autofire.method("sflatten", category="secrets", surfaces="shell")
-    def flatten_secrets(self, json_path=None, force=False, tidy=False):
-        """Convert secrets still in the old structured shape (identities, fields) to plain text.
-
-        Each identity becomes a block of `key: value` lines (its name above them only when it
-        differs from its `user`); blocks are separated by a blank line. The text has no
-        indentation, and runs of blank lines become one. Before converting, the resulting
-        texts are also saved as a JSON file {name: text} (default `<luggage>.flattened.json`,
-        mode 0600, never overwritten) that `secret import` can read back. Nothing is converted
-        if any secret has attachments (they are listed).
-
-        :param json_path: where to save the JSON copy of the resulting texts.
-        :param force: skip the typed confirmation.
-        :param tidy: also remove indentation and extra blank lines from the secrets that are
-          already plain text."""
-        tidy = parse_bool_flag(tidy)
-        legacy = [n for n, v in self.luggage.secrets.items() if not isinstance(v, str)]
-        with_attachments = [n for n in legacy
-                            if any(i.attachments for i in self.luggage.secrets[n].identities)]
-        if with_attachments:
-            print(f"{len(with_attachments)} secret(s) have attachments, which plain text cannot "
-                  f"hold: {', '.join(repr(n) for n in with_attachments)}. Nothing was converted.")
-            return False
-        texts = {n: model.secret_to_text(self.luggage.secrets[n]) for n in legacy}
-        if tidy:
-            for name, value in self.luggage.secrets.items():
-                if isinstance(value, str) and model.tidy_text(value) != value:
-                    texts[name] = model.tidy_text(value)
-        if not texts:
-            print("Every secret is already plain text. Nothing to convert.")
-            return True
-        json_path = os.path.expanduser(json_path or f"{self.luggage.path}.flattened.json")
-        if os.path.exists(json_path):
-            print(f"{json_path!r} already exists; give another json_path. Nothing was converted.")
-            return False
-        if not parse_bool_flag(force) and str(len(texts)) != prompt_toolkit.prompt(
-                f"About to rewrite {len(texts)} secret(s) as plain text, saving the text "
-                f"form to {json_path}. Type {len(texts)} to confirm: "):
-            print("Typed text did not match. (Nothing was converted)")
-            return False
-        fd = os.open(json_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(texts, f, indent=1, ensure_ascii=False)
-        for name, text in texts.items():
-            self.luggage.secrets[name] = text
-        print(f"Rewrote {len(texts)} secret(s) as plain text. Text copy: {json_path} "
-              f"(unencrypted; delete it when you no longer need it).")
-        return True
-
     @autofire.method("secret-info", category="secrets", surfaces="shell", hidden=True)
     def secret_info(self):
         """Show how many secrets this Luggage holds and the total size of their values.
 
         Only counts and sizes are shown, never names or values."""
-        total_bytes = sum(len((v if isinstance(v, str) else json.dumps(v.to_jsonable())).encode("utf-8"))
-                          for v in self.luggage.secrets.values())
+        total_bytes = sum(len(value.encode("utf-8")) for value in self.luggage.secrets.values())
         _print_box([("Secrets info", [
             ("Secrets", str(len(self.luggage.secrets))),
             ("Total size of values", f"{_format_size_human(total_bytes)} ({total_bytes} bytes)"),
@@ -4728,7 +4628,7 @@ def _make_cli_wrapper(method_name: str):
 # the machine-level tpm ... commands are not luggage-resource commands.)
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
-    "export_secret_csv", "delete_secret", "rename_secret", "flatten_secrets", "secret_info",
+    "export_secret_csv", "delete_secret", "rename_secret", "secret_info",
     "print_tree", "print_file_list", "cat_file", "icat_file", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
     "upgrade_format", "check_luggage", "backup_luggage",

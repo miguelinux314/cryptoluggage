@@ -1964,7 +1964,6 @@ class SecretsDict(sortedcontainers.SortedDict):
             super().__setitem__(key, value)
             try:
                 self.write_to_db(commit=True)
-                self._cleanup_orphaned_attachments(old_value)
             except Exception:
                 # Found live (a real bulk-import incident): without this, a failed write
                 # leaves (a) this dict already updated in memory with the new value even
@@ -1995,7 +1994,6 @@ class SecretsDict(sortedcontainers.SortedDict):
             super().__delitem__(key)
             try:
                 self.write_to_db(commit=True)
-                self._cleanup_orphaned_attachments(old_value)
             except Exception:
                 # Same reasoning as __setitem__ above.
                 self.luggage.db_conn.rollback()
@@ -2005,37 +2003,6 @@ class SecretsDict(sortedcontainers.SortedDict):
             return
         super().__delitem__(key)
         self.write_to_db(commit=True)
-
-    def _cleanup_orphaned_attachments(self, old_value) -> None:
-        """format_version 2 only: after overwriting/deleting a secret, remove (from the
-        central index) any attachment item_id old_value referenced that is no longer
-        referenced by ANY secret currently in this dict - closes a real gap the plan's own
-        verification criteria call out explicitly: deleting/replacing a secret with
-        attachments must not leave an orphaned, still-"real" node behind (one that would
-        never become eligible as a decoy, since decoy selection only ever excludes nodes
-        still referenced by some item in the central index).
-
-        A second, separate commit from the secret write itself (not atomic with it) - if the
-        process crashes between the two, the orphan simply waits for the next write that
-        touches this same secret name again; it is never treated as real content lost, since
-        it was already dereferenced from every secret. Same "eventual, not immediate"
-        tradeoff already accepted for decoy relabeling (see _v2_delete_item).
-        """
-        if not isinstance(old_value, model.Secret):
-            return
-        old_item_ids = {a.item_id for identity in old_value.identities
-                       for a in identity.attachments}
-        if not old_item_ids:
-            return
-        still_referenced = {a.item_id for secret in self.values()
-                           if isinstance(secret, model.Secret)
-                           for identity in secret.identities for a in identity.attachments}
-        orphans = old_item_ids - still_referenced
-        if not orphans:
-            return
-        for item_id in orphans:
-            self.luggage._v2_delete_item(item_id)
-        self.luggage.db_conn.commit()
 
     def write_to_db(self, commit=True):
         if self.luggage.params.format_version == 2:
@@ -2058,21 +2025,14 @@ class SecretsDict(sortedcontainers.SortedDict):
         # (e.g. offline-cracked a weak passphrase) and plants a tampered file back for the
         # legitimate user to reopen. v1 keeps pickling forever, unconditionally.
         #
-        # format_version 2: each value is a plain string. A value that is still a (legacy,
-        # structured) model.Secret from a Luggage written before secrets became plain text is
-        # kept as it is until `secret flatten` converts it.
+        # format_version 2: each value is a plain string, stored as a JSON object.
         if self.luggage.params.format_version == 2:
-            payload = {}
             for name, value in self.items():
-                if isinstance(value, model.Secret):
-                    payload[name] = value.to_jsonable()
-                elif isinstance(value, str):
-                    payload[name] = value
-                else:
+                if not isinstance(value, str):
                     raise TypeError(
                         f"format_version 2 secrets must be strings, got "
                         f"{type(value).__name__} for {name!r}.")
-            return json.dumps(payload).encode("utf-8")
+            return json.dumps(dict(self)).encode("utf-8")
         return pickle.dumps(dict(self))
 
     @staticmethod
@@ -2098,11 +2058,12 @@ class SecretsDict(sortedcontainers.SortedDict):
             if not isinstance(raw_dict, dict):
                 raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
             try:
-                secrets_dict = {name: obj if isinstance(obj, str) else model.Secret.from_jsonable(obj)
-                                for name, obj in raw_dict.items()}
-            except (KeyError, TypeError, AttributeError) as ex:
+                if not all(isinstance(value, str) for value in raw_dict.values()):
+                    raise TypeError("a secret is not a string")
+                secrets_dict = dict(raw_dict)
+            except TypeError as ex:
                 raise BadPasswordOrCorruptedException(
-                    "Could not decode one or more stored secrets as a model.Secret.") from ex
+                    "Could not decode the stored secrets as text.") from ex
             luggage._secrets.update(secrets_dict)
             return luggage._secrets
 
@@ -4713,7 +4674,7 @@ class Luggage:
 
     def _v2_draw_item_id(self, cursor: sqlite3.Cursor) -> str:
         """format_version 2 only: a stable, randomly-generated logical item id (C.4) for a
-        file or a Secret attachment - resolved through the central index's items map, never
+        file - resolved through the central index's items map, never
         a raw node/block coordinate, so relocating the underlying node on a future
         decoy-shuffle only ever needs the index updated. Collision-checked against the
         index's own items map (vanishingly unlikely to ever collide at 128 bits of
@@ -4740,8 +4701,7 @@ class Luggage:
         return self._v2_read_item(item_id, BLOCK_CONTENT_TYPE_FILE)
 
     def _v2_delete_item(self, item_id: str, cursor: sqlite3.Cursor = None) -> None:
-        """format_version 2 only: remove item_id from the central index (file content or a
-        Secret attachment). Does not commit, matching encrypt_row's own cursor convention.
+        """format_version 2 only: remove item_id from the central index (file content). Does not commit, matching encrypt_row's own cursor convention.
 
         The old node is NOT immediately relabeled as a decoy - it simply becomes eligible
         as a decoy candidate the next time some other write draws one (see
@@ -4971,7 +4931,7 @@ class Luggage:
           - `luggage_id` becomes the ML-DSA-87 identity public key derived from that new
             master key (Change A), exactly as a brand-new format_version 2 Luggage gets one;
           - every row rebuilt under the new master key in format_version 2's own node/block/
-            central-index wire format and structured Secret model (see "PQ identity signing +
+            central-index wire format (see "PQ identity signing +
             structural privacy redesign" in ROADMAP.md);
           - a freshly-seeded decoy pool (the same v2_initial_decoy_count a brand-new
             format_version 2 Luggage gets), so the upgraded Luggage has the same privacy
@@ -5553,7 +5513,7 @@ class Luggage:
         - `_v2_verify_index_matches_disk()` gives the same guarantee the manifest check gives
           v1: every row on disk is accounted for in the index, nothing was deleted or
           injected out of band (`manifest_verified` is always True here, mirroring that).
-        - Every logical item ("secrets", "tree", every file/attachment item id) is decrypted
+        - Every logical item ("secrets", "tree", every file item id) is decrypted
           fresh from disk (via `_v2_read_item`, chain-aware) and parsed - a corrupted item
           raises `BadPasswordOrCorruptedException`, matching v1's own error for a row that
           fails to decrypt or parse.
@@ -5573,9 +5533,8 @@ class Luggage:
             secrets_obj = json.loads(secrets_payload)
             if not isinstance(secrets_obj, dict):
                 raise BadPasswordOrCorruptedException("Secrets item is not a dict")
-            for name, secret_jsonable in secrets_obj.items():
-                if not isinstance(secret_jsonable, str):
-                    model.Secret.from_jsonable(secret_jsonable)
+            if not all(isinstance(value, str) for value in secrets_obj.values()):
+                raise BadPasswordOrCorruptedException("A stored secret is not text")
         except BadPasswordOrCorruptedException:
             raise
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError,

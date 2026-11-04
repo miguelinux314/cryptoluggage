@@ -1446,117 +1446,6 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_structured_secret_with_identities_fields_and_attachments_round_trips(self):
-        """The full structured shape (Change D): a secret with zero identities, one with
-        several typed fields, and one with an attachment reference (the attachment's
-        item_id is just an opaque placeholder string here, not a real stored file - see
-        test_attachment_item_id_resolves_to_a_real_stored_file for the real thing)."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            secret = model.Secret(type_or_site="example.com", identities=[
-                model.Identity(),
-                model.Identity(fields={"username": "alice", "password": "p4ss",
-                                      "otp_seed": "JBSWY3DPEHPK3PXP"}),
-                model.Identity(fields={"username": "bob"},
-                              attachments=[model.Attachment(
-                                  name="id_rsa", type="ssh_private_key", item_id="abc123")]),
-            ])
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                l.secrets["example"] = secret
-            with Luggage(path=path, passphrase=password) as l:
-                reread = l.secrets["example"]
-                self.assertEqual(reread, secret)
-                self.assertEqual(reread.type_or_site, "example.com")
-                self.assertEqual(len(reread.identities), 3)
-                self.assertEqual(reread.identities[0].fields, {})
-                self.assertEqual(reread.identities[1].fields["otp_seed"], "JBSWY3DPEHPK3PXP")
-                self.assertEqual(reread.identities[2].attachments[0].name, "id_rsa")
-                self.assertEqual(reread.identities[2].attachments[0].item_id, "abc123")
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_attachment_item_id_resolves_to_a_real_stored_file(self):
-        """The two pieces built independently (the structured Secret model and file
-        storage via logical item ids) compose correctly: an Attachment's item_id, stored
-        via _v2_write_file_content, resolves back to the real file content via
-        _v2_read_file_content after a close/reopen cycle - the key handles connecting
-        Change D's model to file storage at all."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        key_bytes = b"-----BEGIN KEY-----\nabc\n-----END KEY-----"
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                item_id = l._v2_write_file_content(key_bytes)
-                l.secrets["example"] = model.Secret(type_or_site="example.com", identities=[
-                    model.Identity(fields={"username": "alice"},
-                                  attachments=[model.Attachment(
-                                      name="id_rsa", type="ssh_private_key", item_id=item_id)])])
-            with Luggage(path=path, passphrase=password) as l:
-                att = l.secrets["example"].identities[0].attachments[0]
-                self.assertEqual(l._v2_read_file_content(att.item_id), key_bytes)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_deleting_a_secret_orphans_its_attachments_node(self):
-        """Closes a real gap the plan's own verification criteria call out explicitly:
-        deleting the owning secret must convert its attachment's node to a decoy
-        (eventually - see _cleanup_orphaned_attachments's own docstring for the "eventual,
-        not immediate" tradeoff) rather than leaving an orphaned, still-"real" node behind
-        forever."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                item_id = l._v2_write_file_content(b"key bytes")
-                l.secrets["example"] = model.Secret(identities=[
-                    model.Identity(attachments=[
-                        model.Attachment(name="id_rsa", type="ssh_private_key", item_id=item_id)])])
-                cursor = l.db_conn.cursor()
-                index = CentralIndex.read(cursor, l.master_aead, format_version=2)
-                self.assertIn(item_id, index.items)
-                attachment_node_id = index.items[item_id]["node_id"]
-
-                del l.secrets["example"]
-
-                index_after = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
-                self.assertNotIn(item_id, index_after.items)
-                # The physical row is still there, just no longer "real" - eligible as a
-                # decoy candidate on the next write, not deleted outright (row count never
-                # shrinks).
-                self.assertIn(attachment_node_id, index_after.all_node_ids)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_overwriting_a_secret_orphans_dropped_attachments_but_keeps_shared_ones(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                kept_id = l._v2_write_file_content(b"kept")
-                dropped_id = l._v2_write_file_content(b"dropped")
-                l.secrets["example"] = model.Secret(identities=[model.Identity(attachments=[
-                    model.Attachment(name="a", type="x", item_id=kept_id),
-                    model.Attachment(name="b", type="x", item_id=dropped_id)])])
-
-                # Overwrite, keeping only the "kept" attachment.
-                l.secrets["example"] = model.Secret(identities=[model.Identity(attachments=[
-                    model.Attachment(name="a", type="x", item_id=kept_id)])])
-
-                index = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
-                self.assertIn(kept_id, index.items)
-                self.assertNotIn(dropped_id, index.items)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    # --- set_secret_attachment/get_secret_attachment/remove_secret_attachment (the actual
-    # public API behind model.Attachment - the tests above only exercise the data model and
-    # the lower-level _v2_write_file_content/_v2_read_file_content primitives directly) -----
-
     def test_public_keyslot_counts_reports_correctly_for_format_version_2(self):
         """public_keyslot_counts/tpm_keyslots_present/fido2_keyslots_present each used to
         look only at keyslots_id (-5, format_version 1's location), silently finding
@@ -3815,7 +3704,7 @@ class TestUpgradeFormat(unittest.TestCase):
     see ROADMAP.md; that redesign was itself renumbered from 4 to 2 on 2026-10-13, for
     numbering continuity). Re-derives key material fresh from the passed-in passphrase, runs
     entirely inside one sqlite transaction with rollback on any failure, converts each
-    plain-string secret losslessly to a flat model.Secret, copies file-content rows into
+    plain-string secret losslessly to the same string, copies file-content rows into
     format_version 2's node/block storage, and builds the central index that format_version
     1 never had."""
 
@@ -3876,7 +3765,7 @@ class TestUpgradeFormat(unittest.TestCase):
 
     @staticmethod
     def _expected_v2_secrets(secrets_in: dict) -> dict:
-        """upgrade_format()'s lossless string -> flat model.Secret mapping (see its own
+        """upgrade_format()'s lossless string carry-over (see its own
         docstring) - one Secret per name, one Identity, one "value" field."""
         return {name: _v2_wrap_flat_secret(name, value) for name, value in secrets_in.items()}
 
@@ -4139,38 +4028,6 @@ class TestMemoryHygiene(unittest.TestCase):
     passphrase capture as bytes/bytearray instead of str (Passphrase type alias,
     _derive_master_key_bytes, Luggage.__init__/create_new/change_passphrase/upgrade_format,
     LuggageFernet/LuggageAEAD.key_from_password, and the CLI's zero_bytearray helper)."""
-
-    def test_secret_repr_redacts_identity_field_values_but_keeps_site_and_field_names(self):
-        secret_password = "th1s-is-th3-s3cr3t-c0nt3nt5"
-        secret = model.Secret(type_or_site="my secret site", identities=[
-            model.Identity(fields={"username": "alice", "password": secret_password},
-                           attachments=[model.Attachment(name="id_rsa", type="ssh_private_key",
-                                                         item_id="abc123")])])
-        r = repr(secret)
-        self.assertNotIn(secret_password, r)
-        self.assertNotIn("alice", r)
-        self.assertIn("<values redacted>", r)
-        self.assertIn("my secret site", r)
-        self.assertIn("'username'", r)
-        self.assertIn("'password'", r)
-        self.assertIn("id_rsa", r)  # attachment names are not secret values, kept visible
-
-    def test_secret_jsonable_round_trips(self):
-        secret = model.Secret(type_or_site="example.com", identities=[
-            model.Identity(fields={"username": "alice", "password": "p4ss"},
-                           attachments=[model.Attachment(name="id_rsa", type="ssh_private_key",
-                                                         item_id="abc123")]),
-            model.Identity()])
-        rebuilt = model.Secret.from_jsonable(secret.to_jsonable())
-        self.assertEqual(rebuilt.type_or_site, "example.com")
-        self.assertEqual(len(rebuilt.identities), 2)
-        self.assertEqual(rebuilt.identities[0].fields, {"username": "alice", "password": "p4ss"})
-        self.assertEqual(len(rebuilt.identities[0].attachments), 1)
-        self.assertEqual(rebuilt.identities[0].attachments[0].name, "id_rsa")
-        self.assertEqual(rebuilt.identities[0].attachments[0].type, "ssh_private_key")
-        self.assertEqual(rebuilt.identities[0].attachments[0].item_id, "abc123")
-        self.assertEqual(rebuilt.identities[1].fields, {})
-        self.assertEqual(rebuilt.identities[1].attachments, [])
 
     def test_secrets_dict_repr_and_str_redact_names_and_values(self):
         password = _random_password()
@@ -4501,27 +4358,6 @@ class TestRobustnessNits(unittest.TestCase):
             if os.path.exists(csv_path):
                 os.remove(csv_path)
 
-    def _import_flat_csv_v2(self, rows):
-        """Import headerless name,text rows into a fresh format_version 2 luggage; returns
-        (secrets by name as model.Secret, rendered text by name)."""
-        from cryptoluggage.__main__ import _render_v2_secret
-        path = _tmp_lug_path()
-        csv_fd, csv_path = tempfile.mkstemp(suffix=".csv")
-        os.close(csv_fd)
-        try:
-            with open(csv_path, "w", newline="") as f:
-                csv.writer(f).writerows(rows)
-            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
-                                               format_version=2, kdf="pbkdf2",
-                                               allow_pbkdf2=True) as l:
-                Main(luggage=l).import_secret_csv(csv_path)
-                got = {name: l.secrets[name] for name, _ in rows}
-                return got, {name: _render_v2_secret(sec) for name, sec in got.items()}
-        finally:
-            for p in (path, csv_path):
-                if os.path.exists(p):
-                    os.remove(p)
-
     def test_import_secret_csv_prints_warning_naming_row_number(self):
         password = _random_password()
         path = _tmp_lug_path()
@@ -4578,7 +4414,7 @@ class TestRobustnessNits(unittest.TestCase):
             # format_version=2 explicitly: this test is about the existence-check/passphrase-
             # prompt ordering, not about which format is currently the default - any
             # comparable content in the file does, and format_version 2 requires a
-            # structured model.Secret rather than a plain string.
+            # plain string.
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 l.secrets["k"] = _v2_wrap_flat_secret("k", "v")
             result = subprocess.run(
@@ -7814,7 +7650,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 names = {cmd.name for cmd in Main(luggage=l).fire.commands(surface="shell")}
                 self.assertEqual(names, {
                     # kept top-level names
-                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "sflatten", "tree", "ls",
+                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "tree", "ls",
                     "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
@@ -8004,7 +7840,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         don't fit its resource=-driven open/call/exit-code/close shape) - they are
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
-            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "sflatten", "secret-info",
+            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "secret-info",
             "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
@@ -8080,18 +7916,6 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_secret_to_text_layout(self):
-        two = model.Secret("s", [
-            model.Identity(name="work", fields={"user": "bob", "pass": "p1\nmore"}),
-            model.Identity(name="a", fields={"user": "a", "pass": "p2"})])
-        self.assertEqual(model.secret_to_text(two),
-                         "work\nuser: bob\npass: p1\nmore\n\nuser: a\npass: p2")
-        self.assertEqual(model.secret_to_text(
-            model.Secret("n", [model.Identity(fields={"value": "just text"})])), "just text")
-        with self.assertRaises(ValueError):
-            model.secret_to_text(model.Secret("n", [model.Identity(
-                attachments=[model.Attachment("k", "file", "id")])]))
-
     def test_scat_box_tabulates_fields_and_indents_loose_lines(self):
         from cryptoluggage.__main__ import _tabulate_fields
         rows = _tabulate_fields("user: me\npassword: hunter2\n  more\n\nwork\nuser: bob")
@@ -8103,60 +7927,6 @@ class TestAutoFireIntegration(unittest.TestCase):
     def test_scat_box_drops_blank_lines_at_the_start_and_end(self):
         from cryptoluggage.__main__ import _tabulate_fields
         self.assertEqual([r[0] for r in _tabulate_fields("\n\n  \nuser: me\n\n")], ["user: me"])
-
-    def test_tidy_text_removes_indentation_and_collapses_blank_lines(self):
-        self.assertEqual(model.tidy_text("\n\n  a: 1  \n\n\n\n    b: 2\n\n"), "a: 1\n\nb: 2")
-        self.assertEqual(model.tidy_text(""), "")
-
-    def test_flatten_tidy_cleans_plain_text_secrets_too(self):
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=_random_password(),
-                                    format_version=2) as l:
-                l.secrets["a"] = "  user: u\n\n\n    pass: p\n"
-                l.secrets["b"] = "clean: yes"
-                main = Main(luggage=l)
-                self.assertTrue(main.flatten_secrets(json_path=path + ".j", force=True))
-                self.assertEqual(l.secrets["a"], "  user: u\n\n\n    pass: p\n")
-                os.path.exists(path + ".j") and os.remove(path + ".j")
-                self.assertTrue(main.flatten_secrets(json_path=path + ".j", force=True, tidy=True))
-                self.assertEqual(l.secrets["a"], "user: u\n\npass: p")
-                self.assertEqual(l.secrets["b"], "clean: yes")
-                with open(path + ".j") as f:
-                    self.assertEqual(json.load(f), {"a": "user: u\n\npass: p"})
-        finally:
-            for x in (path, path + ".j"):
-                if os.path.exists(x):
-                    os.remove(x)
-
-    def test_secret_flatten_converts_and_refuses_attachments(self):
-        path = _tmp_lug_path()
-        password = _random_password()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                l.secrets["plain"] = "hello"
-                l.secrets["old"] = model.Secret("old", [
-                    model.Identity(fields={"user": "u", "pass": "p"})])
-                l.secrets["att"] = model.Secret("att", [model.Identity(
-                    attachments=[model.Attachment("k", "file", "id")])])
-                main = Main(luggage=l)
-                self.assertFalse(main.flatten_secrets(force=True))
-                self.assertIsInstance(l.secrets["old"], model.Secret)
-                del l.secrets["att"]
-                json_path = path + ".s.json"
-                self.assertTrue(main.flatten_secrets(json_path=json_path, force=True))
-                with open(json_path) as f:
-                    self.assertEqual(json.load(f), {"old": "user: u\npass: p"})
-                l.secrets["old"] = "changed"
-                self.assertTrue(main.import_secret_csv(json_path, replace=True))
-                self.assertEqual(l.secrets["old"], "user: u\npass: p")
-                os.remove(json_path)
-            with Luggage(path=path, passphrase=password) as again:
-                self.assertEqual(again.secrets["old"], "user: u\npass: p")
-                self.assertEqual(again.secrets["plain"], "hello")
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
 
     def test_sset_editor_ctrl_s_saves(self):
         from prompt_toolkit.application import create_app_session
@@ -9979,7 +9749,7 @@ class TestCommandGroups(unittest.TestCase):
         expected = {
             "secret ls": "sls", "secret cat": "scat", "secret set": "sset", "secret rm": "srm", "secret mv": "smv",
             "secret qr": "qr", "secret export": "esecrets", "secret import": "isecrets",
-            "secret info": "secret-info", "secret flatten": "sflatten",
+            "secret info": "secret-info",
             "file ls": "ls", "file tree": "tree",
             "file import": "icp", "file extract": "ecp", "file mv": "mv", "file rm": "frm",
             "file info": "file-info", "luggage info": "info", "luggage upgrade": "upgrade-format",
@@ -10279,14 +10049,6 @@ class TestCommandGroups(unittest.TestCase):
                 self.assertIn("/dest/tree/sub/three.bin", l.encrypted_fs)
             finally:
                 shutil.rmtree(tmp_dir)
-
-    def test_identity_name_is_optional_in_the_stored_form(self):
-        plain = model.Identity(fields={"user": "u"})
-        self.assertNotIn("name", plain.to_jsonable())
-        self.assertEqual(plain.label, "u")
-        named = model.Identity(name="n", fields={"user": "u"})
-        self.assertEqual(model.Identity.from_jsonable(named.to_jsonable()), named)
-        self.assertEqual(named.label, "n")
 
     def test_secret_import_csv_for_format_version_4_wraps_each_row_flat(self):
         """`secret import`'s format_version 2 branch wraps each CSV row as a flat secret

@@ -866,11 +866,12 @@ def _plain_length(fragment_line: list) -> int:
     return sum(len(text) for _style, text in fragment_line)
 
 
-def _print_info_boxes(boxes: list) -> None:
+def _print_info_boxes(boxes: list, footer: str = None) -> None:
     """Print the info boxes (each a list of sections + widths for _print_box). On a terminal wide
     enough for it, they are laid out as the second column with the wordmark and the padlock as
     the first; otherwise one after the other, with the wordmark centred above them if a help
-    screen asked for one (_BOX_PRELUDE)."""
+    screen asked for one (_BOX_PRELUDE). footer is a line of text under the last box, in the
+    same column."""
     global _BOX_CAPTURE, _BOX_PRELUDE
     _BOX_CAPTURE = []
     try:
@@ -883,6 +884,8 @@ def _print_info_boxes(boxes: list) -> None:
         if number:
             right.append([])
         right.extend(_fragment_lines(fragments))
+    if footer:
+        right.extend([[], [("", footer)]])
     left = [*_LOGO_LINES, "", *_LOGO_PADLOCK_LOCKED]
     left_width = max(len(line) for line in left)
     right_width = max((_plain_length(line) for line in right), default=0)
@@ -908,6 +911,9 @@ def _print_info_boxes(boxes: list) -> None:
         if number:
             print(flush=True)
         print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=out)
+    if footer:
+        print(flush=True)
+        print(footer)
 
 
 def print_luggage_info(info: dict = None, as_json: bool = False,
@@ -931,12 +937,8 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
       printed it (see _print_system_banner) and only wants the Luggage's own box now.
     """
     if info is None:
-        _print_info_boxes([([("System info", _system_info_rows(check_updates=check_updates))], None)])
-        # flush=True: print_formatted_text's own writes bypass Python's regular stdout
-        # buffer, so a plain, unflushed print() here can land AFTER the box once stdout is
-        # piped/redirected (block-buffered) instead of a TTY (line-buffered).
-        print(flush=True)
-        print("Usage: cl info <luggage_path> to inspect a specific Luggage file.")
+        _print_info_boxes([([("System info", _system_info_rows(check_updates=check_updates))], None)],
+                          footer="Usage: cl info <luggage_path> to inspect a specific Luggage file.")
         return
 
     if as_json:

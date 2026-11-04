@@ -2058,17 +2058,21 @@ class SecretsDict(sortedcontainers.SortedDict):
         # (e.g. offline-cracked a weak passphrase) and plants a tampered file back for the
         # legitimate user to reopen. v1 keeps pickling forever, unconditionally.
         #
-        # format_version 2 only: each value is a model.Secret (the structured identity/
-        # fields/attachments model, Change D) rather than a plain string - serialized via
-        # its own to_jsonable(), not json.dumps(dict(self)) directly.
+        # format_version 2: each value is a plain string. A value that is still a (legacy,
+        # structured) model.Secret from a Luggage written before secrets became plain text is
+        # kept as it is until `secret flatten` converts it.
         if self.luggage.params.format_version == 2:
+            payload = {}
             for name, value in self.items():
-                if not isinstance(value, model.Secret):
+                if isinstance(value, model.Secret):
+                    payload[name] = value.to_jsonable()
+                elif isinstance(value, str):
+                    payload[name] = value
+                else:
                     raise TypeError(
-                        f"format_version 2 secrets must be model.Secret instances, got "
+                        f"format_version 2 secrets must be strings, got "
                         f"{type(value).__name__} for {name!r}.")
-            return json.dumps({name: secret.to_jsonable()
-                               for name, secret in self.items()}).encode("utf-8")
+            return json.dumps(payload).encode("utf-8")
         return pickle.dumps(dict(self))
 
     @staticmethod
@@ -2094,7 +2098,7 @@ class SecretsDict(sortedcontainers.SortedDict):
             if not isinstance(raw_dict, dict):
                 raise BadPasswordOrCorruptedException("Loaded secrets is not a dict")
             try:
-                secrets_dict = {name: model.Secret.from_jsonable(obj)
+                secrets_dict = {name: obj if isinstance(obj, str) else model.Secret.from_jsonable(obj)
                                 for name, obj in raw_dict.items()}
             except (KeyError, TypeError, AttributeError) as ex:
                 raise BadPasswordOrCorruptedException(
@@ -4755,102 +4759,6 @@ class Luggage:
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=2)
 
-    @staticmethod
-    def _resolve_identity_index(secret: "model.Secret", identity) -> int:
-        """Resolve an identity selector to a concrete index into secret.identities.
-
-        :param identity: an int index (negative indices work as usual), OR a str matched
-          against each identity's `name` or, failing that spelling, its "user" field (see
-          model.Identity). A str
-          match must be exact and unique; ambiguous or absent matches raise, they never guess.
-        :raises KeyError: name not found, or ambiguous (matches more than one identity).
-        :raises IndexError: int index out of range.
-        """
-        if isinstance(identity, str):
-            matches = [i for i, ident in enumerate(secret.identities)
-                      if identity in (ident.name, ident.fields.get("user"))]
-            if not matches:
-                raise KeyError(f"No identity named or with user={identity!r} on this secret.")
-            if len(matches) > 1:
-                raise KeyError(
-                    f"{len(matches)} identities have name/user {identity!r} on this secret - "
-                    f"ambiguous, use a positional index instead.")
-            return matches[0]
-        index = identity
-        if not (-len(secret.identities) <= index < len(secret.identities)):
-            raise IndexError(f"This secret has no identity at index {index}.")
-        return index % len(secret.identities)
-
-    def set_secret_attachment(self, secret_name: str, identity, name: str, type: str,
-                              data: bytes) -> None:
-        """Add (or replace, by attachment name) an attached file on one identity of an
-        EXISTING secret - the concrete, working mechanism behind model.Attachment, which by
-        itself is only a data-model pointer (see its docstring). format_version 2 only.
-
-        Writes data as a fresh logical item (Luggage._v2_write_file_content - the same
-        mechanism user-visible files use, transparently chained if data is too big for one
-        block) and commits the updated secret as a single, whole replacement, exactly like
-        any other `luggage.secrets[name] = ...` write. Replacing an existing attachment of the
-        same name allocates a NEW item_id for the new content; the old one is left to the
-        normal orphan sweep (SecretsDict._cleanup_orphaned_attachments, already wired into
-        every secret write) rather than deleted here directly - this method never mutates the
-        Secret/Identity objects already in self.secrets in place (it builds a fresh copy and
-        reassigns), specifically so that sweep still sees the correct OLD attachment list to
-        compare against, not an already-mutated one.
-
-        :param identity: see _resolve_identity_index - an int index or a "user" field value.
-        :raises KeyError: secret_name not found, or identity selector ambiguous/not found.
-        :raises IndexError: identity index out of range.
-        """
-        secret = self.secrets[secret_name]
-        index = self._resolve_identity_index(secret, identity)
-        try:
-            item_id = self._v2_write_file_content(bytes(data))
-            new_identities = list(secret.identities)
-            old_identity = new_identities[index]
-            new_attachments = [a for a in old_identity.attachments if a.name != name]
-            new_attachments.append(model.Attachment(name=name, type=type, item_id=item_id))
-            new_identities[index] = model.Identity(
-                fields=dict(old_identity.fields), attachments=new_attachments,
-                name=old_identity.name)
-            self.secrets[secret_name] = model.Secret(
-                type_or_site=secret.type_or_site, identities=new_identities)
-        except BaseException:
-            # The content chain is written (uncommitted) before the secret that references it;
-            # an interrupt (Ctrl+C) or failure in between must not leave that half-written
-            # chain to be committed alongside the next, unrelated write.
-            self.db_conn.rollback()
-            raise
-
-    def get_secret_attachment(self, secret_name: str, identity, name: str) -> bytes:
-        """Inverse of set_secret_attachment: read one attachment's content back.
-        :raises KeyError: secret/identity/attachment name not found.
-        """
-        secret = self.secrets[secret_name]
-        index = self._resolve_identity_index(secret, identity)
-        for attachment in secret.identities[index].attachments:
-            if attachment.name == name:
-                return self._v2_read_file_content(attachment.item_id)
-        raise KeyError(f"No attachment named {name!r} on this identity.")
-
-    def remove_secret_attachment(self, secret_name: str, identity, name: str) -> None:
-        """Remove one attachment (by name) from one identity of an existing secret. The
-        underlying content is reclaimed by the normal orphan sweep on this same write (see
-        set_secret_attachment's docstring on why this never mutates in place).
-        :raises KeyError: secret/identity/attachment name not found.
-        """
-        secret = self.secrets[secret_name]
-        index = self._resolve_identity_index(secret, identity)
-        old_identity = secret.identities[index]
-        if not any(a.name == name for a in old_identity.attachments):
-            raise KeyError(f"No attachment named {name!r} on this identity.")
-        new_identities = list(secret.identities)
-        new_identities[index] = model.Identity(
-            fields=dict(old_identity.fields), name=old_identity.name,
-            attachments=[a for a in old_identity.attachments if a.name != name])
-        self.secrets[secret_name] = model.Secret(
-            type_or_site=secret.type_or_site, identities=new_identities)
-
     def _v2_read_keyslots(self) -> list:
         """format_version 2 only: read and parse the padded keyslots row (id=0) - the v2
         equivalent of _read_keyslots (which assumes v1's keyslots_id, -5, and a bare,
@@ -5076,13 +4984,7 @@ class Luggage:
         result must be enrolled fresh afterwards (enroll_keyslot / `cl key add`). The upgraded
         Luggage has EXACTLY ONE keyslot (the passphrase given here).
 
-        Secrets are converted losslessly but do change SHAPE: format_version 1 stores
-        `secrets[name] = "a plain string"`; format_version 2 stores `secrets[name] =
-        model.Secret(type_or_site=name, identities=[model.Identity(fields={"value": "a plain
-        string"})])` - one Secret per existing name, one Identity, one field named "value"
-        holding exactly the original string, no attachments. This is the only mapping this
-        method performs - it never tries to guess a richer identity/field structure from the
-        plain string.
+        Secrets are carried over unchanged: both formats store `secrets[name] = "a plain string"`.
 
         Wrapped in a single sqlite transaction with rollback on any failure, so a crash or
         interrupt midway leaves the original format_version 1 file completely intact.
@@ -5234,15 +5136,8 @@ class Luggage:
                 raise BadPasswordOrCorruptedException(
                     "Could not find this Luggage's root row.")
 
-            # --- Step 2: secrets - lossless string -> model.Secret mapping (see
-            # upgrade_format's docstring: one Secret per existing name, one Identity, one
-            # "value" field holding exactly the original string, no attachments).
-            v2_secrets_jsonable = {
-                name: model.Secret(
-                    type_or_site=name,
-                    identities=[model.Identity(fields={"value": value})]).to_jsonable()
-                for name, value in secrets_dict.items()}
-            secrets_payload = json.dumps(v2_secrets_jsonable).encode("utf-8")
+            # --- Step 2: secrets - plain strings, carried over unchanged.
+            secrets_payload = json.dumps(dict(secrets_dict)).encode("utf-8")
 
             # --- Step 3: rebuild the file tree with the exact same names/paths/hierarchy as
             # the source, writing each file's content into v2's node/block storage under a
@@ -5433,13 +5328,6 @@ class Luggage:
                                     format_version=copy_format_version) as copy:
                 for name in self.secrets:
                     value = self.secrets[name]
-                    if copy.params.format_version == 2 and not isinstance(value, model.Secret):
-                        # format_version 1 -> 2: lossless string -> model.Secret mapping,
-                        # the same flat shape _upgrade_to_v2/_v2_wrap_flat_secret use - one
-                        # Secret per existing name, one Identity, one "value" field holding
-                        # exactly the original string, no attachments.
-                        value = model.Secret(type_or_site=name,
-                                            identities=[model.Identity(fields={"value": value})])
                     copy.secrets[name] = value
                 nodes = list(self.encrypted_fs.root.get_descendents(get_files=True,
                                                                     get_dirs=True))
@@ -5686,7 +5574,8 @@ class Luggage:
             if not isinstance(secrets_obj, dict):
                 raise BadPasswordOrCorruptedException("Secrets item is not a dict")
             for name, secret_jsonable in secrets_obj.items():
-                model.Secret.from_jsonable(secret_jsonable)
+                if not isinstance(secret_jsonable, str):
+                    model.Secret.from_jsonable(secret_jsonable)
         except BadPasswordOrCorruptedException:
             raise
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError,

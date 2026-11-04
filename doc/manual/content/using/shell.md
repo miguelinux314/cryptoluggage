@@ -25,6 +25,7 @@ Passphrase:
 | `sset` | `secret set` | `icp` | `file import` |
 | `srm`, `rmsecret` | `secret rm` | `ecp` | `file extract` |
 | `smv`, `mvsecret` | `secret mv` | | |
+| `sflatten` | `secret flatten` | | |
 | `qr` | `secret qr` | `mv`, `fmv` | `file mv` |
 | `es`, `esecrets` | `secret export` | `rm`, `frm` | `file rm` |
 | `is`, `isecrets` | `secret import` | | |

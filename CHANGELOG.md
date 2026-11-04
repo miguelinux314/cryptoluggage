@@ -2,6 +2,17 @@
 
 ## v4.0.1 - Under development
 
+### Changed: secrets are plain text again
+- A secret is a name and a string, usually `key: value` lines. The structured model (identities, typed fields,
+  attachments) and its menus are gone, together with `secret attach`, `secret extract`, `secret detach`, the
+  attachment API and the richer CSV shape (the CSV is name and text again).
+- `cl secret set` is a text editor again; `Ctrl+G` lists a few kinds of generated password and inserts the chosen one
+  at the cursor.
+- `cl secret flatten <luggage>` (`sflatten`) converts secrets stored in the structured shape to text: one `key: value`
+  line per field, one block per identity, an identity's name above its pairs only when it differs from its `user`.
+  It first saves the structured secrets to a JSON file (`<luggage>.structured.json`, or `--json-path`) that
+  `cl secret import` can read back, and refuses (listing them) if any secret has attachments. `cl secret qr` works again.
+
 ### Changed: command help cards list every argument; usage errors are boxes
 - `cl secret mv <luggage> <name or index> <new name>` (`smv`) renames a secret and refuses to overwrite an existing one.
 - The help card of a single command (`cl file icat -h`, `cl help scat`, and the same at the prompt) is now one box with
@@ -40,14 +51,6 @@
   guided step-by-step wizard. At the prompt the same kinds are bare words or flags (`key add fido2-nopin`, `key add tpm-machine`,
   `key add --tpm-os`, `key add pass`). The old spellings (`--type`, `--mode`, `key add tpm machine`, `key add fido`) are
   refused with a one-line message pointing at the new flags.
-
-### New: `secret attach`, `secret extract`, `secret detach` (scriptable attachments)
-- `cl secret attach <luggage> <secret> <file> [--identity N|NAME] [--name NAME] [--type TYPE] [--replace]` stores a
-  disk file as an attachment, `cl secret extract <luggage> <secret> <attachment> <output> [--identity N|NAME] [--force]`
-  writes one attachment to a new 0600 file (never overwriting without `--force`, never leaving a partial file), and
-  `cl secret detach <luggage> <secret> <attachment> [--identity N|NAME] [--force]` removes one together with its stored
-  content, after a typed "1" confirmation. Previously attachments could only be added in the guided `secret set`
-  editor and retrieved through `secret export --attachments-dir`. They also work at the prompt without the path.
 
 ### New: `cl create --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os` (a Luggage with no passphrase)
 - `cl create <path> --fido2-nopin`, `--fido2-pin`, `--tpm-machine` or `--tpm-os` (also `cl luggage create`) make a Luggage whose only keyslot is a hardware one. After a typed `HARDWARE` confirmation (TPM kinds; the FIDO2 kinds are confirmed by the touch) it enrolls the key

@@ -27,8 +27,7 @@ flowchart LR
   fresh random content, so a write that changes one secret and a write that changes nothing real look the same.
   Deleting does not shrink the row count: the row is reused as a decoy later.
 - **The index** is the one entry that changes on every write, and the first thing relocated when it does.
-- **Secrets** are a JSON dictionary of structured `Secret` objects: a type/site plus identities, typed fields and
-  attached files. **No pickle** anywhere.
+- **Secrets** are a JSON dictionary of name to text. **No pickle** anywhere.
 - **`luggage_id`** is the hex of an ML-DSA-87 public key (5184 hex characters), derived from the master key and never
   stored separately.
 - **Large content** is split across a doubly-linked chain of ~4 KiB blocks, so editing part of a file touches only the

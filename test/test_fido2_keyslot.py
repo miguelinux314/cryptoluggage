@@ -40,7 +40,7 @@ from cryptoluggage.fido2_keyslot import (
     Fido2Factor, Fido2Interaction, Fido2NoCredentialError, Fido2NotAvailableError,
     FIDO2_RP_ID, FIDO2_USER_ID, _derive_kek, _derive_device_id, _classify_uv_capability,
     _require_fido2)
-from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction, _v2_wrap_flat_secret
+from cryptoluggage.__main__ import Main, _try_fido2_open, CliFido2Interaction
 
 from fake_fido2 import FakeCtap2Device
 
@@ -70,6 +70,12 @@ def _enroll_fido2(luggage, device, interaction=None):
     factor = Fido2Factor(device=device, interaction=interaction)
     factor.enroll_or_reuse_credential(luggage.params.luggage_id)
     return luggage.enroll_keyslot(factor), factor
+
+
+
+def _v2_wrap_flat_secret(name, value):
+    """Secrets are plain strings now; kept so the tests read as before."""
+    return value
 
 
 class TestFido2Keyslot(unittest.TestCase):

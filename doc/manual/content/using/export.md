@@ -6,14 +6,7 @@
 
 ## Secrets as CSV
 
-The CSV has one row per (secret, identity), with a header:
-
-```text
-secret_name,type_or_site,identity_index,fields_json,attachments_json
-```
-
-`attachments_json` lists attached files (`name`, `type`, `file`); their **content** is never in the CSV. If any secret
-has attachments, give `--attachments-dir DIR` (`/dev/null` discards the content but keeps the names).
+The CSV has two columns per row: the secret's name and its text.
 
 ```cl-example
 @fresh

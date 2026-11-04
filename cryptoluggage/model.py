@@ -16,9 +16,9 @@ class Attachment:
     index updated, never this object. Nameless at the storage layer - name/type are carried
     here, not by the block itself, so the block's own content never reveals what it is.
 
-    Content is never embedded here (it's binary, arbitrary size) - use
-    Luggage.set_secret_attachment()/get_secret_attachment()/remove_secret_attachment() to
-    actually write/read/remove it; this class is only the pointer (name/type/item_id).
+    Legacy: secrets are plain strings now and attachments no longer exist; this class is kept
+    only so a Luggage written in the structured shape can still be read and converted
+    (`secret flatten`). Content is never embedded here, only the pointer (name/type/item_id).
 
     Reserved `type` values (convention only, 2026-10-13 - never validated/enforced, any string
     works): "ssh_private_key"/"ssh_public_key"/"ssh_certificate" (an OpenSSH cert),
@@ -57,7 +57,7 @@ class Identity:
     - "user": the login username. Before `Identity.name` existed this doubled as the
       identity's own name/label; it still does for an identity without a `name` (see `label`).
     The identity's own name/label within the secret - the selector a caller uses to pick one
-    identity out of several (see Luggage._resolve_identity_index), e.g. distinguishing a
+    identity out of several e.g. distinguishing a
     personal and a work account on the same site - is the optional `name` attribute (not a
     field). It may differ from, or equal, the "user" field.
     - "pass": the identity's main secret value (password, API key, token - whatever "the one
@@ -137,6 +137,31 @@ class Secret:
 
     def __eq__(self, other):
         return isinstance(other, Secret) and self.to_jsonable() == other.to_jsonable()
+
+
+def secret_to_text(secret) -> str:
+    """The plain-text form of a (legacy, structured) Secret: one `key: value` line per field,
+    one block per identity (blocks separated by a blank line). An identity's name is written on
+    a line above its pairs only when it differs from its own `user` value. A secret that is
+    just one `value` field (the flat shape) is that text, verbatim. type_or_site is not kept
+    (it was the secret's own name). Raises ValueError if any identity has attachments: their
+    content cannot be a string and is never dropped silently."""
+    if any(identity.attachments for identity in secret.identities):
+        raise ValueError("has attachments")
+    if len(secret.identities) == 1 and list(secret.identities[0].fields) == ["value"] \
+            and not secret.identities[0].name:
+        return secret.identities[0].fields["value"]
+    blocks = []
+    for identity in secret.identities:
+        lines = []
+        if identity.name and identity.name != identity.fields.get("user"):
+            lines.append(identity.name)
+        for key, value in identity.fields.items():
+            first, *rest = str(value).splitlines() or [""]
+            lines.append(f"{key}: {first}")
+            lines.extend(f"    {continuation}" for continuation in rest)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 class Node:

@@ -12,7 +12,7 @@ hide:
 Encrypted vaults for secrets and files, in one portable `.lug` file.
 { .cl-tagline }
 
-- **Secrets and files**: site identities, documents, images, keys.
+- **Secrets and files**: passwords and notes as plain text, documents, images, keys.
 - **Fully configurable key slots**: any one unlocks
     - Passphrase
     - FIDO2 hardware key
@@ -50,7 +50,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "2. Keep secrets"
 
-    [Store secret identities](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
+    [Store secrets](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
     ```cl-example
     $ cl open vault.lug

@@ -1,7 +1,7 @@
 # Secrets
 
-A secret has a **name** and one or more **identities** (accounts); each identity has typed fields
-(`user`, `pass`, an OTP seed, ...) and optional attached files. Names can contain spaces.
+A secret is a **name** and a piece of **text**; the usual shape is `key: value` lines (`user: me`, `pass: ...`).
+Names can contain spaces; a `/` in a name is only a convention for grouping (`secret ls` lines them up).
 The `[n]` index can be used instead of the name anywhere a name is accepted.
 
 ## Command group `secret`
@@ -44,16 +44,10 @@ $ cl secret cat -h
 
 ### set
 
-`cl secret set vault.lug <name>` is a guided editor for a terminal (there is no output to replay here):
-
-1. a new secret takes its **title from the name you typed**;
-2. it asks the identity's **name**, the **username**, and the **password** (Enter generates a random 64-character one
-   and prints it once);
-3. `Add anything else (extra fields, attachments, more identities)? [y/N]` opens the menus: edit or add identities
-   and fields, rename, attach a disk file, remove.
-
-Every change is saved immediately; Tab completes names and offers earlier usernames. Editing an existing name opens
-the same menus. For bulk work use [`secret import`](#import).
+`cl secret set vault.lug <name>` opens the text in a small editor for a terminal (there is no output to replay here).
+`ESC` then `Enter` saves, `Ctrl+C` cancels. **`Ctrl+G`** lists a few kinds of generated password (length and
+characters); press its number and one is inserted at the cursor, e.g. after `pass: `. For bulk work use
+[`secret import`](#import).
 
 ```cl-example
 $ cl secret set -h
@@ -61,7 +55,7 @@ $ cl secret set -h
 
 ### rm
 
-Deletes the secret with all its identities and attachments.
+Deletes the secret.
 
 ```cl-example
 $ cl secret rm -h
@@ -69,7 +63,7 @@ $ cl secret rm -h
 
 ### mv
 
-`cl secret mv vault.lug <name or index> <new name>` renames a secret, attachments included. It refuses
+`cl secret mv vault.lug <name or index> <new name>` renames a secret. It refuses
 to overwrite an existing secret: `secret rm` the destination first.
 
 ```cl-example
@@ -89,7 +83,7 @@ $ cl secret qr -h
 
 ### export
 
-Writes all secrets (or `--secret` / `--identities` selections) to an **unencrypted** CSV; see
+Writes all secrets (or just `--secret`) to an **unencrypted** CSV; see
 [Export and import](export.md) for the format.
 
 ```cl-example
@@ -104,51 +98,17 @@ Reads a CSV of that format into the Luggage (`--replace` overwrites same-named s
 $ cl secret import -h
 ```
 
-### attach
+### flatten
 
-An identity can carry attached files, stored encrypted inside the luggage. The attachment commands take the first
-identity unless you pass `--identity` with its 1-based number, name or user. `secret attach <luggage> <secret> <file>`
-stores a file (`--name` renames it, `--type` sets its type, `--replace` overwrites an attachment of the same name).
-`<attachment>` below is its name or its 1-based number. `secret cat` shows text attachments (images with kitty's icat);
-anything binary, such as a PDF, is listed but not dumped: save it with `secret extract`.
-
-```cl-example
-! printf 'code-1\ncode-2\n' > codes.txt
-! printf 'seed words here\n' > seed.txt
-$ cl secret attach vault.lug github codes.txt
-$ cl secret attach vault.lug github seed.txt
-$ cl secret cat vault.lug github
-```
+Older Luggages may hold secrets in a structured shape (identities with fields). `cl secret flatten vault.lug` turns
+each into text: one `key: value` line per field, one block per identity, an identity's name on a line above its
+pairs only when it differs from its `user`. Nothing is converted if a secret has attachments (they are listed).
+Before converting it saves the structured secrets to `<luggage>.structured.json` (unencrypted, `0600`, `--json-path`
+changes it); `cl secret import` reads that file back. It asks you to type the number of secrets to confirm (`--force` skips
+that).
 
 ```cl-example
-$ cl secret attach -h
-```
-
-### extract
-
-`secret extract <luggage> <secret> --attachments-dir <dir>` writes **all** the secret's attachments to a directory,
-named as stored (mode 0600; every identity unless you pass `--identity`). Or `<attachment> <output>` for just one.
-It refuses to overwrite a file unless `--force`.
-
-```cl-example
-$ cl secret extract vault.lug github --attachments-dir restored
-$ ls restored
-```
-
-```cl-example
-$ cl secret extract -h
-```
-
-### detach
-
-Removes an attachment and its stored content (it asks you to type 1 to confirm; `--force` skips that).
-
-```cl-example
-$ cl secret detach vault.lug github codes.txt --force
-```
-
-```cl-example
-$ cl secret detach -h
+$ cl secret flatten -h
 ```
 
 ### info

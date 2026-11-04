@@ -930,6 +930,63 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
         return Luggage(path=path, passphrase=None, try_fido2=True,
                        fido2_interaction=interaction or Fido2Interaction(), fido2_device=device)
 
+    def test_pin_slot_publishes_its_uv_hint_and_opens_with_one_touch(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            ok, out = self._trust(luggage, device, pin_kind=True)
+            self.assertTrue(ok, msg=out)
+        self.assertEqual(Luggage.public_fido2_uv_hints(path), {"required"})
+        interaction = _AnswerPin("1234")
+        touches = device.touch_count
+        opened = self._open(path, device, interaction)
+        try:
+            self.assertEqual(opened._unlocked_slot_type, "fido2")
+        finally:
+            opened.close()
+        self.assertEqual(device.touch_count, touches + 1)       # the PIN mode first: no wasted touch-only try
+        self.assertEqual(interaction.pin_requests, 1)
+
+    def test_nopin_slot_publishes_discouraged_and_a_mixed_luggage_tries_touch_only_first(self):
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=False)[0])
+            self.assertEqual(Luggage.public_fido2_uv_hints(path), {"discouraged"})
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+        self.assertEqual(Luggage.public_fido2_uv_hints(path), {"discouraged", "required"})
+        interaction = _AnswerPin("1234")
+        touches = device.touch_count
+        self._open(path, device, interaction).close()
+        self.assertEqual(device.touch_count, touches + 1)       # opened by the touch-only slot
+        self.assertEqual(interaction.pin_requests, 0)
+
+    def test_without_a_hint_the_old_order_is_kept(self):
+        """A file written before the hint existed (or any slot without one): touch-only first, then the PIN."""
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
+        interaction = _AnswerPin("1234")
+        touches = device.touch_count
+        with unittest.mock.patch.object(Luggage, "public_fido2_uv_hints", return_value={None}):
+            self._open(path, device, interaction).close()
+        self.assertEqual(device.touch_count, touches + 2)       # the wasted touch-only try, then PIN + touch
+        self.assertEqual(interaction.pin_requests, 1)
+
+    def test_a_wrong_hint_costs_nothing_but_the_order(self):
+        """The hint is not trusted: a nopin slot hinted "required" still opens (the other mode is the fallback)."""
+        path, luggage = self._create_luggage()
+        device = FakeCtap2Device(pin="1234")
+        with luggage:
+            self.assertTrue(self._trust(luggage, device, pin_kind=False)[0])
+        with unittest.mock.patch.object(Luggage, "public_fido2_uv_hints", return_value={"required"}):
+            opened = self._open(path, device, _AnswerPin("1234"))
+            try:
+                self.assertEqual(opened._unlocked_slot_type, "fido2")
+            finally:
+                opened.close()
+
     def test_nopin_slot_on_a_key_with_a_pin_set_is_touch_only(self):
         path, luggage = self._create_luggage()
         device = FakeCtap2Device(pin="1234")
@@ -948,7 +1005,7 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
         self.assertEqual(device.touch_count, touches + 1)       # one touch, no PIN
         self.assertEqual(interaction.pin_requests, 0)
 
-    def test_pin_slot_needs_the_pin_and_a_second_touch(self):
+    def test_pin_slot_needs_the_pin_and_one_touch(self):
         path, luggage = self._create_luggage()
         device = FakeCtap2Device(pin="1234")
         with luggage:
@@ -956,7 +1013,8 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
             self.assertTrue(ok, msg=out)
             slot = [s for s in luggage.list_keyslots() if s["type"] == "fido2"][0]
             self.assertEqual(slot["uv"], "required")
-        # No PIN offered: the touch-only attempt opens nothing and the PIN attempt cannot run.
+        # No PIN offered: the PIN attempt (tried first, thanks to the public hint) cannot run and the touch-only
+        # fallback opens nothing.
         with self.assertRaises(BadPasswordOrCorruptedException):
             self._open(path, device, Fido2Interaction())
         touches = device.touch_count
@@ -966,7 +1024,7 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
             self.assertEqual(opened._unlocked_slot_type, "fido2")
         finally:
             opened.close()
-        self.assertEqual(device.touch_count, touches + 2)       # touch-only try, then the PIN try
+        self.assertEqual(device.touch_count, touches + 1)       # the PIN mode first (public hint): one touch
         self.assertGreaterEqual(interaction.pin_requests, 1)
 
     def test_one_credential_serves_both_kinds_in_one_luggage(self):
@@ -1049,12 +1107,14 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
 
     def test_pin_slot_opened_by_touch_only_try_on_a_single_secret_key_is_refused(self):
         """On a key with one CredRandom the touch-only try also unwraps a PIN slot; the UV
-        post-check must refuse it with the clear message."""
+        post-check must refuse it with the clear message (when that mode is tried first)."""
         path, luggage = self._create_luggage()
         device = FakeCtap2Device(pin="1234", single_cred_random=True)
         with luggage:
             self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
-        with self.assertRaises(BadPasswordOrCorruptedException) as caught:
+        # Only reachable with the touch-only mode tried first (a slot without the public hint, e.g. an older file).
+        with unittest.mock.patch.object(Luggage, "public_fido2_uv_hints", return_value={None}), \
+                self.assertRaises(BadPasswordOrCorruptedException) as caught:
             self._open(path, device, _AnswerPin("1234"))
         self.assertIn("user-verification state has changed", str(caught.exception))
         self.assertIn("--fido2-nopin", str(caught.exception))

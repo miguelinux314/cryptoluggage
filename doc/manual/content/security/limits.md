@@ -11,7 +11,7 @@ What cryptoluggage does **not** do, stated plainly.
 | **TPM across reboots** | enrolment and unlock are verified on a real fTPM; behaviour across reboots and boot-chain changes is still being verified |
 | **Write access** | an attacker who can write the file cannot read it or forge a working keyslot, but can delete or roll it back. Detected, not prevented |
 | **Rollback detector is local** | it warns only if this machine saw a newer generation, and its state directory must be out of the attacker's reach |
-| **Metadata** | file existence, total size, format version, KDF cost, `luggage_id` |
+| **Metadata** | file existence, total size, format version, KDF cost, `luggage_id`, and for a FIDO2 slot whether it needs the key's PIN |
 | **Revoking is not rotating** | removing a keyslot does not help against a key already extracted |
 | **Backups are new Luggages** | TPM and FIDO2 slots do not carry over; enrol them again |
 

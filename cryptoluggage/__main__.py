@@ -4506,7 +4506,6 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         print("Verifying that it opens the Luggage on its own...")
         try:
             if keyslot == "fido":
-                # (A PIN slot is found by the second, PIN-mode attempt: one extra touch, the touch-only try.)
                 touch_interaction.phase = "verify"
                 try:
                     luggage = _try_fido2_open(create_path, legacy=False, no_fido2=False,

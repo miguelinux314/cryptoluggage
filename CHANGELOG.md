@@ -19,8 +19,8 @@
 - `cl key add <luggage> --fido2-nopin | --fido2-pin` and `cl create <path> --fido2-nopin | --fido2-pin` replace `--fido2`, which is
   refused with a one-line message naming the two. `fido2-nopin` is touch only (refused on a key that forces a PIN, `alwaysUv`);
   `fido2-pin` is touch + the key's PIN (refused if the key has no PIN: set one with `ykman fido access change-pin`; cryptoluggage never
-  sets it). A key has one PIN; both kinds share one credential (a CTAP 2.1 key keeps a secret per mode). Unlock tries touch-only first
-  and, if no slot opens, retries asking for the PIN and one more touch; a wrong PIN is offered once, never twice. The on-disk slot
+  sets it). A key has one PIN; both kinds share one credential (a CTAP 2.1 key keeps a secret per mode). Each FIDO2 slot row carries a public `uv` hint (touch only / PIN), so unlock tries the right mode first (PIN Luggage: the PIN prompt and one touch); a slot without the hint tries
+  touch-only first and, if no slot opens, retries asking for the PIN and one more touch; a wrong PIN is offered once, never twice. The on-disk slot
   type stays `fido2` (no format change; existing slots keep working) and `key list` shows `fido2-nopin` / `fido2-pin`. At the
   prompt the bare words are `key add fido2-nopin|fido2-pin`. Implemented and tested against the software authenticator only:
   PIN-protected keys are not yet verified on real hardware.

@@ -33,8 +33,9 @@ Enrolled keyslot 9c4e1a. It can now open this Luggage on its own.
 | `key rm` removes this Luggage's wrapped copy only | the credential on the key stays; `ykman fido credentials delete` removes it everywhere |
 | Key policy changes | the enrolment says whether the key has a PIN or not. A slot whose recorded mode differs from what the key now does is refused with a clear message; re-enrol it |
 
-`cl open` tries an enrolled key before asking for a passphrase, falling back to the prompt on failure or Ctrl-C. It cannot know
-a slot's mode beforehand, so it tries touch-only first; if no slot opens, it asks for the PIN and one more touch.
+`cl open` tries an enrolled key before asking for a passphrase, falling back to the prompt on failure or Ctrl-C. Each FIDO2 slot
+carries a public hint of its mode (touch only, or touch + PIN), so a PIN Luggage goes straight to the PIN prompt and one touch; a slot
+without the hint (an older file) tries touch-only first, then asks for the PIN and one more touch.
 
 | Option | |
 |---|---|

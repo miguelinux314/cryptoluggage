@@ -3108,6 +3108,33 @@ class Luggage:
         return bytes(row[0]) if row is not None else None
 
     @classmethod
+    def public_fido2_uv_hints(cls, path: str) -> set:
+        """The public `uv` hints ("required" / "discouraged", or None when a slot has none, as in files written
+        before the hint existed) of the file's FIDO2-shaped keyslots. Only a hint for the order in which an open
+        tries the two modes; an empty set when there are none or the file cannot be read. Never raises."""
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                raw = cls._public_keyslots_raw_from(conn)
+                slots = json.loads(raw) if raw is not None else []
+            finally:
+                conn.close()
+            hints = set()
+            for slot in slots:
+                if not isinstance(slot, dict) or slot.get("params"):
+                    continue
+                try:
+                    container = json.loads(base64.b64decode(slot.get("wrapped_key", ""), validate=True).decode("utf-8"))
+                except Exception:
+                    container = None
+                if isinstance(container, dict) and container.get("t") == "tpm2-sealed":
+                    continue
+                hints.add(slot.get("uv") if slot.get("uv") in ("discouraged", "required") else None)
+            return hints
+        except Exception:
+            return set()
+
+    @classmethod
     def tpm_keyslots_present(cls, path: str) -> bool:
         """Read-only, no-lock, no-passphrase peek at path: does it have at least one keyslot
         that LOOKS like a TPM container? Used as a gate BEFORE constructing any Luggage at all
@@ -3437,13 +3464,19 @@ class Luggage:
             "hostname": platform.node(),
         }
         label_fields.update(factor.label_extra())
-        return {
+        entry = {
             "slot_id": slot_id,
             "params": slot_params,
             "wrapped_key": wrapped_key,
             "private_info": cls._encrypt_private_info(
                 master_key, luggage_id, slot_id, format_version, label_fields, label_nonce),
         }
+        if factor.slot_type == "fido2" and label_fields.get("uv") in ("discouraged", "required"):
+            # A PUBLIC hint (the type of a FIDO2 slot is already inferable from the row's shape): whether unlocking
+            # it needs the key's PIN. Only decides which mode an open tries first (so a PIN slot costs one touch,
+            # not two); the authoritative value stays in the encrypted label and its post-check.
+            entry["uv"] = label_fields["uv"]
+        return entry
 
     @classmethod
     def _encrypt_private_info(cls, master_key: bytes, luggage_id, slot_id: str,
@@ -5874,13 +5907,17 @@ class Luggage:
                 from .fido2_keyslot import Fido2Factor
                 # Unlock cannot know a slot's mode (labels are encrypted): touch-only first,
                 # then - only if no slot opened - the PIN mode (PIN prompt + another touch).
-                touch_only = Fido2Factor(
+                # The public `uv` hints can reorder this: when every FIDO2 slot says "required", the PIN mode goes
+                # first (one touch + the PIN); the other mode stays as the fallback either way.
+                pin_first = Luggage.public_fido2_uv_hints(self.path) == {"required"}
+                first_uv, second_uv = ("required", "discouraged") if pin_first else ("discouraged", "required")
+                first = Fido2Factor(
                     interaction=fido2_interaction, device=fido2_device,
-                    device_source=fido2_device_source, uv="discouraged")
-                factors.append(touch_only)
+                    device_source=fido2_device_source, uv=first_uv)
+                factors.append(first)
                 factors.append(Fido2Factor(
                     interaction=fido2_interaction, device=fido2_device,
-                    device_source=fido2_device_source, uv="required", after=touch_only))
+                    device_source=fido2_device_source, uv=second_uv, after=first))
             if not factors:
                 raise ValueError(
                     "No unlock factor given: pass a passphrase, or leave try_tpm=True, or give "

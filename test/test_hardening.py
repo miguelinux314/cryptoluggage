@@ -7920,9 +7920,9 @@ class TestAutoFireIntegration(unittest.TestCase):
         from cryptoluggage.__main__ import _tabulate_fields
         rows = _tabulate_fields("user: me\npassword: hunter2\n  more\n\nwork\nuser: bob")
         self.assertEqual([r[0] for r in rows],
-                         ["user:     me", "password: hunter2", "          more", "", "work",
-                          "user: bob"])
-        self.assertEqual([r[1] for r in rows], [5, 9, 0, 0, 0, 5])
+                         ["    user: me", "password: hunter2", "          more", "", "work",
+                          "    user: bob"])
+        self.assertEqual([r[1] for r in rows], [9, 9, 0, 0, 0, 9])
 
     def test_scat_box_drops_blank_lines_at_the_start_and_end(self):
         from cryptoluggage.__main__ import _tabulate_fields
@@ -8170,7 +8170,7 @@ class TestAutoFireIntegration(unittest.TestCase):
 
     def test_cli_info_shows_the_logo_but_not_with_json(self):
         result = self._cl("info")
-        self.assertIn(";", result.stdout)          # the padlock art's top row
+        self.assertIn("┌┬──┐", result.stdout)     # the wordmark (no padlock on a narrow terminal)
         self.assertIn("System info", result.stdout)
         result = self._cl("info", "--json")
         self.assertNotIn(";", result.stdout)

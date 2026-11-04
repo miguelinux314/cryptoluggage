@@ -269,6 +269,9 @@ def _clean(raw: str, cmd: str, full: bool, home: str, boxes: bool = False) -> st
         while i < len(plain):
             if plain[i] == first:
                 end = next((j for j in range(i, min(i + 60, len(plain))) if plain[j] == last_logo), None)
+                if end is None:        # the help screens print the wordmark alone
+                    end = next((j for j in range(i, min(i + 8, len(plain)))
+                                if plain[j] == cli._LOGO_LINES[-1].strip()), None)
                 if end is not None:
                     del lines[i:end + 1], plain[i:end + 1]
                     continue

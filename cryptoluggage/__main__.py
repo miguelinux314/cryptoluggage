@@ -371,19 +371,33 @@ _LOGO_PADLOCK_OPEN = (
 )
 
 
-def _print_logo(open: bool = False) -> None:
+def _print_logo(open: bool = False, padlock: bool = True, width: int = None) -> None:
     """Print _LOGO_LINES (the CRYPTO/LUGGAGE wordmark), one blank row, then the padlock (locked by
     default; the open one when open=True, for a context where the Luggage is already known to be
     unlocked) - all in the orange accent, unconditionally (prompt_toolkit itself falls back to plain text when the
-    terminal can't show color)."""
+    terminal can't show color). padlock=False prints the wordmark alone (the help screens)."""
     # NB: `open` here is this flag; the builtin open() is not used in this function.
     # print_formatted_text always ends its own output with a newline (like print()), so the
     # LAST line must not carry one of its own too - joined with "\n" between lines only, same
     # as _print_box's own last fragment ("...╯", no trailing "\n").
-    padlock = _LOGO_PADLOCK_OPEN if open else _LOGO_PADLOCK_LOCKED
-    lines = [*_LOGO_LINES, "", *padlock]
+    art = _LOGO_PADLOCK_OPEN if open else _LOGO_PADLOCK_LOCKED
+    lines = [*_LOGO_LINES, "", *art] if padlock else [*_LOGO_LINES]
+    if width is not None:
+        # Centred over `width` columns (the box that follows it).
+        pad = max(0, (width - max(len(line) for line in lines)) // 2)
+        lines = [" " * pad + line if line else line for line in lines]
     fragments = [(_BOX_ACCENT_STYLE, "\n".join(lines))]
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
+# Set by a help screen that wants something printed right above its box, centred on the box's
+# width: _print_box calls it once with that width (the full line, borders included) just before
+# drawing, then clears it.
+_BOX_PRELUDE = None
+
+# When a list, _print_box appends each box's fragments to it instead of printing (see
+# _print_info_boxes, which lays the info boxes out next to the logo when the terminal is wide).
+_BOX_CAPTURE = None
 
 
 def _row_value_length(value) -> int:
@@ -411,6 +425,9 @@ def _row_plain_text(value) -> str:
 # ordinary ("", value) continuation row (used when a wrapped value spans multiple lines) by
 # label being None, not "".
 _BOX_BLANK_ROW = (None, None)
+# Style marker of a prose row (a command's Summary or Description): the label stays on the first
+# line only, and the text continues flush left under it across the whole box.
+_BOX_PROSE = "prose"
 
 
 def _box_widths(sections: list) -> tuple:
@@ -421,7 +438,9 @@ def _box_widths(sections: list) -> tuple:
     A section is (title, rows) or (title, rows, subheader) - see _print_box."""
     all_rows = [row for section in sections for row in section[1] if row[0] is not None]
     label_width = max((_row_value_length(row[0]) for row in all_rows), default=0)
-    value_width = max((_row_value_length(row[1]) for row in all_rows), default=0)
+    # A prose row (see _BOX_PROSE) wraps to whatever width the other rows give the box.
+    value_width = max((_row_value_length(row[1]) for row in all_rows if row[2:3] != (_BOX_PROSE,)),
+                      default=0)
     content_width = max([len(section[0]) for section in sections] + [label_width + 3 + value_width])
     return label_width, content_width
 
@@ -434,7 +453,7 @@ def _wrap_box_row(row: tuple, label_width: int, value_width: int) -> list:
     screen). A cell that already fits is left exactly as given (so a list-of-fragments label
     that fits keeps its styling). Rows that are already a single line on both sides, and the
     blank-separator sentinel (_BOX_BLANK_ROW), are returned unchanged."""
-    if row[0] is None:
+    if row[0] is None or row[2:3] == (_BOX_PROSE,):
         return [row]
     label, value = row[0], row[1]
     tail = row[2:]
@@ -527,6 +546,10 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     _PLACEHOLDER_TAIL = re.compile(r"^(.*\s)?(<[^<>\s]+>)$")
     _BLANK_ROW = (_BOX_ACCENT_STYLE, "│ " + " " * content_width + " │\n")
 
+    global _BOX_PRELUDE
+    if _BOX_PRELUDE is not None and _BOX_CAPTURE is None:
+        prelude, _BOX_PRELUDE = _BOX_PRELUDE, None
+        prelude(content_width + 4)
     fragments = [(_BOX_ACCENT_STYLE, "╭" + "─" * (content_width + 2) + "╮\n")]
     for section_index, section in enumerate(sections):
         title, rows = section[0], section[1]
@@ -562,6 +585,24 @@ def _print_box(sections: list, widths: tuple = None) -> None:
                 fragments.append(_BLANK_ROW)
                 continue
             label, value = row[0], row[1]
+            if row[2:3] == (_BOX_PROSE,):
+                first = textwrap.wrap(value, width=value_width, break_on_hyphens=False) if label else []
+                rest = value[len(first[0]):].lstrip() if first else value
+                if label:
+                    fragments.append((_BOX_ACCENT_STYLE, "│ "))
+                    fragments.append((_BOX_LABEL_STYLE, label.rjust(label_width)))
+                    fragments.append((_BOX_ACCENT_STYLE, " : "))
+                    fragments.append((_BOX_VALUE_STYLE, (first[0] if first else "").ljust(value_width)))
+                    fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+                for line in (textwrap.wrap(rest, width=content_width, break_on_hyphens=False)
+                             if rest else []):
+                    fragments.append((_BOX_ACCENT_STYLE, "│ "))
+                    fragments.append((_BOX_VALUE_STYLE, line.ljust(content_width)))
+                    fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+                continue
+            if not _row_value_length(label) and not _row_value_length(value):
+                fragments.append(_BLANK_ROW)       # an empty row is a blank line, with no ":"
+                continue
             fragments.append((_BOX_ACCENT_STYLE, "│ "))
             if isinstance(label, list):
                 fragments.append((_BOX_LABEL_STYLE,
@@ -585,6 +626,9 @@ def _print_box(sections: list, widths: tuple = None) -> None:
     # whatever sys.stdout was AT THAT TIME - later reassigning sys.stdout (e.g. redirecting
     # it) would otherwise silently stop being respected. Passing file= makes this box always
     # write to the current sys.stdout, which is the behavior a CLI tool should have anyway.
+    if _BOX_CAPTURE is not None:
+        _BOX_CAPTURE.append(fragments)       # the caller lays several boxes out itself
+        return
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
 
 
@@ -805,6 +849,61 @@ def _read_identity_public_key_hex(luggage_path: str = None, public_key: str = No
     return luggage_id
 
 
+def _fragment_lines(fragments: list) -> list:
+    """Split a box's (style, text) fragments into one fragment list per terminal line."""
+    lines = [[]]
+    for style, text in fragments:
+        parts = text.split("\n")
+        for number, part in enumerate(parts):
+            if number:
+                lines.append([])
+            if part:
+                lines[-1].append((style, part))
+    return lines
+
+
+def _plain_length(fragment_line: list) -> int:
+    return sum(len(text) for _style, text in fragment_line)
+
+
+def _print_info_boxes(boxes: list) -> None:
+    """Print the info boxes (each a list of sections + widths for _print_box). On a terminal wide
+    enough for it, they are laid out as the second column with the wordmark and the padlock as
+    the first; otherwise one after the other, with the wordmark centred above them if a help
+    screen asked for one (_BOX_PRELUDE)."""
+    global _BOX_CAPTURE, _BOX_PRELUDE
+    _BOX_CAPTURE = []
+    try:
+        for sections, widths in boxes:
+            _print_box(sections, widths=widths)
+    finally:
+        captured, _BOX_CAPTURE = _BOX_CAPTURE, None
+    right = []
+    for number, fragments in enumerate(captured):
+        if number:
+            right.append([])
+        right.extend(_fragment_lines(fragments))
+    left = [*_LOGO_LINES, "", *_LOGO_PADLOCK_LOCKED]
+    left_width = max(len(line) for line in left)
+    right_width = max(_plain_length(line) for line in right)
+    gap = 3
+    out = sys.stdout
+    if shutil.get_terminal_size().columns >= left_width + gap + right_width:
+        _BOX_PRELUDE = None
+        for row in range(max(len(left), len(right))):
+            fragments = [(_BOX_ACCENT_STYLE, (left[row] if row < len(left) else "").ljust(left_width + gap))]
+            fragments.extend(right[row] if row < len(right) else [])
+            print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=out)
+        return
+    if _BOX_PRELUDE is not None:
+        prelude, _BOX_PRELUDE = _BOX_PRELUDE, None
+        prelude(right_width)
+    for number, fragments in enumerate(captured):
+        if number:
+            print(flush=True)
+        print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=out)
+
+
 def print_luggage_info(info: dict = None, as_json: bool = False,
                        check_updates: bool = False, include_system: bool = True) -> None:
     """Print the dict returned by Luggage.inspect() - see there for exactly which keys can
@@ -826,7 +925,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
       printed it (see _print_system_banner) and only wants the Luggage's own box now.
     """
     if info is None:
-        _print_box([("System info", _system_info_rows(check_updates=check_updates))])
+        _print_info_boxes([([("System info", _system_info_rows(check_updates=check_updates))], None)])
         # flush=True: print_formatted_text's own writes bypass Python's regular stdout
         # buffer, so a plain, unflushed print() here can land AFTER the box once stdout is
         # piped/redirected (block-buffered) instead of a TTY (line-buffered).
@@ -993,9 +1092,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
     luggage_section = ("Luggage info", rows)
     widths = _box_widths([system_section, luggage_section])
     if include_system:
-        _print_box([system_section], widths=widths)
-        print(flush=True)
-        _print_box([luggage_section], widths=widths)
+        _print_info_boxes([([system_section], widths), ([luggage_section], widths)])
     else:
         _print_box([luggage_section], widths=_box_widths([luggage_section]))
 
@@ -1309,7 +1406,7 @@ def _styled_prompt(text: str, note: str = ""):
     return prompt_toolkit.formatted_text.FormattedText(fragments)
 
 
-_KEY_MAX_WIDTH = 20
+_KEY_MAX_WIDTH = 30
 _KEY_LINE = re.compile(r"^(\s*[^\s:][^:\n]{0,%d}:)(.*)$" % (_KEY_MAX_WIDTH - 2))
 _KEY_STYLE = "#ff9933 bold"
 
@@ -4188,12 +4285,12 @@ def _print_command_help_box(name: str, summary: str, detail: str, usage: str,
     the terminal (see _wrap_box_row)."""
     prefix = "cl " if name.startswith("cl ") else ""
     title = f"Syntax: {prefix}help {name[len(prefix):]}"
-    groups = [[("Summary", summary)]] if summary else []
+    groups = [[("Summary", summary, _BOX_PROSE)]] if summary else []
     paragraphs = [" ".join(par.split()) for par in re.split(r"\n\s*\n", detail or "") if par.strip()]
     if paragraphs:
-        description = [("Description", paragraphs[0])]
+        description = [("Description", paragraphs[0], _BOX_PROSE)]
         for paragraph in paragraphs[1:]:
-            description += [_BOX_BLANK_ROW, ("", paragraph)]
+            description += [_BOX_BLANK_ROW, ("", paragraph, _BOX_PROSE)]
         groups.append(description)
     groups.append([("Usage", usage)])
     if arg_rows:
@@ -4312,10 +4409,20 @@ _MAIN_GROUPS_ORDER = ("secret", "file", "sign")
 
 
 def _main_rows() -> list:
-    """The everyday commands and groups: what the bare `cl` screen and `cl help` list."""
+    """The everyday commands and groups: what the bare `cl` screen and `cl help` list, in three
+    blocks separated by a blank row: create/open/info, the groups, then help."""
     groups = {group.name: group for group in cli_groups.GROUPS}
-    return ([(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER]
-            + [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:]) for name in _MAIN_GROUPS_ORDER])
+    first = [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER if name != "help"]
+    middle = [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:])
+              for name in _MAIN_GROUPS_ORDER]
+    last = [("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
+    return first + [_BOX_BLANK_ROW] + middle + [_BOX_BLANK_ROW] + last
+
+
+def _logo_above_box(width: int) -> None:
+    """The help screens' header: the wordmark centred over the box below it, then a blank row."""
+    _print_logo(padlock=False, width=width)
+    print(flush=True)
 
 
 def _print_cli_welcome(error: str = None) -> None:
@@ -4330,8 +4437,8 @@ def _print_cli_welcome(error: str = None) -> None:
     if error is not None:
         _print_message_box(error)
         print(flush=True)
-    _print_logo()
-    print(flush=True)
+    global _BOX_PRELUDE
+    _BOX_PRELUDE = _logo_above_box
     _print_box([("Syntax: cl <command>", _main_rows())])
 
 
@@ -4477,8 +4584,8 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
         # footer; for a command card, its own Usage row) already states the exact syntax that
         # applies to IT, which a single generic "Syntax: cl <command>" line above everything
         # could never be specific enough to replace.
-        _print_logo()
-        print(flush=True)
+        global _BOX_PRELUDE
+        _BOX_PRELUDE = _logo_above_box
     if not words:
         _print_overview(fire, surface, verbose)
         return
@@ -4872,6 +4979,7 @@ def _run_help_or_exit(words, verbose: bool, via_help: bool = True) -> None:
 
 
 def __main__():
+    global _BOX_PRELUDE
     # A truncated --help (`--he`, `--hel`) is still a request for help: without this it fell through to
     # argparse's plain, unboxed usage text (argparse accepts unique abbreviations).
     argv = ["--help" if (a.startswith("--he") and "--help".startswith(a)) else a for a in sys.argv[1:]]
@@ -4925,8 +5033,7 @@ def __main__():
         # info banner, opening/creating the Luggage, its info box, then the interactive
         # prompt; info: its own System info / Luggage info box(es), also under `luggage
         # info`/`util info`). --json must stay pure JSON on stdout, so it skips the logo too.
-        _print_logo()
-        print(flush=True)
+        _BOX_PRELUDE = _logo_above_box
     if banner_printed:
         with contextlib.redirect_stdout(sys.stderr) if banner_to_stderr else contextlib.nullcontext():
             _print_system_banner()

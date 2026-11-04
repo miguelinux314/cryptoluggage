@@ -1,0 +1,16 @@
+{
+  "name": "cryptoluggage-gui",
+  "version": "0.1.0",
+  "description": "Desktop GUI prototype for cryptoluggage (Electron shell around `cl serve`)",
+  "main": "main.js",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.js && node --check preload.js && node --check sidecar.js && node --check renderer/app.js",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

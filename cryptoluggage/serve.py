@@ -318,6 +318,7 @@ class Server:
             "luggage.open": self.luggage_open,
             "luggage.close": self.luggage_close,
             "luggage.strength": self.luggage_strength,
+            "luggage.create_warning": self.luggage_create_warning,
             "secrets.list": self.secrets_list,
             "secrets.get": self.secrets_get,
             "secrets.set": self.secrets_set,
@@ -499,6 +500,12 @@ class Server:
         self._luggage = self._create_hardware_only(path, kind)
         self._opened_with = self._luggage._unlocked_slot_type
         return self._open_summary()
+
+    def luggage_create_warning(self, kind):
+        """The CLI's box for creating a hardware-only Luggage, and the word to type (None: the touch confirms)."""
+        if kind not in CREATE_KINDS or kind == "password":
+            return {"warning": None, "word": None}
+        return {"warning": self._hardware_create_warning(kind), "word": "HARDWARE" if kind.startswith("tpm") else None}
 
     @staticmethod
     def _hardware_create_warning(kind) -> str:

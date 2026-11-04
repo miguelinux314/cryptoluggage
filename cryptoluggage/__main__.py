@@ -3109,8 +3109,9 @@ class Main:
                   "cannot be enrolled on it. Run `luggage upgrade` first.")
             return False
         interaction = interaction or CliFido2Interaction()
+        extra = {"device": fido2_device} if fido2_device is not None else {}
         factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS,
-                             uv="required" if pin else "discouraged", device=fido2_device)
+                             uv="required" if pin else "discouraged", **extra)
         try:
             info = factor.info()
         except Fido2NotAvailableError as ex:

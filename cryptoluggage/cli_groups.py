@@ -80,7 +80,7 @@ _KEY_ADD_FIDO2_MESSAGE = (
 
 GROUPS = (
     Group("secret", "secret management", (
-        Sub(("ls",), "sls", "List secrets, optionally only those whose name contains a filter.",
+        Sub(("ls",), "sls", "List secrets, optionally filtered by name.",
             top_level=("sls",)),
         Sub(("cat",), "scat", "Show a secret, given its name or index.", top_level=("scat",)),
         Sub(("set",), "sset", "Create or edit a secret in the editor.", top_level=("sset",)),
@@ -96,7 +96,7 @@ GROUPS = (
     Group("file", "encrypted file management", (
         Sub(("ls",), "ls", "List stored files and folders.", top_level=("ls",)),
         Sub(("tree",), "tree", "Show the stored files as a tree.", top_level=("tree",)),
-        Sub(("cat",), "cat", "Show a stored file's contents, like cat (nothing written to disk).",
+        Sub(("cat",), "cat", "Show a stored file's contents (nothing written to disk).",
             top_level=("fcat",)),
         Sub(("icat",), "icat", "Show a stored image with kitty's icat (optional --width).",
             top_level=("icat",)),
@@ -132,7 +132,7 @@ GROUPS = (
         # flags on both surfaces. The removed --type/--mode/`tpm machine` spellings fail with
         # one clear line.
         Sub(("add",), "key-add",
-            "Add a keyslot: --password, --fido2-nopin, --fido2-pin or --tpm-*; none = step by step.",
+            "Add a keyslot (no option given: step by step).",
             bare_flags=("password", "pass=password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os",
                         "tpm-session", "no-auth"),
             removed_words=tuple(
@@ -149,7 +149,7 @@ GROUPS = (
     )),
     Group("tpm", "TPM broker service management", (
         Sub(("install",), "tpm-install",
-            "Install the cryptoluggage-tpmd broker service (asks for sudo).",
+            "Install the TPM broker service cryptoluggage-tpmd (sudo).",
             usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
         Sub(("uninstall",), "tpm-uninstall",
             "Remove the cryptoluggage-tpmd broker service.",
@@ -172,8 +172,9 @@ GROUPS = (
             # request: "each luggage uses its own and peace"). The CLI one-shot form has no
             # open session at all, so it keeps its three flags - that's the real external-
             # verifier use case (a separate, low-trust process with no Luggage of its own).
+            machine_level=True,     # no luggage of its own: the key comes from an option
             usage_shell="<file> <signature>",
-            usage_cli="<file> <signature_record_file> (--luggage-path PATH | "
+            usage_cli="<file> <signature> (--luggage-path PATH | "
                       "--public-key HEX | --public-key-file FILE)"),
         Sub(("export-identity",), "sign-export-identity",
             "Export the identity's public key (no passphrase).",
@@ -186,7 +187,7 @@ GROUPS = (
             usage_shell="[<group>|<command>] [-v]", usage_cli="[<group>|<command>] [-v]"),
         Sub(("quit",), "quit", "Close the luggage and leave the prompt.", top_level=("quit",),
             cli=False),
-        Sub(("info",), "util-info", "The System info box.", cli_command="info",
+        Sub(("info",), "util-info", "Show versions and what this machine supports.", cli_command="info",
             usage_cli="[--json] [--quiet]", usage_shell="[--quiet]", machine_level=True),
     )),
 )

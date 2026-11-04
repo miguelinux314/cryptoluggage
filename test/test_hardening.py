@@ -8085,12 +8085,37 @@ class TestAutoFireIntegration(unittest.TestCase):
             model.Identity(name="work", fields={"user": "bob", "pass": "p1\nmore"}),
             model.Identity(name="a", fields={"user": "a", "pass": "p2"})])
         self.assertEqual(model.secret_to_text(two),
-                         "work\nuser: bob\npass: p1\n    more\n\nuser: a\npass: p2")
+                         "work\nuser: bob\npass: p1\nmore\n\nuser: a\npass: p2")
         self.assertEqual(model.secret_to_text(
             model.Secret("n", [model.Identity(fields={"value": "just text"})])), "just text")
         with self.assertRaises(ValueError):
             model.secret_to_text(model.Secret("n", [model.Identity(
                 attachments=[model.Attachment("k", "file", "id")])]))
+
+    def test_tidy_text_removes_indentation_and_collapses_blank_lines(self):
+        self.assertEqual(model.tidy_text("\n\n  a: 1  \n\n\n\n    b: 2\n\n"), "a: 1\n\nb: 2")
+        self.assertEqual(model.tidy_text(""), "")
+
+    def test_flatten_tidy_cleans_plain_text_secrets_too(self):
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=_random_password(),
+                                    format_version=2) as l:
+                l.secrets["a"] = "  user: u\n\n\n    pass: p\n"
+                l.secrets["b"] = "clean: yes"
+                main = Main(luggage=l)
+                self.assertTrue(main.flatten_secrets(json_path=path + ".j", force=True))
+                self.assertEqual(l.secrets["a"], "  user: u\n\n\n    pass: p\n")
+                os.path.exists(path + ".j") and os.remove(path + ".j")
+                self.assertTrue(main.flatten_secrets(json_path=path + ".j", force=True, tidy=True))
+                self.assertEqual(l.secrets["a"], "user: u\n\npass: p")
+                self.assertEqual(l.secrets["b"], "clean: yes")
+                with open(path + ".j") as f:
+                    self.assertEqual(json.load(f), {"a": "user: u\n\npass: p"})
+        finally:
+            for x in (path, path + ".j"):
+                if os.path.exists(x):
+                    os.remove(x)
 
     def test_secret_flatten_converts_and_refuses_attachments(self):
         path = _tmp_lug_path()

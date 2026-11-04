@@ -2018,43 +2018,51 @@ class Main:
         return True
 
     @autofire.method("sflatten", category="secrets", surfaces="shell")
-    def flatten_secrets(self, json_path=None, force=False):
+    def flatten_secrets(self, json_path=None, force=False, tidy=False):
         """Convert secrets still in the old structured shape (identities, fields) to plain text.
 
         Each identity becomes a block of `key: value` lines (its name above them only when it
-        differs from its `user`); blocks are separated by a blank line. Before converting, the
-        resulting texts are also saved as a JSON file {name: text} (default `<luggage>.flattened.json`,
-        mode 0600, never overwritten) that `secret import` can read back. Nothing is converted if
-        any secret has attachments (they are listed).
+        differs from its `user`); blocks are separated by a blank line. The text has no
+        indentation, and runs of blank lines become one. Before converting, the resulting
+        texts are also saved as a JSON file {name: text} (default `<luggage>.flattened.json`,
+        mode 0600, never overwritten) that `secret import` can read back. Nothing is converted
+        if any secret has attachments (they are listed).
 
-        :param json_path: where to save the JSON copy of the structured secrets.
-        :param force: skip the typed confirmation."""
+        :param json_path: where to save the JSON copy of the resulting texts.
+        :param force: skip the typed confirmation.
+        :param tidy: also remove indentation and extra blank lines from the secrets that are
+          already plain text."""
+        tidy = parse_bool_flag(tidy)
         legacy = [n for n, v in self.luggage.secrets.items() if not isinstance(v, str)]
-        if not legacy:
-            print("Every secret is already plain text. Nothing to convert.")
-            return True
         with_attachments = [n for n in legacy
                             if any(i.attachments for i in self.luggage.secrets[n].identities)]
         if with_attachments:
             print(f"{len(with_attachments)} secret(s) have attachments, which plain text cannot "
                   f"hold: {', '.join(repr(n) for n in with_attachments)}. Nothing was converted.")
             return False
+        texts = {n: model.secret_to_text(self.luggage.secrets[n]) for n in legacy}
+        if tidy:
+            for name, value in self.luggage.secrets.items():
+                if isinstance(value, str) and model.tidy_text(value) != value:
+                    texts[name] = model.tidy_text(value)
+        if not texts:
+            print("Every secret is already plain text. Nothing to convert.")
+            return True
         json_path = os.path.expanduser(json_path or f"{self.luggage.path}.flattened.json")
         if os.path.exists(json_path):
             print(f"{json_path!r} already exists; give another json_path. Nothing was converted.")
             return False
-        if not parse_bool_flag(force) and str(len(legacy)) != prompt_toolkit.prompt(
-                f"About to convert {len(legacy)} secret(s) to plain text, saving the text "
-                f"form to {json_path}. Type {len(legacy)} to confirm: "):
+        if not parse_bool_flag(force) and str(len(texts)) != prompt_toolkit.prompt(
+                f"About to rewrite {len(texts)} secret(s) as plain text, saving the text "
+                f"form to {json_path}. Type {len(texts)} to confirm: "):
             print("Typed text did not match. (Nothing was converted)")
             return False
         fd = os.open(json_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
-            texts = {n: model.secret_to_text(self.luggage.secrets[n]) for n in legacy}
             json.dump(texts, f, indent=1, ensure_ascii=False)
         for name, text in texts.items():
             self.luggage.secrets[name] = text
-        print(f"Converted {len(legacy)} secret(s) to plain text. Text copy: {json_path} "
+        print(f"Rewrote {len(texts)} secret(s) as plain text. Text copy: {json_path} "
               f"(unencrypted; delete it when you no longer need it).")
         return True
 

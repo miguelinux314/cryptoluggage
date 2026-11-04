@@ -139,6 +139,19 @@ class Secret:
         return isinstance(other, Secret) and self.to_jsonable() == other.to_jsonable()
 
 
+def tidy_text(text: str) -> str:
+    """Text with no indentation or trailing spaces on any line, runs of blank lines reduced to
+    one blank line, and no blank lines at the start or end."""
+    lines = [line.strip() for line in str(text).splitlines()]
+    tidy = []
+    for line in lines:
+        if line or (tidy and tidy[-1]):
+            tidy.append(line)
+    while tidy and not tidy[-1]:
+        tidy.pop()
+    return "\n".join(tidy)
+
+
 def secret_to_text(secret) -> str:
     """The plain-text form of a (legacy, structured) Secret: one `key: value` line per field,
     one block per identity (blocks separated by a blank line). An identity's name is written on
@@ -150,7 +163,7 @@ def secret_to_text(secret) -> str:
         raise ValueError("has attachments")
     if len(secret.identities) == 1 and list(secret.identities[0].fields) == ["value"] \
             and not secret.identities[0].name:
-        return secret.identities[0].fields["value"]
+        return tidy_text(secret.identities[0].fields["value"])
     blocks = []
     for identity in secret.identities:
         lines = []
@@ -159,9 +172,9 @@ def secret_to_text(secret) -> str:
         for key, value in identity.fields.items():
             first, *rest = str(value).splitlines() or [""]
             lines.append(f"{key}: {first}")
-            lines.extend(f"    {continuation}" for continuation in rest)
+            lines.extend(rest)
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+    return tidy_text("\n\n".join(blocks))
 
 
 class Node:

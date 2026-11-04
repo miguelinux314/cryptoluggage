@@ -10333,19 +10333,20 @@ class TestCommandGroups(unittest.TestCase):
                 if expected is not None:
                     self.assertEqual(calls[0], expected)
 
-    def test_guided_add_tpm_asks_for_the_scope(self):
-        for scope_answer, expected in (
-                ("1", dict(machine=True, os=False, session=False, no_auth=False)),
-                ("os", dict(machine=False, os=True, session=False, no_auth=False)),
-                ("3", dict(machine=False, os=False, session=True, no_auth=False))):
+    def test_guided_add_offers_every_tpm_scope_in_the_one_menu(self):
+        for answer, expected in (
+                ("2", dict(machine=True, os=False, session=False, no_auth=False)),
+                ("tpm-os", dict(machine=False, os=True, session=False, no_auth=False)),
+                ("4", dict(machine=False, os=False, session=True, no_auth=False))):
             with self._lug() as (main, l, password, path):
                 with self._recording("add_tpm", params=("machine", "os", "session")) as calls:
-                    with self._answers("tpm", scope_answer) as prompt:
+                    with self._answers(answer) as prompt:
                         printed = self._run(main, "key add")
-                self.assertEqual(calls, [expected], msg=scope_answer)
-                self.assertIn("Scope of the TPM key?", printed)
-                for scope in ("machine", "os", "session"):
-                    self.assertIn(scope, printed)
+                self.assertEqual(calls, [expected], msg=answer)
+                self.assertIn("What kind of key?", printed)
+                for kind in ("password", "tpm-machine", "tpm-os", "tpm-session",
+                             "fido2-nopin", "fido2-pin"):
+                    self.assertIn(kind, printed)
 
     def test_guided_add_needs_a_valid_choice(self):
         with self._lug() as (main, l, password, path):

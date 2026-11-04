@@ -81,6 +81,12 @@ def _spy_on_tool_argvs(seen_argvs: list):
 
 # --- Base class: points tpm_ops.py at test/fake_tpm2/ instead of /usr/bin ---------------------
 
+
+def _prompt_text(message):
+    """A prompt message (str or prompt_toolkit FormattedText) as plain text."""
+    return message if isinstance(message, str) else "".join(part[1] for part in message)
+
+
 class FakeTpmTestCase(unittest.TestCase):
     def setUp(self):
         self._env_patch = unittest.mock.patch.dict(os.environ, {
@@ -475,7 +481,7 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
                             main.dispatch_tokens(line.split())
                         mock_run.assert_not_called()
                         self.assertIn("Nothing was", buf.getvalue())
-                        self.assertIn(confirm, mock_prompt.call_args.args[0])
+                        self.assertIn(confirm, _prompt_text(mock_prompt.call_args.args[0]))
                         mock_prompt.return_value = confirm
                         with contextlib.redirect_stdout(io.StringIO()):
                             main.dispatch_tokens(line.split())
@@ -967,7 +973,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
                 self.assertEqual(len(slots), 1, msg=mode + out)
                 self.assertEqual((slots[0]["pcr_binding"], slots[0]["auth_scope"]),
                                  (binding, scope), msg=mode)
-                self.assertIn(confirm, mocks[0].call_args.args[0])
+                self.assertIn(confirm, _prompt_text(mocks[0].call_args.args[0]))
                 # The preamble is printed in a word-wrapped box (_print_message_box), so a
                 # multi-word phrase can straddle a line break (and the box's own border
                 # characters) - strip the box drawing and normalize whitespace first rather
@@ -1081,7 +1087,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             passphrase_slot = self._passphrase_slot(lug)
             out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong text")
             self.assertIn("NOPASS",
-                          mocks[0].call_args.args[0])
+                          _prompt_text(mocks[0].call_args.args[0]))
             self.assertIn("Keyslot not revoked", out)
             self.assertEqual(len(lug.list_keyslots()), 2)
             out, _ = self._run(main, f"key remove {passphrase_slot}",
@@ -1189,7 +1195,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             out, mocks = self._run(main, f"key remove {passphrase_slot}", prompt="wrong")
             self.assertNotIn("session-scoped slot remaining", out)
             self.assertIn("NOPASS",
-                          mocks[0].call_args.args[0])
+                          _prompt_text(mocks[0].call_args.args[0]))
             self.assertIn("Keyslot not revoked", out)
             self.assertEqual(len(lug.list_keyslots()), 3)
         with self._lug() as (password, path, lug):

@@ -4241,19 +4241,21 @@ class TestCrackTimeEstimate(unittest.TestCase):
         self.assertIn("bits", printed)
         self.assertIn("to crack", printed)
 
-    def test_cl_help_create_explains_the_assumptions_without_external_docs(self):
-        """The strength bar itself stays terse (not "en medio", not in the middle of the
-        actual create flow) - the full explanation (Argon2id-cost assumption, the Grover/
-        quantum halving, the dictionary-attack caveat) lives in cl help create / cl create
-        -h instead, discoverable without needing README or any other external doc."""
+    def test_strength_bar_assumptions_are_in_the_manual_not_the_help_card(self):
+        """The strength bar itself stays terse, and so does `cl help create` (a quick-reference
+        card); the full explanation (Argon2id-cost assumption, the Grover/quantum halving) is
+        in the manual's security pages."""
         result = subprocess.run(
             [sys.executable, "-m", "cryptoluggage", "help", "create"],
             text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("Grover", result.stdout)
-        self.assertIn("quantum", result.stdout)
-        self.assertIn("Argon2id", result.stdout)
-        self.assertIn("dictionary", result.stdout)
+        self.assertNotIn("Grover", result.stdout)
+        manual = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "doc", "manual", "content", "security")
+        text = "".join(open(os.path.join(manual, name), encoding="utf-8").read()
+                       for name in ("index.md", "post-quantum.md"))
+        for word in ("Grover", "quantum", "Argon2id", "time-to-crack"):
+            self.assertIn(word, text)
 
     def test_print_strength_bar_shows_empty_for_an_empty_passphrase(self):
         for empty in ("", bytearray(), b""):
@@ -8047,7 +8049,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             printed = self._capture(main.dispatch_tokens, ["help", "-v"])
             for group in cli_groups.GROUPS:
-                self.assertIn(f"Syntax: help {group.name} <subcommand>", printed)
+                self.assertIn(f"Syntax: {group.name} <subcommand>", printed)
                 for sub in group.subs:
                     if sub.shell and sub.path:
                         self.assertIn(" ".join(sub.path), printed)
@@ -8073,26 +8075,27 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertNotIn("tpm install", printed, msg=words)  # moved to its own group
                 self.assertNotIn("secret:", printed, msg=words)
                 self.assertNotIn("secret management", printed, msg=words)
+                self.assertNotIn("Syntax: help", printed, msg=words)
             for words in (["help", "tpm"], ["tpm"]):
                 printed = self._capture(main.dispatch_tokens, words)
                 self.assertIn("install", printed, msg=words)
                 self.assertNotIn("--print-only", printed, msg=words)
             printed = self._capture(main.dispatch_tokens, ["help", "sign"])
             self.assertIn("verify <file> <signature>", printed)
-            self.assertIn("Syntax: help sign <subcommand>", printed)
+            self.assertIn("Syntax: sign <subcommand>", printed)
             # Reached via a bare group name or -h (not the `help` command itself): the title
             # must not claim "help", which the user never typed (see the CLI-side regression,
             # test_cli_group_section_title_names_how_it_was_reached).
             for words in (["key"], ["key", "-h"]):
                 printed = self._capture(main.dispatch_tokens, words)
                 self.assertIn("Syntax: key <subcommand>", printed, msg=words)
-                self.assertNotIn("Syntax: help key <subcommand>", printed, msg=words)
+                self.assertNotIn("Syntax: help", printed, msg=words)
         self._with_main(check)
 
     def test_prompt_help_for_grouped_and_top_level_commands(self):
         def check(main, l):
             printed = self._capture(main.dispatch_tokens, ["help", "key", "add"])
-            self.assertIn("Usage", printed)
+            self.assertIn("Syntax: key add [--password |", printed)
             self.assertIn("key add", printed)
             self.assertIn("password", printed)
             self.assertNotIn("cl ", printed)
@@ -8100,12 +8103,13 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("tpm install", printed)
             self.assertIn("print-only", printed)
             printed = self._capture(main.dispatch_tokens, ["help", "key", "pass"])
-            self.assertIn("Also resets the kdf/argon2 settings", printed)
+            self.assertIn("Change the passphrase.", printed)
+            self.assertNotIn("Also resets the kdf/argon2 settings", printed)   # manual only
             printed = self._capture(main.dispatch_tokens, ["key", "remove", "-h"])
             self.assertIn("key remove", printed)
             self.assertIn("slot_id", printed)
             printed = self._capture(main.dispatch_tokens, ["help", "scat"])
-            self.assertIn("scat/sprint", printed)
+            self.assertIn("Syntax: scat <secret_key>", printed)
             self.assertIn("Summary", printed)
             self.assertNotIn("cl scat", printed)
             with self.assertRaises(autofire.UnknownCommandError):
@@ -8131,8 +8135,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             printed = self._capture(main.fire.dispatch, "help", "scat")
             self.assertIn("╭", printed)
             self.assertIn("Summary", printed)
-            self.assertIn("Usage", printed)
-            self.assertIn("scat/sprint", printed)
+            self.assertIn("Syntax: scat <secret_key>", printed)
             self.assertNotIn("cl scat", printed)
             self.assertNotIn("cl ", printed)
         self._with_main(check)
@@ -8181,7 +8184,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         for args in (("-h",), ("--help",), ("help",)):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout)
-            self.assertIn("Syntax: cl help <command>", result.stdout)
+            self.assertIn("Syntax: cl <command>", result.stdout)
             for name in ("create", "open", "info", "secret", "file", "sign"):
                 self.assertIn(name, result.stdout)
             for name in ("luggage", "key", "tpm", "util"):
@@ -8207,7 +8210,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                         "--tpm-session] [--no-auth]",
                         "remove <luggage_path> [--slot-id] [--force]",
                         "install [--print-only]",
-                        "verify <luggage_path> <file> <signature_record_file> "
+                        "verify <file> <signature> "
                         "(--luggage-path PATH | --public-key HEX | --public-key-file FILE)",
                         "passgen",
                         "open <luggage_path>", "create <luggage_path>"):
@@ -8225,7 +8228,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertNotIn("secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)  # no banner for group help
         result = self._cl("help", "sign")
-        self.assertIn("Syntax: cl help sign <subcommand>", result.stdout)
+        self.assertIn("Syntax: cl sign <subcommand>", result.stdout)
 
     def test_cli_group_section_title_names_how_it_was_reached(self):
         """Found live, 2026-10-10: a bare group name or a trailing -h shares the exact same
@@ -8236,10 +8239,10 @@ class TestAutoFireIntegration(unittest.TestCase):
         for args in (("key", "-h"), ("key", "--help"), ("key",)):
             result = self._cl(*args)
             self.assertIn("Syntax: cl key <subcommand>", result.stdout, msg=args)
-            self.assertNotIn("Syntax: cl help key <subcommand>", result.stdout, msg=args)
+            self.assertNotIn("help", result.stdout.split("Subcommands")[0], msg=args)
         result = self._cl("help", "key")
-        self.assertIn("Syntax: cl help key <subcommand>", result.stdout)
-        self.assertNotIn("Syntax: cl key <subcommand> -h", result.stdout)
+        self.assertIn("Syntax: cl key <subcommand>", result.stdout)
+        self.assertNotIn("help", result.stdout.split("Subcommands")[0])
 
     def test_cli_command_help_boxes(self):
         result = self._cl("help", "key", "add")
@@ -8251,10 +8254,9 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertIn("cl key remove <luggage_path> [--slot-id] [--force]", result.stdout)
         result = self._cl("scat", "-h")
         self.assertIn("╭", result.stdout)
-        self.assertIn("scat/sprint", result.stdout)  # title: "Syntax: cl help scat/sprint"
-        self.assertIn("cl scat <luggage_path> <secret_key>", result.stdout)
+        self.assertIn("Syntax: cl scat <luggage_path> <secret_key>", result.stdout)
         result = self._cl("help", "scat")
-        self.assertIn("scat/sprint", result.stdout)
+        self.assertIn("Syntax: cl scat <luggage_path> <secret_key>", result.stdout)
         result = self._cl("key", "pass", "--help")
         self.assertIn("╭", result.stdout)
         self.assertIn("cl key pass", result.stdout)
@@ -8300,15 +8302,15 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("╭", result.stdout)
             self.assertIn("╰", result.stdout)
             self.assertIn("--legacy", result.stdout)
-            self.assertIn("One-time migration", result.stdout)
+            self.assertIn("Migrate a pre-3.1.0 Luggage", result.stdout)
             self.assertNotIn("usage:", result.stdout)  # argparse's own plain-text marker
 
     def test_cli_info_help_lists_all_three_flags(self):
         for args in (("info", "--help"), ("luggage", "info", "--help")):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            for flag, snippet in (("--json", "machine-readable"), ("--check", "rollback-detector"),
-                                  ("--quiet", "Skip querying PyPI")):
+            for flag, snippet in (("--json", "JSON instead of a table"), ("--check", "rollback record"),
+                                  ("--quiet", "PyPI")):
                 self.assertIn(flag, result.stdout)
                 self.assertIn(snippet, result.stdout)
 
@@ -10954,19 +10956,24 @@ class TestCommandGroups(unittest.TestCase):
                     if cli_groups.is_hidden(c)]
         self.assertTrue(internal)
         for argv, title, body, card_usage in (
-                (["icat"], "cl icat: missing arguments", "Missing: luggage_path, virtual_path.",
+                (["icat"], "cl icat: missing arguments", "Missing: <luggage_path>, <virtual_path>.",
                  "cl icat <luggage_path> <virtual_path> [--width]"),
                 (["secret", "cat"], "cl secret cat: missing arguments",
-                 "Missing: luggage_path, secret_key.", "cl secret cat <luggage_path> <secret_key>"),
+                 "Missing: <luggage_path>, <secret_key>.", "cl secret cat <luggage_path> <secret_key>"),
                 (["secret", "cat", "x.lug"], "cl secret cat: missing arguments",
-                 "Missing: secret_key.", "cl secret cat <luggage_path> <secret_key>"),
+                 "Missing: <secret_key> (got x.lug as <luggage_path>).",
+                 "cl secret cat <luggage_path> <secret_key>"),
+                # A group's own command: its card (not the group's section), and the one word
+                # given is said to be the luggage, so the missing one is clearly the file.
+                (["sign", "x.c"], "cl sign: missing arguments",
+                 "Missing: <file> (got x.c as <luggage_path>).", "cl sign <luggage_path> <file>"),
                 (["sign", "verify", "x.lug"], "cl sign verify: missing arguments",
                  "Missing:", "cl sign verify"),
                 (["key", "remove", "x.lug", "a", "b", "c"], "cl key remove: too many arguments",
                  "Unexpected:", "cl key remove"),
                 (["key", "add", "x.lug", "--nope"], "cl key add: unknown option",
                  "Unknown option: --nope.", "cl key add <luggage_path>"),
-                (["open"], "cl open: missing arguments", "Missing: luggage_path.",
+                (["open"], "cl open: missing arguments", "Missing: <luggage_path>.",
                  "cl open <luggage_path>"),
                 (["open", "x.lug", "--zz"], "cl open: unknown option", "Unknown option: --zz.",
                  "cl open <luggage_path>")):
@@ -10978,32 +10985,31 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn(title, text, msg=argv)
             self.assertIn(body, text, msg=argv)
             self.assertIn(card_usage, text, msg=argv)
-            self.assertIn("Usage", text, msg=argv)
+            self.assertIn("Syntax: ", text, msg=argv)
             self.assertNotIn("usage:", text, msg=argv)
             self.assertNotIn("error:", text, msg=argv)
             for name in internal:
                 self.assertNotIn(name, text, msg=(argv, name))
 
-    def test_leaf_card_has_description_arguments_and_example_rows(self):
+    def test_leaf_card_has_syntax_title_arguments_and_example_rows(self):
         def run(*args):
             return subprocess.run([sys.executable, "-m", "cryptoluggage", *args],
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True, env={**os.environ, "COLUMNS": "80"})
         result = run("file", "icat", "-h")
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         out = result.stdout
-        # Summary, Description (inside the box now), Usage, one row per argument AND option,
-        # Example - in that order.
+        # The real syntax as the title, then Summary, one row per argument AND option, Example -
+        # in that order; no Description or Usage rows, no "cl help" title.
         order = [out.index(word) for word in
-                 ("Summary", "Description", "Usage", "luggage_path :", "virtual_path :",
-                  "--width :", "Example")]
+                 ("Syntax: cl file icat <luggage_path> <virtual_path> [--width]", "Summary",
+                  "<luggage_path> :", "<virtual_path> :", "--width :", "Example")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("kitty terminal's `kitten`", out.split("Usage")[0])
+        for gone in ("Description", "Usage", "Syntax: cl help", "kitten"):
+            self.assertNotIn(gone, out)
         self.assertIn("cl file icat vault.lug /img/logo.png --width 40", out)
         self.assertEqual(out.rstrip().splitlines()[-1][0], "╰")      # nothing below the box
-        # A command with nothing to describe has no Description row, and no repeated rows.
         out = run("secret", "cat", "-h").stdout
-        self.assertNotIn("Description", out)
-        self.assertIn("secret_key : name or index of the secret.", out)
+        self.assertIn("<secret_key> : Name or index of the secret.", out)
         self.assertIn("Example : cl secret cat vault.lug github", out)
         # The options of a flag-style command are rows too (and `key add`'s example).
         out = run("key", "add", "-h").stdout
@@ -11020,8 +11026,9 @@ class TestCommandGroups(unittest.TestCase):
             return buf.getvalue()
         if True:
             printed = capture(["help", "icat"])
-            self.assertIn("Description", printed)
-            self.assertIn("Usage : icat <virtual_path> [width]", printed)
+            self.assertNotIn("Description", printed)
+            self.assertIn("Syntax: icat <virtual_path> [width]", printed)
+            self.assertIn("[width] :", printed)
             self.assertIn("Example : icat /img/logo.png 40", printed)
             self.assertNotIn("cl ", printed)
             self.assertNotIn("luggage_path", printed)
@@ -11079,28 +11086,32 @@ class TestCommandGroups(unittest.TestCase):
                 if os.path.exists(p):
                     os.remove(p)
 
-    def test_cli_group_section_omits_the_luggage_path_for_machine_level_commands(self):
+    def test_cli_group_section_shows_the_luggage_path_only_where_it_is_mandatory(self):
         """Every group section's own title states the help-drill-down syntax
-        (`Syntax: cl help <group> <subcommand>`), never the luggage path - that lives per row
-        instead (see _group_section), present only for a group whose subs actually need one."""
+        (`Syntax: cl help <group> <subcommand>`); each row shows every mandatory argument,
+        <luggage_path> included, except for subcommands that take no luggage (see _group_section)."""
         code, out = self._cl_run(["help", "util"])
         self.assertEqual(code, 0)
-        self.assertIn("Syntax: cl help util <subcommand>", out)
+        self.assertIn("Syntax: cl util <subcommand>", out)
         self.assertNotIn("<luggage_path>", out)
         # the tpm group is entirely machine-level now (install/uninstall/info) - same shape
         # as util, no luggage path at all.
         code, out = self._cl_run(["help", "tpm"])
         self.assertEqual(code, 0)
-        self.assertIn("Syntax: cl help tpm <subcommand>", out)
+        self.assertIn("Syntax: cl tpm <subcommand>", out)
         self.assertNotIn("<luggage_path>", out)
         # key has no machine-level subs left (install/uninstall/info moved to tpm) - every row
         # carries <luggage_path>.
         code, out = self._cl_run(["help", "key"])
-        self.assertIn("Syntax: cl help key <subcommand>", out)
-        self.assertNotIn("<luggage_path>", out)          # the card leaves it out; `help -v` shows full lines
+        self.assertIn("Syntax: cl key <subcommand>", out)
+        self.assertIn("list <luggage_path>", out)
         code, out = self._cl_run(["help", "secret"])
-        self.assertIn("Syntax: cl help secret <subcommand>", out)
-        self.assertNotIn("<luggage_path>", out)
+        self.assertIn("Syntax: cl secret <subcommand>", out)
+        self.assertIn("cat <luggage_path> <secret_key>", out)
+        code, out = self._cl_run(["help", "sign"])
+        self.assertIn("cl sign <luggage_path> <file>", out)
+        self.assertIn("verify <file> <signature>", out)       # no luggage of its own
+        self.assertNotIn("verify <luggage_path>", out)
         code, out = self._cl_run(["help", "-v"])
         self.assertIn("<luggage_path>", out)
 

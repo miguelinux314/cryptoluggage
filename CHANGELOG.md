@@ -13,11 +13,12 @@
 
 ### Changed: command help cards list every argument; usage errors are boxes
 - `cl secret mv <luggage> <name or index> <new name>` (`smv`) renames a secret and refuses to overwrite an existing one.
-- The help card of a single command (`cl file icat -h`, `cl help scat`, and the same at the prompt) is now one box with
-  Summary, Description (the rest of the docstring, no longer printed below the box), Usage, one row per argument and option,
-  and a copy-pasteable Example. A command run with missing, extra or unknown arguments (`cl icat`, `cl secret cat`) prints a
-  one-line error box (`cl icat: missing arguments`) followed by that card, and exits with status 2 as before; argparse's raw
-  `usage:` / `error:` text is gone.
+- The help card of a single command (`cl file icat -h`, `cl help scat`, and the same at the prompt) is a quick reference:
+  titled with the real syntax (`cl create <luggage_path> [--fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os]`), a
+  one-line Summary, one short row per argument (`<luggage_path>`) and option, and a copy-pasteable Example; labels are
+  orange in every help box. Group cards (`cl help sign`) show every mandatory argument, `<luggage_path>` included. A command
+  run with missing, extra or unknown arguments (`cl icat`, `cl sign file.c`) prints a one-line error box (`Missing: <file>
+  (got file.c as <luggage_path>).`) followed by that card, and exits with status 2 as before.
 
 ### Changed: FIDO2 credential user id
 - New FIDO2 credentials use user id and name `cryptoluggage` (relying-party id `cryptoluggage` too), replacing the former

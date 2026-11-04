@@ -259,7 +259,7 @@ class TestCliSurface(unittest.TestCase):
         for flag in ("--hel", "--he", "--help"):
             result = self._run("create", flag)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            self.assertIn("Syntax: cl help", result.stdout, msg=flag)
+            self.assertIn("Syntax: cl create <luggage_path>", result.stdout, msg=flag)
 
     def test_the_three_options_exclude_each_other_and_create_nothing(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")

@@ -21,6 +21,7 @@ import prompt_toolkit
 import prompt_toolkit.auto_suggest
 import prompt_toolkit.filters
 import prompt_toolkit.key_binding
+import prompt_toolkit.lexers
 from prompt_toolkit import print_formatted_text
 from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.shortcuts import CompleteStyle
@@ -1308,6 +1309,26 @@ def _styled_prompt(text: str, note: str = ""):
     return prompt_toolkit.formatted_text.FormattedText(fragments)
 
 
+_KEY_LINE = re.compile(r"^(\s*[^\s:][^:\n]{0,39}:)(.*)$")
+_KEY_STYLE = _BOX_INFO_STYLE
+
+
+def _key_fragments(line: str) -> list:
+    """Style fragments for one text line: the `field:` part coloured, the rest plain."""
+    match = _KEY_LINE.match(line)
+    if match is None:
+        return [("", line)]
+    return [(_KEY_STYLE, match.group(1)), ("", match.group(2))]
+
+
+class _KeyValueLexer(prompt_toolkit.lexers.Lexer):
+    """Colours the `field:` part of every line in the secret editor."""
+
+    def lex_document(self, document):
+        lines = document.lines
+        return lambda line_number: _key_fragments(lines[line_number])
+
+
 def _print_titled_text_box(title: str, text: str) -> None:
     """The text inside an accent-coloured border with the title in the top edge. On a terminal
     only: when stdout is a pipe or file the text is printed bare, so scripts get the value
@@ -1324,7 +1345,8 @@ def _print_titled_text_box(title: str, text: str) -> None:
     fragments = [(_BOX_ACCENT_STYLE, top + "\n")]
     for line in lines:
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
-        fragments.append(("", line.ljust(inner)))
+        fragments.extend(_key_fragments(line))
+        fragments.append(("", " " * (inner - len(line))))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
@@ -1787,8 +1809,6 @@ class Main:
         """Show the contents of a secret, given its name or index.
         """
         secret_name = self.parse_secret_name_or_index(param=secret_key)
-        if secret_key != secret_name:
-            print(f"Showing secret '{secret_name}':")
         try:
             _print_titled_text_box(secret_name, self._secret_text(secret_name))
         except ValueError as ex:
@@ -1901,7 +1921,7 @@ class Main:
         try:
             return prompt_toolkit.prompt(
                 message, multiline=True, default=initial, key_bindings=bindings,
-                prompt_continuation=continuation)
+                prompt_continuation=continuation, lexer=_KeyValueLexer())
         finally:
             print_formatted_text(prompt_toolkit.formatted_text.FormattedText(
                 [(_BOX_ACCENT_STYLE, "╰──────")]), file=sys.stdout)

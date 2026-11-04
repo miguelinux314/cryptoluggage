@@ -2541,6 +2541,35 @@ class Main:
         """Delete a secret from the luggage given its name or its index."""
         del self.luggage.secrets[self.parse_secret_name_or_index(secret_key)]
 
+    @autofire.method("smv", "mvsecret", category="secrets", surfaces="shell")
+    def rename_secret(self, secret_key, new_name):
+        """Rename a secret.
+
+        Refuses to overwrite an existing secret: delete the destination first with `secret rm`.
+        """
+        try:
+            old_name = self.parse_secret_name_or_index(secret_key)
+        except SecretNotFoundError as ex:
+            print(f"{ex} Nothing was changed.")
+            return False
+        new_name = str(new_name).strip()
+        if not new_name:
+            print("The new name is empty. Nothing was changed.")
+            return False
+        if new_name == old_name:
+            print("The new name is the same as the old one. Nothing was changed.")
+            return False
+        if new_name in self.luggage.secrets:
+            print(f"A secret named {new_name!r} already exists; it is not overwritten. "
+                  f"Delete it first with `secret rm` if you want to replace it.")
+            return False
+        # New name first, then drop the old one: a crash in between leaves both (never
+        # neither). Attachments stay referenced by the new entry, so none is orphaned.
+        self.luggage.secrets[new_name] = self.luggage.secrets[old_name]
+        del self.luggage.secrets[old_name]
+        print(f"Renamed {old_name!r} to {new_name!r}.")
+        return True
+
     def _resolve_attachment_target(self, secret, identity):
         """(secret_name, identity_index) for the one-shot attachment commands, or None after
         printing a one-line reason. secret: a name or index; identity: None (the first), a
@@ -4761,6 +4790,7 @@ _PARAM_DESCRIPTIONS = {
     "luggage_path": "the .lug file (Luggage) to work on.",
     "secret_key": "name or index of the secret.",
     "secret": "name or index of the secret.",
+    "new_name": "the new name; an existing secret is never overwritten.",
     "virtual_path": "path of the file or directory inside the Luggage.",
     "source_path": "path inside the Luggage of the file or directory to move.",
     "target_path": "path inside the Luggage to move it into.",
@@ -4805,7 +4835,7 @@ _PARAM_DESCRIPTIONS = {
 # Sample values for the Example row of a card, per parameter name. A parameter with no entry
 # here (or an option whose value has none) is left out of the example.
 _PARAM_SAMPLES = {
-    "luggage_path": "vault.lug", "secret_key": "github", "secret": "github",
+    "luggage_path": "vault.lug", "secret_key": "github", "secret": "github", "new_name": "gitlab",
     "virtual_path": "/img/logo.png", "source_path": "/docs/a.txt", "target_path": "/archive",
     "output_path": "./logo.png", "disk_path": "./logo.png", "disk_file": "./key.pem",
     "csv_path": "secrets.csv", "dest_path": "backup.lug", "file": "./note.txt",
@@ -5327,7 +5357,7 @@ def _make_cli_wrapper(method_name: str):
 # the machine-level tpm ... commands are not luggage-resource commands.)
 _CLI_WRAPPED_METHODS = (
     "print_secret", "print_secret_qr", "write_secret", "list_secrets", "import_secret_csv",
-    "export_secret_csv", "delete_secret", "secret_info",
+    "export_secret_csv", "delete_secret", "rename_secret", "secret_info",
     "attach_to_secret", "extract_secret_attachment", "detach_secret_attachment",
     "print_tree", "print_file_list", "cat_file", "icat_file", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",

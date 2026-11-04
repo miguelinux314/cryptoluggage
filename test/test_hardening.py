@@ -8042,7 +8042,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 names = {cmd.name for cmd in Main(luggage=l).fire.commands(surface="shell")}
                 self.assertEqual(names, {
                     # kept top-level names
-                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "sattach", "sextract", "sdetach", "tree", "ls",
+                    "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "sattach", "sextract", "sdetach", "tree", "ls",
                     "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
                     "compact", "sign", "passgen", "quit", "help",
                     # reachable only through their group
@@ -8232,7 +8232,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         don't fit its resource=-driven open/call/exit-code/close shape) - they are
         hand-written argparse subparsers."""
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
-            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "sattach", "sextract", "sdetach", "secret-info",
+            "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "sattach", "sextract", "sdetach", "secret-info",
             "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
@@ -8287,6 +8287,26 @@ class TestAutoFireIntegration(unittest.TestCase):
                     dispatch_line("scat does not exist as one word")
                 dispatch_line("srm my secret")
                 self.assertNotIn("my secret", l.secrets)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_secret_mv_renames_and_never_overwrites(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
+                l.secrets["old"] = _v2_wrap_flat_secret("old", "one")
+                l.secrets["taken"] = _v2_wrap_flat_secret("taken", "two")
+                main = Main(luggage=l)
+                self.assertFalse(main.fire.dispatch("smv", "old", "taken"))
+                self.assertIn("old", l.secrets)
+                self.assertIn("taken", l.secrets)
+                self.assertFalse(main.fire.dispatch("smv", "nope", "x"))
+                self.assertFalse(main.fire.dispatch("smv", "old", "old"))
+                self.assertTrue(main.fire.dispatch("smv", "old", "new name"))
+                self.assertNotIn("old", l.secrets)
+                self.assertIn("new name", l.secrets)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -10068,7 +10088,7 @@ class TestCommandGroups(unittest.TestCase):
 
     def test_resolve_maps_every_group_entry_to_its_canonical_command(self):
         expected = {
-            "secret ls": "sls", "secret cat": "scat", "secret set": "sset", "secret rm": "srm",
+            "secret ls": "sls", "secret cat": "scat", "secret set": "sset", "secret rm": "srm", "secret mv": "smv",
             "secret qr": "qr", "secret export": "esecrets", "secret import": "isecrets",
             "secret info": "secret-info", "secret attach": "sattach", "secret extract": "sextract",
             "secret detach": "sdetach", "file ls": "ls", "file tree": "tree",

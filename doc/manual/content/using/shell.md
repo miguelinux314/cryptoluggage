@@ -24,6 +24,7 @@ Passphrase:
 | `scat`, `sprint` | `secret cat` | `tree` | `file tree` |
 | `sset` | `secret set` | `icp` | `file import` |
 | `srm`, `rmsecret` | `secret rm` | `ecp` | `file extract` |
+| `smv`, `mvsecret` | `secret mv` | | |
 | `qr` | `secret qr` | `mv`, `fmv` | `file mv` |
 | `es`, `esecrets` | `secret export` | `rm`, `frm` | `file rm` |
 | `is`, `isecrets` | `secret import` | | |

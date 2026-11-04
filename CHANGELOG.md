@@ -3,6 +3,7 @@
 ## v4.0.1 - Under development
 
 ### Changed: command help cards list every argument; usage errors are boxes
+- `cl secret mv <luggage> <name or index> <new name>` (`smv`) renames a secret and refuses to overwrite an existing one.
 - The help card of a single command (`cl file icat -h`, `cl help scat`, and the same at the prompt) is now one box with
   Summary, Description (the rest of the docstring, no longer printed below the box), Usage, one row per argument and option,
   and a copy-pasteable Example. A command run with missing, extra or unknown arguments (`cl icat`, `cl secret cat`) prints a

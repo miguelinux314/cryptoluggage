@@ -85,6 +85,7 @@ GROUPS = (
         Sub(("cat",), "scat", "Show a secret, given its name or index.", top_level=("scat",)),
         Sub(("set",), "sset", "Create or edit a secret in the editor.", top_level=("sset",)),
         Sub(("rm",), "srm", "Delete a secret, given its name or index.", top_level=("srm",)),
+        Sub(("mv",), "smv", "Rename a secret (never overwrites).", top_level=("smv",)),
         Sub(("qr",), "qr", "Show a secret and a QR code for its 'prefix: value' lines.",
             top_level=("qr",)),
         Sub(("export",), "esecrets", "Export secrets to an UNENCRYPTED csv.",

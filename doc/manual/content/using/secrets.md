@@ -67,6 +67,15 @@ Deletes the secret with all its identities and attachments.
 $ cl secret rm -h
 ```
 
+### mv
+
+`cl secret mv vault.lug <name or index> <new name>` renames a secret, attachments included. It refuses
+to overwrite an existing secret: `secret rm` the destination first.
+
+```cl-example
+$ cl secret mv -h
+```
+
 ### qr
 
 `cl secret qr vault.lug <name>` shows the secret and a QR code of whatever follows each `pass: ` line

@@ -8108,7 +8108,8 @@ class TestAutoFireIntegration(unittest.TestCase):
                 del l.secrets["att"]
                 json_path = path + ".s.json"
                 self.assertTrue(main.flatten_secrets(json_path=json_path, force=True))
-                self.assertTrue(os.path.exists(json_path))
+                with open(json_path) as f:
+                    self.assertEqual(json.load(f), {"old": "user: u\npass: p"})
                 l.secrets["old"] = "changed"
                 self.assertTrue(main.import_secret_csv(json_path, replace=True))
                 self.assertEqual(l.secrets["old"], "user: u\npass: p")

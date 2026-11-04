@@ -103,7 +103,7 @@ $ cl secret import -h
 Older Luggages may hold secrets in a structured shape (identities with fields). `cl secret flatten vault.lug` turns
 each into text: one `key: value` line per field, one block per identity, an identity's name on a line above its
 pairs only when it differs from its `user`. Nothing is converted if a secret has attachments (they are listed).
-Before converting it saves the structured secrets to `<luggage>.structured.json` (unencrypted, `0600`, `--json-path`
+Before converting it saves the resulting texts as `{name: text}` JSON in `<luggage>.flattened.json` (unencrypted, `0600`, `--json-path`
 changes it); `cl secret import` reads that file back. It asks you to type the number of secrets to confirm (`--force` skips
 that).
 

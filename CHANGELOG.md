@@ -10,7 +10,7 @@
   at the cursor.
 - `cl secret flatten <luggage>` (`sflatten`) converts secrets stored in the structured shape to text: one `key: value`
   line per field, one block per identity, an identity's name above its pairs only when it differs from its `user`.
-  It first saves the structured secrets to a JSON file (`<luggage>.structured.json`, or `--json-path`) that
+  It first saves the resulting texts as `{name: text}` JSON file (`<luggage>.flattened.json`, or `--json-path`) that
   `cl secret import` can read back, and refuses (listing them) if any secret has attachments. `cl secret qr` works again.
 
 ### Changed: command help cards list every argument; usage errors are boxes

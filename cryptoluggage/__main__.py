@@ -1932,11 +1932,12 @@ class Main:
             self.luggage.secrets[name] = value
 
     def _import_structured_json(self, json_path: str, replace: bool):
-        """Import the JSON file `secret flatten` saved: each structured secret becomes text."""
+        """Import the JSON file `secret flatten` saved: {name: text} (a structured entry becomes text)."""
         try:
             with open(json_path) as f:
                 loaded = json.load(f)
-            texts = {name: model.secret_to_text(model.Secret.from_jsonable(obj))
+            texts = {name: obj if isinstance(obj, str)
+                     else model.secret_to_text(model.Secret.from_jsonable(obj))
                      for name, obj in loaded.items()}
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
             print(f"Cannot read {json_path!r} as saved structured secrets ({ex}). Nothing was imported.")
@@ -2023,7 +2024,7 @@ class Main:
 
         Each identity becomes a block of `key: value` lines (its name above them only when it
         differs from its `user`); blocks are separated by a blank line. Before converting, the
-        structured secrets are saved losslessly to a JSON file (default `<luggage>.structured.json`,
+        resulting texts are also saved as a JSON file {name: text} (default `<luggage>.flattened.json`,
         mode 0600, never overwritten) that `secret import` can read back. Nothing is converted if
         any secret has attachments (they are listed).
 
@@ -2039,21 +2040,22 @@ class Main:
             print(f"{len(with_attachments)} secret(s) have attachments, which plain text cannot "
                   f"hold: {', '.join(repr(n) for n in with_attachments)}. Nothing was converted.")
             return False
-        json_path = os.path.expanduser(json_path or f"{self.luggage.path}.structured.json")
+        json_path = os.path.expanduser(json_path or f"{self.luggage.path}.flattened.json")
         if os.path.exists(json_path):
             print(f"{json_path!r} already exists; give another json_path. Nothing was converted.")
             return False
         if not parse_bool_flag(force) and str(len(legacy)) != prompt_toolkit.prompt(
-                f"About to convert {len(legacy)} secret(s) to plain text, saving the structured "
+                f"About to convert {len(legacy)} secret(s) to plain text, saving the text "
                 f"form to {json_path}. Type {len(legacy)} to confirm: "):
             print("Typed text did not match. (Nothing was converted)")
             return False
         fd = os.open(json_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump({n: self.luggage.secrets[n].to_jsonable() for n in legacy}, f, indent=1)
-        for name in legacy:
-            self.luggage.secrets[name] = model.secret_to_text(self.luggage.secrets[name])
-        print(f"Converted {len(legacy)} secret(s) to plain text. Structured copy: {json_path} "
+            texts = {n: model.secret_to_text(self.luggage.secrets[n]) for n in legacy}
+            json.dump(texts, f, indent=1, ensure_ascii=False)
+        for name, text in texts.items():
+            self.luggage.secrets[name] = text
+        print(f"Converted {len(legacy)} secret(s) to plain text. Text copy: {json_path} "
               f"(unencrypted; delete it when you no longer need it).")
         return True
 

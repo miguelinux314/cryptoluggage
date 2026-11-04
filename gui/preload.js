@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('luggage', {
   // JSON request to the cryptoluggage process. Resolves with the result; rejects with {code, message}.
   call: async (method, params) => {
     const reply = await ipcRenderer.invoke('cl:request', method, params || {});
-    if (!reply.ok) throw Object.assign(new Error(reply.error.message), reply.error);
+    if (!reply.ok) throw { ...reply.error };      // a plain object: contextBridge drops custom properties of Error objects
     return reply.result;
   },
   // Events from the process (touch, pin_required, passphrase_required, ...) and from the shell (minimized).

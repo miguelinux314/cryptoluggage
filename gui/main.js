@@ -18,10 +18,10 @@ let sidecar = null;
 let win = null;
 let copiedText = null;
 
-function createWindow() {
+function createWindow(options = {}) {
   win = new BrowserWindow({
     width: 1100, height: 760, minWidth: 820, minHeight: 560, backgroundColor: '#14110f', title: 'Cryptoluggage',
-    show: !process.env.CRYPTOLUGGAGE_GUI_HIDDEN,
+    show: options.show !== false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
@@ -112,7 +112,8 @@ function registerIpc() {
   });
 }
 
-app.whenReady().then(() => {
+function boot(options = {}) {
+  return app.whenReady().then(() => {
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP] } });
   });
@@ -124,11 +125,16 @@ app.whenReady().then(() => {
   sidecar.on('event', (event) => { if (win) win.webContents.send('cl:event', event); });
   sidecar.on('exit', (message) => { if (win) win.webContents.send('cl:event', { event: 'sidecar_exit', text: message }); });
   registerIpc();
-  createWindow();
-});
+  createWindow(options);
+  return win;
+  });
+}
 
 app.on('window-all-closed', () => {
   if (sidecar) sidecar.stop();
   app.quit();
 });
 app.on('before-quit', () => { if (sidecar) sidecar.stop(); });
+
+module.exports = { boot, CSP };
+if (require.main === module) boot();

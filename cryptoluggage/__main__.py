@@ -3081,7 +3081,8 @@ class Main:
             print(f"  {_short_slot_id(slot['slot_id'])}  {slot.get('type')}{device_note}  created {created}")
         return False
 
-    def trust_hw_key(self, confirm: bool = True, interaction=None, pin: bool = False) -> bool:
+    def trust_hw_key(self, confirm: bool = True, interaction=None, pin: bool = False,
+                     fido2_device=None) -> bool:
         """Enroll a FIDO2 hardware security key (e.g. a YubiKey) as another way in.
 
         Without pin (`key add --fido2-nopin`) opening it is touch-only, no PIN (see README's
@@ -3100,6 +3101,7 @@ class Main:
           already asked for a stronger one that covers the same warnings).
         :param interaction: share one CliFido2Interaction with the caller, so its touch messages stay consistent.
         :param pin: enroll the touch + PIN kind (userVerification required) instead of touch only.
+        :param fido2_device: an already-resolved CTAP device to use instead of enumerating (`cl serve`'s and the tests' seam).
         :return: True if a keyslot was enrolled; False if the command was aborted.
         """
         if not self.luggage.envelope_active:
@@ -3108,7 +3110,7 @@ class Main:
             return False
         interaction = interaction or CliFido2Interaction()
         factor = Fido2Factor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS,
-                             uv="required" if pin else "discouraged")
+                             uv="required" if pin else "discouraged", device=fido2_device)
         try:
             info = factor.info()
         except Fido2NotAvailableError as ex:
@@ -5011,6 +5013,12 @@ def __main__():
     argv = ["--help" if (a.startswith("--he") and "--help".startswith(a)) else a for a in sys.argv[1:]]
     # `cl` with nothing, `cl -h/--help [-v]`, `cl help ...`, `cl <group>` and `-h` after any
     # command show boxes only: no System info banner, no luggage opened.
+    if argv and argv[0] == "serve":          # hidden: the GUI's background process (cryptoluggage/serve.py)
+        from cryptoluggage import serve
+        sys.exit(serve.main(argv[1:]))
+    if argv and argv[0] == "gui":            # hidden: starts the Electron app in gui/
+        from cryptoluggage import gui_launcher
+        sys.exit(gui_launcher.main(argv[1:]))
     if not argv:
         _print_cli_welcome()
         sys.exit(-1)

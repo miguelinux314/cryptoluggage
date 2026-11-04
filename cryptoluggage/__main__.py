@@ -1308,6 +1308,28 @@ def _styled_prompt(text: str, note: str = ""):
     return prompt_toolkit.formatted_text.FormattedText(fragments)
 
 
+def _print_titled_text_box(title: str, text: str) -> None:
+    """The text inside an accent-coloured border with the title in the top edge. On a terminal
+    only: when stdout is a pipe or file the text is printed bare, so scripts get the value
+    without any border. A line wider than the terminal is wrapped at its edge."""
+    if not sys.stdout.isatty():
+        print(text)
+        return
+    width = max(20, shutil.get_terminal_size().columns - 4)
+    lines = []
+    for line in text.splitlines() or [""]:
+        lines.extend([line[i:i + width] for i in range(0, len(line), width)] or [""])
+    inner = min(max([len(line) for line in lines] + [len(title) + 2]), width)
+    top = f"╭─ {title} " + "─" * max(0, inner - len(title) - 1) + "╮"
+    fragments = [(_BOX_ACCENT_STYLE, top + "\n")]
+    for line in lines:
+        fragments.append((_BOX_ACCENT_STYLE, "│ "))
+        fragments.append(("", line.ljust(inner)))
+        fragments.append((_BOX_ACCENT_STYLE, " │\n"))
+    fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
 def _ask_line(prompt_text, note: str = "") -> str:
     """One line of (non-secret) input, at the prompt or from piped stdin; end of input reads as
     an empty answer. A plain string is styled by _styled_prompt (with the optional note)."""
@@ -1768,7 +1790,7 @@ class Main:
         if secret_key != secret_name:
             print(f"Showing secret '{secret_name}':")
         try:
-            print(self._secret_text(secret_name))
+            _print_titled_text_box(secret_name, self._secret_text(secret_name))
         except ValueError as ex:
             print(ex)
             return False
@@ -1862,15 +1884,27 @@ class Main:
                     _generate_password(length=length, alphabet_type=alphabet))
 
         def message():
-            head = f"Editing secret '{secret_name}'. Ctrl+S (or ESC,Enter) to save. Ctrl+C to cancel. "
+            head = f"Ctrl+S (or ESC,Enter) to save. Ctrl+C to cancel. "
             if not picking["open"]:
-                return head + "Ctrl+G inserts a generated password.\n\n"
-            return head + "\nInsert at the cursor (Ctrl+G cancels): " + "   ".join(
-                f"{n}) {label}" for n, (label, _l, _a) in enumerate(_PASSWORD_CHOICES, start=1)
-            ) + "\n\n"
+                head += "Ctrl+G inserts a generated password."
+            else:
+                head += "\nInsert at the cursor (Ctrl+G cancels): " + "   ".join(
+                    f"{n}) {label}"
+                    for n, (label, _l, _a) in enumerate(_PASSWORD_CHOICES, start=1))
+            return prompt_toolkit.formatted_text.FormattedText([
+                ("", head + "\n"),
+                (_BOX_ACCENT_STYLE, f"╭─ {secret_name} ─────\n│ ")])
 
-        return prompt_toolkit.prompt(
-            message, multiline=True, default=initial, key_bindings=bindings)
+        def continuation(width, line_number, wrap_count):
+            return prompt_toolkit.formatted_text.FormattedText([(_BOX_ACCENT_STYLE, "│ ")])
+
+        try:
+            return prompt_toolkit.prompt(
+                message, multiline=True, default=initial, key_bindings=bindings,
+                prompt_continuation=continuation)
+        finally:
+            print_formatted_text(prompt_toolkit.formatted_text.FormattedText(
+                [(_BOX_ACCENT_STYLE, "╰──────")]), file=sys.stdout)
 
     @autofire.method("sls", "slist", category="secrets", surfaces="shell")
     def list_secrets(self, filter=None):

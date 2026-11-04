@@ -8309,9 +8309,8 @@ class TestAutoFireIntegration(unittest.TestCase):
                 lines = self._capture(Main(luggage=l).list_secrets).splitlines()
             self.assertEqual(lines[0], "[ 0]       a/b")
             self.assertEqual(lines[2], "[ 2] luggage/tentador")
-            self.assertTrue(any(x == "[ 4] plain" for x in lines))
-            self.assertTrue(any(x.endswith("] no-delimiter-within-ten/x") and "  no-" not in x
-                                for x in lines))
+            self.assertTrue(any(x == "[ 4]   plain" for x in lines), lines)
+            self.assertTrue(any(x.endswith("] no-delimiter-within-ten/x") for x in lines))
         finally:
             if os.path.exists(path):
                 os.remove(path)

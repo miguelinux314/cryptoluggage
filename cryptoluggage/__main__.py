@@ -2423,11 +2423,12 @@ class Main:
         # Indices are right-aligned to the widest one shown, so the names line up.
         width = len(str(shown[-1][0])) if shown else 0
         # A "/" within the first 10 characters is a delimiter: those names are padded on the
-        # left so all their delimiters line up vertically. Other names are left as they are.
+        # left so all their delimiters line up vertically. A name without one is right-aligned as if it ended with a delimiter.
         prefix_lengths = {n: n.index("/") for _i, n in shown if "/" in n[:10]}
         pad = max(prefix_lengths.values(), default=0)
         for i, secret_name in shown:
-            indent = " " * (pad - prefix_lengths[secret_name]) if secret_name in prefix_lengths else ""
+            # A name without a delimiter is aligned as if it ended with one.
+            indent = " " * max(0, pad - prefix_lengths.get(secret_name, len(secret_name)))
             print(f"[{i:>{width}}] {indent}{secret_name}")
         if filter and not shown:
             print(f"No secrets found matching filter {filter!r}.")

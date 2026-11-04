@@ -8025,12 +8025,12 @@ class TestAutoFireIntegration(unittest.TestCase):
     def test_prompt_help_shows_groups_first_with_a_purpose_each(self):
         printed = self._with_main(
             lambda main, l: self._capture(main.dispatch_tokens, ["help"]))
-        for name, purpose in (("secret", "secret management"), ("file", "encrypted file management"),
-                              ("luggage", "vault file management"),
-                              ("key", "keyslot management"),
+        for name, purpose in (("secret", "Secret management"), ("file", "Encrypted file management"),
+                              ("luggage", "Vault file management"),
+                              ("key", "Keyslot management"),
                               ("tpm", "TPM broker service management"),
-                              ("sign", "data signing and verification"),
-                              ("util", "system utilities")):
+                              ("sign", "Data signing and verification"),
+                              ("util", "System utilities")):
             self.assertIn(name, printed)
             self.assertIn(purpose, printed)
         # Not expanded: group subcommands are not listed, and the secret/file top-level

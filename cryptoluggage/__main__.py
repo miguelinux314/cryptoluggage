@@ -4553,7 +4553,17 @@ def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> Non
     title = f"Syntax: {prefix}help <command>"
     # On the command line: the same everyday set as the bare `cl` screen (`help -v`, or `help <group>`, for the
     # rest); at the prompt, where create/open do not exist, the groups.
-    rows = _main_rows() if surface == "cli" else [(g.name, g.purpose) for g in cli_groups.GROUPS]
+    if surface == "cli":
+        rows = _main_rows()
+    else:
+        # Same look as the command-line screen: the everyday groups first, a blank row, then the rest.
+        def _row(group):
+            return (group.name, group.purpose[0].upper() + group.purpose[1:])
+        everyday = [g for g in cli_groups.GROUPS if g.name in _MAIN_GROUPS_ORDER]
+        rest = [g for g in cli_groups.GROUPS if g.name not in _MAIN_GROUPS_ORDER and g.name != "tpm"]
+        everyday.sort(key=lambda g: _MAIN_GROUPS_ORDER.index(g.name))
+        rows = ([_row(g) for g in everyday] + [_BOX_BLANK_ROW] + [_row(g) for g in rest]
+                + [_BOX_BLANK_ROW] + [_row(g) for g in cli_groups.GROUPS if g.name == "tpm"])
     _print_box([(title, rows)])
     print(flush=True)
 

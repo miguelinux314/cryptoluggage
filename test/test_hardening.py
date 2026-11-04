@@ -8146,6 +8146,16 @@ class TestAutoFireIntegration(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_sset_editor_ctrl_s_saves(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+        main = Main.__new__(Main)
+        with create_pipe_input() as pipe:
+            with create_app_session(input=pipe, output=DummyOutput()):
+                pipe.send_text("x: 1\x13")
+                self.assertEqual(main._edit_text("x", ""), "x: 1")
+
     def test_sset_editor_ctrl_g_inserts_a_generated_password(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input

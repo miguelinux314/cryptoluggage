@@ -1837,11 +1837,15 @@ class Main:
             raise ValueError(f"Secret {secret_name!r} has attachments, which are no longer supported.")
 
     def _edit_text(self, secret_name: str, initial: str):
-        """The multiline editor for one secret's text. ESC then Enter saves, Ctrl+C cancels, and
+        """The multiline editor for one secret's text. Ctrl+S (or ESC then Enter) saves, Ctrl+C cancels, and
         Ctrl+G opens a short list of password types: pressing its number inserts a freshly
         generated password at the cursor."""
         picking = {"open": False}
         bindings = prompt_toolkit.key_binding.KeyBindings()
+
+        @bindings.add("c-s")
+        def _save(event):
+            event.current_buffer.validate_and_handle()
 
         @bindings.add("c-g")
         def _toggle(event):
@@ -1858,7 +1862,7 @@ class Main:
                     _generate_password(length=length, alphabet_type=alphabet))
 
         def message():
-            head = f"Editing secret '{secret_name}'. ESC,Enter to save. Ctrl+C to cancel. "
+            head = f"Editing secret '{secret_name}'. Ctrl+S (or ESC,Enter) to save. Ctrl+C to cancel. "
             if not picking["open"]:
                 return head + "Ctrl+G inserts a generated password.\n\n"
             return head + "\nInsert at the cursor (Ctrl+G cancels): " + "   ".join(

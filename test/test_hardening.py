@@ -8092,6 +8092,14 @@ class TestAutoFireIntegration(unittest.TestCase):
             model.secret_to_text(model.Secret("n", [model.Identity(
                 attachments=[model.Attachment("k", "file", "id")])]))
 
+    def test_scat_box_tabulates_fields_and_indents_loose_lines(self):
+        from cryptoluggage.__main__ import _tabulate_fields
+        rows = _tabulate_fields("user: me\npassword: hunter2\n  more\n\nwork\nuser: bob")
+        self.assertEqual([r[0] for r in rows],
+                         ["user:     me", "password: hunter2", "          more", "", "work",
+                          "user: bob"])
+        self.assertEqual([r[1] for r in rows], [5, 9, 0, 0, 0, 5])
+
     def test_tidy_text_removes_indentation_and_collapses_blank_lines(self):
         self.assertEqual(model.tidy_text("\n\n  a: 1  \n\n\n\n    b: 2\n\n"), "a: 1\n\nb: 2")
         self.assertEqual(model.tidy_text(""), "")

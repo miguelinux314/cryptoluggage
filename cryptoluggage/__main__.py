@@ -1309,8 +1309,9 @@ def _styled_prompt(text: str, note: str = ""):
     return prompt_toolkit.formatted_text.FormattedText(fragments)
 
 
-_KEY_LINE = re.compile(r"^(\s*[^\s:][^:\n]{0,39}:)(.*)$")
-_KEY_STYLE = _BOX_INFO_STYLE
+_KEY_MAX_WIDTH = 20
+_KEY_LINE = re.compile(r"^(\s*[^\s:][^:\n]{0,%d}:)(.*)$" % (_KEY_MAX_WIDTH - 2))
+_KEY_STYLE = "#ff9933 bold"
 
 
 def _key_fragments(line: str) -> list:
@@ -1329,24 +1330,68 @@ class _KeyValueLexer(prompt_toolkit.lexers.Lexer):
         return lambda line_number: _key_fragments(lines[line_number])
 
 
+def _tabulate_fields(text: str) -> list:
+    """The lines of a secret as (plain line, length of its coloured `field:` prefix) with the
+    values of consecutive `field: value` lines lined up in one column (field names are at most
+    _KEY_MAX_WIDTH characters). A line that is not a `field: value` one belongs to the previous
+    field, if there is one in the same block (a blank line ends the block), and is indented to
+    sit under its value."""
+    parsed = []
+    for line in text.splitlines():
+        match = _KEY_LINE.match(line)
+        if match is not None:
+            parsed.append(("field", match.group(1).strip(), match.group(2).strip()))
+        else:
+            parsed.append(("text", line, None))
+    out = []
+    block = []
+
+    def flush():
+        keys = [len(item[1]) for item in block if item[0] == "field"]
+        column = max(keys) + 1 if keys else 0
+        seen_field = False
+        for kind, first, second in block:
+            if kind == "field":
+                seen_field = True
+                out.append(((first.ljust(column) + second).rstrip() if second else first, len(first)))
+            elif seen_field:
+                out.append((textwrap.indent(first.strip(), " " * column), 0))
+            else:
+                out.append((first, 0))
+        block.clear()
+
+    for item in parsed:
+        if item[0] == "text" and not item[1].strip():
+            flush()
+            out.append(("", 0))
+        else:
+            block.append(item)
+    flush()
+    return out
+
+
 def _print_titled_text_box(title: str, text: str) -> None:
-    """The text inside an accent-coloured border with the title in the top edge. On a terminal
-    only: when stdout is a pipe or file the text is printed bare, so scripts get the value
-    without any border. A line wider than the terminal is wrapped at its edge."""
+    """The text inside an accent-coloured border with the title in the top edge, field values
+    lined up (see _tabulate_fields). On a terminal only: when stdout is a pipe or file the text
+    is printed bare, so scripts get the value without any border. A line wider than the
+    terminal is wrapped at its edge."""
     if not sys.stdout.isatty():
         print(text)
         return
     width = max(20, shutil.get_terminal_size().columns - 4)
     lines = []
-    for line in text.splitlines() or [""]:
-        lines.extend([line[i:i + width] for i in range(0, len(line), width)] or [""])
-    inner = min(max([len(line) for line in lines] + [len(title) + 2]), width)
+    for plain, key_length in _tabulate_fields(text) or [("", 0)]:
+        chunks = [plain[i:i + width] for i in range(0, len(plain), width)] or [""]
+        lines.extend((chunk, key_length if number == 0 else 0)
+                     for number, chunk in enumerate(chunks))
+    inner = min(max([len(plain) for plain, _k in lines] + [len(title) + 2]), width)
     top = f"╭─ {title} " + "─" * max(0, inner - len(title) - 1) + "╮"
     fragments = [(_BOX_ACCENT_STYLE, top + "\n")]
-    for line in lines:
+    for plain, key_length in lines:
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
-        fragments.extend(_key_fragments(line))
-        fragments.append(("", " " * (inner - len(line))))
+        if key_length:
+            fragments.append((_KEY_STYLE, plain[:key_length]))
+        fragments.append(("", plain[key_length:] + " " * (inner - len(plain))))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (inner + 2) + "╯"))
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)

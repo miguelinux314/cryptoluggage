@@ -1294,9 +1294,37 @@ def print_strength_bar(passphrase) -> float:
     return bits
 
 
-def _ask_line(prompt_text: str) -> str:
+def _styled_prompt(text: str, note: str = ""):
+    """A prompt message: the question in bold, an optional dim note in parentheses (defaults,
+    shortcuts), and an accent arrow. Leading spaces are kept so sub-prompts stay indented."""
+    indent = text[:len(text) - len(text.lstrip())]
+    question = text.strip().rstrip(":")
+    fragments = [("", indent), ("bold", question)]
+    if note:
+        fragments.append((_BOX_LABEL_PLAIN_STYLE, f" ({note})"))
+    fragments.append((_BOX_ACCENT_STYLE, " > "))
+    return prompt_toolkit.formatted_text.FormattedText(fragments)
+
+
+def _print_menu(actions: tuple, hint: str) -> None:
+    """One compact line of menu actions, each as an accent key plus its meaning, then a dim hint
+    saying what else can be typed."""
+    fragments = [("", "  ")]
+    for number, (key, label) in enumerate(actions):
+        if number:
+            fragments.append((_BOX_LABEL_PLAIN_STYLE, "  "))
+        fragments.append((_BOX_ACCENT_STYLE, key))
+        fragments.append(("", f" {label}"))
+    fragments.append(("", "\n"))
+    fragments.append((_BOX_LABEL_PLAIN_STYLE, f"  {hint}"))
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
+
+
+def _ask_line(prompt_text, note: str = "") -> str:
     """One line of (non-secret) input, at the prompt or from piped stdin; end of input reads as
-    an empty answer."""
+    an empty answer. A plain string is styled by _styled_prompt (with the optional note)."""
+    if isinstance(prompt_text, str):
+        prompt_text = _styled_prompt(prompt_text, note)
     try:
         return prompt_toolkit.prompt(prompt_text) or ""
     except EOFError:
@@ -1305,7 +1333,7 @@ def _ask_line(prompt_text: str) -> str:
 
 def _ask_yes_no(prompt_text: str, default_yes: bool) -> bool:
     """A [Y/n] (default_yes) or [y/N] question; a blank answer (or end of input) takes the default."""
-    answer = _ask_line(f"{prompt_text} [{'Y/n' if default_yes else 'y/N'}]: ").strip().lower()
+    answer = _ask_line(prompt_text, note="Y/n" if default_yes else "y/N").strip().lower()
     return default_yes if not answer else answer in ("y", "yes")
 
 
@@ -1327,8 +1355,9 @@ def _ask_username(suggestions: list, label: str = "Username", default: str = Non
     completer = WordCompleter(suggestions, ignore_case=True, sentence=True) if suggestions else None
     try:
         answer = prompt_toolkit.prompt(
-            f"{label}{f' [{default}]' if default else ''}"
-            f"{' ([Tab] for history)' if suggestions else ''}: ",
+            _styled_prompt(label, "; ".join(
+                ([f"Enter: {default}"] if default else [])
+                + (["Tab: history"] if suggestions else []))),
             completer=completer, complete_while_typing=False,
             complete_style=CompleteStyle.READLINE_LIKE) or ""
     except EOFError:
@@ -1345,7 +1374,7 @@ def _ask_new_password() -> str:
         password = _generate_password(length=64, alphabet_type="safe")
         print(f"Generated password: {password}")
         return password
-    return _ask_line("Password: ")
+    return _ask_line("Password")
 
 
 def _generate_password(length: int = 32, alphabet_type: str = "full") -> str:
@@ -2112,11 +2141,13 @@ class Main:
     # retyped. Every menu action is written to the Luggage immediately.
 
     @staticmethod
-    def _ask_pick(prompt_text: str, names: list, on_eof: str = "d") -> str:
+    def _ask_pick(prompt_text: str, names: list, on_eof: str = "d", note: str = "") -> str:
         """Prompt with Tab-completion over names (case-insensitive); returns the stripped
         answer, or on_eof at end of input (menus: "d", so a piped session ends cleanly)."""
         completer = WordCompleter(names, ignore_case=True, sentence=True) if names else None
         try:
+            if isinstance(prompt_text, str):
+                prompt_text = _styled_prompt(prompt_text, note)
             return (prompt_toolkit.prompt(prompt_text, completer=completer,
                                           complete_while_typing=False,
                                           complete_style=CompleteStyle.READLINE_LIKE)
@@ -2190,8 +2221,9 @@ class Main:
                 print(f"  [{number}] {identity.label or '(unnamed)'}  "
                       f"(fields: {', '.join(identity.fields) or 'none'}{attachments})")
             labels = [i.label for i in secret.identities if i.label]
-            choice = self._ask_pick("Identity number/name to edit | n=new identity | "
-                                    "r=remove identity | d=done ([Tab] completes names): ", labels)
+            _print_menu((("n", "new identity"), ("r", "remove identity"), ("d", "done")),
+                        "Or type an identity number or name to edit it (Tab completes names).")
+            choice = self._ask_pick("Identity", labels)
             if not choice:
                 continue
             lowered = choice.lower()
@@ -2209,8 +2241,8 @@ class Main:
                     print("A secret needs at least one identity; use `secret rm` to delete the "
                           "whole secret instead.")
                     continue
-                answer = self._ask_pick("Identity to remove (number or name): ", labels,
-                                        on_eof="")
+                answer = self._ask_pick("Identity to remove", labels, on_eof="",
+                                        note="number or name")
                 index = self._pick_identity(secret, answer)
                 if index is None:
                     print(f"No such identity: {answer!r}.")
@@ -2246,21 +2278,22 @@ class Main:
                 print("  attachments:")
                 for number, attachment in enumerate(identity.attachments, start=1):
                     print(f"  [{number}] {attachment.name} ({attachment.type})")
-            choice = self._ask_pick("Field number/name to edit | n=new field | r=remove field | "
-                                    "a=add attachment | x=remove attachment | m=rename identity | "
-                                    "d=done ([Tab] completes names): ", names)
+            _print_menu((("n", "new field"), ("r", "remove field"), ("a", "add attachment"),
+                         ("x", "remove attachment"), ("m", "rename identity"), ("d", "done")),
+                        "Or type a field number or name to edit it (Tab completes names).")
+            choice = self._ask_pick("Field", names)
             if not choice:
                 continue
             lowered = choice.lower()
             if lowered == "d":
                 return
             if lowered == "n":
-                target = self._ask_pick("  New field name: ", [], on_eof="")
+                target = self._ask_pick("  New field name", [], on_eof="")
                 if not target:
                     continue
             elif lowered == "r":
                 victim = self._pick_from(
-                    self._ask_pick("  Field to remove (number or name): ", names, on_eof=""),
+                    self._ask_pick("  Field to remove", names, on_eof="", note="number or name"),
                     names)
                 if victim is None:
                     print("  No such field.")
@@ -2280,8 +2313,8 @@ class Main:
                     print("  No attachments to remove.")
                     continue
                 victim = self._pick_from(
-                    self._ask_pick("  Attachment to remove (number or name): ",
-                                   attachment_names, on_eof=""), attachment_names)
+                    self._ask_pick("  Attachment to remove", attachment_names, on_eof="",
+                                   note="number or name"), attachment_names)
                 if victim is None:
                     print("  No such attachment.")
                 else:
@@ -2289,8 +2322,8 @@ class Main:
                     print(f"  Removed attachment {victim!r}.")
                 continue
             elif lowered == "m":
-                new_name = _ask_line(f"  New identity name [{identity.name or ''}] "
-                                     f"(Enter keeps it): ").strip()
+                new_name = _ask_line("  New identity name",
+                                     note=f"now {identity.name or ''!r}; Enter keeps it").strip()
                 others = [i.label for n, i in enumerate(self.luggage.secrets[secret_name].identities)
                           if n != index and i.label]
                 if new_name and self._name_taken(new_name, others):
@@ -2309,8 +2342,8 @@ class Main:
                     continue
             is_pass = target == "pass"
             hint = "Enter keeps the current value" if target in identity.fields else "new field"
-            value = _ask_line(f"  Value for {target!r} ({hint}"
-                              f"{'; g=generate random 64-char' if is_pass else ''}): ")
+            value = _ask_line(f"  Value for {target!r}",
+                              note=hint + ("; g generates a random 64-char one" if is_pass else ""))
             if is_pass and value.strip().lower() == "g":
                 value = _generate_password(length=64, alphabet_type="safe")
                 print(f"  Generated password: {value}")
@@ -2324,13 +2357,13 @@ class Main:
     def _add_attachment(self, secret_name: str, index: int) -> None:
         """Attach a disk file to one identity: path, name (default its basename), type
         (default "file"). An existing attachment of the same name is replaced."""
-        disk_path = os.path.expanduser(_ask_line("  File to attach (disk path): ").strip())
+        disk_path = os.path.expanduser(_ask_line("  File to attach", note="disk path").strip())
         if not os.path.isfile(disk_path):
             print(f"  {disk_path!r} is not a file. Nothing was attached.")
             return
         default_name = os.path.basename(disk_path)
-        att_name = _ask_line(f"  Attachment name [{default_name}]: ").strip() or default_name
-        att_type = _ask_line("  Attachment type [file]: ").strip() or "file"
+        att_name = _ask_line("  Attachment name", note=f"Enter: {default_name}").strip() or default_name
+        att_type = _ask_line("  Attachment type", note="Enter: file").strip() or "file"
         _announce_import(disk_path)
         try:
             with open(disk_path, "rb") as f:

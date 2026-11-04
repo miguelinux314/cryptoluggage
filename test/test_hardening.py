@@ -213,6 +213,13 @@ def _box_row_value(text: str, label: str) -> str:
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 
+def _plain(prompt_message):
+    """A prompt message (str or prompt_toolkit FormattedText) as plain text."""
+    if isinstance(prompt_message, str):
+        return prompt_message
+    return "".join(text for _style, text, *_ in prompt_message)
+
+
 class TestNodeBlockWireFormat(unittest.TestCase):
     """format_version 2's node/block wire format (see ROADMAP.md's structural privacy
     redesign): _pack_node_blocks/_unpack_node_blocks and _draw_random_node_id are pure,
@@ -10384,8 +10391,8 @@ class TestCommandGroups(unittest.TestCase):
             with self._set_answers(["", "", "", ""], calls=calls):
                 self._run(main, "secret set newsite")
             self.assertEqual(l.secrets["newsite"].identities[0].name, "alice")
-            name_calls = [c for c in calls if c[0] and c[0][0] ==
-                          "Identity name [alice] ([Tab] for history): "]
+            name_calls = [c for c in calls if c[0] and _plain(c[0][0]) ==
+                          "Identity name (Enter: alice; Tab: history) > "]
             self.assertEqual(len(name_calls), 1)
             self.assertIsNotNone(name_calls[0][1].get("completer"))
             # Readline-like Tab: one match completes, several are listed.
@@ -10415,8 +10422,8 @@ class TestCommandGroups(unittest.TestCase):
             self.assertEqual(len(identity.fields["pass"]), 64)
             safe_alphabet = string.ascii_letters + string.digits + "-_.~"
             self.assertTrue(all(c in safe_alphabet for c in identity.fields["pass"]))
-            username_calls = [c for c in calls if c[0] and c[0][0] ==
-                              "Username [work] ([Tab] for history): "]
+            username_calls = [c for c in calls if c[0] and _plain(c[0][0]) ==
+                              "Username (Enter: work; Tab: history) > "]
             self.assertEqual(len(username_calls), 1)
             self.assertIsNotNone(username_calls[0][1].get("completer"))
 
@@ -10427,13 +10434,13 @@ class TestCommandGroups(unittest.TestCase):
             calls = []
             with self._set_answers(["first", "n", "", "", ""], calls=calls):
                 self._run(main, "secret set fresh")
-            self.assertFalse(any("[Tab]" in c[0][0] for c in calls if c[0]))
+            self.assertFalse(any("Tab" in _plain(c[0][0]) for c in calls if c[0]))
             calls = []
             with self._set_answers(["work", "n", "", "", ""], calls=calls):
                 self._run(main, "secret set newsite")
-            prompts = [c[0][0] for c in calls if c[0]]
-            self.assertIn("Identity name [first] ([Tab] for history): ", prompts)
-            self.assertIn("Username [work] ([Tab] for history): ", prompts)
+            prompts = [_plain(c[0][0]) for c in calls if c[0]]
+            self.assertIn("Identity name (Enter: first; Tab: history) > ", prompts)
+            self.assertIn("Username (Enter: work; Tab: history) > ", prompts)
 
     def test_secret_set_identity_names_must_be_unique_within_a_secret(self):
         """A new identity, or a rename, whose name is already used by another identity of the
@@ -10769,7 +10776,7 @@ class TestCommandGroups(unittest.TestCase):
             self.assertEqual([a.name for a in identity.attachments], ["key.pem"])
             self.assertEqual(l.get_secret_attachment("has-attachment", 0, "key.pem"),
                              b"PEM DATA\n")
-            self.assertTrue(any("and its 1 attachment(s)" in c[0][0] for c in calls if c[0]))
+            self.assertTrue(any("and its 1 attachment(s)" in _plain(c[0][0]) for c in calls if c[0]))
 
     def test_secret_cat_shows_an_image_attachment_through_icat(self):
         with self._lug(format_version=2) as (main, l, password, path):

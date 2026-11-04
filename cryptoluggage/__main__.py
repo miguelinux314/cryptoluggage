@@ -1904,16 +1904,17 @@ class Main:
                     _generate_password(length=length, alphabet_type=alphabet))
 
         def message():
-            head = f"Ctrl+S (or ESC,Enter) to save. Ctrl+C to cancel. "
-            if not picking["open"]:
-                head += "Ctrl+G inserts a generated password."
-            else:
-                head += "\nInsert at the cursor (Ctrl+G cancels): " + "   ".join(
-                    f"{n}) {label}"
-                    for n, (label, _l, _a) in enumerate(_PASSWORD_CHOICES, start=1))
-            return prompt_toolkit.formatted_text.FormattedText([
-                ("", head + "\n"),
-                (_BOX_ACCENT_STYLE, f"╭─ {secret_name} ─────\n│ ")])
+            muted = _BOX_LABEL_PLAIN_STYLE
+            fragments = [(_BOX_LABEL_STYLE, "Ctrl+S"), (muted, " or ESC,Enter save   "),
+                         (_BOX_LABEL_STYLE, "Ctrl+C"), (muted, " cancel   "),
+                         (_BOX_LABEL_STYLE, "Ctrl+G"),
+                         (muted, " cancel the list\n" if picking["open"]
+                          else " insert a generated password\n")]
+            if picking["open"]:
+                for number, (label, _length, _alphabet) in enumerate(_PASSWORD_CHOICES, start=1):
+                    fragments += [("", "  "), (_BOX_ACCENT_STYLE, str(number)), ("", f"  {label}\n")]
+            fragments.append((_BOX_ACCENT_STYLE, f"╭─ {secret_name} ─────\n│ "))
+            return prompt_toolkit.formatted_text.FormattedText(fragments)
 
         def continuation(width, line_number, wrap_count):
             return prompt_toolkit.formatted_text.FormattedText([(_BOX_ACCENT_STYLE, "│ ")])

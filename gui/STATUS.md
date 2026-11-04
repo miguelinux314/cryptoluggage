@@ -28,7 +28,9 @@ Electron 33 is installed and works in this worktree's `gui/node_modules` (networ
 - `node --check` on all JS; `npm test` (3 Node tests: bridge against the real process, allowlist vs server methods).
 - Headless smoke test under `xvfb-run` of the real Electron app + real `cl serve` (21 checks): CSP/no-require/forbidden-method checks, wrong-passphrase
   inline retry, unlock, tabs, secret create/save/filter/glob/generate, discard prompt, files tab, keys table, rollback check, lock clears the DOM.
-- Full pytest suite: see the final report (run last, in the background).
+- Full pytest suite (24 min): 766 passed, 10 skipped, 7 failed. All 7 also fail on the unmodified `dev` tip (aa0c16d, checked by running them on a
+  `git archive` of it): `test_cl_open_no_device_connected_behaves_as_today`, `test_hardening::test_prompt_help_for_grouped_and_top_level_commands`,
+  `test_hardening::test_guided_add_tpm_asks_for_the_scope`, and four `test_tpmd` tests on the typed-confirmation prompt text. None is touched by this branch.
 
 ## Not tested / known missing
 - Never run against real hardware (FIDO2 key, TPM). The Create/Keys hardware flows in the UI were not driven (they start with native dialogs);

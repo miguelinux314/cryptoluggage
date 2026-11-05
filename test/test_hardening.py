@@ -4847,12 +4847,9 @@ class TestCheckAndBackup(unittest.TestCase):
             if os.path.exists(dest_path):
                 os.remove(dest_path)
 
-    # --- bonus: .bak produced by passwd/upgrade-format's internal backup() is a valid luggage -
+    # --- no .bak copy is left behind by a passphrase change -----------------------------------
 
-    def test_passwd_bak_backup_is_valid_openable_luggage(self):
-        # format_version=2 (already the latest supported) deliberately - a v1 Luggage would
-        # also trigger passwd's new "also upgrade format" confirmation prompt (see
-        # TestCliPasswdFormatUpgrade), which is not what this test is about.
+    def test_passwd_writes_no_bak_copy_and_the_change_is_complete(self):
         password = _random_password()
         new_password = _random_password()
         path = _tmp_lug_path()
@@ -4866,23 +4863,14 @@ class TestCheckAndBackup(unittest.TestCase):
                                     bytearray(new_password.encode("utf-8"))]):
                     main.change_password()
 
-            backup_path = path + ".bak"
-            self.assertTrue(os.path.exists(backup_path))
-            # update_rollback_detector=False: the backup's local rollback-detector state
-            # (shared with the real file, same luggage_id) has since moved on -
-            # change_passphrase's own self-healing rewrote it under the NEW key on the real
-            # file. Opening the backup under its OLD (still-correct, for the backup) passphrase
-            # wouldn't raise anything either way (a record that fails to verify under this
-            # session's key is just treated as "nothing to compare", never a rollback signal
-            # by itself - see TestRollbackDetector) - but a normal open would still WRITE a
-            # fresh record for the backup's generation under the OLD key, silently clobbering
-            # the real file's just-self-healed one. Not what this test is about.
-            with Luggage(path=backup_path, passphrase=password,
-                        update_rollback_detector=False) as l_bak:
-                self.assertEqual(dict(l_bak.secrets), {"k1": _v2_wrap_flat_secret("k1", "v1")})
-
+            self.assertFalse(os.path.exists(path + ".bak"))
+            siblings = [f for f in os.listdir(os.path.dirname(path))
+                        if f.startswith(os.path.basename(path)) and f != os.path.basename(path)]
+            self.assertEqual(siblings, [])
             with Luggage(path=path, passphrase=new_password) as l:
                 self.assertEqual(dict(l.secrets), {"k1": _v2_wrap_flat_secret("k1", "v1")})
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -10583,8 +10571,8 @@ class TestCommandGroups(unittest.TestCase):
                                      side_effect=[bytearray(new.encode()), bytearray(new.encode())]):
                 printed = self._run(main, "key pass")
             self.assertIn("Passphrase changed successfully.", printed)
-            self.assertIn("Backed up the current luggage", printed)
-            self.assertTrue(os.path.exists(path + ".bak"))
+            self.assertNotIn("Backed up", printed)
+            self.assertFalse(os.path.exists(path + ".bak"))
             l.close()
             with Luggage(path=path, passphrase=new) as reopened:
                 self.assertEqual(reopened.secrets["k"], _v2_wrap_flat_secret("k", "v"))

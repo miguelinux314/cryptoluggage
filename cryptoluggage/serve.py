@@ -887,8 +887,8 @@ class Server:
         return {"revoked": True}
 
     def keys_change_passphrase(self, slot_id=None, old=None, new=None):
-        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, a backup
-        `<file>.bak` is written first, and the KDF is reset to the current default."""
+        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, no backup
+        copy is written (the change is one database transaction), and the KDF is reset to the current default."""
         from cryptoluggage.__main__ import _short_slot_id
         lug = self._lug()
         old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
@@ -900,14 +900,12 @@ class Server:
                 raise ServeError("wrong_passphrase", "The current passphrase is not right.")
             if slot_id and found != slot_id and not found.startswith(str(slot_id)):
                 raise ServeError("keyslot_error", "That passphrase belongs to a different keyslot.")
-            backup_path = lug.path + ".bak"
-            lug.backup(backup_path, overwrite=True)
             lug.change_passphrase(new_buf)
             lug.compact(force=True)
         finally:
             _zero(old_buf)
             _zero(new_buf)
-        return {"changed": True, "backup": lug.path + ".bak"}
+        return {"changed": True}
 
     def keys_identify(self):
         """Touch a connected FIDO2 key and say which keyslot it opens."""

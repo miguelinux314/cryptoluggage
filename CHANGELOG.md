@@ -10,6 +10,13 @@
 - Python API: `BadPasswordOrCorruptedException.tpm_failure_reason` (None if no TPM factor failed); the exception text ends
   with `(TPM: <reason>)`. Never contains secrets.
 
+### Changed: no `.bak` copy is written any more
+- `cl key pass`, `cl luggage upgrade` (and the shell `key pass` / `upgrade-format`, and the web interface's change
+  passphrase) no longer write `<file>.bak` first, so no duplicate of the crypto material is left lying around. These
+  operations are single database transactions (all or nothing; a crash leaves the file as it was), and compacting
+  uses a temp file plus atomic replace. For a deliberate snapshot use `cl luggage backup`. The `cl serve`
+  `keys.change_passphrase` reply no longer has a `backup` field.
+
 ### Added: `cl gui`, a web interface
 - `cl gui [<luggage_path>]` starts a local web server (Python standard library only) on `127.0.0.1:10099` and opens the
   browser. Four tabs as in the shell: Secrets, Files, Keys, Utilities, plus a front page with the recent luggages (pinned

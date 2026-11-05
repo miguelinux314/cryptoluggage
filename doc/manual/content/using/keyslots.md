@@ -70,7 +70,7 @@ $ cl key remove -h
 $ cl key pass vault.lug
 ```
 
-A `.bak` copy is taken first and the new passphrase uses the current strongest KDF.
+No `.bak` or other copy is written (the change is one all-or-nothing transaction); the new passphrase uses the current strongest KDF.
 
 ```cl-example
 $ cl key pass -h

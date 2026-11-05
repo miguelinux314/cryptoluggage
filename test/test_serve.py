@@ -284,7 +284,9 @@ class TestPassphraseLuggage(Base):
         c.ok("secrets.set", name="k", text="v")
         self.assertEqual(c.err("keys.change_passphrase", old="not it", new="new pass phrase 22")["code"],
                          "wrong_passphrase")
-        c.ok("keys.change_passphrase", old=PASS, new="new pass phrase 22")
+        result = c.ok("keys.change_passphrase", old=PASS, new="new pass phrase 22")
+        self.assertNotIn("backup", result)
+        self.assertFalse(os.path.exists(self.path + ".bak"))
         c.ok("luggage.close")
         self.assertEqual(c.err("luggage.open", path=self.path, passphrase=PASS)["code"], "wrong_passphrase")
         c.ok("luggage.open", path=self.path, passphrase="new pass phrase 22")

@@ -2475,8 +2475,7 @@ class Main:
                 f"{_format_version_label(best_format_version)}.\n"
                 "• A structural, one-way change (see ROADMAP.md: random node ids reshuffled on "
                 "every write, decoy writes, an ML-DSA-87 identity, a structured secret model).\n"
-                "• There is no downgrade path back.\n"
-                "• A full backup is taken first regardless.",
+                "• There is no downgrade path back; no backup copy is written (the change is all or nothing).",
                 style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
                 _confirm_prompt(confirm_text))
@@ -2492,10 +2491,8 @@ class Main:
                 return False
             warn_if_weak_passphrase(new_passphrase)
 
-            backup_path = self.luggage.path + ".bak"
-            self.luggage.backup(backup_path, overwrite=True)
-            print(f"Backed up the current luggage to {backup_path} before re-keying.")
-
+            # No backup copy is written: the re-key is a single database transaction (all or
+            # nothing), so an interruption leaves the file as it was.
             self.luggage.change_passphrase(new_passphrase)
             if needs_format_upgrade:
                 # Re-derives from new_passphrase (already the Luggage's current passphrase,
@@ -2508,7 +2505,7 @@ class Main:
                       f"{self.luggage.params.format_version} successfully.")
             else:
                 print("Passphrase changed successfully.")
-            # Re-keying rewrites every row anyway (and a full backup was just taken), so the
+            # Re-keying rewrites every row anyway, so the
             # marginal cost of also compacting is small - unlike an ordinary single-secret
             # write, which is deliberately gated behind compact()'s automatic thresholds.
             self.luggage.compact(force=True)
@@ -2521,7 +2518,7 @@ class Main:
     def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place.
 
-        format_version 1 -> 2, keeping the same passphrase. Takes a backup first. This
+        format_version 1 -> 2, keeping the same passphrase. No backup copy is written. This
         also gives the Luggage a random master key wrapped under an initial passphrase
         keyslot and an ML-DSA-87 identity, so `key list`/`key add --password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
@@ -2544,10 +2541,7 @@ class Main:
         passphrase = getpass_bytes(prompt="Current passphrase: ")
 
         try:
-            backup_path = self.luggage.path + ".bak"
-            self.luggage.backup(backup_path, overwrite=True)
-            print(f"Backed up the current luggage to {backup_path} before upgrading.")
-
+            # No backup copy is written: the upgrade is a single database transaction.
             try:
                 self.luggage.upgrade_format(passphrase, kdf=kdf)
             except cryptoluggage.BadPasswordOrCorruptedException:
@@ -2557,8 +2551,8 @@ class Main:
                 print(f"Cannot upgrade: {ex}")
                 return False
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
-            # Same reasoning as key pass: the upgrade already rewrote every row and took a
-            # backup, so compacting on top of it costs comparatively little.
+            # Same reasoning as key pass: the upgrade already rewrote every row,
+            # so compacting on top of it costs comparatively little.
             self.luggage.compact(force=True)
             return True
         finally:

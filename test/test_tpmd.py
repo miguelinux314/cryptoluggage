@@ -1168,8 +1168,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             out, _ = self._run(main, "key pass", getpass=[
                 bytearray(password.encode()), bytearray(new), bytearray(new)])
             self.assertIn("Passphrase changed successfully.", out)
-            self.assertTrue(os.path.exists(path + ".bak"))
-            os.remove(path + ".bak")
+            self.assertFalse(os.path.exists(path + ".bak"))
 
     # --- review additions ------------------------------------------------------------------------
 

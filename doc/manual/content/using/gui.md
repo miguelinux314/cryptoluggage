@@ -1,0 +1,36 @@
+# Web interface
+
+`cl gui [<luggage_path>]` starts a small web server inside the `cl` process and opens your browser at
+`http://127.0.0.1:10099/`. Nothing else is installed: only Python and cryptoluggage. `--no-browser` only prints the address.
+Ctrl+C stops it and closes everything. The server also stops after 30 minutes without use.
+
+## What it listens on
+
+- Only `127.0.0.1`, only port **10099**. If the port is taken, `cl gui` says so in one line and exits; it never picks another.
+- A request is refused unless its `Host` is exactly `127.0.0.1:10099` or `localhost:10099`, and a POST also carries
+  that same origin in `Origin`. No CORS headers are ever sent, so other web pages cannot talk to it.
+- Strict content-security policy, no framing, no caching, no referrer. Only four packaged files are served.
+
+## Unlocking
+
+The page itself is protected by the **manager luggage**, `~/.config/cryptoluggage/manager.lug` (file `0600`, directory
+`0700`, never overwritten). It holds the list of recent luggages (path, pinned, last used) and no secrets. On first run
+you choose how it opens: password, security key (touch or touch + PIN) or TPM, the same kinds as `cl create`.
+
+Until it is unlocked every endpoint except the unlock page answers 401. Wrong attempts are throttled for the whole
+server: 1, 2, 4, 8, 16, 30 s between attempts, and 15 min after ten wrong ones in a row. A successful unlock gives
+one session (one at a time) with a random token that the page keeps for this tab only and sends in a header, never in
+a URL or cookie. It ends after 5 minutes without use, or with **Lock**, and closes the open luggage.
+
+## Using it
+
+After unlocking you see the recent luggages (pinned first, pin and forget buttons), the `*.lug` files found under the
+directory where `cl gui` was started, and a field for any path. Opening one asks for its passphrase, key or TPM as
+`cl open` does. Four tabs: Secrets, Files, Keys, Utilities, with the same rules as the command line (a secret
+rename never overwrites, extraction never overwrites unless you confirm, files are written `0600`, nothing is
+written to temporary files for previews). Disk paths are typed, because a browser cannot name a file on the machine.
+Copying a password clears the clipboard after 20 s when the browser allows it.
+
+```cl-example
+$ cl gui -h
+```

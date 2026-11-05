@@ -68,6 +68,7 @@ nav:
       - Maintenance: using/maintenance.md
       - Signing: using/signing.md
       - Export and import: using/export.md
+      - Web interface: using/gui.md
       - Utilities: using/utilities.md
   - Security model:
       - Model: security/index.md

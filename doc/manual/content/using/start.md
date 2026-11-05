@@ -42,7 +42,7 @@ $ cl open -h
 ### info
 
 `cl info` needs **no passphrase**: it shows only what the file reveals to anyone. Add `--json` for machines,
-`--quiet` to skip the PyPI version lookup, `--check` (the one option that asks for the passphrase) to verify the
+`--keyslots` for just the keyslot kinds as JSON (`{"keyslots": [{"kind": "passphrase|fido2|tpm2", "needs_pin": true|false|null, "unlockable_here": true|false|null}], "counts": {...}}`; the same data is `cryptoluggage.keyslot_kinds(path)`), `--quiet` to skip the PyPI version lookup, `--check` (the one option that asks for the passphrase) to verify the
 [rollback check](../security/rollback.md).
 
 ```cl-example

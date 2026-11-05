@@ -428,8 +428,10 @@ class Server:
                 self._luggage = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False,
                                         accept_rollback=accept)
             except BadPasswordOrCorruptedException as ex:
+                reason = getattr(ex, "tpm_failure_reason", None)
+                reason = f"TPM: {reason}" if reason else getattr(ex, "factor_detail", None)
                 self.emit({"event": "info", "text": "The TPM did not open it"
-                           + (f" ({getattr(ex, 'factor_detail', None)})" if getattr(ex, "factor_detail", None) else "")
+                           + (f" ({reason})" if reason else "")
                            + "."})
         if self._luggage is None and not no_fido2 and Luggage.fido2_keyslots_present(path):
             self._luggage = self._open_fido2(path, accept)

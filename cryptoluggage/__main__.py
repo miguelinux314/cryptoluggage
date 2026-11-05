@@ -4053,6 +4053,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
     try_tpm_first = not no_tpm and cryptoluggage.Luggage.tpm_keyslots_present(expanded_path)
 
     passphrase = None
+    tpm_reason = None  # why the automatic TPM attempt failed, shown again if the passphrase fails too
     automatic_kind = None  # which automatic attempt (if any) was in flight, for the rollback retry
     try:
         luggage = None
@@ -4068,7 +4069,9 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             except cryptoluggage.BadPasswordOrCorruptedException as ex:
                 # One line naming the reason (the factor's own last_error, carried on the
                 # exception as factor_detail - never a raw traceback or raw tpm2-tools stderr).
-                reason = getattr(ex, "factor_detail", None)
+                tpm_reason = getattr(ex, "tpm_failure_reason", None)
+                reason = (f"TPM: {tpm_reason}" if tpm_reason
+                          else getattr(ex, "factor_detail", None))
                 working.finish("Error"
                                + (f" ({reason})" if reason else "")
                                + _fallback_suffix(expanded_path))
@@ -4094,6 +4097,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                                        for k in public_counts))
             _print_message_box(
                 f"This Luggage has no passphrase: it opens only with {kinds}, and that did not work.\n"
+                + (f"TPM: {tpm_reason}\n" if tpm_reason else "") +
                 "• Check that the key is plugged in (or the TPM reachable, and the firmware/boot chain "
                 "unchanged for a machine/os slot).\n"
                 "• Check that --no-fido2, --no-tpm, CRYPTOLUGGAGE_NO_FIDO2 and CRYPTOLUGGAGE_NO_TPM are "
@@ -4114,7 +4118,8 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                 try_tpm=False)
             working.unlocked()
     except cryptoluggage.BadPasswordOrCorruptedException:
-        print(f"Cannot open {luggage_path}. Is the password OK?")
+        print(f"Cannot open {luggage_path}. Is the password OK?"
+              + (f" (TPM: {tpm_reason})" if tpm_reason else ""))
         sys.exit(-1)
     except cryptoluggage.PossibleRollbackDetected as ex:
         print(str(ex))

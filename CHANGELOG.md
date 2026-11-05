@@ -2,6 +2,14 @@
 
 ## v4.0.1 - Under development
 
+### Changed: a failed TPM unlock says why
+- When a TPM keyslot does not open the Luggage, the error names the reason in one short line: `TPM: policy check failed
+  (the boot state changed)`, `TPM: cryptoluggage-tpmd is not reachable`, `TPM: no access to /dev/tpmrm0`, no local key
+  on this machine, daemon busy / rate limited / timed out, a missing tpm2 tool. `cl open` shows it on the TPM attempt
+  line and again if the passphrase then fails too (`Cannot open x.lug. Is the password OK? (TPM: ...)`).
+- Python API: `BadPasswordOrCorruptedException.tpm_failure_reason` (None if no TPM factor failed); the exception text ends
+  with `(TPM: <reason>)`. Never contains secrets.
+
 ### Added: `cl gui`, a web interface
 - `cl gui [<luggage_path>]` starts a local web server (Python standard library only) on `127.0.0.1:10099` and opens the
   browser. Four tabs as in the shell: Secrets, Files, Keys, Utilities, plus a front page with the recent luggages (pinned

@@ -62,7 +62,8 @@ $ cl key add vault.lug --tpm-machine
 `systemd-cryptenroll` TPM2 unlock. Refused for `session`. The persistent PCR-unbound level (`PERMANENT`) is
 library-only: `Tpm2Factor(bind="none")`.
 
-`cl open` tries the TPM first; `--no-tpm` / `CRYPTOLUGGAGE_NO_TPM=1` skips it.
+`cl open` tries the TPM first; `--no-tpm` / `CRYPTOLUGGAGE_NO_TPM=1` skips it. If the TPM does not open it, the
+line says why, e.g. `TPM: policy check failed (the boot state changed)` or `TPM: cryptoluggage-tpmd is not reachable`.
 
 !!! danger "While a TPM slot exists"
     Anyone who can run commands as your user on this machine opens the Luggage without typing anything. A locked

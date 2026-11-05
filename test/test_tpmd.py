@@ -44,6 +44,7 @@ import cryptoluggage
 from cryptoluggage import Luggage, PassphraseFactor
 from cryptoluggage.luggage import KeyslotError, BadPasswordOrCorruptedException, LuggageAEAD
 from cryptoluggage.tpmd import protocol, tpm_ops, server, units
+from cryptoluggage import tpm_keyslot as _tpm_keyslot_mod
 from cryptoluggage.tpm_keyslot import (
     Tpm2Factor, DirectBackend, DaemonBackend, select_backend, BIND_LEVELS,
     write_local_auth_secret, read_local_auth_secret, forget_local_auth_secret,
@@ -2091,3 +2092,100 @@ class TestDaemonBackendContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTpmFailureReason(FakeTpmTestCase):
+    """The unseal failure says WHY, in one short secret-free line (Tpm2Factor.failure_reason,
+    BadPasswordOrCorruptedException.tpm_failure_reason)."""
+
+    class _Backend(_tpm_keyslot_mod.Tpm2Backend):
+        def __init__(self, result=None, raises=None, last_failure=None):
+            self.result, self.raises, self.last_failure = result, raises, last_failure
+
+        def unseal(self, container, auth_secret_hex=None):
+            if self.raises:
+                raise self.raises
+            return self.result
+
+    def _wrapped(self, bind, lid, sid):
+        return Tpm2Factor(bind=bind).wrap(os.urandom(LuggageAEAD.key_length_bytes), lid, sid, {})
+
+    def _reason(self, bind, backend, lid="lid-r", sid="sid-r"):
+        wrapped = self._wrapped(bind, lid, sid)
+        factor = Tpm2Factor(bind=bind, backend=backend)
+        self.assertIsNone(factor.unwrap(wrapped, lid, sid, {}))
+        self.assertNotIn("aa" * 8, factor.failure_reason)
+        return factor.failure_reason
+
+    def test_policy_failure_machine_bound(self):
+        reason = self._reason("machine", self._Backend(result=None))
+        self.assertIn("policy check failed", reason)
+        self.assertIn("boot state changed", reason)
+
+    def test_auth_failure_unbound(self):
+        self.assertIn("authorization failed", self._reason("none", self._Backend(result=None)))
+
+    def test_daemon_unreachable(self):
+        reason = self._reason("none", self._Backend(raises=_tpm_keyslot_mod.Tpm2BackendUnavailable("x")))
+        self.assertEqual(reason, "cryptoluggage-tpmd is not reachable")
+
+    def test_daemon_codes(self):
+        for code, fragment in (("busy", "busy"), ("rate_limited", "rate limiting"),
+                               ("timeout", "timed out"), ("internal", "internal error")):
+            reason = self._reason("none", self._Backend(raises=KeyslotError(
+                f"cryptoluggage-tpmd did not unseal: {code} ()")))
+            self.assertIn(fragment, reason)
+
+    def test_direct_backend_classes(self):
+        self.assertIn("not installed", self._reason(
+            "none", self._Backend(result=None, last_failure="tool_missing")))
+        self.assertIn("/dev/tpmrm0", self._reason(
+            "none", self._Backend(result=None, last_failure="device")))
+        self.assertIn("timed out", self._reason(
+            "none", self._Backend(result=None, last_failure="timeout")))
+
+    def test_no_local_secret(self):
+        wrapped = self._wrapped("none", "lid-n", "sid-n")
+        forget_local_auth_secret("lid-n", "sid-n")
+        factor = Tpm2Factor(bind="none", backend=self._Backend(result=None))
+        self.assertIsNone(factor.unwrap(wrapped, "lid-n", "sid-n", {}))
+        self.assertIn("no local key", factor.failure_reason)
+
+    def test_no_backend_names_the_device(self):
+        factor = Tpm2Factor(bind="none")
+        with unittest.mock.patch("os.path.exists", return_value=True), \
+                unittest.mock.patch("os.access", return_value=False):
+            self.assertIn("no access to /dev/tpmrm0", factor._unavailable_reason())
+        with unittest.mock.patch("os.path.exists", return_value=False):
+            self.assertIn("/dev/tpmrm0 is missing", factor._unavailable_reason())
+
+    def test_direct_backend_classifies_ops_errors(self):
+        from cryptoluggage.tpmd import tpm_ops
+        backend = DirectBackend()
+        for exc, kind in ((tpm_ops.TpmOpsTimeout("t"), "timeout"),
+                          (tpm_ops.TpmOpsError("tpm2_load is not installed."), "tool_missing"),
+                          (tpm_ops.TpmOpsError("tpm2_createprimary exited 1: Could not open /dev/tpmrm0"), "device"),
+                          (tpm_ops.TpmOpsError("tpm2_unseal exited 1: policy"), None)):
+            with unittest.mock.patch.object(tpm_ops, "unseal", side_effect=exc):
+                self.assertIsNone(backend.unseal({}, None))
+            self.assertEqual(backend.last_failure, kind)
+
+    def test_exception_carries_reason_alongside_passphrase_failure(self):
+        path = _tmp_path()
+        password = _random_password()
+        try:
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
+                                                format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            factor = Tpm2Factor(bind="machine", backend=self._Backend(result=None))
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot.Tpm2Factor", return_value=factor):
+                with self.assertRaises(BadPasswordOrCorruptedException) as cm:
+                    Luggage(path=path, passphrase=bytearray(b"wrong-passphrase-xx"), try_tpm=True)
+            self.assertIn("policy check failed", cm.exception.tpm_failure_reason)
+            text = str(cm.exception)
+            self.assertTrue(text.startswith("No enrolled keyslot accepted any of the given factors."))
+            self.assertIn("TPM: policy check failed", text)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)

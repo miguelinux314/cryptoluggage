@@ -78,6 +78,8 @@ class DirectBackend(Tpm2Backend):
     with direct device access already has full tpm2_clear-level capability regardless of
     whether cryptoluggage exists."""
 
+    last_failure = None  # set by unseal(): None (an ordinary refusal), "timeout", "tool_missing", "device"
+
     def hello(self) -> dict:
         from cryptoluggage.tpmd import tpm_ops
         probe = tpm_ops.probe()
@@ -95,9 +97,21 @@ class DirectBackend(Tpm2Backend):
 
     def unseal(self, container: dict, auth_secret_hex=None):
         from cryptoluggage.tpmd import tpm_ops
+        self.last_failure = None
         try:
             return tpm_ops.unseal(container, auth_secret_hex)
-        except tpm_ops.TpmOpsError:
+        except tpm_ops.TpmOpsTimeout:
+            self.last_failure = "timeout"
+            return None
+        except tpm_ops.TpmOpsError as ex:
+            # Only what the message really distinguishes: a missing tool, or the device itself
+            # (tpm2-tools name /dev/tpmrm0 when they cannot open it). Anything else is the
+            # TPM's own refusal (policy / auth), which the chip does not tell apart further.
+            text = str(ex)
+            if "is not installed" in text:
+                self.last_failure = "tool_missing"
+            elif "tpmrm0" in text or "tcti" in text.lower():
+                self.last_failure = "device"
             return None
 
 
@@ -469,6 +483,10 @@ class Tpm2Factor(KeyslotFactor):
         self.require_auth = bool(require_auth)
         self._backend = backend
         self.last_error = None
+        # A short, secret-free, one-line classification of why the last unwrap() failed (e.g.
+        # "policy check failed (the boot state changed)"); None when it did not fail. Carried
+        # to the caller as BadPasswordOrCorruptedException.tpm_failure_reason.
+        self.failure_reason = None
         # Populated by unwrap() below: slot_ids this instance has tried and found bound to the
         # OS PCR bank (sha256:4,7) but currently unsealable - see Luggage._check_tpm_os_compatibility,
         # which is what actually surfaces this to the user ("key <id> is not compatible with the
@@ -554,10 +572,47 @@ class Tpm2Factor(KeyslotFactor):
         protocol.validate_container(container)
         return json.dumps(container, separators=(",", ":")).encode("utf-8")
 
+    @staticmethod
+    def _unavailable_reason() -> str:
+        """Why no backend exists, from what is observable: the device file's state."""
+        if not os.path.exists("/dev/tpmrm0"):
+            return "no TPM found (/dev/tpmrm0 is missing) and cryptoluggage-tpmd is not reachable"
+        if not os.access("/dev/tpmrm0", os.R_OK | os.W_OK):
+            return "no access to /dev/tpmrm0 and cryptoluggage-tpmd is not reachable"
+        return "no usable TPM access route"
+
+    @staticmethod
+    def _daemon_error_reason(text: str) -> str:
+        """Map cryptoluggage-tpmd's closed wire error codes (never a secret) to a short line."""
+        for code, reason in (("rate_limited", "cryptoluggage-tpmd is rate limiting attempts, wait and retry"),
+                             ("busy", "cryptoluggage-tpmd is busy, retry"),
+                             ("timeout", "the TPM operation timed out"),
+                             ("internal", "cryptoluggage-tpmd reported an internal error")):
+            if code in text:
+                return reason
+        return "cryptoluggage-tpmd did not unseal"
+
+    @staticmethod
+    def _refusal_reason(container: dict, backend) -> str:
+        kind = getattr(backend, "last_failure", None)
+        if kind == "timeout":
+            return "the TPM operation timed out"
+        if kind == "tool_missing":
+            return "a tpm2-tools program is not installed"
+        if kind == "device":
+            return "no access to /dev/tpmrm0"
+        if not protocol.is_pcr_bound(container):
+            return "authorization failed (the local key does not match)"
+        if protocol.container_requires_auth(container):
+            return ("policy check failed (the boot state changed, or the local key does not "
+                    "match)")
+        return "policy check failed (the boot state changed)"
+
     def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
         """Never raises - always None (an ordinary miss/refusal) or the master key. See
         Tpm2BackendUnavailable's docstring for why "no backend" is recorded to last_error
         without going through the noisier exception path."""
+        self.failure_reason = None
         try:
             container = json.loads(wrapped.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -568,6 +623,7 @@ class Tpm2Factor(KeyslotFactor):
             protocol.validate_container(container)
         except protocol.ProtocolError as ex:
             self.last_error = f"Malformed TPM container: {ex}"
+            self.failure_reason = "the TPM keyslot is malformed"
             return None
 
         if protocol.container_requires_auth(container):
@@ -577,6 +633,8 @@ class Tpm2Factor(KeyslotFactor):
                     "No local TPM auth secret for this Luggage on this machine/session - this "
                     "slot was likely enrolled elsewhere, or `key add --tpm-session` has expired "
                     "since reboot.")
+                self.failure_reason = ("this machine has no local key for the TPM keyslot (enrolled "
+                                       "elsewhere, or the session expired at reboot)")
                 return None
         else:
             # POLICY_PCR_ONLY (the "no extra key" opt-in, protocol.py): nothing to read, by
@@ -588,20 +646,28 @@ class Tpm2Factor(KeyslotFactor):
             backend = self._get_backend()
         except Tpm2BackendUnavailable as ex:
             self.last_error = str(ex)
+            self.failure_reason = self._unavailable_reason()
             return None
 
         try:
             plaintext = backend.unseal(container, auth_secret_hex)
-        except (KeyslotError, Tpm2BackendUnavailable) as ex:
+        except Tpm2BackendUnavailable as ex:
             self.last_error = str(ex)
+            self.failure_reason = "cryptoluggage-tpmd is not reachable"
+            return None
+        except KeyslotError as ex:
+            self.last_error = str(ex)
+            self.failure_reason = self._daemon_error_reason(str(ex))
             return None
         except Exception as ex:
             # "Never raises" means never: an unexpected backend failure is an ordinary miss
             # with a one-line reason, exactly what the unlock trial loop would record anyway.
             self.last_error = f"{type(ex).__name__}: {str(ex).splitlines()[0] if str(ex) else ''}"
+            self.failure_reason = "unexpected error talking to the TPM"
             return None
         if plaintext is None:
             self.last_error = "The TPM refused to unseal this slot (wrong auth secret or PCR state changed)."
+            self.failure_reason = self._refusal_reason(container, backend)
             # container["pcrs"] is cleartext structural metadata (validated above), not a
             # cryptoluggage secret - it is intrinsic to the TPM object itself (the policy the
             # TPM enforces), so this is knowable regardless of whether the unseal above
@@ -621,6 +687,7 @@ class Tpm2Factor(KeyslotFactor):
             return None
         if len(plaintext) != LuggageAEAD.key_length_bytes:
             self.last_error = "TPM unsealed a value of the wrong length."
+            self.failure_reason = "the TPM returned an unexpected value"
             return None
         return plaintext
 

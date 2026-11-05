@@ -1,0 +1,811 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""`cl gui [luggage]`: the browser interface (see doc/gui-design.md).
+
+A small HTTP server (stdlib only) in this very process, bound to 127.0.0.1 and one fixed port. It reuses the
+method layer of `cl serve` (cryptoluggage/serve.py): each request becomes one `Server` method call.
+
+Layers, outermost first:
+  1. Request defences (every request): exact Host, Origin on POST, JSON content type, bounded body, fixed
+     static allowlist, security headers, no CORS, no logging of bodies/params.
+  2. Gate: until the *manager luggage* (the server's own config, `~/.config/cryptoluggage/manager.lug`, no
+     secrets in it: only the recent-luggages list) is unlocked, every endpoint except the unlock/first-run page
+     and its API answers 401. Unlock attempts are throttled server-wide.
+  3. Session: one at a time, one random token (header only, never cookie/URL), idle expiry, explicit lock.
+
+The two Luggage objects (manager and the one being edited) each live in their own worker thread (sqlite
+connections are thread-bound), see `Backend`.
+"""
+import hmac
+import io
+import json
+import math
+import os
+import queue
+import secrets as _secrets
+import socket
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptoluggage.serve import Server, ServeError
+
+DEFAULT_PORT = 10099
+HOST = "127.0.0.1"
+MAX_BODY_BYTES = 4 * 1024 * 1024
+SESSION_IDLE_SECONDS = 300
+SERVER_IDLE_SECONDS = 30 * 60
+EVENT_WAIT_MAX_SECONDS = 25
+RECENTS_SECRET = "recents"
+RECENTS_MAX = 50
+FIND_MAX_DEPTH = 6
+FIND_MAX_RESULTS = 500
+FIND_MAX_DIRS = 20000
+DISK_TEXT_MAX_BYTES = 1024 * 1024
+TOKEN_HEADER = "Authorization"             # "Bearer <token>"
+
+_WEBUI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui")
+# The only files ever served: path -> (file in webui/, content type).
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/logo.js": ("logo.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+# Endpoints answered before the manager luggage is unlocked: the unlock/first-run page and its API.
+PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST", "/api/gate/first_run"),
+              ("GET", "/api/gate/events"), ("POST", "/api/gate/provide")}
+
+STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
+                  "throttled": 429, "locked_out": 429, "unknown_method": 404}
+
+
+class Throttle:
+    """Server-wide unlock throttling, not keyed by anything the client supplies. The k-th consecutive wrong
+    attempt delays the next one by min(2**(k-1), 30) s; the 10th starts a lockout of 15 min (doubling for
+    each further lockout, at most 1 h) and restarts the count. A success resets everything. Time comes
+    from `clock` (monotonic seconds), injectable for tests."""
+    LOCKOUT_AFTER = 10
+    LOCKOUT_BASE = 900
+    LOCKOUT_MAX = 3600
+    DELAY_MAX = 30
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.streak = 0
+        self.lockouts = 0
+        self.blocked_until = 0.0
+        self.locked_out = False
+        self._lock = threading.Lock()
+
+    def retry_after(self) -> int:
+        with self._lock:
+            return max(0, math.ceil(self.blocked_until - self.clock()))
+
+    def failure(self) -> None:
+        with self._lock:
+            self.streak += 1
+            if self.streak >= self.LOCKOUT_AFTER:
+                self.lockouts += 1
+                delay = min(self.LOCKOUT_BASE * 2 ** (self.lockouts - 1), self.LOCKOUT_MAX)
+                self.streak = 0
+                self.locked_out = True
+            else:
+                delay = min(2 ** (self.streak - 1), self.DELAY_MAX)
+                self.locked_out = False
+            self.blocked_until = self.clock() + delay
+
+    def success(self) -> None:
+        with self._lock:
+            self.streak = 0
+            self.lockouts = 0
+            self.blocked_until = 0.0
+            self.locked_out = False
+
+
+class EventHub:
+    """Numbered events for long-polling clients (a bounded ring)."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._events = []
+        self._seq = 0
+
+    def push(self, event: dict) -> None:
+        with self._cond:
+            self._seq += 1
+            self._events.append((self._seq, event))
+            del self._events[:-200]
+            self._cond.notify_all()
+
+    def clear(self) -> None:
+        with self._cond:
+            self._events = []
+            self._cond.notify_all()
+
+    def get(self, after: int, wait: float) -> dict:
+        deadline = time.monotonic() + max(0.0, wait)
+        with self._cond:
+            while True:
+                fresh = [(n, e) for n, e in self._events if n > after]
+                remaining = deadline - time.monotonic()
+                if fresh or remaining <= 0:
+                    return {"last": self._seq, "events": [{"n": n, **e} for n, e in fresh]}
+                self._cond.wait(remaining)
+
+
+class _WebServer(Server):
+    """A serve.Server with no stdin/stdout: replies go to the waiting caller, events to an EventHub."""
+
+    def __init__(self, hub: EventHub, log, **kwargs):
+        super().__init__(stdin=None, stdout=None, log=log, **kwargs)
+        self.capture_stdout = False
+        self.hub = hub
+        self.pending = {}
+        self.pending_lock = threading.Lock()
+
+    def emit(self, obj: dict) -> None:
+        if "event" in obj:
+            self.hub.push(obj)
+            return
+        with self.pending_lock:
+            waiter = self.pending.pop(obj.get("id"), None)
+        if waiter is not None:
+            waiter.put(obj)
+
+
+class Backend:
+    """One `Server` with its worker thread; `call` runs a method and returns the reply dict."""
+
+    def __init__(self, hub: EventHub, log, **server_kwargs):
+        self.server = _WebServer(hub, log, **server_kwargs)
+        self._next = 0
+        self._id_lock = threading.Lock()
+        self._thread = threading.Thread(target=self.server._worker, name="web-worker", daemon=True)
+        self._thread.start()
+
+    def _register(self):
+        with self._id_lock:
+            self._next += 1
+            rid = self._next
+        waiter = queue.Queue()
+        with self.server.pending_lock:
+            self.server.pending[rid] = waiter
+        return rid, waiter
+
+    def call(self, method: str, params: dict = None) -> dict:
+        rid, waiter = self._register()
+        self.server._requests.put({"id": rid, "method": method, "params": params or {}})
+        return waiter.get()
+
+    def provide(self, params: dict) -> dict:
+        rid, waiter = self._register()
+        self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
+        return waiter.get()
+
+    def close(self) -> None:
+        if self.server._waiting_for is not None:
+            self.server._answers.put(("cancel", None))
+        self.server._requests.put(None)
+        self._thread.join(timeout=60)
+
+
+def _error(code: str, message: str, **data) -> dict:
+    return {"ok": False, "error": {"code": code, "message": message, **data}}
+
+
+def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int = FIND_MAX_RESULTS) -> list:
+    """`*.lug` regular files under root, like `find root -name '*.lug'`, bounded. Symlinked directories are
+    never entered (so no loops and no escape), symlinked files only when they resolve inside root, and
+    unreadable directories are skipped."""
+    root_real = os.path.realpath(root)
+    found, visited = [], 0
+    base_depth = root_real.rstrip(os.sep).count(os.sep)
+    for current, dirs, files in os.walk(root_real, followlinks=False, onerror=lambda err: None):
+        visited += 1
+        if visited > FIND_MAX_DIRS or len(found) >= max_results:
+            break
+        if current.count(os.sep) - base_depth >= max_depth:
+            dirs[:] = []
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(current, d)))
+        for name in sorted(files):
+            if not name.endswith(".lug"):
+                continue
+            path = os.path.join(current, name)
+            try:
+                real = os.path.realpath(path)
+                if real != root_real and not real.startswith(root_real + os.sep):
+                    continue
+                st = os.stat(real)
+            except OSError:
+                continue
+            if not os.path.isfile(real):
+                continue
+            found.append({"path": path, "name": name, "size": st.st_size, "mtime": int(st.st_mtime)})
+            if len(found) >= max_results:
+                break
+    return found
+
+
+def default_manager_path() -> str:
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "cryptoluggage", "manager.lug")
+
+
+class App:
+    """The state behind the HTTP handler: gate, throttle, session, manager luggage. No HTTP in here, so
+    tests can drive it directly with a fake clock."""
+
+    def __init__(self, port=DEFAULT_PORT, manager_path=None, root=None, initial_path=None,
+                 clock=time.monotonic, wall_clock=time.time, session_idle=SESSION_IDLE_SECONDS,
+                 server_idle=SERVER_IDLE_SECONDS, fido2_device=None, fido2_device_source=None, log=None):
+        self.port = port
+        self.allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+        self.manager_path = manager_path or default_manager_path()
+        self.root = os.path.abspath(root or os.getcwd())
+        self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
+        self.clock = clock
+        self.wall_clock = wall_clock
+        self.session_idle = session_idle
+        self.server_idle = server_idle
+        self.throttle = Throttle(clock)
+        self._log = log if log is not None else sys.stderr
+        self._server_kwargs = {"fido2_device": fido2_device, "fido2_device_source": fido2_device_source}
+        self._state_lock = threading.RLock()        # token, backends, activity
+        self._gate_busy = threading.Lock()           # one unlock attempt at a time
+        self._recents_lock = threading.Lock()
+        self.token = None
+        self.last_activity = clock()
+        self.last_request = clock()
+        self.gate_hub = EventHub()
+        self.session_hub = EventHub()
+        self._manager = None
+        self._session = None
+        self._helper = Server(None, None, log=io.StringIO())
+        self.stop_requested = threading.Event()
+
+    # ---- logging (method names and codes only) ---------------------------------------------------
+    def debug(self, text: str) -> None:
+        try:
+            self._log.write(f"gui: {text}\n")
+            self._log.flush()
+        except Exception:
+            pass
+
+    # ---- session ---------------------------------------------------------------------------------
+    @property
+    def session_active(self) -> bool:
+        return self.token is not None
+
+    def authenticate(self, token) -> bool:
+        """Constant-time comparison; also expires an idle session first."""
+        self.expire_if_idle()
+        with self._state_lock:
+            expected = self.token
+        candidate = (token or "").encode("utf-8", "replace")
+        reference = (expected or _secrets.token_urlsafe(32)).encode("ascii")
+        same = hmac.compare_digest(candidate, reference)
+        return bool(same and expected is not None)
+
+    def touch(self) -> None:
+        with self._state_lock:
+            self.last_activity = self.clock()
+
+    def expire_if_idle(self) -> bool:
+        with self._state_lock:
+            if self.token is not None and self.clock() - self.last_activity > self.session_idle:
+                self.debug("session expired")
+                self.lock()
+                return True
+        return False
+
+    def should_stop(self) -> bool:
+        return self.clock() - self.last_request > self.server_idle
+
+    def _start_session(self) -> dict:
+        with self._state_lock:
+            self.token = _secrets.token_urlsafe(32)          # 256 bits
+            self.last_activity = self.clock()
+            self.session_hub.clear()
+            self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
+            self.gate_hub.clear()
+            return {"token": self.token, "idle_seconds": self.session_idle}
+
+    def lock(self) -> None:
+        """Close the open luggage and the manager luggage, forget the token."""
+        with self._state_lock:
+            self.token = None
+            session, manager = self._session, self._manager
+            self._session = self._manager = None
+            self.session_hub.clear()
+        for backend in (session, manager):
+            if backend is not None:
+                try:
+                    backend.close()
+                except Exception:
+                    pass
+
+    def shutdown(self) -> None:
+        self.lock()
+
+    # ---- gate ------------------------------------------------------------------------------------
+    def gate_state(self) -> dict:
+        exists = os.path.exists(self.manager_path)
+        out = {"state": "locked" if exists else "first_run", "session_active": self.session_active,
+               "retry_after": self.throttle.retry_after(), "locked_out": self.throttle.locked_out}
+        if exists:
+            try:
+                info = self._helper.luggage_info(self.manager_path)
+                out["manager"] = {k: info.get(k) for k in
+                                  ("has_passphrase", "has_fido2", "has_tpm", "pin_likely", "error")}
+            except Exception as ex:
+                out["manager"] = {"error": f"{type(ex).__name__}: {ex}"}
+        return out
+
+    def _manager_backend(self) -> Backend:
+        with self._state_lock:
+            if self._manager is None:
+                self._manager = Backend(self.gate_hub, self._log, **self._server_kwargs)
+            return self._manager
+
+    def _drop_manager(self) -> None:
+        with self._state_lock:
+            manager, self._manager = self._manager, None
+        if manager is not None:
+            manager.close()
+
+    def gate_unlock(self, params: dict) -> tuple:
+        """Returns (http_status, reply). Wrong credentials feed the throttle; nothing else does."""
+        if not os.path.exists(self.manager_path):
+            return 409, _error("first_run", "There is no manager luggage yet: choose how to protect it.")
+        if not self._gate_busy.acquire(blocking=False):
+            return 409, _error("busy", "Another unlock attempt is in progress.")
+        try:
+            with self._state_lock:
+                if self.session_active:
+                    self.expire_if_idle()
+                if self.session_active:
+                    return 409, _error("session_active", "A session is already active. Lock it first, or wait "
+                                       "until it expires.")
+            wait = self.throttle.retry_after()
+            if wait:
+                code = "locked_out" if self.throttle.locked_out else "throttled"
+                return 429, _error(code, f"Too many wrong attempts. Try again in {wait} s.", retry_after=wait)
+            passphrase = params.get("passphrase")
+            if passphrase is not None and not isinstance(passphrase, str):
+                return 400, _error("bad_params", "The passphrase must be a string.")
+            info = self.gate_state().get("manager") or {}
+            if passphrase is None and info.get("has_passphrase") and not (info.get("has_fido2") or info.get("has_tpm")):
+                return 400, _error("bad_params", "A passphrase is required.")
+            backend = self._manager_backend()
+            call = {"path": self.manager_path}
+            if passphrase is not None:
+                call["passphrase"] = passphrase
+            reply = backend.call("luggage.open", call)
+            passphrase = call = None
+            if not reply["ok"]:
+                code = reply["error"]["code"]
+                if code in ("wrong_passphrase", "unlock_failed"):
+                    self.throttle.failure()
+                    wait = self.throttle.retry_after()
+                    return 401, _error(code, "Wrong passphrase or key.", retry_after=wait)
+                return STATUS_BY_CODE.get(code, 400), reply
+            self.throttle.success()
+            return 200, {"ok": True, "result": self._start_session()}
+        finally:
+            self._gate_busy.release()
+
+    def gate_first_run(self, params: dict) -> tuple:
+        if not self._gate_busy.acquire(blocking=False):
+            return 409, _error("busy", "Another attempt is in progress.")
+        try:
+            if os.path.exists(self.manager_path):
+                return 409, _error("exists", "The manager luggage already exists; it is never overwritten.")
+            if self.session_active:
+                return 409, _error("session_active", "A session is already active.")
+            directory = os.path.dirname(self.manager_path)
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            if os.stat(directory).st_uid == os.getuid() and os.stat(directory).st_mode & 0o077:
+                os.chmod(directory, 0o700)
+            kind = params.get("kind")
+            call = {"path": self.manager_path, "kind": kind}
+            for key in ("passphrase", "confirm"):
+                if params.get(key) is not None:
+                    call[key] = params[key]
+            backend = self._manager_backend()
+            old_umask = os.umask(0o077)
+            try:
+                reply = backend.call("luggage.create", call)
+            finally:
+                os.umask(old_umask)
+            call = None
+            if not reply["ok"]:
+                code = reply["error"]["code"]
+                if code != "confirmation_required":
+                    self._drop_manager()
+                return STATUS_BY_CODE.get(code, 400), reply
+            try:
+                os.chmod(self.manager_path, 0o600)
+            except OSError:
+                pass
+            backend.call("secrets.set", {"name": RECENTS_SECRET, "text": "[]"})
+            return 200, {"ok": True, "result": self._start_session()}
+        finally:
+            self._gate_busy.release()
+
+    def gate_provide(self, params: dict) -> dict:
+        """An answer (PIN, passphrase, cancel) to a prompt of the unlock/first-run attempt."""
+        with self._state_lock:
+            manager = self._manager
+        if manager is None:
+            return _error("nothing_pending", "No prompt is waiting for an answer.")
+        return manager.provide(params)
+
+    # ---- recents (kept in the manager luggage) ---------------------------------------------------
+    def _manager_call(self, method, params=None) -> dict:
+        with self._state_lock:
+            manager = self._manager
+        if manager is None:
+            raise ServeError("unauthorized", "The manager luggage is locked.")
+        return manager.call(method, params)
+
+    def recents_list(self) -> list:
+        reply = self._manager_call("secrets.get", {"name": RECENTS_SECRET})
+        if not reply["ok"]:
+            return []
+        try:
+            items = json.loads(reply["result"])
+        except ValueError:
+            return []
+        clean = [{"path": str(i["path"]), "pinned": bool(i.get("pinned")), "last_used": int(i.get("last_used", 0))}
+                 for i in items if isinstance(i, dict) and isinstance(i.get("path"), str)]
+        clean.sort(key=lambda i: (not i["pinned"], -i["last_used"]))
+        return clean
+
+    def _recents_save(self, items: list) -> None:
+        pinned = [i for i in items if i["pinned"]]
+        others = sorted((i for i in items if not i["pinned"]), key=lambda i: -i["last_used"])[:RECENTS_MAX]
+        reply = self._manager_call("secrets.set", {"name": RECENTS_SECRET, "text": json.dumps(pinned + others)})
+        if not reply["ok"]:
+            raise ServeError(reply["error"]["code"], reply["error"]["message"])
+
+    def recents_add(self, path: str) -> None:
+        path = os.path.abspath(os.path.expanduser(path))
+        with self._recents_lock:
+            items = self.recents_list()
+            for item in items:
+                if item["path"] == path:
+                    item["last_used"] = int(self.wall_clock())
+                    break
+            else:
+                items.append({"path": path, "pinned": False, "last_used": int(self.wall_clock())})
+            self._recents_save(items)
+
+    def recents_pin(self, path: str, pinned: bool = True) -> list:
+        with self._recents_lock:
+            items = self.recents_list()
+            for item in items:
+                if item["path"] == path:
+                    item["pinned"] = bool(pinned)
+            self._recents_save(items)
+            return self.recents_list()
+
+    def recents_delete(self, path: str) -> list:
+        with self._recents_lock:
+            items = [i for i in self.recents_list() if i["path"] != path]
+            self._recents_save(items)
+            return self.recents_list()
+
+    # ---- methods of an authenticated session -----------------------------------------------------
+    def session_call(self, method: str, params: dict) -> tuple:
+        """Returns (http_status, reply) for one API method of the session."""
+        with self._state_lock:
+            session = self._session
+        if session is None:
+            return 401, _error("unauthorized", "No session.")
+        try:
+            if method == "luggage.provide":
+                reply = session.provide(params)
+            elif method == "session.lock":
+                self.lock()
+                return 200, {"ok": True, "result": {"locked": True}}
+            elif method == "session.state":
+                return 200, {"ok": True, "result": {"initial_path": self.initial_path, "root": self.root,
+                                                    "idle_seconds": self.session_idle}}
+            elif method == "browser.list":
+                return 200, {"ok": True, "result": {"root": self.root, "found": find_luggages(self.root),
+                                                    "recents": self.recents_list()}}
+            elif method == "recents.pin":
+                return 200, {"ok": True, "result": self.recents_pin(_str(params, "path"), bool(params.get("pinned", True)))}
+            elif method == "recents.delete":
+                return 200, {"ok": True, "result": self.recents_delete(_str(params, "path"))}
+            elif method == "disk.write_text":
+                return 200, {"ok": True, "result": write_text(_str(params, "path"), params.get("text"),
+                                                                bool(params.get("overwrite")))}
+            elif method == "disk.read_text":
+                return 200, {"ok": True, "result": read_text(_str(params, "path"))}
+            elif method not in session.server._handlers():
+                return 404, _error("unknown_method", f"Unknown method {method!r}.")
+            else:
+                reply = session.call(method, params)
+                if reply["ok"] and method in ("luggage.open", "luggage.create"):
+                    try:
+                        self.recents_add(params["path"])
+                    except Exception:
+                        self.debug("recents update failed")
+        except ServeError as ex:
+            reply = _error(ex.code, ex.message)
+        self.debug(f"{method} {'ok' if reply['ok'] else reply['error']['code']}")
+        if reply["ok"]:
+            return 200, reply
+        return STATUS_BY_CODE.get(reply["error"]["code"], 400), reply
+
+
+def _str(params: dict, key: str) -> str:
+    value = params.get(key)
+    if not isinstance(value, str) or not value:
+        raise ServeError("bad_params", f"{key} is required.")
+    return value
+
+
+def write_text(path: str, text, overwrite: bool = False) -> dict:
+    if not isinstance(text, str):
+        raise ServeError("bad_params", "text must be a string.")
+    path = os.path.expanduser(path)
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        raise ServeError("exists", f"{path!r} already exists; it is not overwritten.")
+    except OSError as ex:
+        raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return {"written": path}
+
+
+def read_text(path: str) -> dict:
+    path = os.path.expanduser(path)
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(DISK_TEXT_MAX_BYTES + 1)
+        if len(data) > DISK_TEXT_MAX_BYTES:
+            raise ServeError("io_error", "The file is too large to load as text.")
+        return {"text": data.decode("utf-8")}
+    except ServeError:
+        raise
+    except (OSError, UnicodeDecodeError) as ex:
+        raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
+
+
+# ---------------------------------------------------------------------------------------------------
+# HTTP
+
+def make_handler(app: App):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "cryptoluggage"
+        sys_version = ""
+        protocol_version = "HTTP/1.0"
+
+        # -- plumbing --
+        def log_message(self, fmt, *args):         # never the request line's query or any body
+            pass
+
+        def log_request(self, code="-", size="-"):
+            path = urllib.parse.urlsplit(self.path).path
+            app.debug(f"{self.command} {path[:80]} {code}")
+
+        def _headers(self, status, content_type, length):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def _send_json(self, status, obj):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self._headers(status, "application/json; charset=utf-8", len(body))
+            self.wfile.write(body)
+
+        def _deny(self, status, code, message):
+            self._send_json(status, _error(code, message))
+
+        # -- entry points --
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+        def _other(self):
+            self._deny(405, "method_not_allowed", "Only GET and POST.")
+
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other
+
+        def _dispatch(self, verb):
+            try:
+                self._handle(verb)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception:
+                app.debug("internal error")
+                if os.environ.get("CRYPTOLUGGAGE_DEBUG") == "1":
+                    traceback.print_exc()
+                try:
+                    self._deny(500, "internal", "Internal error.")
+                except Exception:
+                    pass
+
+        def _handle(self, verb):
+            host = self.headers.get("Host")
+            if host not in app.allowed_hosts:
+                return self._deny(403, "bad_host", "Bad Host header.")
+            if verb == "POST" and self.headers.get("Origin") != f"http://{host}":
+                return self._deny(403, "bad_origin", "Bad Origin.")
+            parts = urllib.parse.urlsplit(self.path)
+            route = parts.path
+            query = urllib.parse.parse_qs(parts.query)
+            body = {}
+            if verb == "POST":
+                media = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if media != "application/json":
+                    return self._deny(415, "bad_content_type", "JSON required.")
+                try:
+                    length = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    return self._deny(411, "length_required", "Content-Length required.")
+                if length < 0 or length > MAX_BODY_BYTES:
+                    return self._deny(413, "too_large", "Request body too large.")
+                raw = self.rfile.read(length)
+                try:
+                    body = json.loads(raw.decode("utf-8")) if raw else {}
+                except ValueError:
+                    return self._deny(400, "bad_request", "Not valid JSON.")
+                if not isinstance(body, dict):
+                    return self._deny(400, "bad_request", "A JSON object is required.")
+            if route != "/api/events" and route != "/api/gate/events":
+                app.last_request = app.clock()
+
+            # Public: static files of the page, and the gate API.
+            if verb == "GET" and route in STATIC_FILES:
+                return self._static(route)
+            if (verb, route) in PUBLIC_API:
+                return self._gate(verb, route, query, body)
+
+            # Everything else needs the session token.
+            header = self.headers.get(TOKEN_HEADER) or ""
+            token = header[7:] if header[:7].lower() == "bearer " else ""
+            if not app.authenticate(token):
+                return self._deny(401, "unauthorized", "Unlock first.")
+            if not route.startswith("/api/"):
+                return self._deny(404, "not_found", "Not found.")
+            name = route[5:]
+            if verb == "GET":
+                if name == "events":
+                    return self._events(app.session_hub, query)
+                if name in ("session.state", "browser.list"):
+                    app.touch()
+                    status, reply = app.session_call(name, {})
+                    return self._send_json(status, reply)
+                return self._deny(404, "not_found", "Not found.")
+            app.touch()
+            status, reply = app.session_call(name, body)
+            body = None
+            return self._send_json(status, reply)
+
+        def _static(self, route):
+            filename, content_type = STATIC_FILES[route]
+            with open(os.path.join(_WEBUI, filename), "rb") as handle:
+                data = handle.read()
+            self._headers(200, content_type, len(data))
+            self.wfile.write(data)
+
+        def _events(self, hub, query):
+            try:
+                after = int(query.get("after", ["0"])[0])
+                wait = min(float(query.get("wait", ["0"])[0]), EVENT_WAIT_MAX_SECONDS)
+            except ValueError:
+                return self._deny(400, "bad_request", "Bad query.")
+            self._send_json(200, {"ok": True, "result": hub.get(after, wait)})
+
+        def _gate(self, verb, route, query, body):
+            if route == "/api/gate/state":
+                return self._send_json(200, {"ok": True, "result": app.gate_state()})
+            if route == "/api/gate/events":
+                return self._events(app.gate_hub, query)
+            if route == "/api/gate/provide":
+                reply = app.gate_provide(body)
+                return self._send_json(200 if reply["ok"] else 400, reply)
+            if route == "/api/gate/unlock":
+                status, reply = app.gate_unlock(body)
+            else:
+                status, reply = app.gate_first_run(body)
+            body.clear()
+            self._send_json(status, reply)
+
+    return Handler
+
+
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def __init__(self, app: App):
+        self.app = app
+        super().__init__((HOST, app.port), make_handler(app))
+
+
+def _reaper(httpd: WebServer) -> None:
+    app = httpd.app
+    while not app.stop_requested.wait(0.5):
+        app.expire_if_idle()
+        if app.should_stop():
+            app.debug("server idle timeout")
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+            return
+
+
+USAGE = "Usage: cl gui [--no-browser] [<luggage_path>]"
+
+
+def main(argv, port=DEFAULT_PORT, manager_path=None) -> int:
+    """Entry of `cl gui`."""
+    open_browser = True
+    paths = []
+    for arg in argv:
+        if arg == "--no-browser":
+            open_browser = False
+        elif arg.startswith("-"):
+            print(f"Unknown option {arg!r}. {USAGE}")
+            return 2
+        else:
+            paths.append(arg)
+    if len(paths) > 1:
+        print(USAGE)
+        return 2
+    app = App(port=port, manager_path=manager_path, initial_path=paths[0] if paths else None)
+    try:
+        httpd = WebServer(app)
+    except OSError as ex:
+        print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
+              "Close it first.")
+        return 1
+    url = f"http://127.0.0.1:{port}/"
+    print(f"cl gui listening on {url} (Ctrl+C to stop).")
+    sys.stdout.flush()
+    real_stdout = sys.stdout
+    sys.stdout = open(os.devnull, "w")             # library code prints from the worker threads
+    try:
+        import signal
+
+        def _terminate(signum, frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _terminate)
+    except ValueError:                               # not the main thread (tests)
+        pass
+    reaper = threading.Thread(target=_reaper, args=(httpd,), daemon=True)
+    reaper.start()
+    if open_browser:
+        import webbrowser
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.stop_requested.set()
+        httpd.server_close()
+        app.shutdown()
+        sys.stdout = real_stdout
+    print("cl gui stopped.")
+    return 0

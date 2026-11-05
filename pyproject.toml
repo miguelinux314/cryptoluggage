@@ -40,3 +40,6 @@ cl = "cryptoluggage.__main__:__main__"
 # access-broker daemon from the wheel with no error until a user actually tries `cl key tpm install`
 # on a pip-installed copy (see ROADMAP.md Workstream E).
 packages = ["cryptoluggage", "cryptoluggage.tpmd"]
+
+[tool.setuptools.package-data]
+cryptoluggage = ["webui/*"]

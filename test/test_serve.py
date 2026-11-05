@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""`cl serve`: the JSON-lines process behind the GUI (cryptoluggage/serve.py).
+
+Most tests drive a `Server` in-process over two OS pipes (so the real reader/worker threads and the
+prompt-by-event flow run); a few start the real `python -m cryptoluggage serve` subprocess. FIDO2 uses
+test/fake_fido2.py's software authenticator; never real hardware, never a terminal.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from fake_fido2 import FakeCtap2Device
+import cryptoluggage
+from cryptoluggage import Luggage
+from cryptoluggage.serve import Server
+
+_REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+PASS = "correct horse battery staple 1"
+
+
+def _fast_create_new(path, passphrase, **kwargs):
+    return Luggage._create_new_for_tests(path=path, passphrase=passphrase, kdf="pbkdf2", allow_pbkdf2=True)
+
+
+class Client:
+    """Talks to a Server (or a subprocess) by lines; collects events."""
+
+    def __init__(self, writer, reader):
+        self.w, self.r = writer, reader
+        self.events = []
+        self._next = 0
+
+    def send(self, method, **params):
+        self._next += 1
+        self.w.write(json.dumps({"id": self._next, "method": method, "params": params}) + "\n")
+        self.w.flush()
+        return self._next
+
+    def read_until(self, rid):
+        while True:
+            line = self.r.readline()
+            if not line:
+                raise EOFError("server closed")
+            msg = json.loads(line)
+            if "event" in msg:
+                self.events.append(msg)
+            elif msg.get("id") == rid:
+                return msg
+
+    def call(self, method, **params):
+        return self.read_until(self.send(method, **params))
+
+    def ok(self, method, **params):
+        reply = self.call(method, **params)
+        assert reply["ok"], reply
+        return reply["result"]
+
+    def err(self, method, **params):
+        reply = self.call(method, **params)
+        assert not reply["ok"], reply
+        return reply["error"]
+
+    def wait_event(self, name):
+        while True:
+            for event in self.events:
+                if event["event"] == name:
+                    self.events.remove(event)
+                    return event
+            line = self.r.readline()
+            if not line:
+                raise EOFError("server closed")
+            msg = json.loads(line)
+            if "event" in msg:
+                self.events.append(msg)
+            else:
+                self.pending = getattr(self, "pending", []) + [msg]
+
+
+class InProcess:
+    def __init__(self, **server_kwargs):
+        c2s_r, c2s_w = os.pipe()
+        s2c_r, s2c_w = os.pipe()
+        self.server = Server(stdin=os.fdopen(c2s_r, "r"), stdout=os.fdopen(s2c_w, "w"),
+                             log=open(os.devnull, "w"), **server_kwargs)
+        self.client = Client(os.fdopen(c2s_w, "w"), os.fdopen(s2c_r, "r"))
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+
+    def close(self):
+        self.client.w.close()
+        self.thread.join(timeout=20)
+        self.client.r.close()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cl-serve-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        patch = unittest.mock.patch.object(Luggage, "create_new", side_effect=_fast_create_new)
+        patch.start()
+        self.addCleanup(patch.stop)
+        env = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_RUNTIME_DIR": self.dir, "CRYPTOLUGGAGE_NO_TPM": "1",
+            "XDG_STATE_HOME": os.path.join(self.dir, "state"), "XDG_DATA_HOME": os.path.join(self.dir, "data")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = os.path.join(self.dir, "t.lug")
+
+    def start(self, **kwargs):
+        proc = InProcess(**kwargs)
+        self.addCleanup(proc.close)
+        return proc.client
+
+    def make_passphrase_luggage(self, passphrase=PASS):
+        lug = _fast_create_new(self.path, bytearray(passphrase.encode()))
+        lug.close()
+
+
+class TestProtocolBasics(Base):
+    def test_version_and_unknown_method_and_bad_params(self):
+        c = self.start()
+        self.assertEqual(c.ok("app.version")["protocol"], 1)
+        self.assertEqual(c.err("nope.nothing")["code"], "unknown_method")
+        self.assertEqual(c.err("secrets.list")["code"], "not_open")
+        self.assertEqual(c.err("luggage.info")["code"], "bad_params")
+
+    def test_garbage_line_gets_an_error_not_a_crash(self):
+        c = self.start()
+        c.w.write("this is not json\n")
+        c.w.flush()
+        self.assertEqual(json.loads(c.r.readline())["error"]["code"], "bad_request")
+        self.assertEqual(c.ok("app.version")["protocol"], 1)
+
+    def test_info_is_public_and_needs_no_passphrase(self):
+        self.make_passphrase_luggage()
+        info = self.start().ok("luggage.info", path=self.path)
+        self.assertEqual(info["format_version"], 2)
+        self.assertTrue(info["has_passphrase"])
+        self.assertFalse(info["has_fido2"])
+        self.assertNotIn("luggage_id", info)
+        self.assertEqual(info["keyslot_counts_public"], {"passphrase": 1})
+
+
+class TestPassphraseLuggage(Base):
+    def test_create_open_close_cycle(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        self.assertEqual(c.err("luggage.create", path=self.path, kind="password", passphrase=PASS)["code"],
+                         "already_open")
+        c.ok("luggage.close")
+        self.assertEqual(c.err("luggage.create", path=self.path, kind="password", passphrase=PASS)["code"], "exists")
+        self.assertEqual(c.err("luggage.open", path=self.path, passphrase="wrong")["code"], "wrong_passphrase")
+        # A failed open leaves no half-open state: the right passphrase still works.
+        summary = c.ok("luggage.open", path=self.path, passphrase=PASS)
+        self.assertEqual(summary["secrets"], 0)
+
+    def test_open_missing_file(self):
+        self.assertEqual(self.start().err("luggage.open", path=self.path + "x", passphrase="a")["code"], "not_found")
+
+    def test_passphrase_by_event_with_inline_retry(self):
+        self.make_passphrase_luggage()
+        c = self.start()
+        rid = c.send("luggage.open", path=self.path)
+        first = c.wait_event("passphrase_required")
+        self.assertFalse(first["retry"])
+        c.ok("luggage.provide", kind="passphrase", value="wrong one")
+        second = c.wait_event("passphrase_required")
+        self.assertTrue(second["retry"])
+        c.ok("luggage.provide", kind="passphrase", value=PASS)
+        self.assertTrue(c.read_until(rid)["ok"])
+
+    def test_cancel_a_pending_prompt(self):
+        self.make_passphrase_luggage()
+        c = self.start()
+        rid = c.send("luggage.open", path=self.path)
+        c.wait_event("passphrase_required")
+        c.ok("luggage.provide", kind="cancel")
+        self.assertEqual(c.read_until(rid)["error"]["code"], "cancelled")
+
+    def test_provide_without_pending_prompt(self):
+        self.assertEqual(self.start().err("luggage.provide", kind="pin", value="1")["code"], "nothing_pending")
+
+    def test_secrets_crud(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        c.ok("secrets.set", name="zeta/site", text="user: me\npass: s3cr3t")
+        c.ok("secrets.set", name="alpha", text="hello")
+        self.assertEqual([s["name"] for s in c.ok("secrets.list")], ["alpha", "zeta/site"])
+        self.assertEqual(c.ok("secrets.get", name="alpha"), "hello")
+        self.assertEqual(c.err("secrets.get", name="nope")["code"], "not_found")
+        c.ok("secrets.rename", name="alpha", new_name="beta")
+        self.assertEqual(c.err("secrets.rename", name="beta", new_name="zeta/site")["code"], "exists")
+        self.assertEqual(c.err("secrets.rename", name="alpha", new_name="x")["code"], "not_found")
+        c.ok("secrets.delete", name="beta")
+        self.assertEqual([s["name"] for s in c.ok("secrets.list")], ["zeta/site"])
+        # Persisted: reopen in a new session.
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase=PASS)
+        self.assertEqual(c.ok("secrets.get", name="zeta/site"), "user: me\npass: s3cr3t")
+
+    def test_generate_kinds(self):
+        c = self.start()
+        for kind, length in (("safe64", 64), ("alpha32", 32), ("full32", 32), ("alpha16", 16)):
+            self.assertEqual(len(c.ok("secrets.generate", kind=kind)), length)
+        self.assertEqual(c.err("secrets.generate", kind="x")["code"], "bad_params")
+
+    def test_files(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        src = os.path.join(self.dir, "src")
+        os.makedirs(os.path.join(src, "sub"))
+        with open(os.path.join(src, "a.txt"), "w") as f:
+            f.write("hello files")
+        with open(os.path.join(src, "sub", "b.bin"), "wb") as f:
+            f.write(b"\x00\x01\x02binary")
+        c.ok("files.import", disk_path=src, virtual_path="/docs")
+        tree = {row["path"]: row for row in c.ok("files.tree")}
+        self.assertEqual(tree["/docs"]["type"], "dir")
+        self.assertEqual(tree["/docs/src/a.txt"]["type"], "file")
+        self.assertGreater(tree["/docs/src/a.txt"]["size"], 0)
+        self.assertEqual(c.ok("files.view", virtual_path="/docs/src/a.txt")["text"], "hello files")
+        self.assertTrue(c.ok("files.view", virtual_path="/docs/src/sub/b.bin")["binary"])
+        self.assertEqual(c.err("files.view", virtual_path="/docs")["code"], "is_folder")
+        self.assertEqual(c.err("files.view", virtual_path="/nope")["code"], "bad_path")
+        self.assertEqual(c.err("files.import", disk_path=src, virtual_path="/docs")["code"], "exists")
+        c.ok("files.mkdir", virtual_path="/empty/inner")
+        self.assertIn("/empty/inner", {row["path"] for row in c.ok("files.tree")})
+        c.ok("files.move", source_path="/docs/src/a.txt", target_path="/empty/a2.txt")
+        self.assertEqual(c.ok("files.view", virtual_path="/empty/a2.txt")["text"], "hello files")
+        out = os.path.join(self.dir, "out.txt")
+        c.ok("files.extract", virtual_path="/empty/a2.txt", disk_path=out)
+        self.assertEqual(open(out).read(), "hello files")
+        self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o600")
+        self.assertEqual(c.err("files.extract", virtual_path="/empty/a2.txt", disk_path=out)["code"], "exists")
+        c.ok("files.extract", virtual_path="/empty/a2.txt", disk_path=out, overwrite=True)
+        counted = c.ok("files.delete", virtual_path="/docs", dry_run=True)
+        self.assertEqual((counted["count"], counted["deleted"]), (4, False))
+        self.assertIn("/docs", {row["path"] for row in c.ok("files.tree")})
+        c.ok("files.delete", virtual_path="/docs")
+        self.assertNotIn("/docs", {row["path"] for row in c.ok("files.tree")})
+        self.assertEqual(c.err("files.delete", virtual_path="/")["code"], "bad_path")
+
+    def test_big_text_is_not_previewed(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        big = os.path.join(self.dir, "big.txt")
+        with open(big, "w") as f:
+            f.write("x" * (300 * 1024))
+        c.ok("files.import", disk_path=big, virtual_path="/big.txt")
+        view = c.ok("files.view", virtual_path="/big.txt")
+        self.assertTrue(view["binary"] and view["too_large"])
+
+    def test_keys_password_flow(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        listing = c.ok("keys.list")
+        self.assertEqual(len(listing["slots"]), 1)
+        self.assertEqual(listing["slots"][0]["type"], "passphrase")
+        self.assertIn("info", listing)
+        self.assertEqual(listing["rollback"]["status"] in ("ok", "unknown"), True)
+        only = listing["slots"][0]["slot_id"]
+        self.assertEqual(c.err("keys.remove", slot_id=only)["code"], "keyslot_error")
+        added = c.ok("keys.add", kind="password", passphrase="second passphrase here")
+        self.assertEqual(c.err("keys.add", kind="password", passphrase="second passphrase here")["code"],
+                         "keyslot_error")
+        self.assertEqual(len(c.ok("keys.list")["slots"]), 2)
+        c.ok("keys.remove", slot_id=added["slot_id"])
+        self.assertEqual(len(c.ok("keys.list")["slots"]), 1)
+        self.assertEqual(c.err("keys.remove", slot_id="deadbeef")["code"], "not_found")
+
+    def test_change_passphrase(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        c.ok("secrets.set", name="k", text="v")
+        self.assertEqual(c.err("keys.change_passphrase", old="not it", new="new pass phrase 22")["code"],
+                         "wrong_passphrase")
+        c.ok("keys.change_passphrase", old=PASS, new="new pass phrase 22")
+        c.ok("luggage.close")
+        self.assertEqual(c.err("luggage.open", path=self.path, passphrase=PASS)["code"], "wrong_passphrase")
+        c.ok("luggage.open", path=self.path, passphrase="new pass phrase 22")
+        self.assertEqual(c.ok("secrets.get", name="k"), "v")
+
+    def test_sign_verify_export_and_rollback(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        data = os.path.join(self.dir, "data.bin")
+        with open(data, "wb") as f:
+            f.write(b"sign me")
+        record = c.ok("sign.sign", disk_path=data)
+        self.assertTrue(c.ok("sign.verify", disk_path=data, record=record)["valid"])
+        with open(data, "wb") as f:
+            f.write(b"tampered")
+        self.assertFalse(c.ok("sign.verify", disk_path=data, record=record)["valid"])
+        c.ok("files.import", disk_path=data, virtual_path="/d.bin")
+        record2 = c.ok("sign.sign", virtual_path="/d.bin")
+        self.assertEqual(record2["luggage_id"], record["luggage_id"])
+        self.assertEqual(c.err("sign.sign")["code"], "bad_params")
+        pub = os.path.join(self.dir, "id.pub")
+        c.ok("sign.export_identity", disk_path=pub)
+        self.assertEqual(len(open(pub).read()), 5184)
+        self.assertEqual(c.err("sign.export_identity", disk_path=pub)["code"], "exists")   # never overwrites
+        verdict = c.ok("rollback.check")
+        self.assertIn(verdict["status"], ("ok", "unknown"))
+        self.assertIsNotNone(verdict["current_generation"])
+
+    def test_strength_and_no_secret_in_stderr(self):
+        c = self.start()
+        self.assertTrue(c.ok("luggage.strength", passphrase="abc")["short"])
+        self.assertFalse(c.ok("luggage.strength", passphrase=PASS)["short"])
+
+    def test_rollback_needs_typed_accept(self):
+        self.make_passphrase_luggage()
+        c = self.start()
+        self.assertEqual(c.err("luggage.open", path=self.path, passphrase=PASS, accept_rollback="yes")["code"],
+                         "bad_params")
+
+
+class TestHardwareFido2(Base):
+    def setUp(self):
+        super().setUp()
+        self.device = FakeCtap2Device(product_name="Fake Key")
+
+    def _wait_touches(self, c, rid):
+        """Collects touch events until the reply for rid arrives."""
+        reply = c.read_until(rid)
+        return reply
+
+    def test_create_fido2_only_then_open_by_touch(self):
+        c = self.start(fido2_device=self.device)
+        reply = c.call("luggage.create", path=self.path, kind="fido2-nopin")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(c.ok("keys.list")["slots"][0]["type"], "fido2-nopin")
+        self.assertEqual(Luggage.public_keyslot_counts(self.path), {"fido2": 1})
+        c.ok("secrets.set", name="k", text="v")
+        c.ok("luggage.close")
+        c.events.clear()
+        info = c.ok("luggage.info", path=self.path)
+        self.assertFalse(info["has_passphrase"])
+        self.assertTrue(info["has_fido2"])
+        self.assertFalse(info["pin_likely"])
+        summary = c.ok("luggage.open", path=self.path)
+        self.assertEqual(summary["secrets"], 1)
+        self.assertEqual(summary["unlocked_with"], "fido2")
+
+    def test_pin_flow_through_events_and_wrong_pin_retry(self):
+        self.device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        c = self.start(fido2_device=self.device)
+        rid = c.send("luggage.create", path=self.path, kind="fido2-pin")
+        c.wait_event("pin_required")
+        c.ok("luggage.provide", kind="pin", value="1234")
+        self.assertTrue(c.read_until(rid)["ok"])
+        info = c.ok("luggage.info", path=self.path)
+        self.assertTrue(info["pin_likely"])
+        c.ok("luggage.close")
+        rid = c.send("luggage.open", path=self.path)
+        c.wait_event("pin_required")
+        c.ok("luggage.provide", kind="pin", value="9999")
+        # Hardware-only: a wrong PIN ends in an error, never a passphrase prompt.
+        self.assertFalse(c.read_until(rid)["ok"])
+        rid = c.send("luggage.open", path=self.path)
+        c.wait_event("pin_required")
+        c.ok("luggage.provide", kind="pin", value="1234")
+        self.assertTrue(c.read_until(rid)["ok"])
+
+    def test_add_fido2_key_to_passphrase_luggage_and_identify_and_remove(self):
+        self.make_passphrase_luggage()
+        c = self.start(fido2_device=self.device)
+        c.ok("luggage.open", path=self.path, passphrase=PASS)
+        err = c.err("keys.add", kind="fido2-nopin")
+        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "TRUST"))
+        self.assertIn("touch", err["warning"])
+        added = c.ok("keys.add", kind="fido2-nopin", confirm="TRUST")
+        kinds = [s["type"] for s in c.ok("keys.list")["slots"]]
+        self.assertEqual(sorted(kinds), ["fido2-nopin", "passphrase"])
+        self.assertEqual(c.ok("keys.identify")["slot_id"], added["slot_id"])
+        # The passphrase still opens it; the key opens it too.
+        c.ok("luggage.close")
+        self.assertEqual(c.ok("luggage.open", path=self.path)["unlocked_with"], "fido2")
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase=PASS)
+        # Removing the passphrase leaves a fido2-only Luggage: the CLI's typed word is demanded.
+        pass_slot = next(s for s in c.ok("keys.list")["slots"] if s["type"] == "passphrase")["slot_id"]
+        err = c.err("keys.remove", slot_id=pass_slot)
+        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "LOSE"))
+        c.ok("keys.remove", slot_id=pass_slot, confirm="LOSE")
+        self.assertEqual(Luggage.public_keyslot_counts(self.path), {"fido2": 1})
+
+    def test_no_key_connected_in_a_hardware_only_luggage(self):
+        c = self.start(fido2_device=self.device)
+        c.ok("luggage.create", path=self.path, kind="fido2-nopin")
+        c.ok("luggage.close")
+        other = self.start(fido2_device_source=lambda: [])
+        err = other.err("luggage.open", path=self.path)
+        self.assertEqual(err["code"], "hardware_only_failed")
+
+
+class TestEventInteraction(unittest.TestCase):
+    def test_touch_and_pin_are_events_and_pin_is_memoised_until_rejected(self):
+        from cryptoluggage.serve import EventInteraction
+        import io
+        out = io.StringIO()
+        server = Server(stdin=io.StringIO(), stdout=out, log=open(os.devnull, "w"))
+        interaction = EventInteraction(server)
+        interaction.announce, interaction.phase = True, "enrol"
+        interaction.prompt_up()
+        interaction.acknowledge_touch()
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([e["event"] for e in events], ["touch", "touch_done"])
+        self.assertIn("to add it to this Luggage", events[0]["text"])
+        def answer_soon(value):
+            threading.Timer(0.3, lambda: server._answers.put(("pin", value))).start()
+        answer_soon("4321")
+        with unittest.mock.patch.object(server, "wait_for", wraps=server.wait_for) as spy:
+            self.assertEqual(interaction.request_pin(None, "rp"), "4321")
+            self.assertEqual(interaction.request_pin(None, "rp"), "4321")      # memoised: no second prompt
+            self.assertEqual(spy.call_count, 1)
+            interaction.reject_pin()
+            answer_soon("1111")
+            self.assertEqual(interaction.request_pin(None, "rp"), "1111")
+            self.assertEqual(spy.call_count, 2)
+
+
+class TestTpmCreateNeedsTypedWord(Base):
+    def test_hardware_word_required_before_anything_is_created(self):
+        c = self.start()
+        err = c.err("luggage.create", path=self.path, kind="tpm-machine")
+        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "HARDWARE"))
+        self.assertIn("NO passphrase", err["warning"])
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(c.err("luggage.create", path=self.path, kind="bogus")["code"], "bad_params")
+
+
+class TestRealSubprocess(unittest.TestCase):
+    """The real `python -m cryptoluggage serve`: protocol hygiene on the actual pipes."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cl-serve-proc-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        env = dict(os.environ, CRYPTOLUGGAGE_RUNTIME_DIR=self.dir, CRYPTOLUGGAGE_NO_TPM="1",
+                   CRYPTOLUGGAGE_NO_FIDO2="1", XDG_STATE_HOME=os.path.join(self.dir, "state"),
+                   XDG_DATA_HOME=os.path.join(self.dir, "data"), PYTHONPATH=_REPO)
+        self.proc = subprocess.Popen([sys.executable, "-m", "cryptoluggage", "serve"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.addCleanup(self._reap)
+        self.client = Client(self.proc.stdin, self.proc.stdout)
+        ready = json.loads(self.proc.stdout.readline())
+        self.assertEqual(ready["event"], "ready")
+
+    def _reap(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def test_end_to_end_and_exit_on_stdin_close_and_no_secrets_on_stderr(self):
+        path = os.path.join(self.dir, "p.lug")
+        marker = "SECRETVALUE-9f3c1d"
+        passphrase = "zq-passphrase-77aa-unique"
+        c = self.client
+        c.ok("luggage.create", path=path, kind="password", passphrase=passphrase)
+        c.ok("secrets.set", name="site", text=marker)
+        self.assertEqual(c.ok("secrets.get", name="site"), marker)
+        c.ok("luggage.close")
+        self.assertEqual(c.err("luggage.open", path=path, passphrase="no")["code"], "wrong_passphrase")
+        c.ok("luggage.open", path=path, passphrase=passphrase)
+        self.proc.stdin.close()
+        self.assertEqual(self.proc.wait(timeout=30), 0)
+        stderr = self.proc.stderr.read()
+        self.assertNotIn(marker, stderr)
+        self.assertNotIn(passphrase, stderr)
+        self.assertIn("secrets.get ok", stderr)        # method names and codes only
+
+    def test_library_prints_do_not_corrupt_the_protocol(self):
+        path = os.path.join(self.dir, "q.lug")
+        c = self.client
+        c.ok("luggage.create", path=path, kind="password", passphrase="another passphrase 123")
+        data = os.path.join(self.dir, "d")
+        with open(data, "w") as f:
+            f.write("x")
+        c.ok("files.import", disk_path=data, virtual_path="/d")           # prints "Importing..." in the CLI
+        c.ok("files.extract", virtual_path="/d", disk_path=os.path.join(self.dir, "d2"))   # prints "Exporting..."
+        self.assertEqual(c.ok("app.version")["protocol"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

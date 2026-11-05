@@ -45,7 +45,7 @@ $ cl secret cat -h
 ### set
 
 `cl secret set vault.lug <name>` opens the text in a small editor for a terminal (there is no output to replay here).
-`Ctrl+S` (or `ESC` then `Enter`) saves, `Ctrl+C` cancels. **`Ctrl+G`** lists a few kinds of generated password (length and
+`Ctrl+S` saves, `Ctrl+C` cancels. `Tab` after `user:` completes from the `user:` values of your other secrets. **`Ctrl+G`** lists a few kinds of generated password (length and
 characters); press its number and one is inserted at the cursor, e.g. after `pass: `. For bulk work use
 [`secret import`](#import).
 

@@ -38,6 +38,9 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 import unittest.mock
 import urllib.error
@@ -7935,6 +7938,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
         main = Main.__new__(Main)
+        main.luggage = types.SimpleNamespace(secrets={})
         with create_pipe_input() as pipe:
             with create_app_session(input=pipe, output=DummyOutput()):
                 pipe.send_text("x: 1\x13")
@@ -7945,12 +7949,48 @@ class TestAutoFireIntegration(unittest.TestCase):
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
         main = Main.__new__(Main)
+        main.luggage = types.SimpleNamespace(secrets={})
         with create_pipe_input() as pipe:
             with create_app_session(input=pipe, output=DummyOutput()):
-                pipe.send_text("pass: \x072\x1b\r")
+                pipe.send_text("pass: \x072\x13")
                 text = main._edit_text("x", "user: me\n")
         self.assertTrue(text.startswith("user: me\npass: "))
         self.assertEqual(len(text.split("pass: ")[1]), 32)
+
+    def test_sset_editor_escape_enter_no_longer_saves(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+        main = Main.__new__(Main)
+        main.luggage = types.SimpleNamespace(secrets={})
+        with create_pipe_input() as pipe:
+            with create_app_session(input=pipe, output=DummyOutput()):
+                pipe.send_text("a\x1b\rb\x13")
+                self.assertEqual(main._edit_text("x", ""), "ab")
+
+    def test_sset_editor_tab_completes_user_from_other_secrets(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+        main = Main.__new__(Main)
+        main.luggage = types.SimpleNamespace(secrets={
+            "a": "User: alice\npass: 1", "b": "user: alice", "c": "user: bob", "x": "user: zed"})
+        with create_pipe_input() as pipe:
+            with create_app_session(input=pipe, output=DummyOutput()):
+                def type_slowly():
+                    for chunk in ("user: ", "\t", "\t", "\x13"):
+                        time.sleep(0.3)
+                        pipe.send_text(chunk)
+                threading.Thread(target=type_slowly, daemon=True).start()
+                self.assertEqual(main._edit_text("x", ""), "user: alice")
+        completer = main_module_completer = __import__(
+            "cryptoluggage.__main__", fromlist=["_UserValueCompleter"])._UserValueCompleter(
+                list(main.luggage.secrets.values())[:3])
+        from prompt_toolkit.document import Document
+        names = lambda text: [c.text for c in completer.get_completions(Document(text), None)]
+        self.assertEqual(names("user: "), ["alice", "bob"])
+        self.assertEqual(names("user: b"), ["bob"])
+        self.assertEqual(names("pass: "), [])
 
     def test_secret_mv_renames_and_never_overwrites(self):
         password = _random_password()
@@ -10589,7 +10629,7 @@ class TestCommandGroups(unittest.TestCase):
             self.assertRegex(printed, r"^pass: [A-Za-z0-9]{7}\n$")
             self.assertRegex(self._run(main, "passgen"), r"^pass: .{32}\n$")
             printed = self._run(main, "passgen --alphabet-type safe --length 10")
-            self.assertRegex(printed, r"^pass: [A-Za-z0-9\-_.~]{10}\n$")
+            self.assertRegex(printed, r"^pass: [A-Za-z0-9\-_.~@+=%#&?/]{10}\n$")
             printed = self._run(main, "passgen --alphabet-type bogus")
             self.assertIn("Unrecognized password type", printed)
 
@@ -10597,7 +10637,7 @@ class TestCommandGroups(unittest.TestCase):
         import cryptoluggage.__main__ as main_module
         password = main_module._generate_password(length=200, alphabet_type="safe")
         self.assertEqual(len(password), 200)
-        safe_alphabet = set(string.ascii_letters + string.digits + "-_.~")
+        safe_alphabet = set(string.ascii_letters + string.digits + "-_.~@+=%#&?/")
         self.assertTrue(set(password) <= safe_alphabet)
         with self.assertRaises(ValueError):
             main_module._generate_password(alphabet_type="not-a-real-type")

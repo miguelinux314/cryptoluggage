@@ -7,7 +7,8 @@
   attachments) and its menus are gone, together with `secret attach`, `secret extract`, `secret detach`, the
   attachment API and the richer CSV shape (the CSV is name and text again).
 - `cl secret set` is a text editor again; `Ctrl+G` lists a few kinds of generated password and inserts the chosen one
-  at the cursor.
+  at the cursor. The `safe` kind now uses all of `-_.~@+=%#&?/`, which a double click keeps in one word in kitty and
+  GNOME Terminal. `Ctrl+S` is the only way to save; `Tab` after `user:` completes from the other secrets' `user:` values.
 - `cl secret cat` shows the text in an orange border titled with the secret name (terminal only; piped output is
   the bare text), with the `field:` names right-aligned in bright orange and the values in one column.
 

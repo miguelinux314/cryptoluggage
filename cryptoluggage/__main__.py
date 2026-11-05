@@ -19,6 +19,7 @@ import platform
 import platformdirs
 import prompt_toolkit
 import prompt_toolkit.auto_suggest
+import prompt_toolkit.completion
 import prompt_toolkit.filters
 import prompt_toolkit.key_binding
 import prompt_toolkit.lexers
@@ -1440,6 +1441,30 @@ def _key_fragments(line: str) -> list:
     return [(_KEY_STYLE, match.group(1)), ("", match.group(2))]
 
 
+class _UserValueCompleter(prompt_toolkit.completion.Completer):
+    """Tab after `user:` in the secret editor completes from the `user:` values of the other
+    secrets (most used first). Nothing else is completed."""
+
+    _USER_LINE = re.compile(r"^(\s*user\s*:\s*)(\S*)$", re.IGNORECASE)
+    _USER_VALUE = re.compile(r"^\s*user\s*:\s*(\S.*?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+    def __init__(self, other_texts):
+        counts = {}
+        for text in other_texts:
+            for value in self._USER_VALUE.findall(text):
+                counts[value] = counts.get(value, 0) + 1
+        self._values = sorted(counts, key=lambda value: (-counts[value], value.lower()))
+
+    def get_completions(self, document, complete_event):
+        match = self._USER_LINE.match(document.current_line_before_cursor)
+        if match is None:
+            return
+        typed = match.group(2)
+        for value in self._values:
+            if value.lower().startswith(typed.lower()) and value != typed:
+                yield prompt_toolkit.completion.Completion(value, start_position=-len(typed))
+
+
 class _KeyValueLexer(prompt_toolkit.lexers.Lexer):
     """Colours the `field:` part of every line in the secret editor."""
 
@@ -1541,13 +1566,17 @@ def _ask_yes_no(prompt_text: str, default_yes: bool) -> bool:
     return default_yes if not answer else answer in ("y", "yes")
 
 
+# Punctuation that a double click keeps inside one "word" in both kitty's and GNOME Terminal's defaults.
+_WORD_PUNCTUATION = "-_.~@+=%#&?/"
+
+
 def _generate_password(length: int = 32, alphabet_type: str = "full") -> str:
     """Core of passgen: build and return a random password string (CSPRNG via secrets.choice).
 
     alphabet_type: 'full' (80 chars, every common password-field symbol), 'alpha' (62 chars,
-    letters+digits only), or 'safe' (66 chars, letters+digits+"-_.~" - punctuation that stays
-    part of one double-click-selectable "word" in most terminal emulators' default settings,
-    unlike 'full's brackets/parens/quotes - see ROADMAP.md).
+    letters+digits only), or 'safe' (74 chars, letters+digits+"-_.~@+=%#&?/" - exactly the
+    punctuation that stays part of one double-click-selectable "word" in the default settings of
+    kitty and GNOME Terminal, unlike 'full's brackets/parens/quotes - see ROADMAP.md).
 
     :raises ValueError: if alphabet_type is not one of the above.
     """
@@ -1557,7 +1586,7 @@ def _generate_password(length: int = 32, alphabet_type: str = "full") -> str:
     elif alphabet_type == "alpha":
         alphabet = string.ascii_letters + string.digits
     elif alphabet_type == "safe":
-        alphabet = string.ascii_letters + string.digits + "-_.~"
+        alphabet = string.ascii_letters + string.digits + _WORD_PUNCTUATION
     else:
         raise ValueError(f"Unrecognized password type {alphabet_type!r}. Supported types are "
                          f"'full', 'alpha' and 'safe'.")
@@ -1930,7 +1959,7 @@ class SecretNotFoundError(Exception):
 
 
 _PASSWORD_CHOICES = (
-    ("64 chars, letters digits - _ . ~", 64, "safe"),
+    ("64 chars, letters digits and - _ . ~ @ + = % # & ? /", 64, "safe"),
     ("32 chars, letters and digits", 32, "alpha"),
     ("32 chars, all symbols", 32, "full"),
     ("16 chars, letters and digits", 16, "alpha"),
@@ -2027,7 +2056,7 @@ class Main:
             print(f"Aborting editing of secret '{secret_name}'")
 
     def _edit_text(self, secret_name: str, initial: str):
-        """The multiline editor for one secret's text. Ctrl+S (or ESC then Enter) saves, Ctrl+C cancels, and
+        """The multiline editor for one secret's text. Ctrl+S saves, Ctrl+C cancels, Tab after `user:` completes from the other secrets, and
         Ctrl+G opens a short list of password types: pressing its number inserts a freshly
         generated password at the cursor."""
         picking = {"open": False}
@@ -2036,6 +2065,10 @@ class Main:
         @bindings.add("c-s")
         def _save(event):
             event.current_buffer.validate_and_handle()
+
+        @bindings.add("escape", "enter")
+        def _no_escape_enter(event):
+            pass
 
         @bindings.add("c-g")
         def _toggle(event):
@@ -2053,9 +2086,9 @@ class Main:
 
         def message():
             muted = _BOX_LABEL_PLAIN_STYLE
-            fragments = [(_BOX_LABEL_STYLE, "Ctrl+S"), (muted, " or ESC,Enter save   "),
-                         (_BOX_LABEL_STYLE, "Ctrl+C"), (muted, " cancel   "),
-                         (_BOX_LABEL_STYLE, "Ctrl+G"),
+            fragments = [(_TABLE_HEADER_STYLE, "Ctrl+S"), (muted, " save   "),
+                         (_TABLE_HEADER_STYLE, "Ctrl+C"), (muted, " cancel   "),
+                         (_TABLE_HEADER_STYLE, "Ctrl+G"),
                          (muted, " cancel the list\n" if picking["open"]
                           else " insert a generated password\n")]
             if picking["open"]:
@@ -2070,7 +2103,10 @@ class Main:
         try:
             return prompt_toolkit.prompt(
                 message, multiline=True, default=initial, key_bindings=bindings,
-                prompt_continuation=continuation, lexer=_KeyValueLexer())
+                prompt_continuation=continuation, lexer=_KeyValueLexer(),
+                completer=_UserValueCompleter(
+                    [text for name, text in self.luggage.secrets.items() if name != secret_name]),
+                complete_while_typing=False)
         finally:
             print_formatted_text(prompt_toolkit.formatted_text.FormattedText(
                 [(_BOX_ACCENT_STYLE, "╰──────")]), file=sys.stdout)
@@ -3499,7 +3535,7 @@ class Main:
         'full' (all printable characters normally accepted by password fields
             - 80 characters, or about 6.32 bits of entropy),
         'alpha' (only letters and digits - 62 characters, or about 5.95 bits of entropy),
-        'safe' (letters, digits, and "-_.~" - 66 characters, about 6.04 bits of entropy; stays
+        'safe' (letters, digits, and "-_.~@+=%#&?/" - 74 characters, about 6.21 bits of entropy; stays
             selectable as one double-click-able "word" in most terminal emulators' default
             settings, unlike 'full's brackets/parens/quotes - see ROADMAP.md).
         """
@@ -4904,7 +4940,7 @@ def _cli_passgen(length=32, alphabet_type="full"):
 
     :param length: number of characters in the generated password.
     :param alphabet_type: which characters to use: full, alpha or safe. 'full' (all
-      printable characters normally accepted by password fields), 'alpha' (only letters and digits), or 'safe' (letters, digits and "-_.~" -
+      printable characters normally accepted by password fields), 'alpha' (only letters and digits), or 'safe' (letters, digits and "-_.~@+=%#&?/" -
       double-click-selectable in most terminals, see `cl passgen -h`).
     """
     return Main.generate_password(None, length=length, alphabet_type=alphabet_type)

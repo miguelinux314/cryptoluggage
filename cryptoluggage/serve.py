@@ -1,0 +1,999 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""`cl serve` (hidden): JSON lines over stdin/stdout; also the method layer behind `cl gui` (cryptoluggage/web.py).
+
+JSON lines over stdin/stdout (see doc/gui-design.md, section 2): one request per line
+`{"id": 7, "method": "secrets.list", "params": {...}}`, one reply per line
+`{"id": 7, "ok": true, "result": ...}` or `{"id": 7, "ok": false, "error": {"code", "message"}}`, plus
+unsolicited event lines `{"event": "touch", "text": "..."}`. One open Luggage per process. No network
+port, no terminal reads: whatever needs the user (touch, PIN, passphrase) is an event, answered by
+`luggage.provide`.
+
+Threads: the main thread only reads stdin; a single worker thread runs the requests one by one (the
+sqlite connection of the open Luggage lives in it); `luggage.provide` is answered by the reader
+thread so it can unblock a request that is waiting for it.
+
+Logging: this module logs method names and error codes to stderr, never params, never results.
+"""
+import contextlib
+import io
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import traceback
+
+import cryptoluggage
+from cryptoluggage import luggage as _luggage_module
+from cryptoluggage.luggage import (
+    Luggage, PassphraseFactor, KeyslotError, BadPathException, OverwriteRefuseError,
+    BadPasswordOrCorruptedException, PossibleRollbackDetected, LuggageInUseError,
+    InvalidLuggageParamsError, LuggageClosedError, LuggageIntegrityError)
+from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction, Fido2NotAvailableError
+
+PROTOCOL_VERSION = 1
+PROMPT_TIMEOUT_SECONDS = 300
+PREVIEW_MAX_BYTES = 256 * 1024
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")
+ADD_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "tpm-session")
+GENERATE_KINDS = {
+    "safe64": (64, "safe"), "alpha32": (32, "alpha"), "full32": (32, "full"), "alpha16": (16, "alpha"),
+}
+
+
+class ServeError(Exception):
+    """An error with a stable machine-readable code."""
+
+    def __init__(self, code: str, message: str, **data):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+class Cancelled(ServeError):
+    def __init__(self):
+        super().__init__("cancelled", "Cancelled.")
+
+
+def _strip(text: str) -> str:
+    return _ANSI.sub("", text).strip()
+
+
+def _as_bytearray(value) -> bytearray:
+    if value is None:
+        raise ServeError("bad_params", "A passphrase is required.")
+    if not isinstance(value, str):
+        raise ServeError("bad_params", "The passphrase must be a string.")
+    return bytearray(value.encode("utf-8"))
+
+
+def _zero(buf) -> None:
+    if isinstance(buf, bytearray):
+        for i in range(len(buf)):
+            buf[i] = 0
+
+
+class EventInteraction(Fido2Interaction):
+    """The serve counterpart of the CLI's CliFido2Interaction: touch announcements and PIN requests are
+    events, and the PIN is answered through `luggage.provide`. Same memoisation rule as the CLI one: a
+    PIN is re-offered within one operation until the key rejects it (reject_pin)."""
+
+    _PHASE_TEXT = {
+        "create": "to create this key's cryptoluggage credential",
+        "check": "again, to check the new credential",
+        "enrol": "to add it to this Luggage",
+        "verify": "to check that it opens this Luggage on its own",
+    }
+
+    def __init__(self, server: "Server"):
+        self._server = server
+        self._pin = None
+        self.announce = False
+        self.phase = None
+
+    def prompt_up(self) -> None:
+        why = self._PHASE_TEXT.get(self.phase) if self.announce else None
+        self._server.emit({"event": "touch",
+                           "text": "Touch your security key now" + (f" {why}" if why else "") + "..."})
+
+    def acknowledge_touch(self) -> None:
+        if self.announce:
+            self._server.emit({"event": "touch_done", "text": "Touch received."})
+
+    def request_pin(self, permissions, rp_id):
+        if self._pin is not None:
+            return self._pin
+        self._pin = self._server.wait_for("pin", {"event": "pin_required",
+                                                   "text": "Enter the security key's PIN."})
+        return self._pin
+
+    def request_uv(self, permissions, rp_id) -> bool:
+        return True
+
+    def reject_pin(self) -> None:
+        self._pin = None
+
+
+def _reject_pin_if_needed(interaction, ex) -> None:
+    from cryptoluggage.__main__ import _reject_pin_if_needed as cli_version
+    cli_version(interaction, ex)
+
+
+class Server:
+    """The request loop. `fido2_device` / `fido2_device_source` are the test seam for a software
+    authenticator (production leaves them None: ordinary device enumeration)."""
+
+    def __init__(self, stdin, stdout, fido2_device=None, fido2_device_source=None, log=None):
+        self._in = stdin
+        self._out = stdout
+        self._out_lock = threading.Lock()
+        self._fido2_device = fido2_device
+        self._fido2_device_source = fido2_device_source
+        self._log = log if log is not None else sys.stderr
+        self._requests = queue.Queue()
+        self._answers = queue.Queue()
+        self._waiting_for = None
+        self._luggage = None
+        self._main = None
+        self._opened_with = None
+        self.capture_stdout = True      # False for the web layer (several workers share one process)
+
+    # ---- transport -------------------------------------------------------------------------------
+    def emit(self, obj: dict) -> None:
+        line = json.dumps(obj, ensure_ascii=False)
+        with self._out_lock:
+            self._out.write(line + "\n")
+            self._out.flush()
+
+    def _debug(self, text: str) -> None:
+        try:
+            self._log.write(f"serve: {text}\n")
+            self._log.flush()
+        except Exception:
+            pass
+
+    def wait_for(self, kind: str, event: dict):
+        """Emit `event` and block until `luggage.provide` answers with `kind` (or cancels)."""
+        while not self._answers.empty():          # stale answers from an earlier prompt
+            self._answers.get_nowait()
+        self._waiting_for = kind
+        self.emit(event)
+        try:
+            answer_kind, value = self._answers.get(timeout=PROMPT_TIMEOUT_SECONDS)
+        except queue.Empty:
+            raise ServeError("timeout", "Nobody answered the prompt in time.")
+        finally:
+            self._waiting_for = None
+        if answer_kind == "cancel":
+            raise Cancelled()
+        return value
+
+    def serve_forever(self) -> None:
+        worker = threading.Thread(target=self._worker, name="serve-worker")
+        worker.start()
+        try:
+            for line in self._in:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    request = json.loads(line)
+                    if not isinstance(request, dict) or "method" not in request:
+                        raise ValueError("not a request")
+                except ValueError:
+                    self.emit({"id": None, "ok": False,
+                               "error": {"code": "bad_request", "message": "Not a JSON request line."}})
+                    continue
+                if request["method"] == "luggage.provide":
+                    self._provide(request)
+                else:
+                    self._requests.put(request)
+        finally:
+            self._requests.put(None)       # stdin closed (or broke): the process exits
+            worker.join()
+
+    def _provide(self, request: dict) -> None:
+        params = request.get("params") or {}
+        kind = params.get("kind")
+        if kind == "cancel":
+            self._answers.put(("cancel", None))
+            self._reply_ok(request, {"accepted": self._waiting_for is not None})
+        elif self._waiting_for is None:
+            self.emit({"id": request.get("id"), "ok": False,
+                       "error": {"code": "nothing_pending", "message": "No prompt is waiting for an answer."}})
+        elif kind != self._waiting_for:
+            self.emit({"id": request.get("id"), "ok": False,
+                       "error": {"code": "wrong_kind",
+                                 "message": f"The pending prompt wants a {self._waiting_for!r}."}})
+        else:
+            value = params.get("value")
+            if kind == "passphrase":
+                value = _as_bytearray(value) if isinstance(value, str) else None
+            self._answers.put((kind, value))
+            self._reply_ok(request, {"accepted": True})
+
+    def _reply_ok(self, request, result) -> None:
+        self.emit({"id": request.get("id"), "ok": True, "result": result})
+
+    def _worker(self) -> None:
+        while True:
+            request = self._requests.get()
+            if request is None:
+                break
+            method = request.get("method")
+            rid = request.get("id")
+            captured = io.StringIO()
+            try:
+                handler = self._handlers().get(method)
+                if handler is None:
+                    raise ServeError("unknown_method", f"Unknown method {method!r}.")
+                params = request.get("params") or {}
+                if not isinstance(params, dict):
+                    raise ServeError("bad_params", "params must be an object.")
+                with (contextlib.redirect_stdout(captured) if self.capture_stdout
+                      else contextlib.nullcontext()):
+                    result = handler(**params)
+                self._debug(f"{method} ok")
+                self.emit({"id": rid, "ok": True, "result": result})
+            except ServeError as ex:
+                self._debug(f"{method} error {ex.code}")
+                self.emit({"id": rid, "ok": False,
+                           "error": {"code": ex.code, "message": ex.message, **ex.data}})
+            except TypeError as ex:
+                self._debug(f"{method} error bad_params")
+                self.emit({"id": rid, "ok": False,
+                           "error": {"code": "bad_params", "message": f"Bad parameters for {method}: {ex}"}})
+            except Exception as ex:
+                code, message = self._classify(ex)
+                self._debug(f"{method} error {code}")
+                if os.environ.get("CRYPTOLUGGAGE_DEBUG") == "1":
+                    traceback.print_exc()
+                self.emit({"id": rid, "ok": False, "error": {"code": code, "message": message}})
+        self._close_luggage()
+
+    @staticmethod
+    def _classify(ex: Exception) -> tuple:
+        if isinstance(ex, PossibleRollbackDetected):
+            return "rollback_detected", str(ex)
+        if isinstance(ex, LuggageInUseError):
+            return "in_use", "This Luggage seems to be already open elsewhere. Close the other instance."
+        if isinstance(ex, BadPasswordOrCorruptedException):
+            return "unlock_failed", "Cannot open the Luggage: wrong passphrase or key, or the file is corrupted."
+        if isinstance(ex, FileNotFoundError):
+            return "not_found", str(ex)
+        if isinstance(ex, FileExistsError):
+            return "exists", str(ex)
+        if isinstance(ex, OverwriteRefuseError):
+            return "exists", f"{ex.path!r} already exists; it is not overwritten."
+        if isinstance(ex, BadPathException):
+            return "bad_path", str(ex)
+        if isinstance(ex, KeyslotError):
+            return "keyslot_error", str(ex)
+        if isinstance(ex, Fido2NotAvailableError):
+            return "fido2_unavailable", str(ex)
+        if isinstance(ex, (InvalidLuggageParamsError, LuggageIntegrityError)):
+            return "invalid_luggage", str(ex)
+        if isinstance(ex, KeyError):
+            return "not_found", f"Not found: {ex.args[0] if ex.args else ''}"
+        if isinstance(ex, (OSError, ValueError)):
+            return "io_error", f"{type(ex).__name__}: {ex}"
+        return "internal", f"{type(ex).__name__}: {ex}"
+
+    # ---- helpers ---------------------------------------------------------------------------------
+    def _lug(self) -> Luggage:
+        if self._luggage is None:
+            raise ServeError("not_open", "No Luggage is open.")
+        return self._luggage
+
+    def _close_luggage(self) -> None:
+        lug, self._luggage, self._main, self._opened_with = self._luggage, None, None, None
+        if lug is not None:
+            try:
+                lug.close()
+            except Exception:
+                pass
+
+    def _make_main(self):
+        from cryptoluggage.__main__ import Main
+        return Main(luggage=self._luggage)
+
+    def _fido2_factor(self, interaction, **kwargs) -> Fido2Factor:
+        return Fido2Factor(interaction=interaction, device=self._fido2_device,
+                           device_source=self._fido2_device_source, **kwargs)
+
+    @staticmethod
+    def _expand(path) -> str:
+        if not isinstance(path, str) or not path:
+            raise ServeError("bad_params", "A path is required.")
+        return os.path.expanduser(path)
+
+    def _handlers(self) -> dict:
+        return {
+            "app.version": self.app_version,
+            "luggage.info": self.luggage_info,
+            "luggage.create": self.luggage_create,
+            "luggage.open": self.luggage_open,
+            "luggage.close": self.luggage_close,
+            "luggage.strength": self.luggage_strength,
+            "luggage.create_warning": self.luggage_create_warning,
+            "secrets.list": self.secrets_list,
+            "secrets.get": self.secrets_get,
+            "secrets.set": self.secrets_set,
+            "secrets.rename": self.secrets_rename,
+            "secrets.delete": self.secrets_delete,
+            "secrets.generate": self.secrets_generate,
+            "files.tree": self.files_tree,
+            "files.import": self.files_import,
+            "files.extract": self.files_extract,
+            "files.mkdir": self.files_mkdir,
+            "files.move": self.files_move,
+            "files.delete": self.files_delete,
+            "files.view": self.files_view,
+            "keys.list": self.keys_list,
+            "keys.warning": self.keys_warning,
+            "keys.add": self.keys_add,
+            "keys.remove": self.keys_remove,
+            "keys.change_passphrase": self.keys_change_passphrase,
+            "keys.identify": self.keys_identify,
+            "sign.sign": self.sign_sign,
+            "sign.verify": self.sign_verify,
+            "sign.export_identity": self.sign_export_identity,
+            "rollback.check": self.rollback_check,
+        }
+
+    # ---- app / luggage ---------------------------------------------------------------------------
+    def app_version(self):
+        return {"library": cryptoluggage.__version__, "protocol": PROTOCOL_VERSION,
+                "python": sys.version.split()[0]}
+
+    def luggage_info(self, path):
+        """Public information only: nothing here needs (or asks for) a passphrase."""
+        from cryptoluggage.__main__ import _format_luggage_id_display, _format_version_label
+        path = self._expand(path)
+        info = Luggage.inspect(path)
+        out = {key: info[key] for key in (
+            "name", "file_size_bytes", "sha256", "error", "params_error", "format_version", "kdf",
+            "argon2_memory_cost_kib", "argon2_time_cost", "argon2_parallelism", "generation",
+            "rollback_record_present", "rollback_quick_status", "reclaimable_bytes") if key in info}
+        if info.get("luggage_id"):
+            out["luggage_id_display"] = _format_luggage_id_display(info["luggage_id"])
+        if "format_version" in info:
+            out["format_label"] = _format_version_label(info["format_version"])
+        counts = None
+        if info.get("format_version", 0) >= 2:
+            counts = Luggage.public_keyslot_counts(path)
+        out["keyslot_counts_public"] = counts
+        hints = sorted(h if h else "unknown" for h in Luggage.public_fido2_uv_hints(path))
+        out["fido2_uv_hints"] = hints
+        kinds = set(counts or {})
+        out["has_passphrase"] = ("passphrase" in kinds) if counts is not None else True
+        out["has_fido2"] = "fido2" in kinds
+        out["has_tpm"] = "tpm2" in kinds
+        # The PIN field is shown only when every FIDO2 slot's hint says "required".
+        out["pin_likely"] = bool(hints) and all(h == "required" for h in hints)
+        return out
+
+    def luggage_strength(self, passphrase):
+        from cryptoluggage.__main__ import passphrase_bits, _format_crack_time, MIN_RECOMMENDED_PASSPHRASE_LENGTH
+        bits = passphrase_bits(passphrase or "")
+        return {"bits": round(bits, 1), "crack_time": _format_crack_time(bits) if passphrase else "",
+                "length": len(passphrase or ""),
+                "short": len(passphrase or "") < MIN_RECOMMENDED_PASSPHRASE_LENGTH,
+                "min_recommended_length": MIN_RECOMMENDED_PASSPHRASE_LENGTH}
+
+    def _open_summary(self):
+        lug = self._luggage
+        return {"secrets": len(lug.secrets),
+                "files": sum(1 for _ in lug.encrypted_fs.root.get_descendents(get_files=True, get_dirs=False)),
+                "format_version": lug.params.format_version,
+                "unlocked_with": getattr(lug, "_unlocked_slot_type", None),
+                "name": os.path.basename(lug.path)}
+
+    def luggage_open(self, path, passphrase=None, accept_rollback=None):
+        """Tries the keyslots in the CLI's order: TPM, then a FIDO2 key, then the passphrase. With a
+        `passphrase` param only the passphrase is tried (one shot: a wrong one is error
+        `wrong_passphrase`, for an inline retry). Without one and nothing hardware worked, a
+        `passphrase_required` event asks for it (answer with luggage.provide)."""
+        if self._luggage is not None:
+            raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
+        path = self._expand(path)
+        if accept_rollback not in (None, "ACCEPT"):
+            raise ServeError("bad_params", "accept_rollback must be the typed word ACCEPT.")
+        accept = accept_rollback == "ACCEPT"
+        no_tpm = os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1"
+        no_fido2 = bool(os.environ.get("CRYPTOLUGGAGE_NO_FIDO2"))
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Luggage file {path!r} does not exist.")
+        if passphrase is not None:
+            buf = _as_bytearray(passphrase)
+            try:
+                try:
+                    self._luggage = Luggage(path=path, passphrase=buf, try_fido2=False, try_tpm=False,
+                                            accept_rollback=accept)
+                except BadPasswordOrCorruptedException:
+                    raise ServeError("wrong_passphrase", "Wrong passphrase.")
+            finally:
+                _zero(buf)
+            self._opened_with = "passphrase"
+            return self._open_summary()
+
+        counts = Luggage.public_keyslot_counts(path)
+        if not no_tpm and Luggage.tpm_keyslots_present(path):
+            try:
+                self._luggage = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False,
+                                        accept_rollback=accept)
+            except BadPasswordOrCorruptedException as ex:
+                self.emit({"event": "info", "text": "The TPM did not open it"
+                           + (f" ({getattr(ex, 'factor_detail', None)})" if getattr(ex, "factor_detail", None) else "")
+                           + "."})
+        if self._luggage is None and not no_fido2 and Luggage.fido2_keyslots_present(path):
+            self._luggage = self._open_fido2(path, accept)
+        if self._luggage is None:
+            if counts is not None and "passphrase" not in counts:
+                kinds = " or ".join(sorted("a FIDO2 security key" if k == "fido2" else
+                                           "this machine's TPM" if k == "tpm2" else k for k in counts))
+                raise ServeError("hardware_only_failed",
+                                 f"This Luggage has no passphrase: it opens only with {kinds}, and that did not "
+                                 "work. Check that the key is plugged in (or the TPM reachable).")
+            retry = False
+            while self._luggage is None:
+                event = {"event": "passphrase_required", "text": "Passphrase:", "retry": retry}
+                if retry:
+                    event["error"] = "Wrong passphrase."
+                buf = self.wait_for("passphrase", event)
+                try:
+                    self._luggage = Luggage(path=path, passphrase=buf, try_fido2=False, try_tpm=False,
+                                            accept_rollback=accept)
+                except BadPasswordOrCorruptedException:
+                    retry = True
+                finally:
+                    _zero(buf)
+            self._opened_with = "passphrase"
+        else:
+            self._opened_with = getattr(self._luggage, "_unlocked_slot_type", None)
+        return self._open_summary()
+
+    def _open_fido2(self, path, accept):
+        interaction = EventInteraction(self)
+        factor = self._fido2_factor(interaction)
+        try:
+            factor.info()
+        except (Fido2NotAvailableError, KeyslotError) as ex:
+            self.emit({"event": "info", "text": f"No usable security key: {ex}"})
+            return None
+        try:
+            return Luggage(path=path, passphrase=None, try_fido2=True, try_tpm=False,
+                           fido2_interaction=interaction, accept_rollback=accept,
+                           fido2_device=factor.device())
+        except BadPasswordOrCorruptedException as ex:
+            _reject_pin_if_needed(interaction, ex)
+            self.emit({"event": "info", "text": f"The security key did not open it ({ex})."})
+            return None
+
+    def luggage_create(self, path, kind, passphrase=None, confirm=None):
+        if self._luggage is not None:
+            raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
+        if kind not in CREATE_KINDS:
+            raise ServeError("bad_params", f"kind must be one of {list(CREATE_KINDS)}.")
+        path = self._expand(path)
+        if os.path.exists(path):
+            raise FileExistsError(f"Luggage file {path} already exists. Refusing to overwrite it.")
+        if kind == "password":
+            buf = _as_bytearray(passphrase)
+            try:
+                if not buf:
+                    raise ServeError("bad_params", "The passphrase is empty.")
+                self._luggage = Luggage.create_new(path=path, passphrase=buf)
+            finally:
+                _zero(buf)
+            self._opened_with = "passphrase"
+            return self._open_summary()
+        # Hardware-only: the CLI's flow (cl create --fido2-nopin ...): throw-away passphrase, enrol, reopen
+        # with only the new factor, then revoke the throw-away slot. The warning box + HARDWARE word are the
+        # CLI's for the TPM; a FIDO2 key's touch is the confirmation.
+        if kind.startswith("tpm") and confirm != "HARDWARE":
+            raise ServeError("confirmation_required", "Type HARDWARE to confirm.", word="HARDWARE",
+                             warning=self._hardware_create_warning(kind))
+        self._luggage = self._create_hardware_only(path, kind)
+        self._opened_with = self._luggage._unlocked_slot_type
+        return self._open_summary()
+
+    def luggage_create_warning(self, kind):
+        """The CLI's box for creating a hardware-only Luggage, and the word to type (None: the touch confirms)."""
+        if kind not in CREATE_KINDS or kind == "password":
+            return {"warning": None, "word": None}
+        return {"warning": self._hardware_create_warning(kind), "word": "HARDWARE" if kind.startswith("tpm") else None}
+
+    @staticmethod
+    def _hardware_create_warning(kind) -> str:
+        fido = kind.startswith("fido2")
+        what = "this security key" if fido else "this machine's TPM"
+        if fido:
+            access = ("anyone who can touch the plugged-in key can open it (no PIN)" if kind == "fido2-nopin"
+                      else "anyone with the plugged-in key and its PIN can open it")
+            lapse = "a lost or reset key"
+        else:
+            access = "anyone who can run commands as you on this machine can open it, unattended"
+            lapse = ("a TPM reset or a firmware change" if kind == "tpm-machine"
+                     else "a TPM reset or a boot-chain (bootloader/Secure Boot) change")
+        return (f"NO passphrase: only {what} will open this Luggage.\n"
+                f"• {access[0].upper() + access[1:]}.\n"
+                f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.")
+
+    def _create_hardware_only(self, path, kind):
+        """Same steps as __main__._create_hardware_only_luggage, with events instead of the terminal and
+        exceptions instead of sys.exit."""
+        import secrets as _secrets
+        from cryptoluggage.__main__ import _remove_failed_creation
+        fido = kind.startswith("fido2")
+        throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
+        lug = None
+        try:
+            lug = Luggage.create_new(path=path, passphrase=throwaway)
+            passphrase_slot = lug.list_keyslots()[0]["slot_id"]
+            main = self._luggage_main(lug)
+            interaction = EventInteraction(self)
+            if fido:
+                enrolled = main.trust_hw_key(confirm=False, interaction=interaction,
+                                             pin=(kind == "fido2-pin"), fido2_device=self._fido2_device)
+            else:
+                enrolled = main.add_tpm(machine=(kind == "tpm-machine"), os=(kind == "tpm-os"),
+                                        no_auth=False, confirm=False)
+            if not enrolled:
+                raise ServeError("create_failed", "The hardware keyslot was not enrolled.")
+            wanted = "fido2" if fido else "tpm2"
+            new_slots = [s for s in lug.list_keyslots() if s["slot_id"] != passphrase_slot]
+            if len(new_slots) != 1 or new_slots[0].get("type") != wanted:
+                raise ServeError("create_failed", "The enrolled keyslot is not the expected one.")
+            new_slot_id = new_slots[0]["slot_id"]
+            lug.close()
+            lug = None
+            self.emit({"event": "info", "text": "Verifying that it opens the Luggage on its own..."})
+            if fido:
+                interaction.phase = "verify"
+                factor = self._fido2_factor(interaction)
+                lug = Luggage(path=path, passphrase=None, try_fido2=True, try_tpm=False,
+                              fido2_interaction=interaction, fido2_device=factor.device())
+                interaction.acknowledge_touch()
+            else:
+                lug = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False)
+            if getattr(lug, "_unlocked_slot_id", new_slot_id) != new_slot_id:
+                raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
+            lug.revoke_keyslot(passphrase_slot)
+            remaining = lug.list_keyslots()
+            if len(remaining) != 1 or remaining[0].get("type") != wanted:
+                raise ServeError("create_failed", "The final keyslot list is not exactly one hardware slot.")
+            result, lug = lug, None
+            return result
+        except BaseException as ex:
+            if lug is not None:
+                try:
+                    lug.close()
+                except Exception:
+                    pass
+            _remove_failed_creation(path)
+            if isinstance(ex, ServeError):
+                raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). The new file was deleted.")
+            raise ServeError("create_failed", f"Hardware-only Luggage NOT created "
+                             f"({type(ex).__name__}: {ex}). The new file was deleted.")
+        finally:
+            _zero(throwaway)
+
+    @staticmethod
+    def _luggage_main(lug):
+        from cryptoluggage.__main__ import Main
+        return Main(luggage=lug)
+
+    def luggage_close(self):
+        self._close_luggage()
+        return {"closed": True}
+
+    # ---- secrets ---------------------------------------------------------------------------------
+    def secrets_list(self):
+        return [{"index": i, "name": name} for i, name in enumerate(self._lug().secrets)]
+
+    def secrets_get(self, name):
+        secrets = self._lug().secrets
+        if name not in secrets:
+            raise ServeError("not_found", f"Secret {name!r} not found.")
+        return secrets[name]
+
+    def secrets_set(self, name, text):
+        if not isinstance(name, str) or not name.strip():
+            raise ServeError("bad_params", "The secret name is empty.")
+        if not isinstance(text, str):
+            raise ServeError("bad_params", "text must be a string.")
+        self._lug().secrets[name] = text
+        return {"saved": True}
+
+    def secrets_rename(self, name, new_name):
+        secrets = self._lug().secrets
+        new_name = str(new_name).strip()
+        if name not in secrets:
+            raise ServeError("not_found", f"Secret {name!r} not found.")
+        if not new_name:
+            raise ServeError("bad_params", "The new name is empty.")
+        if new_name == name:
+            raise ServeError("bad_params", "The new name is the same as the old one.")
+        if new_name in secrets:
+            raise ServeError("exists", f"A secret named {new_name!r} already exists; it is not overwritten.")
+        # New name first, then drop the old one (a crash in between leaves both, never neither).
+        secrets[new_name] = secrets[name]
+        del secrets[name]
+        return {"renamed": True}
+
+    def secrets_delete(self, name):
+        secrets = self._lug().secrets
+        if name not in secrets:
+            raise ServeError("not_found", f"Secret {name!r} not found.")
+        del secrets[name]
+        return {"deleted": True}
+
+    def secrets_generate(self, kind="safe64"):
+        from cryptoluggage.__main__ import _generate_password, _PASSWORD_CHOICES
+        if kind not in GENERATE_KINDS:
+            raise ServeError("bad_params", f"kind must be one of {list(GENERATE_KINDS)}.")
+        length, alphabet = GENERATE_KINDS[kind]
+        return _generate_password(length=length, alphabet_type=alphabet)
+
+    # ---- files -----------------------------------------------------------------------------------
+    def files_tree(self):
+        from cryptoluggage.luggage import CentralIndex, _walk_node_chain
+        lug = self._lug()
+        cursor = lug.db_conn.cursor()
+        index = CentralIndex.read(cursor, lug.master_aead, format_version=2) \
+            if lug.params.format_version == 2 else None
+
+        def stored(file_node) -> int:
+            if index is None:
+                row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
+                                     (file_node.token_id,)).fetchone()
+                return int(row[0]) if row and row[0] is not None else 0
+            item = index.items.get(file_node.token_id)
+            if item is None:
+                return 0
+            total = 0
+            for node_id, _ in _walk_node_chain(cursor, lug.master_aead, item["node_id"], format_version=2):
+                row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?", (node_id,)).fetchone()
+                total += int(row[0]) if row and row[0] is not None else 0
+            return total
+
+        rows = []
+
+        def walk(node):
+            for child in node.children.values():
+                if hasattr(child, "children"):
+                    rows.append({"path": child.path, "type": "dir", "size": 0})
+                    walk(child)
+                else:
+                    rows.append({"path": child.path, "type": "file", "size": stored(child)})
+
+        walk(lug.encrypted_fs.root)
+        return rows
+
+    def files_import(self, disk_path, virtual_path):
+        disk_path = self._expand(disk_path)
+        if not os.path.exists(disk_path):
+            raise FileNotFoundError(f"{disk_path!r} does not exist.")
+        self._lug().encrypted_fs[virtual_path] = disk_path
+        return {"imported": True}
+
+    def files_extract(self, virtual_path, disk_path, overwrite=False):
+        disk_path = self._expand(disk_path)
+        self._lug().encrypted_fs.export(virtual_path=virtual_path, output_path=disk_path,
+                                        overwrite=bool(overwrite))
+        return {"extracted": True}
+
+    def files_mkdir(self, virtual_path):
+        fs = self._lug().encrypted_fs
+        if virtual_path in fs:
+            raise ServeError("exists", f"{virtual_path!r} already exists.")
+        fs.dir_from_path(virtual_path, create=True)
+        fs._replace_root_dumps(self._lug().db_conn.cursor(), commit=True)
+        return {"created": True}
+
+    def files_move(self, source_path, target_path):
+        self._lug().encrypted_fs.move(source_path=source_path, target_path=target_path)
+        return {"moved": True}
+
+    def files_delete(self, virtual_path, dry_run=False):
+        fs = self._lug().encrypted_fs
+        try:
+            node = fs.get_node(virtual_path)
+        except KeyError:
+            raise BadPathException(f"Path {virtual_path} not found.")
+        if not node.parent:
+            raise BadPathException("Deleting the root folder is not supported")
+        count = sum(1 for _ in node.get_descendents(get_files=True, get_dirs=True))
+        if not dry_run:
+            del fs[virtual_path]
+        return {"count": count, "deleted": not dry_run}
+
+    def files_view(self, virtual_path):
+        fs = self._lug().encrypted_fs
+        try:
+            contents = fs[virtual_path]
+        except KeyError:
+            raise BadPathException(f"Path {virtual_path!r} not found.")
+        if hasattr(contents, "children") or not isinstance(contents, (bytes, bytearray)):
+            raise ServeError("is_folder", f"{virtual_path!r} is a folder, not a file.")
+        data = bytes(contents)
+        if len(data) > PREVIEW_MAX_BYTES:
+            return {"binary": True, "size": len(data), "too_large": True}
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"binary": True, "size": len(data)}
+        if "\x00" in text:
+            return {"binary": True, "size": len(data)}
+        return {"binary": False, "size": len(data), "text": text}
+
+    # ---- keys ------------------------------------------------------------------------------------
+    def keys_list(self):
+        from cryptoluggage.__main__ import (
+            _format_slot_difficulty, _short_slot_id, _compact_device_id, _keyslot_counts,
+            _format_keyslot_counts, _format_version_label)
+        lug = self._lug()
+        slots = lug.list_keyslots()
+        rows, counts = [], {}
+        for slot in slots:
+            difficulty = _format_slot_difficulty(slot.get("params") or {})
+            short_id = _short_slot_id(slot["slot_id"])
+            if "private_info_error" in slot:
+                rows.append({"slot_id": slot["slot_id"], "id": short_id, "type": "unknown", "device": "-",
+                             "host": "-", "difficulty": difficulty, "created": "-",
+                             "details": f"UNREADABLE PRIVATE INFO ({slot['private_info_error']})", "error": True})
+                counts["unreadable"] = counts.get("unreadable", 0) + 1
+                continue
+            kind = slot.get("type")
+            details = []
+            if kind == "fido2":
+                pin_slot = slot.get("uv") == "required"
+                kind = "fido2-pin" if pin_slot else "fido2-nopin"
+                details.append("touch + PIN" if pin_slot else "touch only")
+            elif kind == "tpm2":
+                details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
+            counts[slot.get("type")] = counts.get(slot.get("type"), 0) + 1
+            created = str(slot.get("creation_date") or slot.get("created") or "-")
+            created = created[:16].replace("T", " ") if len(created) >= 16 else created
+            host = slot.get("hostname") or next(iter(slot.get("hostnames") or []), None) or "-"
+            rows.append({"slot_id": slot["slot_id"], "id": short_id, "type": kind,
+                         "device": _compact_device_id(slot.get("device_id")) or "-", "host": host,
+                         "difficulty": difficulty, "details": "; ".join(details) or "-",
+                         "created": created, "opened_this_session": slot["slot_id"] == getattr(lug, "_unlocked_slot_id", None)})
+        public = self.luggage_info(lug.path)
+        public.pop("error", None)
+        return {"slots": rows, "summary": _format_keyslot_counts(counts) if counts else "no keyslots",
+                "info": public, "rollback": self.rollback_check()}
+
+    _KEY_WARNINGS = {
+        "fido2-nopin": ("Opening will need only this key and a touch (no PIN).\n"
+                        "• Anyone who can touch it while it is plugged in can open this Luggage.\n"
+                        "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
+                        "so keep another way in.", "TRUST"),
+        "fido2-pin": ("Opening will need this key, a touch and its PIN.\n"
+                      "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
+                      "so keep another way in.", "TRUST"),
+        "tpm-machine": ("This enrols this machine's TPM as a way to open the Luggage.\n"
+                        "• The master key is sealed in the TPM, together with a local secret kept outside the "
+                        "Luggage (never copied with it).\n"
+                        "• Anyone who can run commands as you on this machine opens the Luggage without typing "
+                        "anything: your screen lock is the only barrier.\n"
+                        "• It stops working after a firmware/UEFI update, or after you change a firmware setting "
+                        "(boot order, Secure Boot). Kernel, bootloader and OS updates don't affect it.\n"
+                        "• Losing the local secret, or moving the Luggage to another machine, disables only this "
+                        "keyslot; your other keyslots keep working.", "MACHINE"),
+        "tpm-os": ("This enrols this machine's TPM as a way to open the Luggage.\n"
+                   "• The master key is sealed in the TPM, together with a local secret kept outside the "
+                   "Luggage (never copied with it).\n"
+                   "• Anyone who can run commands as you on this machine opens the Luggage without typing "
+                   "anything: your screen lock is the only barrier.\n"
+                   "• It stops working after a bootloader or Secure Boot certificate update. A plain kernel "
+                   "update is fine with GRUB.\n"
+                   "• Losing the local secret, or moving the Luggage to another machine, disables only this "
+                   "keyslot; your other keyslots keep working.", "OS"),
+        "tpm-session": ("This enrols this machine's TPM as a way to open the Luggage.\n"
+                        "• The master key is sealed in the TPM, together with a local secret kept outside the "
+                        "Luggage (never copied with it).\n"
+                        "• Anyone who can run commands as you on this machine opens the Luggage without typing "
+                        "anything: your screen lock is the only barrier.\n"
+                        "• It stops working at the next reboot, by design.\n"
+                        "• Losing the local secret, or moving the Luggage to another machine, disables only this "
+                        "keyslot; your other keyslots keep working.", "REBOOT"),
+    }
+
+    def keys_warning(self, kind):
+        """The CLI's warning text and typed word for enrolling `kind` (None for a password)."""
+        if kind == "password":
+            return {"warning": None, "word": None}
+        if kind not in self._KEY_WARNINGS:
+            raise ServeError("bad_params", f"kind must be one of {list(ADD_KINDS)}.")
+        text, word = self._KEY_WARNINGS[kind]
+        return {"warning": text, "word": word}
+
+    def keys_add(self, kind, passphrase=None, confirm=None):
+        """Enrols a key. Hardware kinds need `confirm` to be the CLI's typed word (see keys.warning);
+        touch / PIN prompts are events."""
+        lug = self._lug()
+        if kind not in ADD_KINDS:
+            raise ServeError("bad_params", f"kind must be one of {list(ADD_KINDS)}.")
+        if kind == "password":
+            buf = _as_bytearray(passphrase)
+            try:
+                if not buf:
+                    raise ServeError("bad_params", "The passphrase is empty.")
+                slot_id = lug.enroll_keyslot(PassphraseFactor(buf))
+            finally:
+                _zero(buf)
+            return {"slot_id": slot_id, "output": "", "enrolled": True}
+        text, word = self._KEY_WARNINGS[kind]
+        if confirm != word:
+            raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=text)
+        main = self._make_main()
+        before = {s["slot_id"] for s in lug.list_keyslots()}
+        if kind.startswith("fido2"):
+            interaction = EventInteraction(self)
+            ok = main.trust_hw_key(confirm=False, interaction=interaction, pin=(kind == "fido2-pin"),
+                                   fido2_device=self._fido2_device)
+        else:
+            ok = main.add_tpm(machine=(kind == "tpm-machine"), os=(kind == "tpm-os"),
+                              session=(kind == "tpm-session"), confirm=False)
+        added = [s["slot_id"] for s in lug.list_keyslots() if s["slot_id"] not in before]
+        if not ok or not added:
+            raise ServeError("keyslot_error", "No keyslot was enrolled.")
+        return {"slot_id": added[0], "enrolled": True}
+
+    def keys_remove(self, slot_id, confirm=None):
+        """The library's own checks apply (never the last slot). Leaving the Luggage without a passphrase
+        needs the CLI's typed word in `confirm` (error `confirmation_required` carries word and warning)."""
+        lug = self._lug()
+        slots = lug.list_keyslots()
+        matches = [s for s in slots if s["slot_id"] == slot_id]
+        if not matches:
+            raise ServeError("not_found", "No such keyslot.")
+        if len(slots) == 1:
+            raise ServeError("keyslot_error", "The last remaining keyslot cannot be removed.")
+        remaining = [s for s in slots if s["slot_id"] != slot_id]
+        if remaining and not any(s.get("type") == "passphrase" for s in remaining):
+            session_scoped = [s for s in remaining if (s.get("auth_scope") or s.get("scope")) == "session"]
+            if len(session_scoped) == len(remaining):
+                raise ServeError("keyslot_error",
+                                 "Refusing: this would leave only a session-scoped slot, which stops working at "
+                                 "the next reboot. Enrol a persistent keyslot first.")
+            fido_left = [s for s in remaining if s.get("type") == "fido2"]
+            devices = {s.get("device_id") for s in fido_left}
+            if len(fido_left) == len(remaining) and len(devices) == 1:
+                word = "LOSE"
+                warning = (f"After this, the only way to open this Luggage will be "
+                           f"{fido_left[0].get('product') or 'this key'!r} (device {next(iter(devices))}).\n"
+                           "• No passphrase, no backup key.\n"
+                           "• Losing, resetting, or breaking it (including automatically, after 8 wrong PIN "
+                           "attempts from ANY application) loses this Luggage permanently.")
+            else:
+                word = "NOPASS"
+                names = ", ".join(f"{s.get('type')} (device {s.get('device_id')})" if s.get("device_id")
+                                  else str(s.get("type")) for s in remaining)
+                warning = f"After this, this Luggage will have no passphrase - only: {names}."
+            if confirm != word:
+                raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=warning)
+        lug.revoke_keyslot(slot_id)
+        return {"revoked": True}
+
+    def keys_change_passphrase(self, slot_id=None, old=None, new=None):
+        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, a backup
+        `<file>.bak` is written first, and the KDF is reset to the current default."""
+        from cryptoluggage.__main__ import _short_slot_id
+        lug = self._lug()
+        old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
+        try:
+            if not new_buf:
+                raise ServeError("bad_params", "The new passphrase is empty.")
+            found = lug.find_keyslot_for_factor(PassphraseFactor(old_buf))
+            if found is None:
+                raise ServeError("wrong_passphrase", "The current passphrase is not right.")
+            if slot_id and found != slot_id and not found.startswith(str(slot_id)):
+                raise ServeError("keyslot_error", "That passphrase belongs to a different keyslot.")
+            backup_path = lug.path + ".bak"
+            lug.backup(backup_path, overwrite=True)
+            lug.change_passphrase(new_buf)
+            lug.compact(force=True)
+        finally:
+            _zero(old_buf)
+            _zero(new_buf)
+        return {"changed": True, "backup": lug.path + ".bak"}
+
+    def keys_identify(self):
+        """Touch a connected FIDO2 key and say which keyslot it opens."""
+        from cryptoluggage.__main__ import _short_slot_id
+        lug = self._lug()
+        interaction = EventInteraction(self)
+        found = None
+        for uv in ("discouraged", "required"):
+            found = lug.find_keyslot_for_factor(self._fido2_factor(interaction, uv=uv))
+            if found is not None:
+                break
+        return {"slot_id": found, "id": _short_slot_id(found) if found else None}
+
+    # ---- signing ---------------------------------------------------------------------------------
+    @staticmethod
+    def _read_bytes(path) -> bytes:
+        with open(os.path.expanduser(path), "rb") as f:
+            return f.read()
+
+    def sign_sign(self, virtual_path=None, disk_path=None):
+        lug = self._lug()
+        if (virtual_path is None) == (disk_path is None):
+            raise ServeError("bad_params", "Give exactly one of virtual_path or disk_path.")
+        if virtual_path is not None:
+            message = lug.encrypted_fs[virtual_path]
+            if hasattr(message, "children"):
+                raise ServeError("is_folder", "Only a file can be signed.")
+            message = bytes(message)
+        else:
+            message = self._read_bytes(disk_path)
+        return lug.sign_identity(message)
+
+    def sign_verify(self, disk_path, record, public_key=None):
+        """`record` is the JSON object (or its text). Without `public_key` the open Luggage's identity is used."""
+        if isinstance(record, str):
+            try:
+                record = json.loads(record)
+            except ValueError as ex:
+                raise ServeError("bad_params", f"The record is not JSON: {ex}")
+        if not isinstance(record, dict):
+            raise ServeError("bad_params", "The record must be a JSON object.")
+        message = self._read_bytes(disk_path)
+        key = public_key.strip() if isinstance(public_key, str) and public_key.strip() else None
+        if key is None:
+            key = self._lug().params.luggage_id
+        if not key or len(key) != 5184:
+            raise ServeError("no_identity", "No ML-DSA-87 identity to verify against (not format_version 2).")
+        valid = bool(cryptoluggage.verify_identity_signature(key, message, record))
+        return {"valid": valid, "reason": "Valid signature." if valid else "INVALID signature."}
+
+    def sign_export_identity(self, disk_path):
+        lug = self._lug()
+        if not lug.params.luggage_id_is_identity_key:
+            raise ServeError("no_identity", "This Luggage has no ML-DSA-87 identity to export (not format_version 2).")
+        target = os.path.expanduser(disk_path)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(lug.params.luggage_id)
+        return {"written": target}
+
+    def rollback_check(self):
+        lug = self._lug()
+        verdict = lug.check_rollback_detector()
+        if lug.params.format_version < 2 or lug.params.luggage_id is None:
+            status = "unknown"
+            explanation = "This Luggage has no identity to check against (not format_version 2)."
+        elif verdict["rollback_detected"]:
+            status = "invalid"
+            explanation = ("This file's generation is BEHIND the one previously seen on this machine: it may "
+                           "have been replaced with an older copy.")
+        elif verdict["recorded_generation"] is None:
+            status = "unknown"
+            explanation = "This machine has no verifiable record of this Luggage to compare with."
+        else:
+            status = "ok"
+            explanation = "The file's generation is not behind this machine's record."
+        return {"status": status, "explanation": explanation,
+                "current_generation": verdict["current_generation"],
+                "recorded_generation": verdict["recorded_generation"]}
+
+
+def main(argv=None) -> int:
+    """Entry point of `cl serve`: protocol on the original stdout, everything else to stderr."""
+    protocol_out = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)                       # nothing printed by library code can corrupt the protocol
+    sys.stdout = sys.stderr
+    stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+    server = Server(stdin=stdin, stdout=protocol_out)
+    server.emit({"event": "ready", "protocol": PROTOCOL_VERSION})
+    server.serve_forever()
+    return 0

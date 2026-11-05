@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""`cl gui`: the local web server (cryptoluggage/web.py).
+
+Everything runs against a real WebServer on a free loopback port (never the production 10099) with an
+http.client client, a fake clock for throttling and session expiry, and the software FIDO2 authenticator.
+No browser, no real hardware.
+"""
+import http.client
+import io
+import json
+import os
+import shutil
+import socket
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from fake_fido2 import FakeCtap2Device
+from cryptoluggage import Luggage, web
+
+PASS = "correct horse battery staple 1"
+MANAGER_PASS = "manager passphrase 1 two three"
+
+
+def _fast_create_new(path, passphrase, **kwargs):
+    return Luggage._create_new_for_tests(path=path, passphrase=passphrase, kdf="pbkdf2", allow_pbkdf2=True)
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cl-web-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        patch = unittest.mock.patch.object(Luggage, "create_new", side_effect=_fast_create_new)
+        patch.start()
+        self.addCleanup(patch.stop)
+        env = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_RUNTIME_DIR": self.dir, "CRYPTOLUGGAGE_NO_TPM": "1",
+            "XDG_STATE_HOME": os.path.join(self.dir, "state"), "XDG_DATA_HOME": os.path.join(self.dir, "data")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.clock = FakeClock()
+        self.manager_path = os.path.join(self.dir, "cfg", "cryptoluggage", "manager.lug")
+        self.root = os.path.join(self.dir, "work")
+        os.makedirs(self.root)
+        self.start()
+
+    def start(self, **app_kwargs):
+        self.port = free_port()
+        kwargs = dict(port=self.port, manager_path=self.manager_path, root=self.root, clock=self.clock,
+                      log=io.StringIO(), session_idle=300)
+        kwargs.update(app_kwargs)
+        self.app = web.App(**kwargs)
+        self.httpd = web.WebServer(self.app)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+        self.token = None
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.app.shutdown()
+
+    # ---- client ----
+    def request(self, verb, path, body=None, headers=None, token="default", origin="default", raw_body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        hdrs = {}
+        if token == "default":
+            token = self.token
+        if token:
+            hdrs["Authorization"] = "Bearer " + token
+        if verb == "POST":
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Origin"] = f"http://127.0.0.1:{self.port}" if origin == "default" else origin
+            if hdrs["Origin"] is None:
+                del hdrs["Origin"]
+        hdrs.update(headers or {})
+        data = raw_body if raw_body is not None else (json.dumps(body if body is not None else {}) if verb == "POST" else None)
+        try:
+            conn.request(verb, path, body=data, headers=hdrs)
+            response = conn.getresponse()
+            payload = response.read()
+            try:
+                parsed = json.loads(payload)
+            except ValueError:
+                parsed = payload
+            return response.status, parsed, response
+        finally:
+            conn.close()
+
+    def post(self, path, body=None, **kw):
+        return self.request("POST", path, body, **kw)
+
+    def get(self, path, **kw):
+        return self.request("GET", path, **kw)
+
+    def ok(self, path, body=None, verb="POST"):
+        status, reply, _ = self.request(verb, path, body)
+        self.assertEqual(status, 200, reply)
+        self.assertTrue(reply["ok"], reply)
+        return reply["result"]
+
+    def first_run(self, passphrase=MANAGER_PASS):
+        status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": passphrase})
+        self.assertEqual(status, 200, reply)
+        self.token = reply["result"]["token"]
+        return reply["result"]
+
+    def unlock(self, passphrase=MANAGER_PASS):
+        status, reply, _ = self.post("/api/gate/unlock", {"passphrase": passphrase}, token=None)
+        if status == 200:
+            self.token = reply["result"]["token"]
+        return status, reply
+
+    def make_luggage(self, name="a.lug", passphrase=PASS):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _fast_create_new(path, bytearray(passphrase.encode())).close()
+        return path
+
+
+class TestGate(Base):
+    def test_everything_but_the_gate_is_401_before_unlock(self):
+        self.first_run()
+        self.post("/api/session.lock")
+        self.token = None
+        get_paths = ["/api/events", "/api/session.state", "/api/browser.list", "/api/nope", "/nothing",
+                     "/api/secrets.list", "/api/", "/api", "/../etc/passwd", "/webui/app.js"]
+        for path in get_paths:
+            status, reply, _ = self.get(path)
+            self.assertEqual(status, 401, path)
+        post_paths = ["/api/luggage.open", "/api/luggage.create", "/api/secrets.list", "/api/secrets.get",
+                      "/api/files.tree", "/api/keys.add", "/api/sign.sign", "/api/session.lock",
+                      "/api/recents.pin", "/api/recents.delete", "/api/disk.read_text", "/api/disk.write_text",
+                      "/api/luggage.provide", "/api/nope.nothing", "/api/app.version", "/api/luggage.info"]
+        for path in post_paths:
+            status, reply, _ = self.post(path, {"path": "/etc/passwd"})
+            self.assertEqual(status, 401, path)
+        for path in post_paths:        # a bad token is no better than none
+            status, _, _ = self.post(path, {}, token="not-the-token")
+            self.assertEqual(status, 401, path)
+
+    def test_public_pages_before_unlock(self):
+        for path in ("/", "/app.js", "/logo.js", "/style.css"):
+            status, body, response = self.get(path)
+            self.assertEqual(status, 200, path)
+        status, reply, _ = self.get("/api/gate/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["result"]["state"], "first_run")
+        self.assertEqual(self.get("/api/gate/events?after=0&wait=0")[0], 200)
+
+    def test_first_run_creates_manager_with_tight_permissions_and_a_token(self):
+        result = self.first_run()
+        self.assertGreaterEqual(len(result["token"]), 43)               # 256 bits, urlsafe base64
+        self.assertEqual(stat.S_IMODE(os.stat(self.manager_path).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.manager_path)).st_mode), 0o700)
+        self.assertEqual(self.ok("/api/session.state", verb="GET")["root"], self.root)
+
+    def test_loose_config_directory_is_tightened_and_existing_manager_never_overwritten(self):
+        directory = os.path.dirname(self.manager_path)
+        os.makedirs(directory, mode=0o755)
+        os.chmod(directory, 0o755)
+        self.first_run()
+        self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700)
+        self.post("/api/session.lock")
+        before = open(self.manager_path, "rb").read()
+        status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": "other other other 1"}, token=None)
+        self.assertEqual(status, 409)
+        self.assertEqual(open(self.manager_path, "rb").read(), before)
+
+    def test_no_cookie_and_no_cors_and_security_headers(self):
+        status, _, response = self.post("/api/gate/first_run", {"kind": "password", "passphrase": MANAGER_PASS})
+        self.assertEqual(status, 200)
+        for response_ in [response, self.get("/")[2], self.get("/api/gate/state")[2], self.get("/api/nope")[2],
+                                 self.request("OPTIONS", "/api/gate/unlock")[2]]:
+            names = {k.lower() for k, _ in response_.getheaders()}
+            self.assertNotIn("set-cookie", names)
+            self.assertFalse(any(n.startswith("access-control-") for n in names), names)
+        page = self.get("/")[2]
+        self.assertEqual(page.getheader("X-Frame-Options"), "DENY")
+        self.assertEqual(page.getheader("Referrer-Policy"), "no-referrer")
+        self.assertEqual(page.getheader("Cache-Control"), "no-store")
+        csp = page.getheader("Content-Security-Policy")
+        self.assertIn("default-src 'self'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertNotIn("http", csp)
+        self.assertEqual(self.request("OPTIONS", "/api/gate/unlock")[0], 405)
+
+    def test_index_has_no_inline_script(self):
+        html = self.get("/")[1].decode()
+        import re
+        for tag in re.findall(r"<script[^>]*>", html):
+            self.assertIn("src=", tag)
+        self.assertNotIn("onclick=", html)
+
+    def test_host_header_must_be_exact(self):
+        for host in ("evil.example", f"127.0.0.1:{self.port + 1}", "127.0.0.1", f"127.0.0.1:{self.port}.evil.com",
+                     f"evil.com:{self.port}", ""):
+            status, _, _ = self.get("/", headers={"Host": host})
+            self.assertEqual(status, 403, host)
+            status, _, _ = self.get("/api/gate/state", headers={"Host": host})
+            self.assertEqual(status, 403, host)
+        self.assertEqual(self.get("/", headers={"Host": f"localhost:{self.port}"})[0], 200)
+        self.assertEqual(self.get("/", headers={"Host": f"127.0.0.1:{self.port}"})[0], 200)
+
+    def test_origin_is_required_and_exact_on_posts(self):
+        body = {"kind": "password", "passphrase": MANAGER_PASS}
+        for origin in (None, "null", "http://evil.example", f"http://127.0.0.1:{self.port + 1}",
+                       f"https://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
+            # (localhost origin with a 127.0.0.1 Host is a mismatch too: the origin must be the server's own)
+            status, _, _ = self.post("/api/gate/first_run", body, origin=origin, token=None)
+            self.assertEqual(status, 403, origin)
+        self.assertFalse(os.path.exists(self.manager_path))
+        status, _, _ = self.post("/api/gate/first_run", body, token=None, headers={"Host": f"localhost:{self.port}"},
+                                 origin=f"http://localhost:{self.port}")
+        self.assertEqual(status, 200)
+
+    def test_json_content_type_and_body_limits(self):
+        status, _, _ = self.post("/api/gate/unlock", token=None, headers={"Content-Type": "text/plain"})
+        self.assertEqual(status, 415)
+        status, _, _ = self.post("/api/gate/unlock", token=None, headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 415)
+        status, _, _ = self.post("/api/gate/unlock", token=None, raw_body="[1,2]")
+        self.assertEqual(status, 400)
+        status, _, _ = self.post("/api/gate/unlock", token=None, raw_body="{not json")
+        self.assertEqual(status, 400)
+        status, _, _ = self.post("/api/gate/unlock", token=None, headers={"Content-Length": str(web.MAX_BODY_BYTES + 1)},
+                                 raw_body="{}")
+        self.assertEqual(status, 413)
+
+    def test_static_allowlist_and_traversal(self):
+        for path in ("/../../../../etc/passwd", "/%2e%2e/%2e%2e/etc/passwd", "/app.js/../../__init__.py",
+                     "//etc/passwd", "/web.py", "/webui/", "/webui/app.js", "/index.html", "/.", "/app.js%00.py",
+                     "/..%2f..%2fetc%2fpasswd", "/static/../app.js?x=1", "/app.js/"):
+            status, body, _ = self.get(path)
+            self.assertIn(status, (401, 404), path)
+        self.assertEqual(set(web.STATIC_FILES), {"/", "/app.js", "/logo.js", "/style.css"})
+        self.first_run()
+        for path in ("/../../../../etc/passwd", "/webui/app.js", "/index.html", "/web.py", "/app.js/"):
+            status, body, _ = self.get(path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn(b"root:", body if isinstance(body, bytes) else b"")
+        self.assertEqual(self.get("/app.js?v=1")[0], 200)
+
+    def test_token_is_compared_in_constant_time(self):
+        self.first_run()
+        with unittest.mock.patch.object(web.hmac, "compare_digest", wraps=web.hmac.compare_digest) as spy:
+            self.assertEqual(self.get("/api/session.state")[0], 200)
+            self.assertEqual(self.get("/api/session.state", token="x" * 43)[0], 401)
+        self.assertEqual(spy.call_count, 2)
+        # a token in the URL is worth nothing
+        self.assertEqual(self.get(f"/api/session.state?token={self.token}", token=None)[0], 401)
+        # only the Bearer scheme is accepted
+        self.assertEqual(self.get("/api/session.state", token=None, headers={"Authorization": self.token})[0], 401)
+
+    def test_logs_hold_method_names_and_codes_but_no_params_or_token(self):
+        self.first_run()
+        self.ok("/api/luggage.create", {"path": os.path.join(self.root, "secret-name.lug"), "kind": "password",
+                                        "passphrase": "SUPER-SECRET-PASSPHRASE-1"})
+        self.ok("/api/secrets.set", {"name": "n", "text": "TOP-SECRET-VALUE"})
+        log = self.app._log.getvalue()
+        self.assertIn("luggage.create ok", log)
+        for needle in ("SUPER-SECRET", "TOP-SECRET", self.token, MANAGER_PASS):
+            self.assertNotIn(needle, log)
+
+    def test_second_unlock_while_a_session_is_active_is_refused(self):
+        self.first_run()
+        status, reply = self.unlock()
+        self.assertEqual(status, 409)
+        self.assertEqual(reply["error"]["code"], "session_active")
+
+    def test_lock_and_idle_expiry_close_everything(self):
+        self.first_run()
+        path = self.make_luggage()
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.ok("/api/secrets.set", {"name": "a", "text": "b"})
+        self.clock.t += 299
+        self.assertEqual(self.get("/api/session.state")[0], 200)       # activity renews it
+        self.clock.t += 299
+        self.assertEqual(self.get("/api/session.state")[0], 200)
+        self.clock.t += 301
+        self.assertEqual(self.get("/api/session.state")[0], 401)
+        self.assertIsNone(self.app.token)
+        # the luggage was closed with its data kept, and the manager is locked again
+        status, reply = self.unlock()
+        self.assertEqual(status, 200)
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.assertEqual(self.ok("/api/secrets.get", {"name": "a"}), "b")
+        self.ok("/api/session.lock")
+        self.assertEqual(self.get("/api/session.state")[0], 401)
+        self.assertEqual(self.get("/api/gate/state")[1]["result"]["state"], "locked")
+
+    def test_events_poll_is_not_session_activity(self):
+        self.first_run()
+        self.clock.t += 200
+        self.get("/api/events?after=0&wait=0")
+        self.clock.t += 200
+        self.assertEqual(self.get("/api/session.state")[0], 401)
+
+
+class TestThrottle(unittest.TestCase):
+    def test_delays_grow_lockout_and_reset(self):
+        clock = FakeClock()
+        t = web.Throttle(clock)
+        self.assertEqual(t.retry_after(), 0)
+        delays = []
+        for _ in range(9):
+            t.failure()
+            delays.append(t.retry_after())
+            clock.t += t.retry_after()
+            self.assertEqual(t.retry_after(), 0)
+        self.assertEqual(delays, [1, 2, 4, 8, 16, 30, 30, 30, 30])
+        t.failure()                                         # the 10th wrong attempt
+        self.assertEqual(t.retry_after(), 900)
+        self.assertTrue(t.locked_out)
+        clock.t += 899
+        self.assertEqual(t.retry_after(), 1)
+        clock.t += 1
+        self.assertEqual(t.retry_after(), 0)
+        for _ in range(10):
+            t.failure()
+            clock.t += t.retry_after()
+        self.assertEqual(t.lockouts, 2)
+        t.failure()
+        t.success()
+        self.assertEqual((t.streak, t.lockouts, t.retry_after(), t.locked_out), (0, 0, 0, False))
+
+
+class TestUnlockThrottleOverHttp(Base):
+    def setUp(self):
+        super().setUp()
+        self.first_run()
+        self.post("/api/session.lock")
+        self.token = None
+
+    def test_wrong_passphrase_is_throttled_even_for_the_right_one(self):
+        status, reply = self.unlock("wrong wrong wrong 1")
+        self.assertEqual((status, reply["error"]["code"], reply["error"]["retry_after"]), (401, "wrong_passphrase", 1))
+        status, reply = self.unlock()                      # right one, too soon: not even tried
+        self.assertEqual((status, reply["error"]["code"]), (429, "throttled"))
+        self.assertEqual(self.get("/api/gate/state")[1]["result"]["retry_after"], 1)
+        self.clock.t += 1
+        status, reply = self.unlock("wrong wrong wrong 2")
+        self.assertEqual(reply["error"]["retry_after"], 2)
+        self.clock.t += 2
+        status, reply = self.unlock()
+        self.assertEqual(status, 200)
+        # success resets the counter
+        self.post("/api/session.lock")
+        status, reply = self.unlock("wrong wrong wrong 3")
+        self.assertEqual(reply["error"]["retry_after"], 1)
+
+    def test_lockout_after_ten_wrong_attempts_and_client_values_do_not_matter(self):
+        for i in range(10):
+            self.clock.t += 40
+            # the client's Host spelling, Origin and made-up headers do not give a fresh budget
+            headers = {"X-Forwarded-For": f"10.0.0.{i}", "Host": f"localhost:{self.port}" if i % 2 else f"127.0.0.1:{self.port}"}
+            origin = f"http://{headers['Host']}"
+            status, reply, _ = self.post("/api/gate/unlock", {"passphrase": "wrong wrong wrong 9"}, token=None,
+                                         headers=headers, origin=origin)
+            self.assertEqual(status, 401)
+        status, reply = self.unlock()
+        self.assertEqual((status, reply["error"]["code"]), (429, "locked_out"))
+        self.assertEqual(reply["error"]["retry_after"], 900)
+        self.clock.t += 901
+        self.assertEqual(self.unlock()[0], 200)
+
+
+class TestSessionAndRecents(Base):
+    def setUp(self):
+        super().setUp()
+        self.first_run()
+
+    def test_open_create_list_edit_a_secret_end_to_end(self):
+        path = os.path.join(self.root, "new.lug")
+        summary = self.ok("/api/luggage.create", {"path": path, "kind": "password", "passphrase": PASS})
+        self.assertEqual(summary["name"], "new.lug")
+        self.assertEqual(self.ok("/api/secrets.list"), [])
+        self.ok("/api/secrets.set", {"name": "bank", "text": "user: me\npass: s3cret"})
+        self.assertEqual([s["name"] for s in self.ok("/api/secrets.list")], ["bank"])
+        self.assertEqual(self.ok("/api/secrets.get", {"name": "bank"}), "user: me\npass: s3cret")
+        self.ok("/api/secrets.rename", {"name": "bank", "new_name": "bank2"})
+        self.ok("/api/luggage.close")
+        status, reply, _ = self.post("/api/luggage.open", {"path": path, "passphrase": "nope nope nope 1"})
+        self.assertEqual((status, reply["error"]["code"]), (400, "wrong_passphrase"))
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.assertEqual(self.ok("/api/secrets.get", {"name": "bank2"}), "user: me\npass: s3cret")
+        status, reply, _ = self.post("/api/secrets.get", {"name": "missing"})
+        self.assertEqual((status, reply["error"]["code"]), (404, "not_found"))
+        status, reply, _ = self.post("/api/secrets.list", {"bogus": 1})
+        self.assertEqual(reply["error"]["code"], "bad_params")
+        self.assertEqual(self.post("/api/nothing.here")[0], 404)
+
+    def test_files_roundtrip_and_extraction_never_overwrites(self):
+        path = self.make_luggage()
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        source = os.path.join(self.root, "in.txt")
+        open(source, "w").write("hello")
+        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/docs/in.txt"})
+        self.assertEqual(self.ok("/api/files.view", {"virtual_path": "/docs/in.txt"})["text"], "hello")
+        out = os.path.join(self.root, "out.txt")
+        self.ok("/api/files.extract", {"virtual_path": "/docs/in.txt", "disk_path": out})
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/docs/in.txt", "disk_path": out})
+        self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
+
+    def test_recents_add_pin_delete_persist_inside_the_manager_luggage(self):
+        a, b = self.make_luggage("a.lug"), self.make_luggage("b.lug")
+        times = iter(range(100, 200))
+        self.app.wall_clock = lambda: next(times)
+        self.ok("/api/luggage.open", {"path": a, "passphrase": PASS})
+        self.ok("/api/luggage.close")
+        self.ok("/api/luggage.open", {"path": b, "passphrase": PASS})
+        self.ok("/api/luggage.close")
+        listing = self.ok("/api/browser.list", verb="GET")
+        self.assertEqual([r["path"] for r in listing["recents"]], [b, a])        # most recent first
+        self.ok("/api/recents.pin", {"path": a, "pinned": True})
+        self.assertEqual([(r["path"], r["pinned"]) for r in self.ok("/api/browser.list", verb="GET")["recents"]],
+                         [(a, True), (b, False)])
+        # a failed open does not count; opening again refreshes the time
+        self.post("/api/luggage.open", {"path": self.make_luggage("c.lug"), "passphrase": "wrong wrong wrong 1"})
+        self.assertEqual(len(self.ok("/api/browser.list", verb="GET")["recents"]), 2)
+        # survives lock / unlock
+        self.ok("/api/session.lock")
+        self.clock.t += 10
+        self.assertEqual(self.unlock()[0], 200)
+        self.assertEqual([(r["path"], r["pinned"]) for r in self.ok("/api/browser.list", verb="GET")["recents"]],
+                         [(a, True), (b, False)])
+        self.ok("/api/recents.delete", {"path": a})
+        self.assertEqual([r["path"] for r in self.ok("/api/browser.list", verb="GET")["recents"]], [b])
+        # the list lives in the manager luggage and holds no secret values
+        self.ok("/api/session.lock")
+        self.assertNotIn(b.encode(), open(self.manager_path, "rb").read())      # encrypted at rest
+
+    def test_browser_lists_lug_files_under_the_root(self):
+        self.make_luggage("one.lug")
+        self.make_luggage("sub/dir/two.lug")
+        open(os.path.join(self.root, "notes.txt"), "w").write("x")
+        names = sorted(f["name"] for f in self.ok("/api/browser.list", verb="GET")["found"])
+        self.assertEqual(names, ["one.lug", "two.lug"])
+
+    def test_disk_text_helpers(self):
+        target = os.path.join(self.root, "sig.json")
+        self.ok("/api/disk.write_text", {"path": target, "text": "{}"})
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        status, reply, _ = self.post("/api/disk.write_text", {"path": target, "text": "other"})
+        self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
+        self.ok("/api/disk.write_text", {"path": target, "text": "new", "overwrite": True})
+        self.assertEqual(self.ok("/api/disk.read_text", {"path": target})["text"], "new")
+
+    def test_luggage_info_needs_a_session_but_no_passphrase(self):
+        path = self.make_luggage()
+        info = self.ok("/api/luggage.info", {"path": path})
+        self.assertTrue(info["has_passphrase"])
+
+
+class TestFindLuggages(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cl-find-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.root = os.path.join(self.dir, "root")
+        self.outside = os.path.join(self.dir, "outside")
+        os.makedirs(self.root)
+        os.makedirs(self.outside)
+
+    def touch(self, *parts):
+        path = os.path.join(*parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").write(b"x")
+        return path
+
+    def test_symlinks_cannot_leave_the_root_or_loop(self):
+        self.touch(self.root, "ok.lug")
+        self.touch(self.root, "deep", "ok2.lug")
+        secret = self.touch(self.outside, "elsewhere.lug")
+        os.symlink(self.outside, os.path.join(self.root, "dirlink"))               # directory escape
+        os.symlink(secret, os.path.join(self.root, "filelink.lug"))                # file escape
+        os.symlink(self.root, os.path.join(self.root, "deep", "loop"))              # loop
+        os.symlink(os.path.join(self.root, "ok.lug"), os.path.join(self.root, "inside-link.lug"))
+        os.symlink("/nonexistent", os.path.join(self.root, "dangling.lug"))
+        names = sorted(f["path"][len(self.root) + 1:] for f in web.find_luggages(self.root))
+        self.assertEqual(names, ["deep/ok2.lug", "inside-link.lug", "ok.lug"])
+
+    def test_root_given_as_a_symlink_still_works_but_stays_inside(self):
+        self.touch(self.root, "ok.lug")
+        link = os.path.join(self.dir, "rootlink")
+        os.symlink(self.root, link)
+        self.assertEqual([f["name"] for f in web.find_luggages(link)], ["ok.lug"])
+
+    def test_depth_count_and_unreadable_directories_are_bounded(self):
+        for i in range(8):
+            self.touch(self.root, *(["d"] * i), "x.lug")
+        found = web.find_luggages(self.root, max_depth=3)
+        self.assertEqual(len(found), 4)
+        for i in range(30):
+            self.touch(self.root, f"many{i}.lug")
+        self.assertEqual(len(web.find_luggages(self.root, max_results=10)), 10)
+        locked = os.path.join(self.root, "locked")
+        os.makedirs(locked)
+        self.touch(locked, "hidden.lug")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        names = {f["name"] for f in web.find_luggages(self.root)}
+        if os.getuid() != 0:
+            self.assertNotIn("hidden.lug", names)
+
+
+class TestPortAndLifecycle(unittest.TestCase):
+    def test_port_busy_prints_one_clear_line_and_exits(self):
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            port = busy.getsockname()[1]
+            out = io.StringIO()
+            with unittest.mock.patch("sys.stdout", out):
+                code = web.main(["--no-browser"], port=port)
+        self.assertEqual(code, 1)
+        text = out.getvalue().strip()
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertIn(f"Port {port}", text)
+
+    def test_default_port_and_binding_are_the_decided_ones(self):
+        self.assertEqual(web.DEFAULT_PORT, 10099)
+        self.assertEqual(web.HOST, "127.0.0.1")
+        app = web.App()
+        self.assertEqual(app.allowed_hosts, ("127.0.0.1:10099", "localhost:10099"))
+
+    def test_bad_arguments(self):
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            self.assertEqual(web.main(["--bogus"]), 2)
+            self.assertEqual(web.main(["a.lug", "b.lug"]), 2)
+
+    def test_server_idle_timeout_flag(self):
+        clock = FakeClock()
+        app = web.App(port=1, clock=clock, server_idle=60, log=io.StringIO())
+        self.assertFalse(app.should_stop())
+        clock.t += 61
+        self.assertTrue(app.should_stop())
+
+    def test_main_serves_and_stops_on_keyboard_interrupt(self):
+        port = free_port()
+        directory = tempfile.mkdtemp(prefix="cl-web-main-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        out = io.StringIO()
+        real = web.WebServer.serve_forever
+
+        def interrupted(self_, *a, **k):
+            raise KeyboardInterrupt
+        with unittest.mock.patch("sys.stdout", out), \
+                unittest.mock.patch.object(web.WebServer, "serve_forever", interrupted):
+            code = web.main(["--no-browser"], port=port, manager_path=os.path.join(directory, "m.lug"))
+        self.assertEqual(code, 0)
+        self.assertIn(f"http://127.0.0.1:{port}/", out.getvalue())
+        # the port is free again
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
+
+
+class TestHardwareManager(Base):
+    """The manager luggage protected by a (software) FIDO2 key: prompts arrive as events."""
+
+    def start(self, **kwargs):
+        self.device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        super().start(fido2_device=self.device, **kwargs)
+
+    def wait_event(self, name, path="/api/gate/events", after=0):
+        for _ in range(100):
+            status, reply, _ = self.get(f"{path}?after={after}&wait=1")
+            for event in reply["result"]["events"]:
+                if event["event"] == name:
+                    return event
+        self.fail(f"no {name} event")
+
+    def test_first_run_and_unlock_with_a_pin_key_through_events(self):
+        results = {}
+
+        def run(path, body, key):
+            results[key] = self.post(path, body, token=None)
+        thread = threading.Thread(target=run, args=("/api/gate/first_run", {"kind": "fido2-pin"}, "create"))
+        thread.start()
+        self.wait_event("pin_required")
+        self.assertEqual(self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)[0], 200)
+        thread.join(60)
+        status, reply, _ = results["create"]
+        self.assertEqual(status, 200, reply)
+        self.token = reply["result"]["token"]
+        self.assertEqual(self.get("/api/gate/state")[1]["result"]["manager"]["pin_likely"], True)
+        self.ok("/api/session.lock")
+        self.token = None
+        thread = threading.Thread(target=run, args=("/api/gate/unlock", {}, "unlock"))
+        thread.start()
+        self.wait_event("pin_required")
+        self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)
+        thread.join(60)
+        self.assertEqual(results["unlock"][0], 200, results["unlock"][1])
+
+
+if __name__ == "__main__":
+    unittest.main()

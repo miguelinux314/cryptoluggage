@@ -2,6 +2,18 @@
 
 ## v4.0.1 - Under development
 
+### Added: `cl gui`, a web interface
+- `cl gui [<luggage_path>]` starts a local web server (Python standard library only) on `127.0.0.1:10099` and opens the
+  browser. Four tabs as in the shell: Secrets, Files, Keys, Utilities, plus a front page with the recent luggages (pinned
+  first) and the `*.lug` files found under the working directory. If the port is busy it says so and exits.
+- The page is gated by a **manager luggage** (`~/.config/cryptoluggage/manager.lug`, `0600` in a `0700` directory, only
+  the recents list inside), protected by a password, a security key or the TPM. Unlock attempts are throttled; one session
+  token (header only), 5 minutes idle expiry, Lock closes everything.
+- Requests are accepted only with an exact `Host` and `Origin`; strict CSP, no CORS, no cookies, no directory listing,
+  bounded bodies; params and bodies are never logged.
+- `cl serve` (hidden) is the JSON-lines method layer the web server reuses. The independent security review of the web
+  server is still pending.
+
 ### Changed: secrets are plain text again
 - A secret is a name and a string, usually `key: value` lines. The structured model (identities, typed fields,
   attachments) and its menus are gone, together with `secret attach`, `secret extract`, `secret detach`, the

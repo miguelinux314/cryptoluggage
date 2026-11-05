@@ -592,6 +592,7 @@ def make_handler(app: App):
         server_version = "cryptoluggage"
         sys_version = ""
         protocol_version = "HTTP/1.0"
+        timeout = 30                          # a stalled client cannot hold a thread forever
 
         # -- plumbing --
         def log_message(self, fmt, *args):         # never the request line's query or any body

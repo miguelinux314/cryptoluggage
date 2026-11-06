@@ -4716,6 +4716,10 @@ def _top_level_group_equivalent(name: str) -> "str | None":
                 if group.name == name and not sub.path:
                     continue
                 return f"{group.name} {' '.join(sub.path)}".strip()
+    for group in cli_groups.GROUPS:
+        for sub in group.subs:
+            if sub.path and name == (sub.cli_command or sub.command):
+                return f"{group.name} {' '.join(sub.path)}".strip()
     return None
 
 

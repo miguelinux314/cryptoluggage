@@ -6,6 +6,11 @@
 - The confirmation shows the script's line count and SHA-256 instead of its ~1,300 lines. `cl tpm install --print-only`
   prints the same script (it is now identical on every run), so `cl tpm install --print-only | sha256sum` matches the hash.
 
+### Added: `cl info --keyslots` and `cryptoluggage.keyslot_kinds(path)`
+- No passphrase: the keyslot kinds (`passphrase`, `fido2`, `tpm2`) in file order as JSON, each with `needs_pin` (the file's
+  own FIDO2 hint; `null` if absent) and `unlockable_here` (a TPM route exists / exactly one security key is connected; no
+  touch), plus `counts`. Meant for programs that choose which unlock to try first.
+
 ### Added: `cl gui`, a web interface
 - `cl gui [<luggage_path>]` starts a local web server (Python standard library only) on `127.0.0.1:10099` and opens the
   browser. Four tabs as in the shell: Secrets, Files, Keys, Utilities, plus a front page with the recent luggages (pinned

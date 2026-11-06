@@ -5013,6 +5013,9 @@ def _build_invocation_parser():
         "--json", action="store_true", default=False,
         help="Print JSON instead of a table.")
     info_parser.add_argument(
+        "--keyslots", action="store_true", default=False,
+        help="Print only the keyslot kinds as JSON (no passphrase).")
+    info_parser.add_argument(
         "--check", action="store_true", default=False,
         help="Also verify the rollback record (asks for the passphrase).")
     info_parser.add_argument(
@@ -5205,7 +5208,7 @@ def __main__():
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
-    if name in ("open", "create") or (name == "info" and "--json" not in args):
+    if name in ("open", "create") or (name == "info" and "--json" not in args and "--keyslots" not in args):
         # The logo on top, then everything else exactly as before it (open/create: System
         # info banner, opening/creating the Luggage, its info box, then the interactive
         # prompt; info: its own System info / Luggage info box(es), also under `luggage
@@ -5294,6 +5297,13 @@ def __main__():
     elif options.command == "info":
         if options.luggage_path is None:
             print_luggage_info(None, as_json=options.json, check_updates=not options.quiet)
+            sys.exit(0)
+        if options.keyslots:
+            kinds = cryptoluggage.keyslot_kinds(os.path.expanduser(options.luggage_path))
+            if kinds is None:
+                print(json.dumps({"error": "cannot read the keyslots of that file"}))
+                sys.exit(1)
+            print(json.dumps(kinds))
             sys.exit(0)
         try:
             info = cryptoluggage.Luggage.inspect(os.path.expanduser(options.luggage_path))

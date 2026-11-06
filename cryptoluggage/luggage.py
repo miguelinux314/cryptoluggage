@@ -3184,6 +3184,53 @@ class Luggage:
         except Exception:
             return None
 
+    @classmethod
+    def public_keyslots(cls, path: str) -> "list | None":
+        """One dict per keyslot from the file's PUBLIC structure, in file order, without any
+        passphrase: {"kind": "passphrase" | "fido2" | "tpm2", "needs_pin": True | False | None}.
+        The kind is inferred exactly like public_keyslot_counts. needs_pin comes from the slot's
+        unauthenticated `uv` hint: True if the slot was enrolled with a PIN, False if without, None
+        when the hint is missing (older files) - and always False for passphrase and TPM slots
+        (their secret is not a FIDO2 PIN). It is only a hint: a tampered file can lie about it,
+        which at worst makes a caller ask for a PIN first; the real unlock never trusts it.
+
+        :return: None if the file cannot be read as a format_version >= 2 Luggage; never raises.
+        """
+        try:
+            from cryptoluggage.tpmd import protocol as _tpm_protocol
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                raw = cls._public_keyslots_raw_from(conn)
+                if raw is None:
+                    return None
+                slots = json.loads(raw)
+                if not isinstance(slots, list):
+                    return None
+                result = []
+                for slot in slots:
+                    if not isinstance(slot, dict):
+                        return None
+                    if slot.get("params"):
+                        result.append({"kind": "passphrase", "needs_pin": False})
+                        continue
+                    try:
+                        wrapped = base64.b64decode(slot.get("wrapped_key", ""), validate=True)
+                        container = json.loads(wrapped.decode("utf-8"))
+                    except Exception:
+                        container = None
+                    if isinstance(container, dict) and container.get("t") == _tpm_protocol.CONTAINER_TYPE:
+                        result.append({"kind": "tpm2", "needs_pin": False})
+                        continue
+                    uv = slot.get("uv")
+                    result.append({"kind": "fido2",
+                                   "needs_pin": True if uv == "required"
+                                   else False if uv == "discouraged" else None})
+                return result
+            finally:
+                conn.close()
+        except Exception:
+            return None
+
     @staticmethod
     def _keyslots_digest_of(raw: bytes) -> str:
         """sha256 (hex) of the keyslot row's exact on-disk bytes - what the manifest records so

@@ -83,8 +83,13 @@ class DirectBackend(Tpm2Backend):
     def hello(self) -> dict:
         from cryptoluggage.tpmd import tpm_ops
         probe = tpm_ops.probe()
-        return {"ok": True, "tpm_reachable": bool(probe.get("tpm_reachable")),
-                "param_encryption": False}
+        response = {"ok": True, "tpm_reachable": bool(probe.get("tpm_reachable")),
+                    "param_encryption": False}
+        if not response["tpm_reachable"]:
+            for key in ("detail", "tools_missing"):
+                if probe.get(key):
+                    response[key] = probe[key]
+        return response
 
     def seal(self, profile: str, pcrs, auth_secret_hex, plaintext: bytes) -> dict:
         from cryptoluggage.tpmd import tpm_ops
@@ -102,6 +107,9 @@ class DirectBackend(Tpm2Backend):
             return tpm_ops.unseal(container, auth_secret_hex)
         except tpm_ops.TpmOpsTimeout:
             self.last_failure = "timeout"
+            return None
+        except tpm_ops.TpmToolsMissing:
+            self.last_failure = "tool_missing"
             return None
         except tpm_ops.TpmOpsError as ex:
             # Only what the message really distinguishes: a missing tool, or the device itself
@@ -584,6 +592,10 @@ class Tpm2Factor(KeyslotFactor):
     @staticmethod
     def _daemon_error_reason(text: str) -> str:
         """Map cryptoluggage-tpmd's closed wire error codes (never a secret) to a short line."""
+        if "tpm_unavailable" in text:
+            from cryptoluggage.tpmd import tpm_ops
+            return (tpm_ops.TOOLS_MISSING_DETAIL if "tpm2-tools" in text
+                    else "the TPM is unavailable to cryptoluggage-tpmd")
         for code, reason in (("rate_limited", "cryptoluggage-tpmd is rate limiting attempts, wait and retry"),
                              ("busy", "cryptoluggage-tpmd is busy, retry"),
                              ("timeout", "the TPM operation timed out"),
@@ -598,7 +610,7 @@ class Tpm2Factor(KeyslotFactor):
         if kind == "timeout":
             return "the TPM operation timed out"
         if kind == "tool_missing":
-            return "a tpm2-tools program is not installed"
+            return "tpm2-tools not installed: sudo apt install tpm2-tools"
         if kind == "device":
             return "no access to /dev/tpmrm0"
         if not protocol.is_pcr_bound(container):

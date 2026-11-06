@@ -3316,7 +3316,7 @@ class Main:
             return False
         if not hello.get("tpm_reachable", True):
             print("A TPM access route exists, but the TPM itself did not respond: "
-                  f"{hello.get('detail', '(no detail)')}")
+                  f"{hello.get('detail') or '(no detail)'}")
             return False
 
         factor = Tpm2Factor(bind=bind, session=session, backend=backend,
@@ -3765,8 +3765,16 @@ def _tpm_status_report() -> str:
         return "\n".join(lines)
     lines.append(f"  TPM reachable: {hello.get('tpm_reachable')}")
     lines.append(f"  Parameter encryption: {hello.get('param_encryption')}")
-    if "tpm2_tools_version" in hello:
-        lines.append(f"  tpm2-tools version: {hello.get('tpm2_tools_version')}")
+    detail = hello.get("detail")
+    if not hello.get("tpm_reachable") and detail:
+        lines.append(f"  Why not: {detail}")
+    if "tpm2_tools_version" in hello or hello.get("tools_missing"):
+        version = hello.get("tpm2_tools_version", "unknown")
+        if hello.get("tools_missing"):
+            version = "not installed (sudo apt install tpm2-tools)"
+        elif version == "unknown" and not hello.get("tpm_reachable"):
+            version = "unknown (the daemon could not run them)"
+        lines.append(f"  tpm2-tools version: {version}")
     if "daemon_version" in hello:
         lines.append(f"  Daemon version: {hello.get('daemon_version')}")
     return "\n".join(lines)
@@ -3813,6 +3821,9 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         "users, groups, or enrolled TPM keyslots (they simply stop working until "
         "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
         style=_BOX_VALUE_STYLE, title="Warning")
+    if shutil.which("tpm2_createprimary") is None and not os.path.exists("/usr/bin/tpm2_createprimary"):
+        print("Note: the tpm2-tools programs are not installed, and the service needs them. Run "
+              "`sudo apt install tpm2-tools` first (cryptoluggage does not run apt itself).\n")
     print(f"The install script is {len(script.splitlines())} lines (mostly the service's own Python source) "
           f"and runs via sudo.\nSHA-256 {hashlib.sha256((script + '\n').encode('utf-8')).hexdigest()}\n"
           "Read exactly what will run with `cl tpm install --print-only`; piping it to `sha256sum` gives the "

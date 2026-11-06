@@ -2,6 +2,14 @@
 
 ## v4.0.1 - Under development
 
+### Changed: a missing tpm2-tools package is named
+- When the tpm2-tools programs are not installed, the daemon now says so (`hello` gains an additive `detail` and
+  `tools_missing`; unseal/seal answer `tpm_unavailable` with the detail), instead of "the TPM itself did not respond:
+  (no detail)". The reason `tpm2-tools not installed: sudo apt install tpm2-tools` shows in the TPM unlock error
+  (`TPM: ...`), in `cl key add --tpm-*` / `cl create --tpm-*`, and in `cl tpm info` (which now says the tpm2-tools
+  version is "not installed" and why the TPM is unreachable). `cl tpm install` prints a one-line note to
+  `sudo apt install tpm2-tools` first when the programs are missing; it never runs apt.
+
 ### Fixed: the TPM daemon unit uses `PrivateTmp=yes`
 - The generated `cryptoluggage-tpmd.service` had `PrivateTmp=disconnected`, which needs systemd 256; systemd 255 (Ubuntu
   24.04) logged "Failed to parse boolean value" on every daemon-reload and dropped the setting. It is now `PrivateTmp=yes`

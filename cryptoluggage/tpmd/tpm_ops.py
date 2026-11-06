@@ -71,6 +71,14 @@ class TpmOpsError(Exception):
     callers are responsible for turning this into one of the closed wire error codes."""
 
 
+TOOLS_MISSING_DETAIL = "tpm2-tools not installed: sudo apt install tpm2-tools"
+
+
+class TpmToolsMissing(TpmOpsError):
+    """A tpm2-tools binary is not on disk (the package is not installed). Its own class so the
+    daemon can report the actionable reason (TOOLS_MISSING_DETAIL) instead of a generic refusal."""
+
+
 class TpmOpsTimeout(TpmOpsError):
     """The chain's per-request deadline expired (a distinct wire error code: 'timeout' means
     the chip did real work, and the client must never retry it immediately)."""
@@ -129,7 +137,7 @@ def _run(tool_name: str, args: list, deadline: _Deadline, input_bytes: bytes = N
             # ever kills the direct child.
             close_fds=True, start_new_session=True)
     except FileNotFoundError as ex:
-        raise TpmOpsError(f"{tool_name} is not installed.") from ex
+        raise TpmToolsMissing(f"{tool_name} is not installed.") from ex
     try:
         stdout, stderr = proc.communicate(input=input_bytes,
                                           timeout=max(_MIN_STEP_TIMEOUT_S, remaining))
@@ -398,5 +406,7 @@ def probe() -> dict:
         with _runtime_tmp_dir("cl-tpm-probe-") as td:
             _createprimary(td, _Deadline(PROBE_DEADLINE_S))
         return {"tpm_reachable": True}
+    except TpmToolsMissing:
+        return {"tpm_reachable": False, "tools_missing": True, "detail": TOOLS_MISSING_DETAIL}
     except TpmOpsError as ex:
         return {"tpm_reachable": False, "detail": str(ex)[:200]}

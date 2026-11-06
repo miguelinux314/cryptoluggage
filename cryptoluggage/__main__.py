@@ -4550,12 +4550,13 @@ _MAIN_GROUPS_ORDER = ("secret", "file", "sign")
 
 def _main_rows() -> list:
     """The everyday commands and groups: what the bare `cl` screen and `cl help` list, in three
-    blocks separated by a blank row: create/open/info, the groups, then help."""
+    blocks separated by a blank row: create/open/info, the groups, then tpm and help."""
     groups = {group.name: group for group in cli_groups.GROUPS}
     first = [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER if name != "help"]
     middle = [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:])
               for name in _MAIN_GROUPS_ORDER]
-    last = [("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
+    last = [("tpm", groups["tpm"].purpose[0].upper() + groups["tpm"].purpose[1:]),
+            ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
     return first + [_BOX_BLANK_ROW] + middle + [_BOX_BLANK_ROW] + last
 
 

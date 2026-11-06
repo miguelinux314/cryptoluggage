@@ -8191,10 +8191,10 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertNotIn("Main commands", result.stdout)
         for name in ("create", "open", "info", "help"):
             self.assertIn(name, result.stdout)
-        for name in ("secret", "file", "sign"):
+        for name in ("secret", "file", "sign", "tpm"):
             self.assertIn(name, result.stdout)
         for name in self.GROUP_NAMES:
-            if name not in ("secret", "file", "sign"):
+            if name not in ("secret", "file", "sign", "tpm"):
                 self.assertNotIn(name, result.stdout)
         self.assertNotIn("System info", result.stdout)
         self.assertNotIn("Insufficient commands", result.stdout)
@@ -8225,9 +8225,9 @@ class TestAutoFireIntegration(unittest.TestCase):
             result = self._cl(*args)
             self.assertEqual(result.returncode, 0, msg=str(args) + result.stdout)
             self.assertIn("Syntax: cl <command>", result.stdout)
-            for name in ("create", "open", "info", "secret", "file", "sign"):
+            for name in ("create", "open", "info", "secret", "file", "sign", "tpm"):
                 self.assertIn(name, result.stdout)
-            for name in ("luggage", "key", "tpm", "util"):
+            for name in ("luggage", "key", "util"):
                 self.assertNotIn(name, result.stdout.replace("Luggage", ""))
             self.assertIn("Secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)

@@ -7,8 +7,16 @@
   `tools_missing`; unseal/seal answer `tpm_unavailable` with the detail), instead of "the TPM itself did not respond:
   (no detail)". The reason `tpm2-tools not installed: sudo apt install tpm2-tools` shows in the TPM unlock error
   (`TPM: ...`), in `cl key add --tpm-*` / `cl create --tpm-*`, and in `cl tpm info` (which now says the tpm2-tools
-  version is "not installed" and why the TPM is unreachable). `cl tpm install` prints a one-line note to
-  `sudo apt install tpm2-tools` first when the programs are missing; it never runs apt.
+  version is "not installed" and why the TPM is unreachable). See the next entry for the install step.
+
+### Changed: `cl tpm install` installs tpm2-tools when it is missing
+- If any tpm2-tools program the service runs is missing from `/usr/bin`, the install script gets one extra first
+  step that installs the package (`apt-get install -y tpm2-tools` on Debian/Ubuntu/Raspbian; `dnf`/`yum`, `zypper`,
+  `pacman`, `apk` for the other families, picked from `os-release` ID / ID_LIKE and the package manager found on
+  PATH). The step is part of the script whose line count and SHA-256 are shown and which `--print-only` prints; the
+  interactive flow only names the command. With an unknown distribution or no package manager it installs nothing,
+  tells you to install the `tpm2-tools` package yourself, and stops. **Tested only on Debian/Ubuntu (apt)**; the other
+  package managers are best-effort and untested.
 
 ### Fixed: the TPM daemon unit uses `PrivateTmp=yes`
 - The generated `cryptoluggage-tpmd.service` had `PrivateTmp=disconnected`, which needs systemd 256; systemd 255 (Ubuntu

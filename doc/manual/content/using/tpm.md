@@ -46,6 +46,11 @@ Read-only: which route this machine has (daemon / direct / none).
 $ cl tpm info -h
 ```
 
+If the `tpm2-tools` programs are missing, `cl tpm install` adds a first step to the same hashed script that installs
+the package (`apt-get install -y tpm2-tools`; best-effort `dnf`/`yum`, `zypper`, `pacman`, `apk` by distribution).
+It is **tested only on Debian/Ubuntu (apt)**. On an unknown distribution it installs nothing and asks you to install
+the `tpm2-tools` package yourself. `cl tpm info` says "not installed" when they are missing.
+
 ## Enrol
 
 ```text

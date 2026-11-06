@@ -23,10 +23,12 @@ reviewed was not the artifact that ended up running with tss access. Fixed here 
 import grp
 import hashlib
 import os
+import platform
 import pwd
 import re
 import secrets
 import shlex
+import shutil
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PAYLOAD_SOURCE_FILES = {
@@ -206,7 +208,61 @@ def _heredoc_block(delimiter: str, dest_var: str, content_bytes: bytes) -> str:
     )
 
 
-def build_install_script(invoking_user: str, device_group: str) -> str:
+# distro id (os-release ID / ID_LIKE token) -> (package manager binary, install argv). Only
+# Debian/Ubuntu (apt-get) is tested; the others are best-effort.
+_PACKAGE_MANAGERS = (
+    (("debian", "ubuntu", "raspbian"), (("apt-get", ["apt-get", "install", "-y", "tpm2-tools"]),)),
+    (("fedora", "rhel", "centos", "rocky", "almalinux"),
+     (("dnf", ["dnf", "install", "-y", "tpm2-tools"]), ("yum", ["yum", "install", "-y", "tpm2-tools"]))),
+    (("opensuse", "sles", "suse"),
+     (("zypper", ["zypper", "--non-interactive", "install", "tpm2-tools"]),)),
+    (("arch", "manjaro"), (("pacman", ["pacman", "-S", "--noconfirm", "tpm2-tools"]),)),
+    (("alpine",), (("apk", ["apk", "add", "tpm2-tools"]),)),
+)
+
+
+def _os_release_ids(os_release: "dict | None" = None) -> list:
+    """os-release ID then each ID_LIKE token, lowercase. Falls back to /etc/issue text."""
+    if os_release is None:
+        try:
+            os_release = platform.freedesktop_os_release()
+        except (OSError, AttributeError):
+            os_release = None
+    ids = []
+    if os_release:
+        ids = [str(os_release.get("ID", "")).lower()] + str(os_release.get("ID_LIKE", "")).lower().split()
+    else:
+        try:
+            with open("/etc/issue", encoding="utf-8", errors="replace") as f:
+                text = f.read().lower()
+        except OSError:
+            text = ""
+        ids = [name for names, _ in _PACKAGE_MANAGERS for name in names if name in text]
+    return [i for i in ids if i]
+
+
+def tpm_tools_missing(tool_dir: str = "/usr/bin") -> list:
+    """The allow-listed tpm2-tools programs the daemon runs (tpm_ops) that are not in tool_dir
+    (the daemon runs them by absolute path under /usr/bin)."""
+    from cryptoluggage.tpmd import tpm_ops
+    return sorted(t for t in tpm_ops._TOOLS if not os.path.exists(os.path.join(tool_dir, t)))
+
+
+def tools_install_command(os_release: "dict | None" = None, which=None) -> "list | None":
+    """The argv that installs the tpm2-tools package here, or None for an unknown distro or when
+    no matching package manager is on PATH (never guessed). Runs nothing."""
+    which = which or shutil.which
+    for ident in _os_release_ids(os_release):
+        for names, managers in _PACKAGE_MANAGERS:
+            if ident in names or (ident.startswith("opensuse") and "opensuse" in names):
+                for binary, argv in managers:
+                    if which(binary):
+                        return list(argv)
+    return None
+
+
+def build_install_script(invoking_user: str, device_group: str,
+                         tools_install_argv: "list | None" = None) -> str:
     """The full root-run install script - one string, no live path reference outside the fixed
     install locations, every payload byte embedded and hash-checked in place.
     :raises UnitsError: on an invalid invoking_user/device_group (defense in depth - callers
@@ -230,6 +286,13 @@ def build_install_script(invoking_user: str, device_group: str) -> str:
         f"INVOKING_USER={shlex.quote(invoking_user)}",
         f"DEVICE_GROUP={shlex.quote(device_group)}",
         "",
+    ] + ([
+        # Only present when the tpm2-tools programs the service runs are missing (see
+        # tools_install_command); the same text is shown by --print-only and hashed.
+        "# The service needs the tpm2-tools programs, which are not installed.",
+        shlex.join(tools_install_argv),
+        "",
+    ] if tools_install_argv else []) + [
         # umask pinned and the directory mode set explicitly: with a plain `mkdir -p` the
         # install directory inherited the invoking user's umask through sudo (sudo's default
         # is the union of both), so a 077 umask produced a root-only 0700 directory the daemon

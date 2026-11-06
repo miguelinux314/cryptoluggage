@@ -2298,19 +2298,89 @@ class TestTpm2ToolsMissing(FakeTpmTestCase):
         self.assertIn("Why not: boom", report)
         self.assertIn("tpm2-tools version: unknown (the daemon could not run them)", report)
 
-    def test_install_notes_missing_tools_and_never_runs_apt(self):
+
+class TestToolsInstallStep(unittest.TestCase):
+    """The distro -> tpm2-tools install command mapping and the script step (nothing runs)."""
+
+    @staticmethod
+    def _which(*present):
+        return lambda name: f"/usr/bin/{name}" if name in present else None
+
+    def test_mapping(self):
+        cases = [
+            ({"ID": "ubuntu", "ID_LIKE": "debian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "raspbian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "linuxmint", "ID_LIKE": "ubuntu debian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "fedora"}, ("dnf",), ["dnf", "install", "-y", "tpm2-tools"]),
+            ({"ID": "centos", "ID_LIKE": "rhel fedora"}, ("yum",), ["yum", "install", "-y", "tpm2-tools"]),
+            ({"ID": "opensuse-leap", "ID_LIKE": "suse opensuse"}, ("zypper",),
+             ["zypper", "--non-interactive", "install", "tpm2-tools"]),
+            ({"ID": "manjaro", "ID_LIKE": "arch"}, ("pacman",), ["pacman", "-S", "--noconfirm", "tpm2-tools"]),
+            ({"ID": "alpine"}, ("apk",), ["apk", "add", "tpm2-tools"]),
+        ]
+        for release, present, expected in cases:
+            self.assertEqual(units.tools_install_command(release, self._which(*present)), expected, release)
+
+    def test_unknown_distro_or_missing_manager_is_none(self):
+        self.assertIsNone(units.tools_install_command({"ID": "plan9"}, self._which("apt-get")))
+        self.assertIsNone(units.tools_install_command({"ID": "debian"}, self._which()))
+        self.assertIsNone(units.tools_install_command({"ID": "debian"}, lambda n: None))
+
+    def test_etc_issue_fallback(self):
+        with unittest.mock.patch("platform.freedesktop_os_release", side_effect=OSError), \
+                unittest.mock.patch("builtins.open", unittest.mock.mock_open(read_data="Ubuntu 24.04 LTS \\n \\l")):
+            self.assertEqual(units.tools_install_command(None, self._which("apt-get")),
+                             ["apt-get", "install", "-y", "tpm2-tools"])
+
+    def test_missing_tools_detection_uses_the_allow_list(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        self.assertEqual(units.tpm_tools_missing(empty), sorted(tpm_ops._TOOLS))
+        for tool in tpm_ops._TOOLS:
+            open(os.path.join(empty, tool), "w").close()
+        self.assertEqual(units.tpm_tools_missing(empty), [])
+
+    def test_script_has_the_step_only_when_asked(self):
+        plain = units.build_install_script("testuser", "tss")
+        self.assertNotIn("apt-get", plain)
+        with_step = units.build_install_script("testuser", "tss",
+                                               ["apt-get", "install", "-y", "tpm2-tools"])
+        self.assertIn("\napt-get install -y tpm2-tools\n", with_step)
+        self.assertLess(with_step.index("apt-get install"), with_step.index("systemctl daemon-reload"))
+        self.assertEqual(units.build_install_script("testuser", "tss"), plain)  # reproducible
+
+    def _install(self, missing, argv, print_only=False):
         from cryptoluggage.__main__ import _cli_tpm_install
+        buf = io.StringIO()
         with unittest.mock.patch("subprocess.run") as mock_run, \
-                unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username",
-                                    return_value="testuser"), \
-                unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name",
-                                    return_value="tss"), \
-                unittest.mock.patch("cryptoluggage.__main__.shutil.which",
-                                    side_effect=lambda n: None if n == "tpm2_createprimary" else "/usr/bin/x"), \
-                unittest.mock.patch("os.path.exists", side_effect=lambda p: False if "tpm2_createprimary" in p else os.path.lexists(p)), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username", return_value="testuser"), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name", return_value="tss"), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.tpm_tools_missing", return_value=missing), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.tools_install_command", return_value=argv), \
+                unittest.mock.patch("cryptoluggage.__main__.shutil.which", return_value="/usr/bin/x"), \
+                unittest.mock.patch("os.path.isdir", return_value=True), \
                 unittest.mock.patch("prompt_toolkit.prompt", return_value="nope"):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
-                _cli_tpm_install(print_only=False, uninstall=False)
+            with contextlib.redirect_stdout(buf):
+                try:
+                    _cli_tpm_install(print_only=print_only, uninstall=False)
+                except SystemExit:
+                    pass
             mock_run.assert_not_called()
-        self.assertIn("sudo apt install tpm2-tools", buf.getvalue())
+        return buf.getvalue()
+
+    def test_install_flow_announces_the_step_without_printing_the_script(self):
+        out = self._install(["tpm2_unseal"], ["apt-get", "install", "-y", "tpm2-tools"])
+        self.assertIn("first runs: apt-get install -y tpm2-tools", out)
+        self.assertNotIn("#!/bin/sh", out)
+
+    def test_print_only_contains_the_step(self):
+        out = self._install(["tpm2_unseal"], ["apt-get", "install", "-y", "tpm2-tools"], print_only=True)
+        self.assertIn("apt-get install -y tpm2-tools", out)
+
+    def test_unknown_distro_aborts_cleanly_with_manual_instruction(self):
+        out = self._install(["tpm2_unseal"], None)
+        self.assertIn("install the tpm2-tools package for your distribution", out)
+
+    def test_no_step_when_nothing_is_missing(self):
+        out = self._install([], None)
+        self.assertNotIn("first runs", out)

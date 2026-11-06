@@ -3793,7 +3793,9 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     except units.UnitsError as ex:
         print(f"Cannot generate the install script: {ex}")
         sys.exit(-1)
-    script = units.build_install_script(user, group)
+    missing_tools = units.tpm_tools_missing()
+    tools_argv = units.tools_install_command() if missing_tools else None
+    script = units.build_install_script(user, group, tools_install_argv=tools_argv)
     if print_only:
         print(script)
         return
@@ -3821,9 +3823,13 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         "users, groups, or enrolled TPM keyslots (they simply stop working until "
         "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
         style=_BOX_VALUE_STYLE, title="Warning")
-    if shutil.which("tpm2_createprimary") is None and not os.path.exists("/usr/bin/tpm2_createprimary"):
-        print("Note: the tpm2-tools programs are not installed, and the service needs them. Run "
-              "`sudo apt install tpm2-tools` first (cryptoluggage does not run apt itself).\n")
+    if missing_tools and tools_argv:
+        print(f"The tpm2-tools programs are not installed; the script first runs: {shlex.join(tools_argv)}")
+    elif missing_tools:
+        print("The tpm2-tools programs are not installed and this distribution or package manager is "
+              "not recognised: install the tpm2-tools package for your distribution first, then run "
+              "this again. (Nothing was guessed.)")
+        sys.exit(-1)
     print(f"The install script is {len(script.splitlines())} lines (mostly the service's own Python source) "
           f"and runs via sudo.\nSHA-256 {hashlib.sha256((script + '\n').encode('utf-8')).hexdigest()}\n"
           "Read exactly what will run with `cl tpm install --print-only`; piping it to `sha256sum` gives the "

@@ -2188,3 +2188,26 @@ class TestTpmFailureReason(FakeTpmTestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+class TestInstallDoesNotDumpScript(unittest.TestCase):
+    def test_install_shows_a_hash_not_the_script_and_the_script_is_reproducible(self):
+        import cryptoluggage.__main__ as main_module
+        script = units.build_install_script("someone", "tss")
+        self.assertEqual(script, units.build_install_script("someone", "tss"))
+        out = io.StringIO()
+        with unittest.mock.patch.object(units, "invoking_username", return_value="someone"), \
+                unittest.mock.patch.object(units, "device_group_name", return_value="tss"), \
+                unittest.mock.patch.object(main_module, "_installer_unsupported_reason", return_value=None), \
+                unittest.mock.patch("prompt_toolkit.prompt", return_value="no"), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit):
+                main_module._cli_tpm_install(print_only=False)
+        shown = out.getvalue()
+        self.assertNotIn("#!/bin/sh", shown)
+        self.assertLess(len(shown.splitlines()), 60)
+        printed = io.StringIO()
+        with unittest.mock.patch.object(units, "invoking_username", return_value="someone"), \
+                unittest.mock.patch.object(units, "device_group_name", return_value="tss"), \
+                contextlib.redirect_stdout(printed):
+            main_module._cli_tpm_install(print_only=True)
+        self.assertIn(hashlib.sha256(printed.getvalue().encode()).hexdigest(), shown)

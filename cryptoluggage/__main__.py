@@ -3808,7 +3808,7 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     _print_message_box(
         "This will install cryptoluggage-tpmd, a small system service, so this account can "
         "use a TPM keyslot without holding raw access to the TPM itself. It will:\n"
-        f"• Create the files shown in the script below under {units.INSTALL_DIR}, "
+        f"• Create the service files under {units.INSTALL_DIR}, "
         "/etc/systemd/system/, and /etc/sysusers.d/.\n"
         f"• Create system user {units.DAEMON_USER!r}, and ONLY it joins the tss group - "
         "the daemon's only privilege beyond being a normal service.\n"
@@ -3819,9 +3819,10 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         "users, groups, or enrolled TPM keyslots (they simply stop working until "
         "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
         style=_BOX_VALUE_STYLE, title="Warning")
-    print("--- install script (this is exactly what will run, via sudo) ---")
-    print(script)
-    print("--- end of script ---\n")
+    print(f"The install script is {len(script.splitlines())} lines (mostly the service's own Python source) "
+          f"and runs via sudo.\nSHA-256 {hashlib.sha256((script + '\n').encode('utf-8')).hexdigest()}\n"
+          "Read exactly what will run with `cl tpm install --print-only`; piping it to `sha256sum` gives the "
+          "same hash.\n")
     typed = prompt_toolkit.prompt(
         _confirm_prompt(units.INSTALL_CONFIRM_TEXT))
     if typed != units.INSTALL_CONFIRM_TEXT:

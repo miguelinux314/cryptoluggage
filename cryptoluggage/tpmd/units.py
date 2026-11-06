@@ -178,14 +178,17 @@ def render_units(invoking_user: str, device_group: str) -> dict:
 
 
 def _fresh_delimiter(text: str) -> str:
-    """A random heredoc delimiter that provably does not occur anywhere in text (a line equal
-    to the delimiter would end the heredoc early and turn the rest of the payload into shell
-    commands run as root). 128 random bits make a collision astronomically unlikely; the
-    check makes it impossible rather than unlikely."""
+    """A heredoc delimiter that provably does not occur anywhere in text (a line equal to the
+    delimiter would end the heredoc early and turn the rest of the payload into shell commands
+    run as root). Derived from the text's own SHA-256, so the same payload always gives the same
+    script (its hash can be compared with `cl tpm install --print-only`); the check makes a
+    collision impossible rather than unlikely."""
+    counter = 0
     while True:
-        delimiter = "CL_TPMD_" + secrets.token_hex(16).upper()
+        delimiter = "CL_TPMD_" + hashlib.sha256(f"{counter}:{text}".encode("utf-8")).hexdigest()[:32].upper()
         if delimiter not in text:
             return delimiter
+        counter += 1
 
 
 def _heredoc_block(delimiter: str, dest_var: str, content_bytes: bytes) -> str:

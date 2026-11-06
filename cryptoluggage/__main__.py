@@ -4600,7 +4600,7 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
                    via_help: bool = True, full: bool = False) -> tuple:
     """A group's section of the help. By default a reference card: one row per subcommand - the words to type,
     then every mandatory argument (<luggage_path> included on the command line, no options) - and a one-line summary; `-h` on a
-    subcommand shows its full syntax and options. With full=True (`help -v`), every row is the complete,
+    subcommand shows its full syntax and options. With full=True, every row is the complete,
     copy-paste-ready command line."""
     rows = []
     for sub in group.subs:
@@ -4678,7 +4678,7 @@ def _print_group_section(group: "cli_groups.Group", fire: autofire.AutoFire,
 
 def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> None:
     if verbose:
-        sections = [_group_section(g, fire, surface, full=True) for g in cli_groups.GROUPS]
+        sections = [_group_section(g, fire, surface) for g in cli_groups.GROUPS]
         sections.append(("Top-level shortcuts", _top_level_shortcuts(fire, surface)))
         _print_box(sections, label_style=_TABLE_HEADER_STYLE)
         print(flush=True)

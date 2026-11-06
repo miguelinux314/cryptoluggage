@@ -8245,17 +8245,12 @@ class TestAutoFireIntegration(unittest.TestCase):
             # flattened labels undo that wrapping so these multi-word phrases can still be
             # found regardless of exactly where a given terminal width happens to wrap them.
             labels = self._flattened_box_labels(result.stdout)
-            for sub in ("ls <luggage_path> [--filter]",
-                        "add <luggage_path> [--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | "
-                        "--tpm-session] [--no-auth]",
-                        "remove <luggage_path> [--slot-id] [--force]",
-                        "install [--print-only]",
-                        "verify <file> <signature> "
-                        "(--luggage-path PATH | --public-key HEX | --public-key-file FILE)",
-                        "passgen",
+            for sub in ("ls <luggage_path>", "add <luggage_path>", "remove <luggage_path>", "install",
+                        "verify <file> <signature>", "passgen",
                         "open <luggage_path>", "create <luggage_path>"):
                 self.assertIn(sub, labels, msg=args)
             self.assertIn("Top-level shortcuts", result.stdout)
+            self.assertNotIn("[--", labels)    # options are left to each command's own card
             self.assertNotRegex(result.stdout, r"│\s+System info\s+│")   # no banner box
 
     def test_cli_group_section_help_forms(self):

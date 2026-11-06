@@ -2,6 +2,10 @@
 
 ## v4.0.1 - Under development
 
+### Changed: `cl help -v` is compact
+- The expanded overview lists each subcommand with its mandatory arguments only; options are left to the command's own
+  card (`cl <group> <subcommand> -h`), so the left column is much narrower.
+
 ### Changed: `cl tpm install` no longer prints the script
 - The confirmation shows the script's line count and SHA-256 instead of its ~1,300 lines. `cl tpm install --print-only`
   prints the same script (it is now identical on every run), so `cl tpm install --print-only | sha256sum` matches the hash.

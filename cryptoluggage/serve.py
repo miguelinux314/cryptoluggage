@@ -428,8 +428,10 @@ class Server:
                 self._luggage = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False,
                                         accept_rollback=accept)
             except BadPasswordOrCorruptedException as ex:
+                reason = getattr(ex, "tpm_failure_reason", None)
+                reason = f"TPM: {reason}" if reason else getattr(ex, "factor_detail", None)
                 self.emit({"event": "info", "text": "The TPM did not open it"
-                           + (f" ({getattr(ex, 'factor_detail', None)})" if getattr(ex, "factor_detail", None) else "")
+                           + (f" ({reason})" if reason else "")
                            + "."})
         if self._luggage is None and not no_fido2 and Luggage.fido2_keyslots_present(path):
             self._luggage = self._open_fido2(path, accept)
@@ -885,8 +887,8 @@ class Server:
         return {"revoked": True}
 
     def keys_change_passphrase(self, slot_id=None, old=None, new=None):
-        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, a backup
-        `<file>.bak` is written first, and the KDF is reset to the current default."""
+        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, no backup
+        copy is written (the change is one database transaction), and the KDF is reset to the current default."""
         from cryptoluggage.__main__ import _short_slot_id
         lug = self._lug()
         old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
@@ -898,14 +900,12 @@ class Server:
                 raise ServeError("wrong_passphrase", "The current passphrase is not right.")
             if slot_id and found != slot_id and not found.startswith(str(slot_id)):
                 raise ServeError("keyslot_error", "That passphrase belongs to a different keyslot.")
-            backup_path = lug.path + ".bak"
-            lug.backup(backup_path, overwrite=True)
             lug.change_passphrase(new_buf)
             lug.compact(force=True)
         finally:
             _zero(old_buf)
             _zero(new_buf)
-        return {"changed": True, "backup": lug.path + ".bak"}
+        return {"changed": True}
 
     def keys_identify(self):
         """Touch a connected FIDO2 key and say which keyslot it opens."""

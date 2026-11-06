@@ -2475,8 +2475,7 @@ class Main:
                 f"{_format_version_label(best_format_version)}.\n"
                 "• A structural, one-way change (see ROADMAP.md: random node ids reshuffled on "
                 "every write, decoy writes, an ML-DSA-87 identity, a structured secret model).\n"
-                "• There is no downgrade path back.\n"
-                "• A full backup is taken first regardless.",
+                "• There is no downgrade path back; no backup copy is written (the change is all or nothing).",
                 style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
                 _confirm_prompt(confirm_text))
@@ -2492,10 +2491,8 @@ class Main:
                 return False
             warn_if_weak_passphrase(new_passphrase)
 
-            backup_path = self.luggage.path + ".bak"
-            self.luggage.backup(backup_path, overwrite=True)
-            print(f"Backed up the current luggage to {backup_path} before re-keying.")
-
+            # No backup copy is written: the re-key is a single database transaction (all or
+            # nothing), so an interruption leaves the file as it was.
             self.luggage.change_passphrase(new_passphrase)
             if needs_format_upgrade:
                 # Re-derives from new_passphrase (already the Luggage's current passphrase,
@@ -2508,7 +2505,7 @@ class Main:
                       f"{self.luggage.params.format_version} successfully.")
             else:
                 print("Passphrase changed successfully.")
-            # Re-keying rewrites every row anyway (and a full backup was just taken), so the
+            # Re-keying rewrites every row anyway, so the
             # marginal cost of also compacting is small - unlike an ordinary single-secret
             # write, which is deliberately gated behind compact()'s automatic thresholds.
             self.luggage.compact(force=True)
@@ -2521,7 +2518,7 @@ class Main:
     def upgrade_format(self, kdf: str = None) -> bool:
         """Upgrade this Luggage's on-disk format in place.
 
-        format_version 1 -> 2, keeping the same passphrase. Takes a backup first. This
+        format_version 1 -> 2, keeping the same passphrase. No backup copy is written. This
         also gives the Luggage a random master key wrapped under an initial passphrase
         keyslot and an ML-DSA-87 identity, so `key list`/`key add --password`/`sign` work on it
         afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
@@ -2544,10 +2541,7 @@ class Main:
         passphrase = getpass_bytes(prompt="Current passphrase: ")
 
         try:
-            backup_path = self.luggage.path + ".bak"
-            self.luggage.backup(backup_path, overwrite=True)
-            print(f"Backed up the current luggage to {backup_path} before upgrading.")
-
+            # No backup copy is written: the upgrade is a single database transaction.
             try:
                 self.luggage.upgrade_format(passphrase, kdf=kdf)
             except cryptoluggage.BadPasswordOrCorruptedException:
@@ -2557,8 +2551,8 @@ class Main:
                 print(f"Cannot upgrade: {ex}")
                 return False
             print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
-            # Same reasoning as key pass: the upgrade already rewrote every row and took a
-            # backup, so compacting on top of it costs comparatively little.
+            # Same reasoning as key pass: the upgrade already rewrote every row,
+            # so compacting on top of it costs comparatively little.
             self.luggage.compact(force=True)
             return True
         finally:
@@ -3322,7 +3316,7 @@ class Main:
             return False
         if not hello.get("tpm_reachable", True):
             print("A TPM access route exists, but the TPM itself did not respond: "
-                  f"{hello.get('detail', '(no detail)')}")
+                  f"{hello.get('detail') or '(no detail)'}")
             return False
 
         factor = Tpm2Factor(bind=bind, session=session, backend=backend,
@@ -3771,8 +3765,16 @@ def _tpm_status_report() -> str:
         return "\n".join(lines)
     lines.append(f"  TPM reachable: {hello.get('tpm_reachable')}")
     lines.append(f"  Parameter encryption: {hello.get('param_encryption')}")
-    if "tpm2_tools_version" in hello:
-        lines.append(f"  tpm2-tools version: {hello.get('tpm2_tools_version')}")
+    detail = hello.get("detail")
+    if not hello.get("tpm_reachable") and detail:
+        lines.append(f"  Why not: {detail}")
+    if "tpm2_tools_version" in hello or hello.get("tools_missing"):
+        version = hello.get("tpm2_tools_version", "unknown")
+        if hello.get("tools_missing"):
+            version = "not installed (sudo apt install tpm2-tools)"
+        elif version == "unknown" and not hello.get("tpm_reachable"):
+            version = "unknown (the daemon could not run them)"
+        lines.append(f"  tpm2-tools version: {version}")
     if "daemon_version" in hello:
         lines.append(f"  Daemon version: {hello.get('daemon_version')}")
     return "\n".join(lines)
@@ -3791,7 +3793,9 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     except units.UnitsError as ex:
         print(f"Cannot generate the install script: {ex}")
         sys.exit(-1)
-    script = units.build_install_script(user, group)
+    missing_tools = units.tpm_tools_missing()
+    tools_argv = units.tools_install_command() if missing_tools else None
+    script = units.build_install_script(user, group, tools_install_argv=tools_argv)
     if print_only:
         print(script)
         return
@@ -3819,6 +3823,13 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
         "users, groups, or enrolled TPM keyslots (they simply stop working until "
         "reinstalled); your passphrase (and any hardware-key keyslot) is unaffected.",
         style=_BOX_VALUE_STYLE, title="Warning")
+    if missing_tools and tools_argv:
+        print(f"The tpm2-tools programs are not installed; the script first runs: {shlex.join(tools_argv)}")
+    elif missing_tools:
+        print("The tpm2-tools programs are not installed and this distribution or package manager is "
+              "not recognised: install the tpm2-tools package for your distribution first, then run "
+              "this again. (Nothing was guessed.)")
+        sys.exit(-1)
     print(f"The install script is {len(script.splitlines())} lines (mostly the service's own Python source) "
           f"and runs via sudo.\nSHA-256 {hashlib.sha256((script + '\n').encode('utf-8')).hexdigest()}\n"
           "Read exactly what will run with `cl tpm install --print-only`; piping it to `sha256sum` gives the "
@@ -4054,6 +4065,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
     try_tpm_first = not no_tpm and cryptoluggage.Luggage.tpm_keyslots_present(expanded_path)
 
     passphrase = None
+    tpm_reason = None  # why the automatic TPM attempt failed, shown again if the passphrase fails too
     automatic_kind = None  # which automatic attempt (if any) was in flight, for the rollback retry
     try:
         luggage = None
@@ -4069,7 +4081,9 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             except cryptoluggage.BadPasswordOrCorruptedException as ex:
                 # One line naming the reason (the factor's own last_error, carried on the
                 # exception as factor_detail - never a raw traceback or raw tpm2-tools stderr).
-                reason = getattr(ex, "factor_detail", None)
+                tpm_reason = getattr(ex, "tpm_failure_reason", None)
+                reason = (f"TPM: {tpm_reason}" if tpm_reason
+                          else getattr(ex, "factor_detail", None))
                 working.finish("Error"
                                + (f" ({reason})" if reason else "")
                                + _fallback_suffix(expanded_path))
@@ -4095,6 +4109,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                                        for k in public_counts))
             _print_message_box(
                 f"This Luggage has no passphrase: it opens only with {kinds}, and that did not work.\n"
+                + (f"TPM: {tpm_reason}\n" if tpm_reason else "") +
                 "• Check that the key is plugged in (or the TPM reachable, and the firmware/boot chain "
                 "unchanged for a machine/os slot).\n"
                 "• Check that --no-fido2, --no-tpm, CRYPTOLUGGAGE_NO_FIDO2 and CRYPTOLUGGAGE_NO_TPM are "
@@ -4115,7 +4130,8 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                 try_tpm=False)
             working.unlocked()
     except cryptoluggage.BadPasswordOrCorruptedException:
-        print(f"Cannot open {luggage_path}. Is the password OK?")
+        print(f"Cannot open {luggage_path}. Is the password OK?"
+              + (f" (TPM: {tpm_reason})" if tpm_reason else ""))
         sys.exit(-1)
     except cryptoluggage.PossibleRollbackDetected as ex:
         print(str(ex))

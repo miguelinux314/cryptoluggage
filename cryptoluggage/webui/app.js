@@ -950,8 +950,8 @@ function keysTab(root) {
     const second = await promptText('Repeat the new passphrase', '', { password: true, title: 'Change passphrase' });
     if (second !== first) { await messageDialog('Passphrases do not match. Nothing was changed.'); return; }
     await guarded(async () => {
-      const r = await api.call('keys.change_passphrase', { old, new: first });
-      status(`Passphrase changed. A backup was written to ${r.backup}.`, 8000);
+      await api.call('keys.change_passphrase', { old, new: first });
+      status('Passphrase changed.', 8000);
       await refresh();
     }, { what: 'Changing the passphrase' });
   }

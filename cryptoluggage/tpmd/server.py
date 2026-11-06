@@ -184,7 +184,7 @@ def _error_response(code: str, detail: str = "") -> dict:
 
 def _handle_hello() -> dict:
     probe = tpm_ops.probe()
-    return {
+    response = {
         "v": protocol.CURRENT_PROTOCOL_VERSION, "ok": True,
         "protocol_versions": sorted(protocol.PROTOCOL_VERSIONS),
         "daemon_version": DAEMON_VERSION,
@@ -196,6 +196,13 @@ def _handle_hello() -> dict:
         # see ROADMAP.md: reported truthfully, never probed live/guessed.
         "param_encryption": False,
     }
+    # Additive fields (older clients ignore them): why the TPM is not reachable, when known.
+    if not probe.get("tpm_reachable"):
+        if probe.get("detail"):
+            response["detail"] = str(probe["detail"])[:200]
+        if probe.get("tools_missing"):
+            response["tools_missing"] = True
+    return response
 
 
 def _handle_seal(request: dict) -> dict:
@@ -232,6 +239,9 @@ def _process_job(job: _Job) -> None:
             response = _error_response("unknown_op")
     except tpm_ops.TpmOpsTimeout:
         response = _error_response("timeout", "The TPM operation timed out.")
+    except tpm_ops.TpmToolsMissing as ex:
+        print(f"cryptoluggage-tpmd: {op!r} failed: {ex}", file=sys.stderr)
+        response = _error_response("tpm_unavailable", tpm_ops.TOOLS_MISSING_DETAIL)
     except tpm_ops.TpmOpsError as ex:
         # Logged to the journal only, never to the client (see tpm_ops.TpmOpsError's own
         # docstring): its message is already a short, vetted string (tool name, exit code, a

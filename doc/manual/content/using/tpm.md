@@ -46,6 +46,11 @@ Read-only: which route this machine has (daemon / direct / none).
 $ cl tpm info -h
 ```
 
+If the `tpm2-tools` programs are missing, `cl tpm install` adds a first step to the same hashed script that installs
+the package (`apt-get install -y tpm2-tools`; best-effort `dnf`/`yum`, `zypper`, `pacman`, `apk` by distribution).
+It is **tested only on Debian/Ubuntu (apt)**. On an unknown distribution it installs nothing and asks you to install
+the `tpm2-tools` package yourself. `cl tpm info` says "not installed" when they are missing.
+
 ## Enrol
 
 ```text
@@ -62,7 +67,8 @@ $ cl key add vault.lug --tpm-machine
 `systemd-cryptenroll` TPM2 unlock. Refused for `session`. The persistent PCR-unbound level (`PERMANENT`) is
 library-only: `Tpm2Factor(bind="none")`.
 
-`cl open` tries the TPM first; `--no-tpm` / `CRYPTOLUGGAGE_NO_TPM=1` skips it.
+`cl open` tries the TPM first; `--no-tpm` / `CRYPTOLUGGAGE_NO_TPM=1` skips it. If the TPM does not open it, the
+line says why, e.g. `TPM: policy check failed (the boot state changed)` or `TPM: cryptoluggage-tpmd is not reachable`.
 
 !!! danger "While a TPM slot exists"
     Anyone who can run commands as your user on this machine opens the Luggage without typing anything. A locked

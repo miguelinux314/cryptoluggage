@@ -6,6 +6,42 @@
 - The expanded overview lists each subcommand with its mandatory arguments only; options are left to the command's own
   card (`cl <group> <subcommand> -h`), so the left column is much narrower.
 
+### Changed: a missing tpm2-tools package is named
+- When the tpm2-tools programs are not installed, the daemon now says so (`hello` gains an additive `detail` and
+  `tools_missing`; unseal/seal answer `tpm_unavailable` with the detail), instead of "the TPM itself did not respond:
+  (no detail)". The reason `tpm2-tools not installed: sudo apt install tpm2-tools` shows in the TPM unlock error
+  (`TPM: ...`), in `cl key add --tpm-*` / `cl create --tpm-*`, and in `cl tpm info` (which now says the tpm2-tools
+  version is "not installed" and why the TPM is unreachable). See the next entry for the install step.
+
+### Changed: `cl tpm install` installs tpm2-tools when it is missing
+- If any tpm2-tools program the service runs is missing from `/usr/bin`, the install script gets one extra first
+  step that installs the package (`apt-get install -y tpm2-tools` on Debian/Ubuntu/Raspbian; `dnf`/`yum`, `zypper`,
+  `pacman`, `apk` for the other families, picked from `os-release` ID / ID_LIKE and the package manager found on
+  PATH). The step is part of the script whose line count and SHA-256 are shown and which `--print-only` prints; the
+  interactive flow only names the command. With an unknown distribution or no package manager it installs nothing,
+  tells you to install the `tpm2-tools` package yourself, and stops. **Tested only on Debian/Ubuntu (apt)**; the other
+  package managers are best-effort and untested.
+
+### Fixed: the TPM daemon unit uses `PrivateTmp=yes`
+- The generated `cryptoluggage-tpmd.service` had `PrivateTmp=disconnected`, which needs systemd 256; systemd 255 (Ubuntu
+  24.04) logged "Failed to parse boolean value" on every daemon-reload and dropped the setting. It is now `PrivateTmp=yes`
+  (the daemon's scratch directory is its `RuntimeDirectory` either way). Re-run `cl tpm install` to refresh an installed unit.
+
+### Changed: a failed TPM unlock says why
+- When a TPM keyslot does not open the Luggage, the error names the reason in one short line: `TPM: policy check failed
+  (the boot state changed)`, `TPM: cryptoluggage-tpmd is not reachable`, `TPM: no access to /dev/tpmrm0`, no local key
+  on this machine, daemon busy / rate limited / timed out, a missing tpm2 tool. `cl open` shows it on the TPM attempt
+  line and again if the passphrase then fails too (`Cannot open x.lug. Is the password OK? (TPM: ...)`).
+- Python API: `BadPasswordOrCorruptedException.tpm_failure_reason` (None if no TPM factor failed); the exception text ends
+  with `(TPM: <reason>)`. Never contains secrets.
+
+### Changed: no `.bak` copy is written any more
+- `cl key pass`, `cl luggage upgrade` (and the shell `key pass` / `upgrade-format`, and the web interface's change
+  passphrase) no longer write `<file>.bak` first, so no duplicate of the crypto material is left lying around. These
+  operations are single database transactions (all or nothing; a crash leaves the file as it was), and compacting
+  uses a temp file plus atomic replace. For a deliberate snapshot use `cl luggage backup`. The `cl serve`
+  `keys.change_passphrase` reply no longer has a `backup` field.
+
 ### Changed: `cl tpm install` no longer prints the script
 - The confirmation shows the script's line count and SHA-256 instead of its ~1,300 lines. `cl tpm install --print-only`
   prints the same script (it is now identical on every run), so `cl tpm install --print-only | sha256sum` matches the hash.

@@ -106,8 +106,11 @@ class LuggageClosedError(Exception):
 class BadPasswordOrCorruptedException(Exception):
     """Attempted opening a luggage with the wrong password, or the file is
     corrupted.
+
+    ``tpm_failure_reason`` (set when an unlock was tried with a TPM factor): a short,
+    secret-free line saying why the TPM keyslot did not open (None otherwise).
     """
-    pass
+    tpm_failure_reason = None
 
 
 def _derive_master_key_bytes(password, luggage_params: "LuggageParams", length: int) -> bytes:
@@ -3381,8 +3384,11 @@ class Luggage:
         # folded into the message here, since a caller that only sees this exception (not
         # the factor instance, which - for a passphrase-less automatic attempt - it may
         # never have held a reference to at all) still deserves to know why.
-        details = "; ".join(f"{factor.slot_type}: {factor.last_error}" for factor in factors
-                            if getattr(factor, "last_error", None))
+        # A factor with a short failure_reason (the TPM) is shown as "TPM: <reason>".
+        details = "; ".join(
+            (f"TPM: {factor.failure_reason}" if getattr(factor, "failure_reason", None)
+             else f"{factor.slot_type}: {factor.last_error}")
+            for factor in factors if getattr(factor, "last_error", None))
         message = "No enrolled keyslot accepted any of the given factors."
         if details:
             message += f" ({details})"
@@ -3394,6 +3400,9 @@ class Luggage:
         factor_details = [str(f.last_error).splitlines()[0] for f in factors
                           if not isinstance(f, PassphraseFactor) and f.last_error]
         ex.factor_detail = factor_details[-1] if factor_details else None
+        # The TPM's own short, secret-free reason (None when no TPM factor failed).
+        reasons = [f.failure_reason for f in factors if getattr(f, "failure_reason", None)]
+        ex.tpm_failure_reason = reasons[-1] if reasons else None
         raise ex
 
     @staticmethod

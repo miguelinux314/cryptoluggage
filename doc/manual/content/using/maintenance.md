@@ -53,7 +53,7 @@ $ cl luggage compact -h
 
 ### upgrade
 
-Upgrades an older on-disk format in place (a backup is taken first, the passphrase stays). It also resets the
+Upgrades an older on-disk format in place (no backup copy is written, the passphrase stays). It also resets the
 KDF settings to the current strongest. A Luggage already in the current format has nothing to upgrade.
 
 ```cl-example

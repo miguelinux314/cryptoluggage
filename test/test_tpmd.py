@@ -44,6 +44,7 @@ import cryptoluggage
 from cryptoluggage import Luggage, PassphraseFactor
 from cryptoluggage.luggage import KeyslotError, BadPasswordOrCorruptedException, LuggageAEAD
 from cryptoluggage.tpmd import protocol, tpm_ops, server, units
+from cryptoluggage import tpm_keyslot as _tpm_keyslot_mod
 from cryptoluggage.tpm_keyslot import (
     Tpm2Factor, DirectBackend, DaemonBackend, select_backend, BIND_LEVELS,
     write_local_auth_secret, read_local_auth_secret, forget_local_auth_secret,
@@ -1167,8 +1168,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             out, _ = self._run(main, "key pass", getpass=[
                 bytearray(password.encode()), bytearray(new), bytearray(new)])
             self.assertIn("Passphrase changed successfully.", out)
-            self.assertTrue(os.path.exists(path + ".bak"))
-            os.remove(path + ".bak")
+            self.assertFalse(os.path.exists(path + ".bak"))
 
     # --- review additions ------------------------------------------------------------------------
 
@@ -1690,7 +1690,7 @@ class TestUnitsHardening(unittest.TestCase):
         f"ExecStart=/usr/bin/python3 -I -B {units.INSTALL_DIR}/tpmd.py",
         f"User={units.DAEMON_USER}", "SupplementaryGroups=tss",
         "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
-        "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=disconnected",
+        "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
         f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", "RuntimeDirectoryMode=0700",
         "DeviceAllow=/dev/tpmrm0 rw", "RestrictAddressFamilies=AF_UNIX",
         "RestrictNamespaces=yes", "LimitCORE=0", "SystemCallFilter=@system-service",
@@ -1729,9 +1729,17 @@ class TestUnitsHardening(unittest.TestCase):
              "Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4",
              f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
 
+    def test_private_tmp_is_a_boolean_every_systemd_parses(self):
+        """systemd 255 (Ubuntu 24.04) logs 'Failed to parse boolean value' for
+        PrivateTmp=disconnected (needs >= 256) and drops the sandboxing; the scratch dir is the
+        RuntimeDirectory anyway, so plain yes is enough."""
+        service = units.render_units("testuser", "tss")["cryptoluggage-tpmd.service"]
+        self.assertIn("PrivateTmp=yes", service.splitlines())
+        self.assertNotIn("disconnected", service)
+
     def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):
         """Regression for the dev-laptop bug (NOTE-tpmd-hello-internal-error.md): with
-        ProtectSystem=strict and a systemd < 256 that ignores 'PrivateTmp=disconnected', /tmp is
+        ProtectSystem=strict and a systemd < 256 that ignores PrivateTmp=disconnected (the old value), /tmp is
         read-only inside the daemon, so CRYPTOLUGGAGE_RUNTIME_DIR (backed by RuntimeDirectory=,
         which every systemd version honours) must be set unconditionally - the daemon must never
         depend on tempfile.gettempdir() actually being writable."""
@@ -2093,6 +2101,102 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestTpmFailureReason(FakeTpmTestCase):
+    """The unseal failure says WHY, in one short secret-free line (Tpm2Factor.failure_reason,
+    BadPasswordOrCorruptedException.tpm_failure_reason)."""
+
+    class _Backend(_tpm_keyslot_mod.Tpm2Backend):
+        def __init__(self, result=None, raises=None, last_failure=None):
+            self.result, self.raises, self.last_failure = result, raises, last_failure
+
+        def unseal(self, container, auth_secret_hex=None):
+            if self.raises:
+                raise self.raises
+            return self.result
+
+    def _wrapped(self, bind, lid, sid):
+        return Tpm2Factor(bind=bind).wrap(os.urandom(LuggageAEAD.key_length_bytes), lid, sid, {})
+
+    def _reason(self, bind, backend, lid="lid-r", sid="sid-r"):
+        wrapped = self._wrapped(bind, lid, sid)
+        factor = Tpm2Factor(bind=bind, backend=backend)
+        self.assertIsNone(factor.unwrap(wrapped, lid, sid, {}))
+        self.assertNotIn("aa" * 8, factor.failure_reason)
+        return factor.failure_reason
+
+    def test_policy_failure_machine_bound(self):
+        reason = self._reason("machine", self._Backend(result=None))
+        self.assertIn("policy check failed", reason)
+        self.assertIn("boot state changed", reason)
+
+    def test_auth_failure_unbound(self):
+        self.assertIn("authorization failed", self._reason("none", self._Backend(result=None)))
+
+    def test_daemon_unreachable(self):
+        reason = self._reason("none", self._Backend(raises=_tpm_keyslot_mod.Tpm2BackendUnavailable("x")))
+        self.assertEqual(reason, "cryptoluggage-tpmd is not reachable")
+
+    def test_daemon_codes(self):
+        for code, fragment in (("busy", "busy"), ("rate_limited", "rate limiting"),
+                               ("timeout", "timed out"), ("internal", "internal error")):
+            reason = self._reason("none", self._Backend(raises=KeyslotError(
+                f"cryptoluggage-tpmd did not unseal: {code} ()")))
+            self.assertIn(fragment, reason)
+
+    def test_direct_backend_classes(self):
+        self.assertIn("not installed", self._reason(
+            "none", self._Backend(result=None, last_failure="tool_missing")))
+        self.assertIn("/dev/tpmrm0", self._reason(
+            "none", self._Backend(result=None, last_failure="device")))
+        self.assertIn("timed out", self._reason(
+            "none", self._Backend(result=None, last_failure="timeout")))
+
+    def test_no_local_secret(self):
+        wrapped = self._wrapped("none", "lid-n", "sid-n")
+        forget_local_auth_secret("lid-n", "sid-n")
+        factor = Tpm2Factor(bind="none", backend=self._Backend(result=None))
+        self.assertIsNone(factor.unwrap(wrapped, "lid-n", "sid-n", {}))
+        self.assertIn("no local key", factor.failure_reason)
+
+    def test_no_backend_names_the_device(self):
+        factor = Tpm2Factor(bind="none")
+        with unittest.mock.patch("os.path.exists", return_value=True), \
+                unittest.mock.patch("os.access", return_value=False):
+            self.assertIn("no access to /dev/tpmrm0", factor._unavailable_reason())
+        with unittest.mock.patch("os.path.exists", return_value=False):
+            self.assertIn("/dev/tpmrm0 is missing", factor._unavailable_reason())
+
+    def test_direct_backend_classifies_ops_errors(self):
+        from cryptoluggage.tpmd import tpm_ops
+        backend = DirectBackend()
+        for exc, kind in ((tpm_ops.TpmOpsTimeout("t"), "timeout"),
+                          (tpm_ops.TpmOpsError("tpm2_load is not installed."), "tool_missing"),
+                          (tpm_ops.TpmOpsError("tpm2_createprimary exited 1: Could not open /dev/tpmrm0"), "device"),
+                          (tpm_ops.TpmOpsError("tpm2_unseal exited 1: policy"), None)):
+            with unittest.mock.patch.object(tpm_ops, "unseal", side_effect=exc):
+                self.assertIsNone(backend.unseal({}, None))
+            self.assertEqual(backend.last_failure, kind)
+
+    def test_exception_carries_reason_alongside_passphrase_failure(self):
+        path = _tmp_path()
+        password = _random_password()
+        try:
+            lug = Luggage._create_new_for_tests(path=path, passphrase=bytearray(password.encode()),
+                                                format_version=2, kdf="pbkdf2", allow_pbkdf2=True)
+            with lug:
+                lug.enroll_keyslot(Tpm2Factor(bind="machine"))
+            factor = Tpm2Factor(bind="machine", backend=self._Backend(result=None))
+            with unittest.mock.patch("cryptoluggage.tpm_keyslot.Tpm2Factor", return_value=factor):
+                with self.assertRaises(BadPasswordOrCorruptedException) as cm:
+                    Luggage(path=path, passphrase=bytearray(b"wrong-passphrase-xx"), try_tpm=True)
+            self.assertIn("policy check failed", cm.exception.tpm_failure_reason)
+            text = str(cm.exception)
+            self.assertTrue(text.startswith("No enrolled keyslot accepted any of the given factors."))
+            self.assertIn("TPM: policy check failed", text)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
 class TestInstallDoesNotDumpScript(unittest.TestCase):
     def test_install_shows_a_hash_not_the_script_and_the_script_is_reproducible(self):
         import cryptoluggage.__main__ as main_module
@@ -2115,3 +2219,168 @@ class TestInstallDoesNotDumpScript(unittest.TestCase):
                 contextlib.redirect_stdout(printed):
             main_module._cli_tpm_install(print_only=True)
         self.assertIn(hashlib.sha256(printed.getvalue().encode()).hexdigest(), shown)
+
+
+class TestTpm2ToolsMissing(FakeTpmTestCase):
+    """tpm2-tools not installed: the reason reaches hello(), the factor, `cl tpm info`, the
+    enrol message and the install note (found on a real machine)."""
+
+    HINT = "tpm2-tools not installed: sudo apt install tpm2-tools"
+
+    def setUp(self):
+        super().setUp()
+        self.empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.empty, True)
+        patcher = unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_TOOLDIR": self.empty})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_probe_names_the_missing_tools(self):
+        probe = tpm_ops.probe()
+        self.assertFalse(probe["tpm_reachable"])
+        self.assertTrue(probe["tools_missing"])
+        self.assertEqual(probe["detail"], self.HINT)
+
+    def test_daemon_hello_carries_detail_additively(self):
+        hello = server._handle_hello()
+        self.assertTrue(hello["ok"])
+        self.assertFalse(hello["tpm_reachable"])
+        self.assertEqual(hello["detail"], self.HINT)
+        self.assertTrue(hello["tools_missing"])
+        for key in ("daemon_version", "tpm2_tools_version", "profiles"):
+            self.assertIn(key, hello)
+
+    def test_daemon_unseal_answers_tpm_unavailable_with_the_hint(self):
+        sent = []
+        with unittest.mock.patch.object(server, "_send_response",
+                                        side_effect=lambda conn, payload: sent.append(payload)), \
+                unittest.mock.patch.object(server, "_close_quietly"):
+            job = server._Job(None, 0, {"op": "unseal", "container": {}})
+            with unittest.mock.patch.object(
+                    tpm_ops, "unseal", side_effect=tpm_ops.TpmToolsMissing("x is not installed.")):
+                server._process_job(job)
+        self.assertEqual(sent[0]["error"], "tpm_unavailable")
+        self.assertEqual(sent[0]["detail"], self.HINT)
+        self.assertIn("tpm_unavailable", protocol.ERROR_CODES)
+
+    def test_factor_reason_from_the_daemon_code(self):
+        reason = Tpm2Factor._daemon_error_reason(
+            f"cryptoluggage-tpmd did not unseal: tpm_unavailable ({self.HINT})")
+        self.assertEqual(reason, self.HINT)
+
+    def test_direct_backend_reason_and_hello(self):
+        backend = _tpm_keyslot_mod.DirectBackend()
+        hello = backend.hello()
+        self.assertEqual(hello["detail"], self.HINT)
+        self.assertTrue(hello["tools_missing"])
+
+    def test_status_report_says_why_the_version_is_unknown(self):
+        from cryptoluggage.__main__ import _tpm_status_report
+        backend = _tpm_keyslot_mod.DirectBackend()
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=backend):
+            report = _tpm_status_report()
+        self.assertIn("TPM reachable: False", report)
+        self.assertIn(self.HINT, report)
+        self.assertIn("tpm2-tools version: not installed (sudo apt install tpm2-tools)", report)
+
+    def test_status_report_from_a_daemon_with_unknown_version(self):
+        from cryptoluggage.__main__ import _tpm_status_report
+
+        class _B(_tpm_keyslot_mod.DaemonBackend):
+            def __init__(self):
+                pass
+
+            def hello(self):
+                return {"ok": True, "tpm_reachable": False, "param_encryption": False,
+                        "tpm2_tools_version": "unknown", "detail": "boom"}
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=_B()):
+            report = _tpm_status_report()
+        self.assertIn("Why not: boom", report)
+        self.assertIn("tpm2-tools version: unknown (the daemon could not run them)", report)
+
+
+class TestToolsInstallStep(unittest.TestCase):
+    """The distro -> tpm2-tools install command mapping and the script step (nothing runs)."""
+
+    @staticmethod
+    def _which(*present):
+        return lambda name: f"/usr/bin/{name}" if name in present else None
+
+    def test_mapping(self):
+        cases = [
+            ({"ID": "ubuntu", "ID_LIKE": "debian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "raspbian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "linuxmint", "ID_LIKE": "ubuntu debian"}, ("apt-get",), ["apt-get", "install", "-y", "tpm2-tools"]),
+            ({"ID": "fedora"}, ("dnf",), ["dnf", "install", "-y", "tpm2-tools"]),
+            ({"ID": "centos", "ID_LIKE": "rhel fedora"}, ("yum",), ["yum", "install", "-y", "tpm2-tools"]),
+            ({"ID": "opensuse-leap", "ID_LIKE": "suse opensuse"}, ("zypper",),
+             ["zypper", "--non-interactive", "install", "tpm2-tools"]),
+            ({"ID": "manjaro", "ID_LIKE": "arch"}, ("pacman",), ["pacman", "-S", "--noconfirm", "tpm2-tools"]),
+            ({"ID": "alpine"}, ("apk",), ["apk", "add", "tpm2-tools"]),
+        ]
+        for release, present, expected in cases:
+            self.assertEqual(units.tools_install_command(release, self._which(*present)), expected, release)
+
+    def test_unknown_distro_or_missing_manager_is_none(self):
+        self.assertIsNone(units.tools_install_command({"ID": "plan9"}, self._which("apt-get")))
+        self.assertIsNone(units.tools_install_command({"ID": "debian"}, self._which()))
+        self.assertIsNone(units.tools_install_command({"ID": "debian"}, lambda n: None))
+
+    def test_etc_issue_fallback(self):
+        with unittest.mock.patch("platform.freedesktop_os_release", side_effect=OSError), \
+                unittest.mock.patch("builtins.open", unittest.mock.mock_open(read_data="Ubuntu 24.04 LTS \\n \\l")):
+            self.assertEqual(units.tools_install_command(None, self._which("apt-get")),
+                             ["apt-get", "install", "-y", "tpm2-tools"])
+
+    def test_missing_tools_detection_uses_the_allow_list(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        self.assertEqual(units.tpm_tools_missing(empty), sorted(tpm_ops._TOOLS))
+        for tool in tpm_ops._TOOLS:
+            open(os.path.join(empty, tool), "w").close()
+        self.assertEqual(units.tpm_tools_missing(empty), [])
+
+    def test_script_has_the_step_only_when_asked(self):
+        plain = units.build_install_script("testuser", "tss")
+        self.assertNotIn("apt-get", plain)
+        with_step = units.build_install_script("testuser", "tss",
+                                               ["apt-get", "install", "-y", "tpm2-tools"])
+        self.assertIn("\napt-get install -y tpm2-tools\n", with_step)
+        self.assertLess(with_step.index("apt-get install"), with_step.index("systemctl daemon-reload"))
+        self.assertEqual(units.build_install_script("testuser", "tss"), plain)  # reproducible
+
+    def _install(self, missing, argv, print_only=False):
+        from cryptoluggage.__main__ import _cli_tpm_install
+        buf = io.StringIO()
+        with unittest.mock.patch("subprocess.run") as mock_run, \
+                unittest.mock.patch("cryptoluggage.tpmd.units.invoking_username", return_value="testuser"), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.device_group_name", return_value="tss"), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.tpm_tools_missing", return_value=missing), \
+                unittest.mock.patch("cryptoluggage.tpmd.units.tools_install_command", return_value=argv), \
+                unittest.mock.patch("cryptoluggage.__main__.shutil.which", return_value="/usr/bin/x"), \
+                unittest.mock.patch("os.path.isdir", return_value=True), \
+                unittest.mock.patch("prompt_toolkit.prompt", return_value="nope"):
+            with contextlib.redirect_stdout(buf):
+                try:
+                    _cli_tpm_install(print_only=print_only, uninstall=False)
+                except SystemExit:
+                    pass
+            mock_run.assert_not_called()
+        return buf.getvalue()
+
+    def test_install_flow_announces_the_step_without_printing_the_script(self):
+        out = self._install(["tpm2_unseal"], ["apt-get", "install", "-y", "tpm2-tools"])
+        self.assertIn("first runs: apt-get install -y tpm2-tools", out)
+        self.assertNotIn("#!/bin/sh", out)
+
+    def test_print_only_contains_the_step(self):
+        out = self._install(["tpm2_unseal"], ["apt-get", "install", "-y", "tpm2-tools"], print_only=True)
+        self.assertIn("apt-get install -y tpm2-tools", out)
+
+    def test_unknown_distro_aborts_cleanly_with_manual_instruction(self):
+        out = self._install(["tpm2_unseal"], None)
+        self.assertIn("install the tpm2-tools package for your distribution", out)
+
+    def test_no_step_when_nothing_is_missing(self):
+        out = self._install([], None)
+        self.assertNotIn("first runs", out)

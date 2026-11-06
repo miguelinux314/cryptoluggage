@@ -1690,7 +1690,7 @@ class TestUnitsHardening(unittest.TestCase):
         f"ExecStart=/usr/bin/python3 -I -B {units.INSTALL_DIR}/tpmd.py",
         f"User={units.DAEMON_USER}", "SupplementaryGroups=tss",
         "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
-        "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=disconnected",
+        "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
         f"RuntimeDirectory={units.RUNTIME_DIR_NAME}", "RuntimeDirectoryMode=0700",
         "DeviceAllow=/dev/tpmrm0 rw", "RestrictAddressFamilies=AF_UNIX",
         "RestrictNamespaces=yes", "LimitCORE=0", "SystemCallFilter=@system-service",
@@ -1729,9 +1729,17 @@ class TestUnitsHardening(unittest.TestCase):
              "Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4",
              f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
 
+    def test_private_tmp_is_a_boolean_every_systemd_parses(self):
+        """systemd 255 (Ubuntu 24.04) logs 'Failed to parse boolean value' for
+        PrivateTmp=disconnected (needs >= 256) and drops the sandboxing; the scratch dir is the
+        RuntimeDirectory anyway, so plain yes is enough."""
+        service = units.render_units("testuser", "tss")["cryptoluggage-tpmd.service"]
+        self.assertIn("PrivateTmp=yes", service.splitlines())
+        self.assertNotIn("disconnected", service)
+
     def test_runtime_dir_never_falls_back_to_a_sandboxed_tmp(self):
         """Regression for the dev-laptop bug (NOTE-tpmd-hello-internal-error.md): with
-        ProtectSystem=strict and a systemd < 256 that ignores 'PrivateTmp=disconnected', /tmp is
+        ProtectSystem=strict and a systemd < 256 that ignores PrivateTmp=disconnected (the old value), /tmp is
         read-only inside the daemon, so CRYPTOLUGGAGE_RUNTIME_DIR (backed by RuntimeDirectory=,
         which every systemd version honours) must be set unconditionally - the daemon must never
         depend on tempfile.gettempdir() actually being writable."""

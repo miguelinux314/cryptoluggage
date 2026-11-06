@@ -2,6 +2,11 @@
 
 ## v4.0.1 - Under development
 
+### Fixed: the TPM daemon unit uses `PrivateTmp=yes`
+- The generated `cryptoluggage-tpmd.service` had `PrivateTmp=disconnected`, which needs systemd 256; systemd 255 (Ubuntu
+  24.04) logged "Failed to parse boolean value" on every daemon-reload and dropped the setting. It is now `PrivateTmp=yes`
+  (the daemon's scratch directory is its `RuntimeDirectory` either way). Re-run `cl tpm install` to refresh an installed unit.
+
 ### Changed: a failed TPM unlock says why
 - When a TPM keyslot does not open the Luggage, the error names the reason in one short line: `TPM: policy check failed
   (the boot state changed)`, `TPM: cryptoluggage-tpmd is not reachable`, `TPM: no access to /dev/tpmrm0`, no local key

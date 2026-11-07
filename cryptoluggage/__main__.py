@@ -2627,7 +2627,7 @@ class Main:
         hardware = {}
         try:
             for slot in self.luggage.list_keyslots():
-                if slot.get("type") in ("tpm2", "fido2"):
+                if slot.get("type") in ("tpm2", "fido2", "passkey"):
                     hardware[slot["type"]] = hardware.get(slot["type"], 0) + 1
         except KeyslotError:
             pass
@@ -2639,7 +2639,8 @@ class Main:
         if hardware:
             found = " and ".join(f"{n} {name}" for name, n in (
                 ("TPM keyslot(s)", hardware.get("tpm2")),
-                ("hardware-key keyslot(s)", hardware.get("fido2"))) if n)
+                ("hardware-key keyslot(s)", hardware.get("fido2")),
+                ("passkey keyslot(s)", hardware.get("passkey"))) if n)
             message += f" This Luggage has {found} that will not be carried over."
         _print_message_box(message, style=_BOX_INFO_STYLE)
         password = getpass_bytes("New password for the backup: ")

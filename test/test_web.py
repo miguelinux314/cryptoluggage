@@ -257,7 +257,7 @@ class TestGate(Base):
                      "/..%2f..%2fetc%2fpasswd", "/static/../app.js?x=1", "/app.js/"):
             status, body, _ = self.get(path)
             self.assertIn(status, (401, 404), path)
-        self.assertEqual(set(web.STATIC_FILES), {"/", "/app.js", "/logo.js", "/style.css"})
+        self.assertEqual(set(web.STATIC_FILES), {"/", "/app.js", "/logo.js", "/passkey.js", "/style.css"})
         self.first_run()
         for path in ("/../../../../etc/passwd", "/webui/app.js", "/index.html", "/web.py", "/app.js/"):
             status, body, _ = self.get(path)
@@ -597,7 +597,7 @@ class TestPortAndLifecycle(unittest.TestCase):
                 unittest.mock.patch.object(web.WebServer, "serve_forever", interrupted):
             code = web.main(["--no-browser"], port=port, manager_path=os.path.join(directory, "m.lug"))
         self.assertEqual(code, 0)
-        self.assertIn(f"http://127.0.0.1:{port}/", out.getvalue())
+        self.assertIn(f"http://localhost:{port}/", out.getvalue())
         # the port is free again
         with socket.socket() as s:
             s.bind(("127.0.0.1", port))

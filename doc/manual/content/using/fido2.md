@@ -45,4 +45,8 @@ without the hint (an older file) tries touch-only first, then asks for the PIN a
 | `CRYPTOLUGGAGE_FIDO2_TIMEOUT=<s>` | touch deadline, default 30 s |
 | `cl key list --identify` | touch once and mark the slot this key opens |
 
+A key can also hold a **passkey** keyslot (WebAuthn `prf`, relying party `localhost`), which opens in the browser page of
+`cl gui` as well as from the command line: see [Keyslots](keyslots.md#passkeys-webauthn). It is a different credential from the one
+above and is added with `cl key add --passkey` (or from the web interface).
+
 Treat a FIDO2-only Luggage as riskier than a passphrase one: keep a passphrase you cannot lose, or enrol a second key.

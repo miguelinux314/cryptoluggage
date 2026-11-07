@@ -2,6 +2,23 @@
 
 ## v4.0.1 - Under development
 
+### Added: passkey keyslots (WebAuthn PRF, in the browser)
+- A new keyslot type, `passkey`: a WebAuthn credential used through `cl gui`, with whatever authenticator the browser
+  offers (a security key, this device's platform authenticator, a synced passkey). Its secret is the WebAuthn `prf`
+  extension's output for a per-slot salt; the page sends it to the local server, which derives the key-encryption key with
+  HKDF. The Keys tab has "passkey (this browser)" in Add key; Unlock has "Use passkey" for any luggage with one; the manager
+  luggage (the page's own lock) can be opened with one too (`/api/gate/unlock` and `first_run` take a `passkey`).
+  An authenticator without PRF support is refused at enrolment and nothing is enrolled; whether user verification (PIN or
+  biometric) was needed is recorded and asked for again at unlock.
+- `cl gui` now opens `http://localhost:10099/` instead of `http://127.0.0.1:10099/` (a passkey's relying party must be a
+  domain, so the page has to be `localhost`). The server still binds 127.0.0.1 and accepts exactly those two Host values.
+- CLI: `cl key add --passkey` enrols a passkey on a roaming FIDO2 security key (a credential for relying party `localhost`,
+  separate from the `--fido2-*` one), and `cl open` and the other openers unlock such slots with the same key. A platform
+  or synced passkey cannot be used from the command line (it never leaves the browser or the account): `cl open` says the
+  key is not there, and `cl key list` shows the slot as `passkey`. See the manual, "Keyslots".
+- Older cryptoluggage versions read these luggages: a passkey slot is an unknown slot type that simply opens nothing for
+  them, and the other keyslots keep working.
+
 ### Removed: `passgen` and the `util` group
 - `passgen` (`cl passgen`, `cl util passgen`, and the prompt command) is gone: `secret set` generates a password when the
   password answer is left blank. The `util` group is gone with it: `help` and `quit` stay as plain commands, and

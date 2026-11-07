@@ -115,7 +115,7 @@ function rightPanel({ title, text, label, note, input = false, initial = '', pas
       el('div', { class: 'btngroup' }, no && !groups ? el('button', { text: no, onclick: cancel }) : null,
         options || groups ? null : el('button', { class: danger ? 'danger' : '', text: yes, onclick: accept })));
     host.replaceChildren(panel);
-    (field || panel.querySelector('button:last-child')).focus();
+    (field || panel.querySelector('button:not([disabled])'))?.focus();
   });
 }
 function confirmDialog(text, { yes = 'OK', danger = false, title = 'Please confirm' } = {}) {
@@ -831,12 +831,13 @@ async function showFront(message) {
       showFront(`Forgot ${basename(gone)}.`);
     }, { what: 'Forgetting the luggage' }) });
   const lock = el('button', { class: 'block kind reset lockbtn', text: 'Lock GUI', title: 'Lock the GUI', onclick: () => lockGui() });
-  const reset = el('button', { class: 'block kind reset', text: 'Reset GUI', title: 'Set the GUI up again', onclick: () => resetGui() });
+  const reset = el('button', { class: 'block kind reset', title: 'Set the GUI up again', onclick: () => resetGui() },
+    el('span', { class: 'xicon', text: '\u2715' }), 'Reset GUI');
   render(el('div', { class: 'front' }, logoBlock(
     el('div', { class: 'blocks groups frontgroup first' }, el('div', { class: 'comborow' }, forget, combo, browse), openButton),
     el('div', { class: 'blocks groups frontgroup' }, el('button', { class: 'block', text: 'Create luggage', onclick: createFlow })),
     errorLine, el('div', { class: 'bottomrow', 'data-footer': '1' },
-      el('span', { class: 'luggagebar' }, lock, idleBar(() => lockGui('Idle for 5 minutes'), 'Time left before the GUI locks itself')), reset))));
+      el('span', { class: 'luggagebar' }, reset, idleBar(() => lockGui('Idle for 5 minutes'), 'Time left before the GUI locks itself')), lock))));
 }
 
 async function lockGui(reason) {
@@ -1042,20 +1043,20 @@ function showMain() {
   const footer = el('div', { class: 'bottomrow', 'data-footer': '1' },
     el('span', { class: 'luggagebar' },
       el('span', { class: 'luggagename', text: state.name, title: tilde(state.path), onclick: () => go('keys') }),
-      el('button', { class: 'block kind reset', text: 'Lock luggage', title: 'Close this luggage and go back to the list', onclick: () => guardedLock() }),
       idleBar()),
     el('span', { class: 'rightpair' },
+      el('button', { class: 'block kind reset', text: 'Lock luggage', title: 'Close this luggage and go back to the list', onclick: () => guardedLock() }),
       el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock the luggage and the GUI', onclick: () => guardedLockGui() })));  render(el('div', { class: 'front' }, logoBlockWide(mainBody(left, right), footer)));
   go('secrets');
   bumpIdle();
 }
-async function guardedLock() {
-  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
-  lock();
-}
 async function guardedLockGui() {
   if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
   lockGui();
+}
+async function guardedLock() {
+  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
+  lock();
 }
 
 // ---------------------------------------------------------------- Secrets tab
@@ -1471,10 +1472,7 @@ function keysTab(leftRoot, rightRoot) {
   }
   function drawDetail() {
     const sl = slotOf(k.selected);
-    const isFido = (x) => String(x.type).startsWith('fido2');
-    const hasFido = (k.data ? k.data.slots : []).some(isFido);
     const group = (...buttons) => buttons.some(Boolean) ? el('div', { class: 'rgroup' }, ...buttons.filter(Boolean)) : null;
-    const identify = el('button', { class: 'block', text: 'Identify FIDO2 key', title: 'Touch a FIDO2 key to see which keyslot it opens (cl key list --identify)', onclick: identifyKey });
     if (!sl) {
       const i = k.data ? k.data.info : null;
       metaBox.replaceChildren(el('div', { class: 'meta' }, el('pre', { class: 'logo openlock' }, tidyArt(window.LOGO_PADLOCK_OPEN)),
@@ -1484,14 +1482,14 @@ function keysTab(leftRoot, rightRoot) {
           ['File size', humanSize(i.file_size_bytes)], ['Keyslots', k.data.summary],
           ['Unlocked with', k.data.slots.filter((x) => x.opened_this_session).map((x) => x.type).join(', ')],
           ['Rollback', k.data.rollback.status]])] : [])));
-      detail.replaceChildren(...[group(hasFido ? identify : null), group(el('button', { class: 'block', text: 'Compact', onclick: compactLuggage,
+      detail.replaceChildren(...[group(el('button', { class: 'block', text: 'Compact', onclick: compactLuggage,
         title: 'Rewrite the file without the space freed by deleted secrets and files' }))].filter(Boolean));
       return;
     }
     metaBox.replaceChildren(el('div', { class: 'meta' }, el('div', { class: 'fname', text: 'Keyslot ' + sl.id }),
       kvTable([['Type', sl.type, true], ['Device', sl.device], ['Host', sl.host], ['Difficulty', sl.difficulty],
         ['Details', sl.details], ['Created (UTC)', sl.created], ['Opened this session', sl.opened_this_session ? 'yes' : '']])));
-    detail.replaceChildren(...[group(isFido(sl) ? identify : null),
+    detail.replaceChildren(...[
       group(['passphrase', 'password'].includes(sl.type) ? el('button', { class: 'block', text: 'Change passphrase...', onclick: changePass }) : null,
         el('button', { class: 'block danger', text: 'Remove', onclick: removeKey })),
       group(el('button', { class: 'block', text: 'Back', title: 'Back to the luggage information', onclick: () => { k.selected = null; drawList(); drawDetail(); } }))].filter(Boolean));
@@ -1572,17 +1570,6 @@ function keysTab(leftRoot, rightRoot) {
         : `Nothing to compact: only ${humanSize(r.reclaimable_before)} reclaimable.`);
     }, { what: 'Compacting' });
   }
-  async function identifyKey() {
-    note('Touch the key you want to identify...', 0);
-    await guarded(async () => {
-      const r = await api.call('keys.identify');
-      k.highlight = r.slot_id;
-      if (r.slot_id) k.selected = r.slot_id;
-      await refresh();
-      note(r.slot_id ? `The connected key opens keyslot ${r.id}.` : 'No enrolled keyslot is opened by the connected key.');
-    }, { what: 'Identifying' });
-  }
-
   leftRoot.append(list, el('div', { class: 'head addbar' }, el('button', { text: 'Add keyslot', title: 'Add a keyslot', onclick: addKey })));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot()));
   tabCleanup = () => true;

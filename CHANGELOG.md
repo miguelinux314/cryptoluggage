@@ -14,6 +14,14 @@
   `cl sign export-identity` (and the prompt's) is gone: `cl info <luggage> --identity > identity.pub` prints just the
   identity public key (no passphrase), and `cl verify --luggage-path` needs no passphrase either.
 
+### Changed: several FIDO2 keys connected at once
+- Opening with touch only (`cl open`, the GUI) no longer refuses when more than one FIDO2 key is connected: each key waits
+  for a touch in its own thread, the first touched key opens the luggage and the waits on the others are cancelled
+  (`Fido2Factor(race=True)`; `Fido2Factor.device()` then returns the list of keys to hand over). A key without a
+  cryptoluggage credential answers with no touch. A PIN is never offered in a race, so a PIN-protected open and enrolling a
+  key still refuse with several keys connected (`--fido2-device N` picks one).
+- The GUI's Keyslots tab no longer has an "Identify FIDO2 key" button (`cl key list --identify` remains).
+
 ### Changed: web interface main view (open luggage)
 - The open luggage is shown in the framed block, twice as wide, in two columns with a draggable divider (each column keeps
   between 1/3 and 2/3 of the width). The left column has four tabs (Secrets, Files, Signatures, Keyslots), a search bar and

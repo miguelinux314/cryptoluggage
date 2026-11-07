@@ -3726,7 +3726,7 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
     if not cryptoluggage.Luggage.fido2_keyslots_present(expanded_path):  # gate 1
         return None
     interaction = interaction or CliFido2Interaction()
-    factor = Fido2Factor(interaction=interaction, allow_low_pin_retries=force_fido2,
+    factor = Fido2Factor(interaction=interaction, allow_low_pin_retries=force_fido2, race=True,
                          device_source=_fido2_device_source_for_index(fido2_device_index))
     try:
         factor.info()  # gate 2 (device enumeration/refusal lives in Fido2Factor itself)

@@ -17,6 +17,7 @@ Logging: this module logs method names and error codes to stderr, never params, 
 """
 import base64
 import contextlib
+import hmac
 import io
 import json
 import os
@@ -33,6 +34,9 @@ from cryptoluggage.luggage import (
     BadPasswordOrCorruptedException, PossibleRollbackDetected, LuggageInUseError,
     InvalidLuggageParamsError, LuggageClosedError, LuggageIntegrityError)
 from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction, Fido2NotAvailableError
+from cryptoluggage.passkey_keyslot import (
+    PasskeyFactor, PASSKEY_RP_ID, PRF_OUTPUT_BYTES, SALT_BYTES, MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES,
+    PASSKEY_ATTACHMENTS, b64decode as _passkey_b64decode, b64encode as _passkey_b64encode, public_passkeys_of)
 
 PROTOCOL_VERSION = 1
 PROMPT_TIMEOUT_SECONDS = 300
@@ -43,8 +47,9 @@ _IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
-CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")
-ADD_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "tpm-session")
+CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "passkey")
+ADD_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "tpm-session", "passkey")
+PASSKEY_PARAM_KEYS = ("credential_id", "prf", "salt", "prf_check", "uv", "uv_check", "attachment")
 GENERATE_KINDS = {
     "safe64": (64, "safe"), "alpha32": (32, "alpha"), "full32": (32, "full"), "alpha16": (16, "alpha"),
 }
@@ -312,6 +317,60 @@ class Server:
                            device_source=self._fido2_device_source, **kwargs)
 
     @staticmethod
+    def _passkey_unlock_factor(passkey) -> PasskeyFactor:
+        """The factor for opening with a browser-computed PRF output: {"credential_id", "prf"} (base64). Nothing else is
+        read. A malformed payload is `bad_params` (a page never sends one): it is not a wrong key, so it is not throttled."""
+        if not isinstance(passkey, dict):
+            raise ServeError("bad_params", "passkey must be an object.")
+        try:
+            credential_id = _passkey_b64decode(passkey.get("credential_id"), "credential_id",
+                                               MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES)
+            prf = bytearray(_passkey_b64decode(passkey.get("prf"), "prf", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
+        except KeyslotError as ex:
+            raise ServeError("bad_params", str(ex))
+        try:
+            return PasskeyFactor(credential_id, prf)
+        except KeyslotError as ex:
+            raise ServeError("bad_params", str(ex))
+        finally:
+            _zero(prf)
+
+    @staticmethod
+    def _passkey_enrol_factor(passkey) -> PasskeyFactor:
+        """The factor for ENROLLING a passkey. The page sends the PRF output twice (`prf`, then `prf_check` from a second
+        assertion over the same salt) and the user-verification flag seen each time: all must agree, or nothing is enrolled
+        (a credential that does not reproduce its secret would lock the data away)."""
+        if not isinstance(passkey, dict):
+            raise ServeError("bad_params", "passkey must be an object.")
+        try:
+            credential_id = _passkey_b64decode(passkey.get("credential_id"), "credential_id",
+                                               MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES)
+            salt = _passkey_b64decode(passkey.get("salt"), "salt", SALT_BYTES, SALT_BYTES)
+            prf = bytearray(_passkey_b64decode(passkey.get("prf"), "prf", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
+            check = bytearray(_passkey_b64decode(passkey.get("prf_check"), "prf_check", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
+        except KeyslotError as ex:
+            raise ServeError("bad_params", str(ex))
+        try:
+            uv, uv_check = passkey.get("uv"), passkey.get("uv_check")
+            if not isinstance(uv, bool) or not isinstance(uv_check, bool):
+                raise ServeError("bad_params", "uv and uv_check must be true or false.")
+            if not hmac.compare_digest(bytes(prf), bytes(check)) or uv != uv_check:
+                raise ServeError("passkey_unstable", "The passkey did not give the same secret twice (or changed its "
+                                 "user verification between the two touches). It cannot be used as a keyslot. "
+                                 "Nothing was enrolled.")
+            if len(set(prf)) == 1:
+                raise ServeError("passkey_unstable", "The passkey returned a constant secret. Nothing was enrolled.")
+            attachment = passkey.get("attachment")
+            try:
+                return PasskeyFactor(credential_id, prf, salt=salt, uv=uv,
+                                     attachment=attachment if attachment in PASSKEY_ATTACHMENTS else None)
+            except KeyslotError as ex:
+                raise ServeError("bad_params", str(ex))
+        finally:
+            _zero(prf)
+            _zero(check)
+
+    @staticmethod
     def _expand(path) -> str:
         if not isinstance(path, str) or not path:
             raise ServeError("bad_params", "A path is required.")
@@ -381,6 +440,9 @@ class Server:
         out["has_passphrase"] = ("passphrase" in kinds) if counts is not None else True
         out["has_fido2"] = "fido2" in kinds
         out["has_tpm"] = "tpm2" in kinds
+        out["has_passkey"] = "passkey" in kinds
+        out["passkeys"] = Luggage.public_passkeys(path) if "passkey" in kinds else []
+        out["passkey_rp_id"] = PASSKEY_RP_ID
         # The PIN field is shown only when every FIDO2 slot's hint says "required".
         out["pin_likely"] = bool(hints) and all(h == "required" for h in hints)
         return out
@@ -401,7 +463,7 @@ class Server:
                 "unlocked_with": getattr(lug, "_unlocked_slot_type", None),
                 "name": os.path.basename(lug.path)}
 
-    def luggage_open(self, path, passphrase=None, accept_rollback=None):
+    def luggage_open(self, path, passphrase=None, accept_rollback=None, passkey=None):
         """Tries the keyslots in the CLI's order: TPM, then a FIDO2 key, then the passphrase. With a
         `passphrase` param only the passphrase is tried (one shot: a wrong one is error
         `wrong_passphrase`, for an inline retry). Without one and nothing hardware worked, a
@@ -416,6 +478,21 @@ class Server:
         no_fido2 = bool(os.environ.get("CRYPTOLUGGAGE_NO_FIDO2"))
         if not os.path.exists(path):
             raise FileNotFoundError(f"Luggage file {path!r} does not exist.")
+        if passkey is not None:
+            # The page computed the WebAuthn PRF output; this is the only try (the gate's throttle counts a failure).
+            if passphrase is not None:
+                raise ServeError("bad_params", "Give a passphrase or a passkey, not both.")
+            factor = self._passkey_unlock_factor(passkey)
+            try:
+                try:
+                    self._luggage = Luggage(path=path, passphrase=None, try_fido2=False, try_tpm=False,
+                                            accept_rollback=accept, extra_factors=[factor])
+                except BadPasswordOrCorruptedException:
+                    raise ServeError("unlock_failed", "That passkey does not open this Luggage.")
+            finally:
+                factor.clear()
+            self._opened_with = "passkey"
+            return self._open_summary()
         if passphrase is not None:
             buf = _as_bytearray(passphrase)
             try:
@@ -443,6 +520,10 @@ class Server:
         if self._luggage is None and not no_fido2 and Luggage.fido2_keyslots_present(path):
             self._luggage = self._open_fido2(path, accept)
         if self._luggage is None:
+            if counts is not None and "passphrase" not in counts and "passkey" in counts:
+                raise ServeError("passkey_required",
+                                 "This Luggage opens with a passkey (and nothing else that worked here): use it in the page.",
+                                 passkeys=Luggage.public_passkeys(path))
             if counts is not None and "passphrase" not in counts:
                 kinds = " or ".join(sorted("a FIDO2 security key" if k == "fido2" else
                                            "this machine's TPM" if k == "tpm2" else k for k in counts))
@@ -484,7 +565,7 @@ class Server:
             self.emit({"event": "info", "text": f"The security key did not open it ({ex})."})
             return None
 
-    def luggage_create(self, path, kind, passphrase=None, confirm=None):
+    def luggage_create(self, path, kind, passphrase=None, confirm=None, passkey=None):
         if self._luggage is not None:
             raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
         if kind not in CREATE_KINDS:
@@ -502,6 +583,17 @@ class Server:
                 _zero(buf)
             self._opened_with = "passphrase"
             return self._open_summary()
+        if kind == "passkey":
+            if confirm != self._PASSKEY_WORD:
+                raise ServeError("confirmation_required", f"Type {self._PASSKEY_WORD} to confirm.",
+                                 word=self._PASSKEY_WORD, warning=self._hardware_create_warning(kind))
+            factor = self._passkey_enrol_factor(passkey)
+            try:
+                self._luggage = self._create_passkey_only(path, factor)
+            finally:
+                factor.clear()
+            self._opened_with = "passkey"
+            return self._open_summary()
         # Hardware-only: the CLI's flow (cl create --fido2-nopin ...): throw-away passphrase, enrol, reopen
         # with only the new factor, then revoke the throw-away slot. The warning box + HARDWARE word are the
         # CLI's for the TPM; a FIDO2 key's touch is the confirmation.
@@ -516,10 +608,20 @@ class Server:
         """The CLI's box for creating a hardware-only Luggage, and the word to type (None: the touch confirms)."""
         if kind not in CREATE_KINDS or kind == "password":
             return {"warning": None, "word": None}
-        return {"warning": self._hardware_create_warning(kind), "word": "HARDWARE" if kind.startswith("tpm") else None}
+        return {"warning": self._hardware_create_warning(kind),
+                "word": self._PASSKEY_WORD if kind == "passkey" else "HARDWARE" if kind.startswith("tpm") else None}
+
+    _PASSKEY_WORD = "PASSKEY"
 
     @staticmethod
     def _hardware_create_warning(kind) -> str:
+        if kind == "passkey":
+            return ("NO passphrase: only this passkey will open this Luggage.\n"
+                    "• Anyone who can use the passkey (touch, PIN or fingerprint, as it asks) can open it.\n"
+                    "• If the passkey is lost or deleted (a security key lost or reset; an account or device whose "
+                    "synced passkeys are gone) the data is gone for good.\n"
+                    "• It opens only in the browser page, on this machine (localhost); a passkey in your device or "
+                    "account cannot be used from the command line.")
         fido = kind.startswith("fido2")
         what = "this security key" if fido else "this machine's TPM"
         if fido:
@@ -590,6 +692,42 @@ class Server:
                 raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). The new file was deleted.")
             raise ServeError("create_failed", f"Hardware-only Luggage NOT created "
                              f"({type(ex).__name__}: {ex}). The new file was deleted.")
+        finally:
+            _zero(throwaway)
+
+    def _create_passkey_only(self, path, factor: PasskeyFactor):
+        """A Luggage opened only by this passkey: a throw-away passphrase slot, the passkey slot, a reopen with the passkey
+        alone (proves the slot opens it with the secret just checked), then the throw-away slot is revoked. The new file is
+        deleted on any failure."""
+        import secrets as _secrets
+        from cryptoluggage.__main__ import _remove_failed_creation
+        throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
+        lug = None
+        try:
+            lug = Luggage.create_new(path=path, passphrase=throwaway)
+            passphrase_slot = lug.list_keyslots()[0]["slot_id"]
+            new_slot = lug.enroll_keyslot(factor)
+            lug.close()
+            lug = None
+            lug = Luggage(path=path, passphrase=None, try_fido2=False, try_tpm=False, extra_factors=[factor])
+            if getattr(lug, "_unlocked_slot_id", new_slot) != new_slot:
+                raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
+            lug.revoke_keyslot(passphrase_slot)
+            remaining = lug.list_keyslots()
+            if len(remaining) != 1 or remaining[0].get("type") != "passkey":
+                raise ServeError("create_failed", "The final keyslot list is not exactly one passkey slot.")
+            result, lug = lug, None
+            return result
+        except BaseException as ex:
+            if lug is not None:
+                try:
+                    lug.close()
+                except Exception:
+                    pass
+            _remove_failed_creation(path)
+            if isinstance(ex, ServeError):
+                raise ServeError(ex.code, f"Luggage NOT created ({ex.message}). The new file was deleted.")
+            raise ServeError("create_failed", f"Luggage NOT created ({type(ex).__name__}: {ex}). The new file was deleted.")
         finally:
             _zero(throwaway)
 
@@ -802,6 +940,10 @@ class Server:
                 details.append("touch + PIN" if pin_slot else "touch only")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
+            elif kind == "passkey":
+                details.append("browser; " + ("touch + PIN/biometric" if slot.get("uv") == "required" else "touch only"))
+                if slot.get("attachment"):
+                    details.append("this device" if slot.get("attachment") == "platform" else "security key")
             counts[slot.get("type")] = counts.get(slot.get("type"), 0) + 1
             created = str(slot.get("creation_date") or slot.get("created") or "-")
             created = created[:16].replace("T", " ") if len(created) >= 16 else created
@@ -823,6 +965,12 @@ class Server:
         "fido2-pin": ("Opening will need this key, a touch and its PIN.\n"
                       "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
                       "so keep another way in.", "TRUST"),
+        "passkey": ("Opening will need this passkey (touch, PIN or fingerprint, as the authenticator asks) in the "
+                    "browser page.\n"
+                    "• It opens only in the page on localhost, never from the command line unless it is on a "
+                    "roaming security key.\n"
+                    "• A security key that is lost or reset, or a synced passkey whose account or device is gone, "
+                    "disables its slot, so keep another way in.", "TRUST"),
         "tpm-machine": ("This enrols this machine's TPM as a way to open the Luggage.\n"
                         "• The master key is sealed in the TPM, together with a local secret kept outside the "
                         "Luggage (never copied with it).\n"
@@ -860,7 +1008,7 @@ class Server:
         text, word = self._KEY_WARNINGS[kind]
         return {"warning": text, "word": word}
 
-    def keys_add(self, kind, passphrase=None, confirm=None):
+    def keys_add(self, kind, passphrase=None, confirm=None, passkey=None):
         """Enrols a key. Hardware kinds need `confirm` to be the CLI's typed word (see keys.warning);
         touch / PIN prompts are events."""
         lug = self._lug()
@@ -878,6 +1026,16 @@ class Server:
         text, word = self._KEY_WARNINGS[kind]
         if confirm != word:
             raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=text)
+        if kind == "passkey":
+            factor = self._passkey_enrol_factor(passkey)
+            try:
+                if any(item["credential_id"] == _passkey_b64encode(factor.credential_id)
+                       for item in public_passkeys_of(lug._v2_read_keyslots())):
+                    raise ServeError("keyslot_error", "That passkey is already a keyslot of this Luggage.")
+                slot_id = lug.enroll_keyslot(factor)
+            finally:
+                factor.clear()
+            return {"slot_id": slot_id, "enrolled": True}
         main = self._make_main()
         before = {s["slot_id"] for s in lug.list_keyslots()}
         if kind.startswith("fido2"):

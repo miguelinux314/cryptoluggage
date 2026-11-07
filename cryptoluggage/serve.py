@@ -156,6 +156,7 @@ class Server:
         self._luggage = None
         self._main = None
         self._opened_with = None
+        self._fido2_failure = None
         self.capture_stdout = True      # False for the web layer (several workers share one process)
 
     # ---- transport -------------------------------------------------------------------------------
@@ -334,6 +335,7 @@ class Server:
             "luggage.create": self.luggage_create,
             "luggage.open": self.luggage_open,
             "luggage.close": self.luggage_close,
+            "luggage.compact": self.luggage_compact,
             "luggage.strength": self.luggage_strength,
             "luggage.create_warning": self.luggage_create_warning,
             "secrets.list": self.secrets_list,
@@ -450,8 +452,14 @@ class Server:
             else:
                 if no_fido2 or not Luggage.fido2_keyslots_present(path):
                     raise ServeError("unlock_failed", "There is no security-key keyslot to try.")
+                self._fido2_failure = None
                 self._luggage = self._open_fido2(path, accept, pin=pin if isinstance(pin, str) and pin else None)
                 if self._luggage is None:
+                    kind, text = self._fido2_failure or ("other", "The security key did not open it.")
+                    if kind == "touch_timeout":
+                        raise ServeError("touch_timeout", "No touch in time. Try again.")
+                    if kind == "no_key":
+                        raise ServeError("no_key", "No FIDO2 security key found. Plug it in and try again.")
                     raise ServeError("unlock_failed", "The security key did not open it.")
             self._opened_with = getattr(self._luggage, "_unlocked_slot_type", None)
             return self._open_summary()
@@ -501,6 +509,7 @@ class Server:
         try:
             factor.info()
         except (Fido2NotAvailableError, KeyslotError) as ex:
+            self._fido2_failure = ("no_key", f"No usable security key: {ex}")
             self.emit({"event": "info", "text": f"No usable security key: {ex}"})
             return None
         try:
@@ -509,6 +518,10 @@ class Server:
                            fido2_device=factor.device())
         except BadPasswordOrCorruptedException as ex:
             _reject_pin_if_needed(interaction, ex)
+            detail = f"{getattr(ex, 'factor_detail', None) or ex}"
+            # No touch in time, or a cancelled wait, tested no credential: it is not a wrong guess.
+            kind = "touch_timeout" if ("no touch within" in detail or "cancelled" in detail) else "other"
+            self._fido2_failure = (kind, f"The security key did not open it ({detail}).")
             self.emit({"event": "info", "text": f"The security key did not open it ({ex})."})
             return None
 
@@ -924,7 +937,7 @@ class Server:
         text, word = self._KEY_WARNINGS[kind]
         return {"warning": text, "word": word}
 
-    def keys_add(self, kind, passphrase=None, confirm=None):
+    def keys_add(self, kind, passphrase=None, confirm=None, allow_empty=False):
         """Enrols a key. Hardware kinds need `confirm` to be the CLI's typed word (see keys.warning);
         touch / PIN prompts are events."""
         lug = self._lug()
@@ -933,7 +946,7 @@ class Server:
         if kind == "password":
             buf = _as_bytearray(passphrase)
             try:
-                if not buf:
+                if not buf and not allow_empty:
                     raise ServeError("bad_params", "The passphrase is empty.")
                 slot_id = lug.enroll_keyslot(PassphraseFactor(buf))
             finally:
@@ -992,14 +1005,19 @@ class Server:
         lug.revoke_keyslot(slot_id)
         return {"revoked": True}
 
-    def keys_change_passphrase(self, slot_id=None, old=None, new=None):
+    def luggage_compact(self, force=True):
+        """Reclaim unused space in the file (the CLI's `compact`): {"compacted", "size_before", "size_after",
+        "reclaimable_before"}."""
+        return self._lug().compact(force=bool(force))
+
+    def keys_change_passphrase(self, slot_id=None, old=None, new=None, allow_empty=False):
         """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, no backup
         copy is written (the change is one database transaction), and the KDF is reset to the current default."""
         from cryptoluggage.__main__ import _short_slot_id
         lug = self._lug()
         old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
         try:
-            if not new_buf:
+            if not new_buf and not allow_empty:
                 raise ServeError("bad_params", "The new passphrase is empty.")
             found = lug.find_keyslot_for_factor(PassphraseFactor(old_buf))
             if found is None:
@@ -1031,7 +1049,9 @@ class Server:
         with open(os.path.expanduser(path), "rb") as f:
             return f.read()
 
-    def sign_sign(self, virtual_path=None, disk_path=None):
+    def sign_sign(self, virtual_path=None, disk_path=None, signature_path=None, overwrite=False):
+        """Sign a file. With `signature_path` the record is also written there (JSON, like `cl sign`); an existing file is
+        refused with the code "exists" unless `overwrite`."""
         lug = self._lug()
         if (virtual_path is None) == (disk_path is None):
             raise ServeError("bad_params", "Give exactly one of virtual_path or disk_path.")
@@ -1042,10 +1062,29 @@ class Server:
             message = bytes(message)
         else:
             message = self._read_bytes(disk_path)
-        return lug.sign_identity(message)
+        record = lug.sign_identity(message)
+        if signature_path is not None:
+            path = os.path.expanduser(signature_path)
+            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
+            try:
+                fd = os.open(path, flags, 0o644)
+            except FileExistsError:
+                raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
+            except OSError as ex:
+                raise ServeError("io_error", f"Cannot write {signature_path!r}: {ex.strerror or ex}.")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, indent=2)
+                handle.write("\n")
+        return record
 
-    def sign_verify(self, disk_path, record, public_key=None):
-        """`record` is the JSON object (or its text). Without `public_key` the open Luggage's identity is used."""
+    def sign_verify(self, disk_path, record=None, public_key=None, signature_path=None):
+        """`record` is the JSON object (or its text), or `signature_path` a file holding it. Without `public_key` the open
+        Luggage's identity is used."""
+        if signature_path is not None:
+            try:
+                record = self._read_bytes(signature_path).decode("utf-8")
+            except (OSError, UnicodeDecodeError) as ex:
+                raise ServeError("io_error", f"Cannot read {signature_path!r}: {getattr(ex, 'strerror', None) or ex}.")
         if isinstance(record, str):
             try:
                 record = json.loads(record)

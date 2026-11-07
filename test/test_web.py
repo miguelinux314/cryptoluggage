@@ -153,7 +153,7 @@ class TestGate(Base):
             self.assertEqual(status, 401, path)
         post_paths = ["/api/luggage.open", "/api/luggage.create", "/api/secrets.list", "/api/secrets.get",
                       "/api/files.tree", "/api/keys.add", "/api/sign.sign", "/api/session.lock",
-                      "/api/recents.pin", "/api/recents.delete", "/api/disk.read_text", "/api/disk.write_text", "/api/disk.choose_file",
+                      "/api/recents.pin", "/api/recents.add", "/api/recents.delete", "/api/disk.read_text", "/api/disk.write_text", "/api/disk.choose_file", "/api/disk.choose_folder", "/api/disk.check_new",
                       "/api/luggage.provide", "/api/nope.nothing", "/api/app.version", "/api/luggage.info"]
         for path in post_paths:
             status, reply, _ = self.post(path, {"path": "/etc/passwd"})
@@ -534,6 +534,55 @@ class TestSessionAndRecents(Base):
         self.ok("/api/session.lock")
         self.assertNotIn(b.encode(), open(self.webui_path, "rb").read())      # encrypted at rest
 
+    def test_reloading_the_page_closes_the_open_luggage(self):
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.assertEqual(self.ok("/api/luggage.info", {"path": path})["name"], "a.lug")
+        self.assertEqual(self.get("/")[0], 200)          # F5: the page is loaded again
+        self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
+        # it can be opened again straight away, and the GUI session is still valid
+        self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})["name"], "a.lug")
+
+    def test_general_settings_persist_in_the_webui_luggage(self):
+        self.assertEqual(self.ok("/api/settings.get", {}), {})
+        self.assertEqual(self.ok("/api/settings.set", {"key": "idle_pause", "value": True}), {"idle_pause": True})
+        status, reply, _ = self.post("/api/settings.set", {"key": "nonsense", "value": 1})
+        self.assertEqual(status, 400)
+        self.ok("/api/session.lock")
+        self.clock.t += 10
+        self.assertEqual(self.unlock()[0], 200)
+        self.assertEqual(self.ok("/api/settings.get", {}), {"idle_pause": True})
+
+    def test_a_luggage_made_without_a_passphrase_is_remembered_as_such(self):
+        path = os.path.join(self.root, "open.lug")
+        status, reply, _ = self.post("/api/luggage.create", {"path": path, "kind": "none"})
+        self.assertEqual((status, reply["error"]["code"], reply["error"]["word"]), (400, "confirmation_required", "OPEN"))
+        self.assertIn("anyone who can read the file", reply["error"]["warning"].lower())   # a real luggage: the harsh wording
+        self.ok("/api/luggage.create", {"path": path, "kind": "none", "confirm": "OPEN"})
+        self.ok("/api/luggage.close", {})
+        self.assertTrue(self.ok("/api/luggage.info", {"path": path})["empty_passphrase"])
+        self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": ""})["name"], "open.lug")
+        self.ok("/api/luggage.close", {})
+        other = self.make_luggage("normal.lug")
+        self.ok("/api/luggage.open", {"path": other, "passphrase": PASS})
+        self.ok("/api/luggage.close", {})
+        self.assertFalse(self.ok("/api/luggage.info", {"path": other})["empty_passphrase"])
+
+    def test_browser_list_hides_vanished_recents_and_browsed_files_are_added(self):
+        a = self.make_luggage("a.lug")
+        b = self.make_luggage("b.lug")
+        self.ok("/api/luggage.open", {"path": a, "passphrase": PASS})
+        self.ok("/api/luggage.close", {})
+        listing = self.ok("/api/browser.list", verb="GET")
+        self.assertEqual(listing["home"], os.path.expanduser("~"))
+        self.assertEqual([r["path"] for r in listing["recents"]], [a])
+        self.assertEqual(self.ok("/api/recents.add", {"path": b})["path"], b)       # browsed: listed without opening
+        self.assertEqual(sorted(r["path"] for r in self.ok("/api/browser.list", verb="GET")["recents"]), sorted([a, b]))
+        status, reply, _ = self.post("/api/recents.add", {"path": os.path.join(self.root, "nope.lug")})
+        self.assertEqual(status, 404)
+        os.remove(a)
+        self.assertEqual([r["path"] for r in self.ok("/api/browser.list", verb="GET")["recents"]], [b])   # gone: hidden
+
     def test_browser_lists_lug_files_under_the_root(self):
         self.make_luggage("one.lug")
         self.make_luggage("sub/dir/two.lug")
@@ -580,6 +629,47 @@ class TestSessionAndRecents(Base):
              unittest.mock.patch.object(web.subprocess, "run",
                                         return_value=unittest.mock.Mock(returncode=1, stdout="")):
             self.assertEqual(self.ok("/api/disk.choose_file", {}), {"path": None})        # cancelled
+
+    def test_choose_folder_asks_only_for_a_folder(self):
+        folder = os.path.join(self.root, "somewhere")
+
+        def fake_run(command, **kwargs):
+            self.last_command = command
+            return unittest.mock.Mock(returncode=0, stdout=folder + "\n")
+        with unittest.mock.patch.object(web.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n == "zenity" else None), \
+             unittest.mock.patch.object(web.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(self.ok("/api/disk.choose_folder", {"start": self.root}), {"path": folder})
+        self.assertIn("--directory", self.last_command)                           # a folder: no "overwrite?" can come up
+        self.assertNotIn("--save", self.last_command)
+
+    def test_choose_file_can_be_a_save_as_dialog_that_confirms_overwriting(self):
+        target = os.path.join(self.root, "out.txt")
+
+        def fake_run(command, **kwargs):
+            self.last_command = command
+            return unittest.mock.Mock(returncode=0, stdout=target + "\n")
+        with unittest.mock.patch.object(web.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n == "zenity" else None), \
+             unittest.mock.patch.object(web.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(self.ok("/api/disk.choose_file", {"start": self.root, "save_name": "out.txt", "title": "Extract"}),
+                             {"path": target})
+        self.assertIn("--save", self.last_command)
+        self.assertIn("--confirm-overwrite", self.last_command)
+        self.assertNotIn("--directory", self.last_command)
+        self.assertIn("--filename=" + self.root + "/out.txt", self.last_command)
+
+    def test_check_new_accepts_a_free_name_and_refuses_duplicates(self):
+        taken = self.make_luggage("taken.lug")
+        free = self.ok("/api/disk.check_new", {"folder": self.root, "name": "fresh"})
+        self.assertEqual((free["ok"], free["path"]), (True, os.path.join(self.root, "fresh")))     # as typed: no .lug is added
+        self.assertTrue(free["suggest_extension"])                                              # only a hint to offer it
+        self.assertFalse(self.ok("/api/disk.check_new", {"folder": self.root, "name": "fresh.lug"})["suggest_extension"])
+        dup = self.ok("/api/disk.check_new", {"folder": self.root, "name": "taken.lug"})
+        self.assertFalse(dup["ok"])
+        self.assertIn("already exists", dup["reason"])
+        self.assertFalse(self.ok("/api/disk.check_new", {"folder": os.path.join(self.root, "nope"), "name": "a"})["ok"])
+        self.assertFalse(self.ok("/api/disk.check_new", {"folder": self.root, "name": "a/b"})["ok"])
+        self.assertEqual(self.ok("/api/disk.check_new", {"folder": "", "name": "a"}), {"ok": False, "path": None, "reason": ""})
+        self.assertTrue(os.path.exists(taken))
 
     def test_choose_file_without_any_chooser_says_so(self):
         with unittest.mock.patch.object(web.shutil, "which", return_value=None), \
@@ -770,6 +860,22 @@ class TestHardwareWebui(Base):
             thread.join(60)
             self.assertEqual(results["create"][0], 200, results["create"][1])
             self.assertEqual(calls.count("pin"), 1)                        # one PIN for create + check + enrol + verify
+
+    def test_a_missing_key_is_not_a_wrong_attempt(self):
+        self.device_present = True
+        status, reply, _ = self.post("/api/gate/first_run", {"kind": "fido2-pin", "pin": "1234"}, token=None)
+        self.assertEqual(status, 200, reply)
+        self.token = reply["result"]["token"]
+        self.ok("/api/session.lock")
+        self.token = None
+        # the key is unplugged: the server says so, and the throttle does not count it
+        from cryptoluggage import fido2_keyslot
+        with unittest.mock.patch.object(fido2_keyslot.Fido2Factor, "info", side_effect=fido2_keyslot.KeyslotError("No FIDO2 security key found.")):
+            for _ in range(4):
+                status, reply = self.unlock_with({"method": "fido2", "pin": "1234"})
+                self.assertEqual((status, reply["error"]["code"]), (400, "no_key"))
+        self.assertEqual(self.app.throttle.retry_after(), 0)
+        self.assertEqual(self.unlock_with({"method": "fido2", "pin": "1234"})[0], 200)       # and it still opens afterwards
 
     def unlock_with(self, body):
         status, reply, _ = self.post("/api/gate/unlock", body, token=None)

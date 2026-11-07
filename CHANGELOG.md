@@ -14,6 +14,26 @@
   `cl sign export-identity` (and the prompt's) is gone: `cl info <luggage> --identity > identity.pub` prints just the
   identity public key (no passphrase), and `cl verify --luggage-path` needs no passphrase either.
 
+### Changed: web interface main view (open luggage)
+- The open luggage is shown in the framed block, twice as wide, in two columns with a draggable divider (each column keeps
+  between 1/3 and 2/3 of the width). The left column has four tabs (Secrets, Files, Signatures, Keyslots), a search bar and
+  a tree (keyslots are a tree by type), with only the "create" buttons at the bottom. The right column shows the selected
+  element's name and description, then full-width buttons grouped as reading (Show, Copy user, Copy pass, Display,
+  Extract) and writing (Edit, Rename, Delete); the content appears only on request.
+- Questions, confirmations, errors and results of actions appear in the right column, not in pop-ups. Extract uses the
+  system's "save as" / folder dialog. Signatures: sign and verify with a signature file (`<file>.cls` by default) and the
+  system file dialog (`sign.sign` takes `signature_path`, `sign.verify` too; `disk.choose_file` takes `any`, `save_name`
+  and `title`).
+- One-line logo with the version at its right; at the bottom the luggage name (its path as tooltip), Lock and a bar that
+  runs down to the automatic lock, with a pause checkbox kept as a general setting in the web UI luggage
+  (`settings.get` / `settings.set`). The same bar and checkbox are next to "Lock GUI" before a luggage is open (which had
+  no idle lock in the browser until now).
+- Reloading the page (F5) closes the open luggage on the server, so it can be opened again.
+- Keyslots tab: add (Interactive / Automatic ways, as in the set-up), change passphrase (an empty one is allowed after a
+  warning: `allow_empty`), remove, identify a FIDO2 key, "Compact" (`luggage.compact`), and the luggage information
+  with the open padlock when nothing is selected. Name and value lines are two-column tables.
+- A new luggage's name is taken as typed: no `.lug` is added; a faint hint offers to add it.
+
 ### Changed: web interface set-up and unlock screens
 - The framed logo (with the version) is the page's main control. Before the first use it has one button, "Set up GUI on
   this machine"; the set-up screen groups the ways to unlock into Interactive (passphrase, FIDO2 key with touch or touch +

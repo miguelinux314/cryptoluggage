@@ -43,6 +43,8 @@ SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
 RECENTS_SECRET = "recents"
+SETTINGS_SECRET = "settings"
+SETTINGS_KEYS = {"idle_pause": bool}          # general GUI settings kept in the web UI luggage
 RECENTS_MAX = 50
 FIND_MAX_DEPTH = 6
 FIND_MAX_RESULTS = 500
@@ -351,6 +353,17 @@ class App:
                 except Exception:
                     pass
 
+    def close_luggage(self) -> None:
+        """Close the open luggage only; the GUI session stays. The page forgets its luggage when it is reloaded, so the
+        server must not keep it open (the page could never open it again)."""
+        with self._state_lock:
+            session = self._session
+        if session is not None:
+            try:
+                session.call("luggage.close", {})
+            except Exception:
+                self.debug("closing the luggage on page load failed")
+
     def shutdown(self) -> None:
         self.lock()
 
@@ -387,8 +400,8 @@ class App:
         """Returns (http_status, reply). Wrong credentials feed the throttle; nothing else does."""
         if not os.path.exists(self.webui_path):
             return 409, _error("first_run", "There is no GUI luggage yet: set it up first.")
-        if not self._gate_busy.acquire(blocking=False):
-            return 409, _error("busy", "Another unlock attempt is in progress.")
+        if not self._acquire_gate():
+            return 409, _error("busy", "Another unlock attempt is still in progress. Try again in a moment.")
         try:
             with self._state_lock:
                 if self.session_active:
@@ -435,6 +448,17 @@ class App:
         finally:
             self._gate_busy.release()
 
+    def _acquire_gate(self) -> bool:
+        """The gate is busy while an attempt runs. An earlier attempt may be waiting for a PIN nobody will type any more
+        (the page was reloaded): cancel that prompt so the new attempt does not wait for it to time out."""
+        if self._gate_busy.acquire(blocking=False):
+            return True
+        with self._state_lock:
+            webui = self._webui
+        if webui is not None and webui.server._waiting_for is not None:
+            webui.server._answers.put(("cancel", None))
+        return self._gate_busy.acquire(timeout=5)
+
     def gate_strength(self, params: dict) -> tuple:
         """The passphrase strength estimate for the first-run page's live meter. Only before the web UI luggage
         exists (afterwards the gate is closed to everything but unlocking); it changes and stores nothing."""
@@ -451,8 +475,8 @@ class App:
         explicit confirm, and is refused while a session is open."""
         if params.get("confirm") is not True:
             return 400, _error("bad_params", "confirm must be true.")
-        if not self._gate_busy.acquire(blocking=False):
-            return 409, _error("busy", "Another attempt is in progress.")
+        if not self._acquire_gate():
+            return 409, _error("busy", "Another attempt is still in progress. Try again in a moment.")
         try:
             with self._state_lock:
                 if self.session_active:
@@ -528,8 +552,8 @@ class App:
             self._gate_busy.release()
 
     def gate_first_run(self, params: dict) -> tuple:
-        if not self._gate_busy.acquire(blocking=False):
-            return 409, _error("busy", "Another attempt is in progress.")
+        if not self._acquire_gate():
+            return 409, _error("busy", "Another attempt is still in progress. Try again in a moment.")
         try:
             if os.path.exists(self.webui_path):
                 return 409, _error("exists", "The GUI luggage already exists; it is never overwritten.")
@@ -591,7 +615,8 @@ class App:
             items = json.loads(reply["result"])
         except ValueError:
             return []
-        clean = [{"path": str(i["path"]), "pinned": bool(i.get("pinned")), "last_used": int(i.get("last_used", 0))}
+        clean = [{"path": str(i["path"]), "pinned": bool(i.get("pinned")), "last_used": int(i.get("last_used", 0)),
+                  "empty": bool(i.get("empty"))}
                  for i in items if isinstance(i, dict) and isinstance(i.get("path"), str)]
         clean.sort(key=lambda i: (not i["pinned"], -i["last_used"]))
         return clean
@@ -603,17 +628,45 @@ class App:
         if not reply["ok"]:
             raise ServeError(reply["error"]["code"], reply["error"]["message"])
 
-    def recents_add(self, path: str) -> None:
+    def settings_get(self) -> dict:
+        reply = self._webui_call("secrets.get", {"name": SETTINGS_SECRET})
+        try:
+            data = json.loads(reply["result"]) if reply["ok"] else {}
+        except ValueError:
+            data = {}
+        return {k: kind(data[k]) for k, kind in SETTINGS_KEYS.items() if isinstance(data, dict) and k in data}
+
+    def settings_set(self, key: str, value) -> dict:
+        if key not in SETTINGS_KEYS:
+            raise ServeError("bad_request", f"Unknown setting: {key}.")
+        with self._recents_lock:
+            data = self.settings_get()
+            data[key] = SETTINGS_KEYS[key](value)
+            reply = self._webui_call("secrets.set", {"name": SETTINGS_SECRET, "text": json.dumps(data)})
+        if not reply["ok"]:
+            raise ServeError(reply["error"]["code"], reply["error"]["message"])
+        return data
+
+    def recents_add(self, path: str, empty=None) -> None:
+        """Remember a luggage as the most recently used. `empty` records that it opens with an empty passphrase (made
+        so here), which the unlock page then tries by itself."""
         path = os.path.abspath(os.path.expanduser(path))
         with self._recents_lock:
             items = self.recents_list()
             for item in items:
                 if item["path"] == path:
                     item["last_used"] = int(self.wall_clock())
+                    if empty is not None:
+                        item["empty"] = bool(empty)
                     break
             else:
-                items.append({"path": path, "pinned": False, "last_used": int(self.wall_clock())})
+                items.append({"path": path, "pinned": False, "last_used": int(self.wall_clock()),
+                              "empty": bool(empty)})
             self._recents_save(items)
+
+    def recents_empty(self, path: str) -> bool:
+        path = os.path.abspath(os.path.expanduser(path))
+        return any(i["path"] == path and i.get("empty") for i in self.recents_list())
 
     def recents_pin(self, path: str, pinned: bool = True) -> list:
         with self._recents_lock:
@@ -647,10 +700,24 @@ class App:
                 return 200, {"ok": True, "result": {"locked": True}}
             elif method == "session.state":
                 return 200, {"ok": True, "result": {"initial_path": self.initial_path, "root": self.root,
-                                                    "idle_seconds": self.session_idle}}
+                                                    "idle_seconds": self.session_idle,
+                                                    "version": cryptoluggage.__version__}}
             elif method == "browser.list":
-                return 200, {"ok": True, "result": {"root": self.root, "found": find_luggages(self.root),
-                                                    "recents": self.recents_list()}}
+                # Entries whose file is gone are not shown (they stay in the saved list, in case the drive is only
+                # unmounted for now).
+                recents = [item for item in self.recents_list() if os.path.isfile(item["path"])]
+                return 200, {"ok": True, "result": {"root": self.root, "home": os.path.expanduser("~"),
+                                                    "found": find_luggages(self.root), "recents": recents}}
+            elif method == "settings.get":
+                return 200, {"ok": True, "result": self.settings_get()}
+            elif method == "settings.set":
+                return 200, {"ok": True, "result": self.settings_set(_str(params, "key"), params.get("value"))}
+            elif method == "recents.add":
+                path = os.path.abspath(os.path.expanduser(_str(params, "path")))
+                if not os.path.isfile(path):
+                    return 404, _error("not_found", "That file does not exist.")
+                self.recents_add(path)
+                return 200, {"ok": True, "result": {"path": path}}
             elif method == "recents.pin":
                 return 200, {"ok": True, "result": self.recents_pin(_str(params, "path"), bool(params.get("pinned", True)))}
             elif method == "recents.delete":
@@ -659,7 +726,12 @@ class App:
                 return 200, {"ok": True, "result": write_text(_str(params, "path"), params.get("text"),
                                                                 bool(params.get("overwrite")))}
             elif method == "disk.choose_file":
-                return 200, {"ok": True, "result": choose_file(params.get("start"))}
+                return 200, {"ok": True, "result": choose_file(params.get("start"), any_file=bool(params.get("any")),
+                                                              save_name=params.get("save_name") or None, title=params.get("title") or None)}
+            elif method == "disk.choose_folder":
+                return 200, {"ok": True, "result": choose_file(params.get("start"), folder=True, title=params.get("title") or None)}
+            elif method == "disk.check_new":
+                return 200, {"ok": True, "result": check_new_luggage(params.get("folder"), params.get("name"))}
             elif method == "disk.read_text":
                 return 200, {"ok": True, "result": read_text(_str(params, "path"))}
             elif method not in session.server._handlers():
@@ -668,9 +740,14 @@ class App:
                 reply = session.call(method, params)
                 if reply["ok"] and method in ("luggage.open", "luggage.create"):
                     try:
-                        self.recents_add(params["path"])
+                        self.recents_add(params["path"], empty=True if params.get("kind") == "none" else None)
                     except Exception:
                         self.debug("recents update failed")
+                elif reply["ok"] and method == "luggage.info" and isinstance(reply.get("result"), dict):
+                    try:
+                        reply["result"]["empty_passphrase"] = self.recents_empty(params["path"])
+                    except Exception:
+                        reply["result"]["empty_passphrase"] = False
         except ServeError as ex:
             reply = _error(ex.code, ex.message)
         self.debug(f"{method} {'ok' if reply['ok'] else reply['error']['code']}")
@@ -704,29 +781,46 @@ def write_text(path: str, text, overwrite: bool = False) -> dict:
 
 _TK_CHOOSER = (
     "import sys, tkinter\nfrom tkinter import filedialog\nroot = tkinter.Tk(); root.withdraw()\n"
-    "print(filedialog.askopenfilename(title='Open a luggage', initialdir=sys.argv[1], "
-    "filetypes=[('Luggages', '*.lug'), ('All files', '*.*')]))\n")
+    "types = [('Luggages', '*.lug'), ('All files', '*.*')]\n"
+    "if sys.argv[2] == 'save':\n"
+    "    print(filedialog.asksaveasfilename(title=sys.argv[4], initialdir=sys.argv[1], initialfile=sys.argv[3]))\n"
+    "elif sys.argv[2] == 'folder':\n"
+    "    print(filedialog.askdirectory(title=sys.argv[4] or 'Folder for the new luggage', initialdir=sys.argv[1]))\n"
+    "else:\n"
+    "    print(filedialog.askopenfilename(title='Open a luggage', initialdir=sys.argv[1], filetypes=types))\n")
 CHOOSER_TIMEOUT_SECONDS = 600
 
 
-def choose_file(start=None) -> dict:
-    """The system's file chooser, shown on the machine running this server (a page in the browser cannot
-    learn the path of a file it picks): kdialog on KDE, else zenity, else kdialog, else tkinter. The filters are
-    `*.lug` and everything. Returns {"path": the chosen path or None when cancelled}."""
+def choose_file(start=None, folder=False, any_file=False, save_name=None, title=None) -> dict:
+    """The system's chooser, shown on the machine running this server (a page in the browser cannot learn the path of
+    what it picks): kdialog on KDE, else zenity, else kdialog, else tkinter. A luggage file (`*.lug` and everything
+    filters), or with `folder` a folder (the place of a new luggage: its name is typed separately, and no dialog asks
+    "overwrite?"). With `save_name` a "save as" dialog proposing that name, which itself asks before replacing a file.
+    `title` replaces the dialog's title. Returns {"path": the chosen path or None when cancelled}."""
     start = os.path.expanduser(start) if isinstance(start, str) and start else os.getcwd()
     if not os.path.isdir(start):
         start = os.path.dirname(start) or os.getcwd()
     kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
     commands = []
     if shutil.which("kdialog"):
-        commands.append(["kdialog", "--title", "Open a luggage", "--getopenfilename", start + "/",
-                         "*.lug|Luggages (*.lug)\n*|All files (*)"])
+        if save_name:
+            commands.append(["kdialog", "--title", title or "Save as", "--getsavefilename", start + "/" + save_name, "*|All files (*)"])
+        elif folder:
+            commands.append(["kdialog", "--title", title or "Folder for the new luggage", "--getexistingdirectory", start + "/"])
+        else:
+            commands.append(["kdialog", "--title", "Choose a file" if any_file else "Open a luggage", "--getopenfilename",
+                             start + "/", "*|All files (*)" if any_file else "*.lug|Luggages (*.lug)\n*|All files (*)"])
     if shutil.which("zenity"):
-        commands.append(["zenity", "--file-selection", "--title=Open a luggage", f"--filename={start}/",
-                         "--file-filter=Luggages | *.lug", "--file-filter=All files | *"])
+        command = ["zenity", "--file-selection", "--title=" + (title or ("Save as" if save_name else "Folder for the new luggage" if folder else "Choose a file" if any_file else "Open a luggage")),
+                   "--filename=" + start + "/" + (save_name or "")]
+        if save_name:
+            command += ["--save", "--confirm-overwrite"]
+        command += [] if save_name else ["--directory"] if folder else ["--file-filter=All files | *"] if any_file else ["--file-filter=Luggages | *.lug", "--file-filter=All files | *"]
+        commands.append(command)
     if not kde:
         commands.reverse()
-    commands.append([sys.executable, "-c", _TK_CHOOSER, start])
+    commands.append([sys.executable, "-c", _TK_CHOOSER, start, "save" if save_name else "folder" if folder else "open",
+                     save_name or "", title or ""])
     for command in commands:
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=CHOOSER_TIMEOUT_SECONDS)
@@ -740,6 +834,26 @@ def choose_file(start=None) -> dict:
         if command[0] == sys.executable and done.returncode == 0:      # tkinter answers "" when cancelled
             return {"path": None}
     raise ServeError("no_chooser", "No file chooser is available here (install zenity or kdialog); type the path instead.")
+
+
+def check_new_luggage(folder, name) -> dict:
+    """Is `folder`/`name` (as typed: no extension is added) a fine place for a NEW luggage? {"ok": bool, "path", "reason"}: the
+    folder must exist and the name must be free; an existing file is never overwritten."""
+    if not isinstance(folder, str) or not isinstance(name, str):
+        raise ServeError("bad_params", "folder and name are required.")
+    name = name.strip()
+    if not folder.strip() or not name:
+        return {"ok": False, "path": None, "reason": ""}
+    if "/" in name or name in (".", ".."):
+        return {"ok": False, "path": None, "reason": "The name cannot contain a /."}
+    suggest = not name.lower().endswith(".lug")           # only a hint: luggages typically end in .lug
+    directory = os.path.abspath(os.path.expanduser(folder.strip()))
+    path = os.path.join(directory, name)
+    if not os.path.isdir(directory):
+        return {"ok": False, "path": path, "reason": "That folder does not exist.", "suggest_extension": suggest}
+    if os.path.lexists(path):
+        return {"ok": False, "path": path, "reason": f"{name} already exists there. Choose another name.", "suggest_extension": suggest}
+    return {"ok": True, "path": path, "reason": "", "suggest_extension": suggest}
 
 
 def read_text(path: str) -> dict:
@@ -851,6 +965,8 @@ def make_handler(app: App):
 
             # Public: static files of the page, and the gate API.
             if verb == "GET" and route in STATIC_FILES:
+                if route == "/":
+                    app.close_luggage()          # loading the page itself (F5, a new tab): the page starts afresh
                 return self._static(route)
             if (verb, route) in PUBLIC_API:
                 return self._gate(verb, route, query, body)

@@ -307,6 +307,34 @@ class TestPassphraseLuggage(Base):
         c.ok("luggage.open", path=self.path, passphrase="new pass phrase 22")
         self.assertEqual(c.ok("secrets.get", name="k"), "v")
 
+    def test_an_empty_new_passphrase_is_refused_unless_explicitly_allowed(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        self.assertEqual(c.err("keys.change_passphrase", old=PASS, new="")["code"], "bad_params")
+        self.assertEqual(c.err("keys.add", kind="password", passphrase="")["code"], "bad_params")
+        c.ok("keys.add", kind="password", passphrase="", allow_empty=True)
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase="")
+        c.ok("keys.change_passphrase", old=PASS, new="", allow_empty=True)
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase="")
+
+    def test_sign_to_a_signature_file_and_verify_from_it(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        data = os.path.join(self.dir, "data.bin")
+        with open(data, "wb") as f:
+            f.write(b"sign me")
+        sig = data + ".cls"
+        c.ok("sign.sign", disk_path=data, signature_path=sig)
+        self.assertTrue(c.ok("sign.verify", disk_path=data, signature_path=sig)["valid"])
+        self.assertEqual(c.err("sign.sign", disk_path=data, signature_path=sig)["code"], "exists")   # never overwritten silently
+        c.ok("sign.sign", disk_path=data, signature_path=sig, overwrite=True)
+        with open(data, "wb") as f:
+            f.write(b"tampered")
+        self.assertFalse(c.ok("sign.verify", disk_path=data, signature_path=sig)["valid"])
+        self.assertEqual(c.err("sign.verify", disk_path=data, signature_path=data + ".nope")["code"], "io_error")
+
     def test_sign_verify_export_and_rollback(self):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)

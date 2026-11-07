@@ -2,6 +2,27 @@
 
 ## v4.0.1 - Under development
 
+### Removed: `passgen` and the `util` group
+- `passgen` (`cl passgen`, `cl util passgen`, and the prompt command) is gone: `secret set` generates a password when the
+  password answer is left blank. The `util` group is gone with it: `help` and `quit` stay as plain commands, and
+  `info` is in the `luggage` group (`cl info` with no path is still the System info box).
+
+### Changed: `sign` and `verify` are top-level commands; `export-identity` is removed
+- `cl sign <luggage> <file>` and `cl verify <file> <signature> (--luggage-path | --public-key | --public-key-file)`
+  replace the `sign` group (`sign` now takes the signature file to write, `--force` to overwrite; it no longer prints
+  the record) (`cl sign verify` is now `cl verify`). Both are listed under "Secrets and files".
+  `cl sign export-identity` (and the prompt's) is gone: `cl info <luggage> --identity > identity.pub` prints just the
+  identity public key (no passphrase), and `cl verify --luggage-path` needs no passphrase either.
+
+### Changed: help and error screens
+- The top-level help is split into "Luggages", "Secrets and files" and "System"; command cards show the summary as a
+  plain line, colour the first three mandatory arguments and dim the options, and no longer have an `Example` row
+  (the examples are in the manual, "Command examples"). `luggage_path` is shown as `luggage`.
+- Usage errors print the syntax card first, then one `Error:` line, with no logo or System info box.
+- `cl info --fido2` lists the connected FIDO2 keys with the index `--fido2-device` takes (`--json` for machines).
+- `cl create` accepts `--pass` (the default). `cl info --check` unlocks through the usual TPM, FIDO2, passphrase order
+  (read-only: the rollback record is never updated).
+
 ### Changed: `cl help -v` is compact
 - The expanded overview lists each subcommand with its mandatory arguments only; options are left to the command's own
   card (`cl <group> <subcommand> -h`), so the left column is much narrower.

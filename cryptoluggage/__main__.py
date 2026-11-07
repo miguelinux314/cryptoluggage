@@ -2820,7 +2820,7 @@ class Main:
         :param tpm_session: add a TPM key that works until the next reboot.
         :param passkey: add a passkey kept on a roaming security key (WebAuthn PRF, relying party
           localhost): it opens from the command line while the key is plugged in, and from the
-          browser page (`cl gui`). A passkey held by a device or an account is added from `cl gui`.
+          browser page of the web interface. A passkey held by a device or an account is added there.
         :param no_auth: TPM machine/os only: seal with PCR alone, no auth file. ("no extra
           key" opt-in): seals with PCR alone, no local auth-secret file at all - booting into the right PCR state is the
           only gate, nothing to lose/sync/leak. Refused for tpm_session (there is nothing that
@@ -2855,7 +2855,7 @@ class Main:
                 ("tpm-session", "this machine's TPM; works until the next reboot"),
                 ("fido2-nopin", "a FIDO2 security key, touch only"),
                 ("fido2-pin", "a FIDO2 security key, touch + its PIN"),
-                ("passkey", "a passkey on a roaming security key (also opens in `cl gui`)")])
+                ("passkey", "a passkey on a roaming security key (also opens in the web interface)")])
             if kind is None:
                 return False
             if no_auth and kind == "tpm-session":
@@ -4581,7 +4581,7 @@ _PARAM_DESCRIPTIONS = {
     "password": "a passphrase keyslot.",
     "fido2_nopin": "a FIDO2 security key that opens with a touch only.",
     "fido2_pin": "a FIDO2 security key that opens with a touch and its PIN.",
-    "passkey": "a passkey on a roaming security key (also opens in `cl gui`).",
+    "passkey": "a passkey on a roaming security key (also opens in the web interface).",
     "tpm_machine": "a TPM key bound to the firmware.",
     "tpm_os": "a TPM key bound to the boot chain.",
     "tpm_session": "a TPM key that works until the next reboot.",

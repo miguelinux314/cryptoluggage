@@ -205,6 +205,8 @@ class TestGate(Base):
         self.assertIn("default-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("http", csp)
+        self.assertIn("frame-src blob:", csp)               # only in-memory PDFs may be framed
+        self.assertIn("object-src 'none'", csp)
         self.assertEqual(self.request("OPTIONS", "/api/gate/unlock")[0], 405)
 
     def test_index_has_no_inline_script(self):

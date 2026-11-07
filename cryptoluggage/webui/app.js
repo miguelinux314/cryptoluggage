@@ -845,6 +845,7 @@ function filesTab(root) {
   // The selected file: its name and size, centred, and a button to try to display it (text and images are
   // shown here from memory; nothing is written to disk).
   function showFile(r) {
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
     preview.replaceChildren(el('div', { class: 'filecard' },
       el('div', { class: 'fname', text: basename(r.path) }),
       el('div', { class: 'muted', text: r.path }),
@@ -853,6 +854,8 @@ function filesTab(root) {
         el('button', { class: 'primary', text: 'Display', onclick: () => display(r) }),
         el('button', { text: 'Extract...', onclick: () => { f.selected = r.path; extract(); } }))));
   }
+  let blobUrl = null;
+  function revokeOnLeave(url) { if (blobUrl) URL.revokeObjectURL(blobUrl); blobUrl = url; }
   async function display(r) {
     const header = el('div', { class: 'title', text: `${r.path}  (${humanSize(r.size)})` });
     const toolbar = el('div', { class: 'toolbar' }, el('button', { text: 'Back', onclick: () => showFile(r) }),
@@ -863,10 +866,19 @@ function filesTab(root) {
         preview.replaceChildren(header, el('div', { class: 'imgbox' }, el('img', { class: 'shown', src: `data:${img.mime};base64,${img.data}`, alt: basename(r.path) })), toolbar);
         return;
       }
+      if (/\.pdf$/i.test(r.path)) {
+        // The browser's own PDF viewer, fed from memory: a blob: URL that lives until we leave this view.
+        const pdf = await api.call('files.pdf', { virtual_path: r.path });
+        const bytes = Uint8Array.from(atob(pdf.data), (c) => c.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        revokeOnLeave(url);
+        preview.replaceChildren(header, el('iframe', { class: 'pdfview', src: url, title: basename(r.path) }), toolbar);
+        return;
+      }
       const v = await api.call('files.view', { virtual_path: r.path });
       if (v.binary) {
-        const why = v.too_large ? `Too large to preview (${humanSize(v.size)}).` : kindOf(r.path) === 'PDF' || kindOf(r.path) === 'office document'
-          ? `There is no built-in viewer for ${kindOf(r.path)}s yet.` : 'This looks like a binary file.';
+        const why = v.too_large ? `Too large to preview (${humanSize(v.size)}).` : kindOf(r.path) === 'office document'
+          ? 'There is no built-in viewer for Office documents yet.' : 'This looks like a binary file.';
         preview.replaceChildren(header, el('div', { class: 'filecard' }, el('div', { class: 'box', text: why + ' Extract it to open it with another program.' })), toolbar);
         return;
       }
@@ -927,7 +939,7 @@ function filesTab(root) {
       el('div', { class: 'head', style: 'flex-wrap:wrap;padding-top:0' }, btn.extract, btn.rename, btn.del), tree),
     preview));
   clearPreview();
-  tabCleanup = () => { preview.replaceChildren(); return true; };
+  tabCleanup = () => { preview.replaceChildren(); if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; } return true; };
   guarded(reload, { what: 'Listing files' });
 }
 

@@ -38,6 +38,7 @@ PROTOCOL_VERSION = 1
 PROMPT_TIMEOUT_SECONDS = 300
 PREVIEW_MAX_BYTES = 256 * 1024
 IMAGE_MAX_BYTES = 16 * 1024 * 1024
+PDF_MAX_BYTES = 48 * 1024 * 1024
 _IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -339,6 +340,7 @@ class Server:
             "files.delete": self.files_delete,
             "files.view": self.files_view,
             "files.image": self.files_image,
+            "files.pdf": self.files_pdf,
             "keys.list": self.keys_list,
             "keys.warning": self.keys_warning,
             "keys.add": self.keys_add,
@@ -756,6 +758,24 @@ class Server:
         if len(contents) > IMAGE_MAX_BYTES:
             raise ServeError("too_large", f"The image is larger than {IMAGE_MAX_BYTES // (1024 * 1024)} MiB.")
         return {"mime": mime, "size": len(contents), "data": base64.b64encode(bytes(contents)).decode("ascii")}
+
+    def files_pdf(self, virtual_path):
+        """A PDF file's bytes as base64, for the page to show in the browser's own viewer from memory (a blob:
+        URL; nothing is written to disk by cryptoluggage). Up to PDF_MAX_BYTES; the file must look like a PDF."""
+        if not virtual_path.lower().endswith(".pdf"):
+            raise ServeError("not_pdf", "This is not a PDF file.")
+        fs = self._lug().encrypted_fs
+        try:
+            contents = fs[virtual_path]
+        except KeyError:
+            raise BadPathException(f"Path {virtual_path!r} not found.")
+        if hasattr(contents, "children") or not isinstance(contents, (bytes, bytearray)):
+            raise ServeError("is_folder", f"{virtual_path!r} is a folder, not a file.")
+        if len(contents) > PDF_MAX_BYTES:
+            raise ServeError("too_large", f"The PDF is larger than {PDF_MAX_BYTES // (1024 * 1024)} MiB.")
+        if not bytes(contents[:1024]).lstrip().startswith(b"%PDF-") and b"%PDF-" not in bytes(contents[:1024]):
+            raise ServeError("not_pdf", "The file does not start like a PDF.")
+        return {"size": len(contents), "data": base64.b64encode(bytes(contents)).decode("ascii")}
 
     # ---- keys ------------------------------------------------------------------------------------
     def keys_list(self):

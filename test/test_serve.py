@@ -6,6 +6,7 @@ Most tests drive a `Server` in-process over two OS pipes (so the real reader/wor
 prompt-by-event flow run); a few start the real `python -m cryptoluggage serve` subprocess. FIDO2 uses
 test/fake_fido2.py's software authenticator; never real hardware, never a terminal.
 """
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import base64
 import json
 import os
@@ -387,6 +388,19 @@ class TestHardwareFido2(Base):
         c.wait_event("pin_required")
         c.ok("luggage.provide", kind="pin", value="1234")
         self.assertTrue(c.read_until(rid)["ok"])
+
+    def test_pin_given_up_front_is_used_without_a_pin_event(self):
+        self.device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        c = self.start(fido2_device=self.device)
+        reply = c.call("luggage.create", path=self.path, kind="fido2-pin", pin="1234")      # typed on the page
+        self.assertTrue(reply["ok"], reply)
+        c.ok("luggage.close")
+        reply = c.call("luggage.open", path=self.path, only="fido2", pin="1234")
+        self.assertTrue(reply["ok"], reply)
+        c.ok("luggage.close")
+        reply = c.call("luggage.open", path=self.path, only="fido2", pin="0000")           # a wrong one is an error
+        self.assertFalse(reply["ok"])
+        self.assertEqual(c.call("luggage.open", path=self.path, only="nonsense")["error"]["code"], "bad_params")
 
     def test_add_fido2_key_to_passphrase_luggage_and_identify_and_remove(self):
         self.make_passphrase_luggage()

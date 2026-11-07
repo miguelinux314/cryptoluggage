@@ -42,13 +42,17 @@ const $app = () => document.getElementById('app');
 function render(...nodes) { $app().replaceChildren(...nodes); }
 
 let statusTimer = null;
-function status(text, ms = 4000) {
-  const box = document.getElementById('status');
+function status(text, ms = 4000, spinning = false) {
+  // On the pages with the framed logo the message appears inside the frame, in a slot kept free from the start so
+  // the frame never changes size; elsewhere it is the pill at the bottom of the window.
+  const slot = document.getElementById('framestatus');
+  const box = slot || document.getElementById('status');
+  document.getElementById('status').className = '';
   clearTimeout(statusTimer);
-  if (!text) { box.className = ''; return; }
-  box.textContent = text;
-  box.className = 'show';
-  if (ms) statusTimer = setTimeout(() => { box.className = ''; }, ms);
+  if (!text) { box.className = slot ? 'framestatus' : ''; return; }
+  box.replaceChildren(...(spinning ? [el('span', { class: 'spinner' })] : []), text);
+  box.className = slot ? 'framestatus show' : 'show';
+  if (ms) statusTimer = setTimeout(() => { box.className = slot ? 'framestatus' : ''; }, ms);
 }
 
 function modal(build) {
@@ -80,6 +84,13 @@ function typedDialog(warning, word, title = 'Warning') {
       el('div', { class: 'row' }, el('span', {}, 'Type exactly ', el('b', { class: 'mono', text: word }), ' to proceed:'), input),
       el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }), go));
   });
+}
+// A warning with Cancel and Confirm, nothing to type: for setting up hardware keys, the TPM or "No passphrase". The click
+// is the confirmation; the page sends the server the word it asks for (the API keeps the word so scripts cannot skip it).
+function warningDialog(warning, word, title = 'Warning') {
+  return modal((close) => el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box', text: warning }),
+    el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }),
+      el('button', { text: 'Confirm', onclick: () => close(word) }))));
 }
 function promptText(label, initial = '', { password = false, title = '' } = {}) {
   return modal((close) => {
@@ -167,11 +178,20 @@ async function http(method, path, body) {
 // attempt's events without.
 function startPolling(callback) {
   const cursors = { session: 0, gate: 0 };
+  const synced = { session: false, gate: false };
   (async function loop() {
     for (;;) {
       const which = token ? 'session' : 'gate';
       try {
-        const result = await http('GET', `${token ? '/api/events' : '/api/gate/events'}?after=${cursors[which]}&wait=20`);
+        const route = token ? '/api/events' : '/api/gate/events';
+        if (!synced[which]) {
+          // The server keeps the events of earlier operations: after a reload they would be replayed (a stale "Touch your
+          // security key now" pill, for one). Start from the newest one instead and only react to what happens now.
+          cursors[which] = (await http('GET', `${route}?after=0&wait=0`)).last;
+          synced[which] = true;
+          continue;
+        }
+        const result = await http('GET', `${route}?after=${cursors[which]}&wait=20`);
         cursors[which] = result.last;
         for (const event of result.events) callback(event);
       } catch { await new Promise((r) => setTimeout(r, 2000)); }
@@ -221,15 +241,15 @@ let tabCleanup = null;
 const pending = { pinResolver: null };
 api.onEvent(async (event) => {
   switch (event.event) {
-    case 'touch': status(event.text, 0); break;
-    case 'touch_done': status(event.text, 1500); break;
+    case 'touch': if (!setTouch('now')) status(event.text, 0); break;
+    case 'touch_done': if (!setTouch('done')) status(event.text, 1500); break;
     case 'info': status(event.text, 6000); break;
     case 'pin_required': {
       status('');
       const ctx = state.unlockContext;
       let pin = ctx && ctx.pin ? ctx.pin : null;
       if (ctx) ctx.pin = null;
-      if (pin === null) pin = await promptText('Security key PIN', '', { password: true, title: 'PIN needed' });
+      if (pin === null) pin = await askSecret('Security key PIN', 'PIN needed', true);
       try {
         if (pin === null) await api.call('luggage.provide', { kind: 'cancel' });
         else await api.call('luggage.provide', { kind: 'pin', value: pin });
@@ -237,7 +257,7 @@ api.onEvent(async (event) => {
       break;
     }
     case 'passphrase_required': {
-      const value = await promptText(event.retry ? 'Wrong passphrase. Passphrase' : 'Passphrase', '', { password: true, title: 'Unlock' });
+      const value = await askSecret(event.retry ? 'Wrong passphrase. Passphrase' : 'Passphrase', 'Unlock');
       if (value === null) await api.call('luggage.provide', { kind: 'cancel' });
       else await api.call('luggage.provide', { kind: 'passphrase', value });
       break;
@@ -247,11 +267,63 @@ api.onEvent(async (event) => {
 });
 
 // ---------------------------------------------------------------- front page
-function logoBlock() {
-  return el('div', {},
-    el('pre', { class: 'logo' }, window.LOGO_LINES.join('\n')),
-    el('br'),
-    el('pre', { class: 'logo pad' }, window.LOGO_PADLOCK_LOCKED.join('\n')));
+// The art is drawn for a terminal that centres it, so some lines carry leading spaces; a <pre> that is centred as a
+// whole would put the picture off to the right by half of that indent. Drop the common indent and trailing spaces.
+let appVersion = '';       // from the server's gate state, shown between the two logos
+function tidyArt(lines) {
+  const indent = Math.min(...lines.filter((l) => l.trim()).map((l) => l.length - l.trimStart().length));
+  return lines.map((l) => l.slice(indent).trimEnd()).join('\n');
+}
+// The framed logo is the page's main control: `controls` (fat, full-row buttons) go inside the frame under the art.
+function logoBlock(...controls) {
+  return el('div', { class: 'logoframe' },
+    el('pre', { class: 'logo' }, tidyArt(window.LOGO_LINES)),
+    el('div', { class: 'version', text: appVersion ? 'v' + appVersion : '\u00a0' }),
+    el('pre', { class: 'logo pad' }, tidyArt(window.LOGO_PADLOCK_LOCKED)),
+    controls.length ? el('div', { class: 'blocks' }, ...controls) : null,
+    el('div', { id: 'frameprompt', class: 'frameprompt' }),
+    el('div', { id: 'framestatus', class: 'framestatus', role: 'status' }));
+}
+// A question asked inside the framed logo (a PIN, a passphrase, a warning to confirm) instead of in a pop-up. `input` adds
+// a secret field; resolves to the typed text, `value` for a plain confirmation, or null when cancelled. Returns undefined
+// when the page has no frame, so the caller can fall back to a dialog.
+function frameAsk({ text, input = false, password = true, confirmText = 'OK', cancelText = 'Cancel', value = true, touch = false }) {
+  const slot = document.getElementById('frameprompt');
+  if (!slot) return undefined;
+  return new Promise((resolve) => {
+    const field = input ? el('input', { type: password ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' }) : null;
+    const done = (v) => { slot.replaceChildren(); resolve(v); };
+    const ok = el('button', { class: 'block', text: confirmText, onclick: () => done(field ? field.value : value) });
+    const cancel = el('button', { class: 'block back', text: cancelText, onclick: () => done(null) });
+    if (field) field.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') cancel.click(); });
+    const inputs = field ? [touch ? el('div', { class: 'pinrow' }, field, touchLabel()) : field] : [];
+    slot.replaceChildren(el('div', { class: 'frameprompt-text', text }), ...inputs,
+      el('div', { class: 'actionrow' }, cancel, ok));
+    if (field) field.focus();
+  });
+}
+async function askSecret(text, title, touch = false) {
+  const inFrame = frameAsk({ text, input: true, touch });
+  return inFrame === undefined ? promptText(text, '', { password: true, title }) : inFrame;
+}
+async function askConfirm(warning, word, title = 'Warning') {
+  const inFrame = frameAsk({ text: warning, confirmText: 'Confirm', value: word });
+  return inFrame === undefined ? warningDialog(warning, word, title) : inFrame;
+}
+
+// The touch hint next to a key's input: "Don't touch the key yet" while the server prepares (PIN check, looking for the key),
+// then "Touch the key now" in green when the key is waiting for the touch.
+function touchLabel() { return el('span', { id: 'touchlabel', class: 'touchlabel wait', text: "Don't touch the key yet" }); }
+function setTouch(state) {
+  const label = document.getElementById('touchlabel');
+  if (!label) return false;
+  label.className = 'touchlabel ' + (state === 'idle' ? 'wait' : state);
+  label.textContent = { wait: "Don't touch the key yet", now: 'Touch the key now', done: 'Touch received', idle: "Don't touch the key yet" }[state];
+  return true;
+}
+
+function blockButton(text, onclick, { title } = {}) {
+  return el('button', { class: 'block', text, title, onclick });
 }
 
 function endSession(message) {
@@ -262,102 +334,256 @@ function endSession(message) {
   showGate(message);
 }
 
-// The gate: first-run protection choice, or unlocking the manager luggage (the server's own config).
+// Reset GUI: what it costs, and one confirmation that does it (the GUI's own setup is deleted, then set up again).
+async function resetGui() {
+  const text = "Reset GUI\n• Deletes the GUI's setup: your list of recent luggages, pins and settings are lost.\n" +
+    "• Your luggages and their keys are not affected.\n• You set the GUI up again afterwards.";
+  const inFrame = frameAsk({ text, confirmText: 'Confirm' });
+  const ok = inFrame === undefined ? await confirmDialog(text, { yes: 'Confirm', danger: true, title: 'Reset GUI' }) : await inFrame;
+  if (!ok) return;
+  await guarded(async () => { await http('POST', '/api/gate/reset', { confirm: true }); showGate(); }, { what: 'Resetting the GUI' });
+}
+
+// The gate: first-run protection choice, or unlocking the web UI luggage (the server's own config).
 async function showGate(message) {
   let gate;
   try { gate = await http('GET', '/api/gate/state'); } catch (err) {
     return render(el('div', { class: 'panel' }, el('h2', { text: 'Cannot reach the server' }), el('div', { class: 'box error', text: err.message })));
   }
+  appVersion = gate.version || appVersion;
   if (gate.state === 'first_run') return showFirstRun();
-  const mgr = gate.manager || {};
-  const hardware = !!(mgr.has_fido2 || mgr.has_tpm);
-  const pass = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
-  const errorLine = el('div', { class: 'error', style: 'min-height:1.4em' }, message || '');
-  const go = el('button', { class: 'primary', text: 'Unlock' });
-  async function attempt() {
-    errorLine.textContent = '';
-    const typed = pass.value; pass.value = '';
-    if (mgr.has_passphrase && !hardware && !typed) { errorLine.textContent = 'Type the passphrase.'; return; }
-    go.disabled = true;
-    status(hardware && !typed ? 'Unlocking...' : '', 0);
+  let mgr = gate.webui || {};
+  // The unlock view lives in the framed logo. First the automatic ways (the TPM keyslot, an empty passphrase) are
+  // tried, with a spinner; if one works we go straight in. Not right after a deliberate Lock (unless the GUI has no
+  // passphrase, where there is nothing to type anyway), and not while another session holds the GUI.
+  let autoMessage = '';
+  if ((!message || mgr.empty_passphrase) && !gate.session_active && (mgr.has_tpm || mgr.has_passphrase)) {
+    render(el('div', { class: 'front' }, logoBlock(el('div', { class: 'frametitle', text: 'Unlocking GUI' }))));
+    status('Trying the automatic ways to unlock...', 0, true);
     try {
-      const params = typed ? { passphrase: typed } : {};
+      const auto = await http('POST', '/api/gate/auto', {});
+      if (auto.opened) { status(''); setToken(auto.token); return enterSession(); }
+      autoMessage = auto.tpm_error || '';
+    } catch { /* the buttons below still work */ }
+    status('');
+    try { mgr = (await http('GET', '/api/gate/state')).webui || mgr; } catch { /* keep what we know */ }
+  }
+  showUnlockChoices(gate, mgr, message || autoMessage);
+}
+
+// One button per way of unlocking that this web UI luggage has (a group), and "Reset GUI" below it. A single way goes
+// straight to its controls; with several, Back returns to the buttons. Each way shows only what it needs.
+function showUnlockChoices(gate, mgr, message) {
+  const input = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
+  const errorLine = el('div', { class: 'error' }, message || '');
+  const detail = el('div', { class: 'firstdetail' });
+  const go = el('button', { class: 'block', text: 'Unlock' });
+  const back = el('button', { class: 'block back', text: 'Back', onclick: () => showChoices() });
+  const actions = el('div', { class: 'actionrow', style: 'display:none' }, back, go);
+  const choices = el('div', { class: 'blocks groups' });
+  const reset = el('button', { class: 'block kind reset', text: 'Reset GUI', title: 'Set the GUI up again',
+    onclick: () => resetGui() });
+  // The input (passphrase / PIN) and the Unlock button form one tight group; the rest sits further apart around it.
+  const group = el('div', { class: 'inputgroup' }, detail, actions);
+  const box = logoBlock(el('div', { class: 'frametitle', text: 'Unlock GUI' }), choices, group, errorLine, reset);
+
+  async function attempt(params, pending) {
+    errorLine.textContent = '';
+    go.disabled = true;
+    status(pending, 0, true);
+    if (params.method === 'fido2') setTouch('wait');
+    try {
       const result = await http('POST', '/api/gate/unlock', params);
       status('');
       setToken(result.token);
       await enterSession();
     } catch (err) {
       status('');
+      setTouch('idle');
       go.disabled = false;
       errorLine.textContent = err.retry_after ? `${err.message} Wait ${err.retry_after} s.` : err.message;
-      pass.focus();
     }
   }
-  go.addEventListener('click', attempt);
-  pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') attempt(); });
-  render(el('div', { class: 'front' }, logoBlock(),
-    el('div', { class: 'panel' }, el('h2', { text: 'Unlock' }),
-      el('div', { class: 'muted', text: 'This protects the list of recent luggages and this page. It holds no secrets.' }),
-      mgr.has_passphrase ? el('div', { class: 'row' }, el('label', { text: hardware ? 'Passphrase (leave empty to use the key)' : 'Passphrase' }), pass) : null,
-      hardware && !mgr.has_passphrase ? el('div', { class: 'muted', text: 'Press Unlock and touch the key when asked.' }) : null,
-      gate.session_active ? el('div', { class: 'warn', text: 'A session is already active; it must be locked or expire first.' }) : null,
-      errorLine, el('div', { class: 'actions' }, go))));
-  pass.focus();
+  // Each way: its button text, a tooltip, the controls it needs (a secret input or not), and what Unlock does.
+  const methods = [];
+  if (mgr.has_passphrase) {
+    if (mgr.empty_passphrase) methods.push({ name: 'No passphrase', tip: 'This GUI is set up without a passphrase.', action: 'Open',
+      run: () => attempt({ passphrase: '', method: 'passphrase' }, 'Opening...') });
+    else methods.push({ name: 'Passphrase', tip: 'Type the passphrase.', action: 'Unlock', field: 'Passphrase',
+      run: (value) => value ? attempt({ passphrase: value, method: 'passphrase' }, 'Unlocking...') : (errorLine.textContent = 'Type the passphrase.') });
+  }
+  if (mgr.has_fido2) methods.push(mgr.pin_likely
+    ? { name: 'FIDO2 key (touch + PIN)', tip: "Type the key's PIN, then touch the key.", action: 'Unlock', field: 'PIN',
+        touch: true, run: (value) => value ? attempt({ method: 'fido2', pin: value }, 'Unlocking...') : (errorLine.textContent = "Type the key's PIN.") }
+    : { name: 'FIDO2 key (touch)', tip: 'Plug in the FIDO2 key and touch it.', action: 'Unlock', touch: true,
+        run: () => attempt({ method: 'fido2' }, 'Unlocking...') });
+  if (mgr.has_tpm) methods.push({ name: 'TPM', tip: "Try this machine's TPM again.", action: 'Try the TPM again',
+    run: () => attempt({ method: 'tpm' }, 'Asking the TPM...') });
+
+  function showMethod(method) {
+    choices.style.display = 'none'; errorLine.textContent = message && methods.length === 1 ? message : '';
+    actions.style.display = 'flex';
+    back.style.display = methods.length > 1 ? '' : 'none';           // Back only if there is somewhere to go back to
+    go.textContent = method.action; go.disabled = false;
+    go.onclick = () => { const value = input.value; input.value = ''; method.run(value); };
+    input.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+    input.placeholder = method.field || '';
+    const hint = method.touch ? touchLabel() : null;
+    detail.replaceChildren(...(method.field && hint ? [el('div', { class: 'pinrow' }, input, hint)] : method.field ? [input] : hint ? [hint] : []));
+    if (method.field) input.focus();
+  }
+  function showChoices() {
+    input.value = '';
+    detail.replaceChildren(); actions.style.display = 'none'; choices.style.display = ''; errorLine.textContent = '';
+  }
+  choices.append(el('div', { class: 'groupname', text: 'Unlock with' }),
+    ...methods.map((method) => el('button', { class: 'block kind', text: method.name, title: method.tip, onclick: () => showMethod(method) })));
+  if (!methods.length) choices.append(el('div', { class: 'framehint', text: 'This GUI has no usable way to unlock.' }));
+  if (gate.session_active) errorLine.textContent = 'A session is already active; it must be locked or expire first.';
+  render(el('div', { class: 'front' }, box));
+  if (methods.length === 1) showMethod(methods[0]);                // one way only: straight to its controls
 }
 
-async function showFirstRun() {
-  let kind = 'password';
-  const body = el('div');
-  const errorLine = el('div', { class: 'error', style: 'min-height:1.4em' });
-  const create = el('button', { class: 'primary', text: 'Create' });
-  let pass1, pass2;
-  function drawKind() {
-    if (kind === 'password') {
-      pass1 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
-      pass2 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
-      body.replaceChildren(el('div', { class: 'row' }, el('label', { text: 'Passphrase' }), pass1),
-        el('div', { class: 'row' }, el('label', { text: 'Confirm passphrase' }), pass2));
-    } else {
-      pass1 = pass2 = null;
-      body.replaceChildren(el('div', { class: 'muted', text: 'You will be shown a warning and asked to confirm; hardware keys ask for a touch.' }));
-    }
+async function showFirstRun(started = false) {
+  // Before the first set-up the framed logo has a single block button; it leads to the choice of protection.
+  if (!started) {
+    return render(el('div', { class: 'front' }, logoBlock(
+      el('div', { class: 'framehint', text: 'No GUI set up yet. A one-time configuration is required.' }),
+      blockButton('Set up GUI on this machine', () => showFirstRun(true), { title: 'One-time setup' }))));
   }
+  // "Setting up GUI", inside the framed logo: how to unlock it (one button per way), what the chosen way means and
+  // only its inputs, and Create at the bottom once everything needed is there.
+  let kind = null;
+  const FIRST_RUN_TEXT = {
+    'password': ['Type a passphrase to open the GUI.'],
+    'fido2-nopin': ['Plug in a FIDO2 key and touch it to open the GUI.'],
+    'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the GUI.', 'The key must already have a PIN.'],
+    'tpm-machine': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a firmware/UEFI change.'],
+    'tpm-os': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a bootloader or Secure Boot certificate update.'],
+    'none': ['The GUI opens by itself; nothing to type.', 'Anyone who can use this account can see which luggages you have opened, but not their content.'],
+  };
+  const FIRST_RUN_GROUPS = [
+    ['Interactive', ['password', 'fido2-nopin', 'fido2-pin']],
+    ['Automatic', ['tpm-machine', 'tpm-os', 'none']],
+  ];
+  const FIRST_RUN_LABEL = {
+    'password': 'Passphrase', 'fido2-nopin': 'FIDO2 key (touch)', 'fido2-pin': 'FIDO2 key (touch + PIN)',
+    'tpm-machine': 'TPM (machine)', 'tpm-os': 'TPM (OS)', 'none': 'No passphrase',
+  };
+  const FIRST_RUN_TIP = {
+    'password': 'Type a passphrase each time the GUI starts.',
+    'fido2-nopin': 'A FIDO2 hardware key (YubiKey and similar): plug it in and touch it.',
+    'fido2-pin': "A FIDO2 hardware key: touch it and enter the key's own PIN (the key must already have one).",
+    'tpm-machine': "Opens by itself with this computer's TPM. Stops working after a firmware/UEFI update or setting change.",
+    'tpm-os': "Opens by itself with this computer's TPM. Stops working after a bootloader or Secure Boot certificate update.",
+    'none': 'Opens by itself; nothing to type.',
+  };
+  const label = (value) => FIRST_RUN_LABEL[value] || value;
+  const detail = el('div', { class: 'firstdetail' });
+  const errorLine = el('div', { class: 'error' });
+  const create = el('button', { class: 'block', text: 'Set up GUI', style: 'display:none' });
+  const back = el('button', { class: 'block back', text: 'Back', onclick: () => { kind = null; drawKind(); } });
+  const actions = el('div', { class: 'actionrow', style: 'display:none' }, back, create);
+  const chooseHint = el('div', { class: 'framehint', text: 'Choose how to unlock the GUI.' });
+  let pass1 = null, pass2 = null, pin1 = null;
+  let kinds = null;
+  const kindButtons = new Map();
+
+  function ready() {
+    if (kind === null) return false;
+    if (kind === 'fido2-pin') return !!pin1.value;
+    return kind !== 'password' || pass1.value === pass2.value;        // empty twice is fine: no passphrase
+  }
+  function refresh() {
+    create.style.display = ready() ? 'block' : 'none';
+    actions.style.display = kind === null ? 'none' : 'flex';
+    kinds.style.display = chooseHint.style.display = kind === null ? '' : 'none';
+  }
+
+  function drawKind() {
+    pass1 = pass2 = pin1 = null;
+    for (const [value, button] of kindButtons) button.classList.toggle('sel', value === kind);
+    if (kind === null) { detail.replaceChildren(); errorLine.textContent = ''; refresh(); return; }
+    const nodes = [el('div', { class: 'framechosen', text: label(kind) }), el('ul', { class: 'framelist' }, ...FIRST_RUN_TEXT[kind].map((line) => el('li', { text: line })))];
+    if (kind === 'password') {
+      pass1 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Passphrase' });
+      pass2 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Repeat the passphrase' });
+      const meter = el('div', { class: 'meter' });
+      const meterText = el('div', { class: 'framehint', text: 'Empty: no passphrase.' });
+      let timer = null;
+      pass1.addEventListener('input', () => {          // the meter follows every keystroke (a short pause first)
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          let strength;
+          try { strength = await http('POST', '/api/gate/strength', { passphrase: pass1.value }); } catch { return; }
+          const pct = Math.min(100, (strength.bits / 80) * 100);
+          meter.replaceChildren(el('div', { style: `width:${pct}%;background:${strength.bits < 40 ? 'var(--bad)' : strength.bits < 60 ? 'var(--warn)' : 'var(--ok)'}` }));
+          meterText.textContent = !pass1.value ? 'Empty: no passphrase.'
+            : `${Math.round(strength.bits)} bits \u00b7 ${strength.crack_time}` + (strength.short ? ' \u00b7 short' : '');
+        }, 120);
+        refresh();
+      });
+      pass2.addEventListener('input', refresh);
+      pass2.addEventListener('keydown', (e) => { if (e.key === 'Enter' && ready()) submit(); });
+      nodes.push(pass1, meter, meterText, pass2);
+    } else if (kind === 'fido2-pin') {
+      pin1 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: "The key's PIN" });
+      pin1.addEventListener('input', refresh);
+      pin1.addEventListener('keydown', (e) => { if (e.key === 'Enter' && ready()) submit(); });
+      nodes.push(el('div', { class: 'pinrow' }, pin1, touchLabel()));
+    } else if (kind === 'fido2-nopin') {
+      nodes.push(touchLabel());
+    }
+    detail.replaceChildren(...nodes);
+    errorLine.textContent = '';
+    refresh();
+    if (pass1) pass1.focus();
+  }
+
   async function submit() {
     errorLine.textContent = '';
     const params = { kind };
     if (kind === 'password') {
-      if (!pass1.value) { errorLine.textContent = 'Type a passphrase.'; return; }
       if (pass1.value !== pass2.value) { errorLine.textContent = 'The passphrases do not match.'; return; }
-      params.passphrase = pass1.value; pass1.value = ''; pass2.value = '';
+      if (pass1.value) params.passphrase = pass1.value;
+      else params.kind = 'none';                                  // an empty passphrase is the "no passphrase" set-up
+      pass1.value = ''; pass2.value = '';
+    } else if (kind === 'fido2-pin') {
+      params.pin = pin1.value; pin1.value = '';
     }
     create.disabled = true;
-    status('Creating...', 0);
+    status('Creating...', 0, true);
+    if (kind.startsWith('fido2')) setTouch('wait');
     try {
       let result;
       try { result = await http('POST', '/api/gate/first_run', params); } catch (err) {
         if (err.code !== 'confirmation_required') throw err;
         status('');
-        const typed = await typedDialog(err.warning, err.word);
+        const typed = await askConfirm(err.warning, err.word);
         if (typed !== err.word) { create.disabled = false; return; }
-        status('Creating...', 0);
+        status('Creating...', 0, true);
         result = await http('POST', '/api/gate/first_run', { ...params, confirm: typed });
       }
       status('');
       setToken(result.token);
       await enterSession();
     } catch (err) {
-      status(''); create.disabled = false; errorLine.textContent = err.message;
+      status(''); setTouch('idle'); create.disabled = false;
+      errorLine.textContent = `${err.message.replace(/\.?\s*$/, '.')} Nothing was set up.`;      // a failed set-up leaves nothing behind
     }
   }
   create.addEventListener('click', submit);
-  const picker = el('div', { class: 'kinds' }, ...CREATE_KINDS.map(([value, label, hint]) =>
-    el('label', {}, el('input', { type: 'radio', name: 'kind', value, checked: value === kind, onchange: () => { kind = value; drawKind(); } }),
-      el('span', {}, el('b', { text: label }), el('span', { class: 'muted', text: '  ' + hint })))));
-  drawKind();
-  render(el('div', { class: 'front' }, logoBlock(),
-    el('div', { class: 'panel' }, el('h2', { text: 'First run' }),
-      el('div', { class: 'muted', text: 'Choose how this page is unlocked from now on. It protects only the list of recent luggages (no secrets are kept here).' }),
-      picker, body, errorLine, el('div', { class: 'actions' }, create))));
+  kinds = el('div', { class: 'blocks groups' }, ...FIRST_RUN_GROUPS.flatMap(([title, values]) => [
+    el('div', { class: 'groupname', text: title }),
+    ...values.map((value) => {
+      const button = el('button', { class: 'block kind', text: label(value), title: FIRST_RUN_TIP[value], onclick: () => { kind = value; drawKind(); } });
+      kindButtons.set(value, button);
+      return button;
+    }),
+  ]));
+  render(el('div', { class: 'front' }, logoBlock(
+    el('div', { class: 'frametitle', text: 'Setting up GUI' }),
+    chooseHint, kinds, detail, errorLine, actions)));
 }
 
 async function enterSession() {
@@ -490,8 +716,7 @@ async function createFlow() {
           const s = await api.call('luggage.strength', { passphrase: pass1.value });
           const pct = Math.min(100, (s.bits / 80) * 100);
           meter.replaceChildren(el('div', { style: `width:${pct}%;background:${s.bits < 40 ? 'var(--bad)' : s.bits < 60 ? 'var(--warn)' : 'var(--ok)'}` }));
-          meterText.textContent = pass1.value ? `~${Math.round(s.bits)} bits (est. ${s.crack_time} to crack)` +
-            (s.short ? `. Only ${s.length} characters: ${s.min_recommended_length}+ is recommended.` : '') : '';
+          meterText.textContent = pass1.value ? `${Math.round(s.bits)} bits \u00b7 ${s.crack_time}` + (s.short ? ' \u00b7 short' : '') : '';
         }, 150);
       });
       meter.className = 'meter';
@@ -520,9 +745,9 @@ async function createFlow() {
       try { summary = await api.call('luggage.create', params); } catch (err) {
         if (err.code !== 'confirmation_required') throw err;
         status('');
-        const typed = await typedDialog(err.warning, err.word);
+        const typed = await warningDialog(err.warning, err.word);
         if (typed !== err.word) { create.disabled = false; return; }
-        status('Creating...', 0);
+        status('Creating...', 0, true);
         summary = await api.call('luggage.create', { ...params, confirm: typed });
       }
       status('');
@@ -993,7 +1218,7 @@ function keysTab(root) {
         let r;
         try { r = await api.call('keys.add', { kind }); } catch (err) {
           if (err.code !== 'confirmation_required') throw err;
-          const typed = await typedDialog(err.warning, err.word);
+          const typed = await warningDialog(err.warning, err.word);
           if (typed !== err.word) return;
           status('Enrolling... follow the prompts of your key / TPM', 0);
           r = await api.call('keys.add', { kind, confirm: typed });
@@ -1010,7 +1235,7 @@ function keysTab(root) {
     await guarded(async () => {
       try { await api.call('keys.remove', { slot_id: slot.slot_id }); } catch (err) {
         if (err.code !== 'confirmation_required') throw err;
-        const typed = await typedDialog(err.warning, err.word);
+        const typed = await warningDialog(err.warning, err.word);
         if (typed !== err.word) return;
         await api.call('keys.remove', { slot_id: slot.slot_id, confirm: typed });
       }

@@ -43,11 +43,21 @@ _IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
-CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")
+CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "none")
 ADD_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "tpm-session")
 GENERATE_KINDS = {
     "safe64": (64, "safe"), "alpha32": (32, "alpha"), "full32": (32, "full"), "alpha16": (16, "alpha"),
 }
+
+
+def passphrase_strength(passphrase) -> dict:
+    """The estimate the strength meters show (bits, time to crack, length) for a typed passphrase."""
+    from cryptoluggage.__main__ import passphrase_bits, _format_crack_time, MIN_RECOMMENDED_PASSPHRASE_LENGTH
+    bits = passphrase_bits(passphrase or "")
+    return {"bits": round(bits, 1), "crack_time": _format_crack_time(bits) if passphrase else "",
+            "length": len(passphrase or ""),
+            "short": len(passphrase or "") < MIN_RECOMMENDED_PASSPHRASE_LENGTH,
+            "min_recommended_length": MIN_RECOMMENDED_PASSPHRASE_LENGTH}
 
 
 class ServeError(Exception):
@@ -386,12 +396,7 @@ class Server:
         return out
 
     def luggage_strength(self, passphrase):
-        from cryptoluggage.__main__ import passphrase_bits, _format_crack_time, MIN_RECOMMENDED_PASSPHRASE_LENGTH
-        bits = passphrase_bits(passphrase or "")
-        return {"bits": round(bits, 1), "crack_time": _format_crack_time(bits) if passphrase else "",
-                "length": len(passphrase or ""),
-                "short": len(passphrase or "") < MIN_RECOMMENDED_PASSPHRASE_LENGTH,
-                "min_recommended_length": MIN_RECOMMENDED_PASSPHRASE_LENGTH}
+        return passphrase_strength(passphrase)
 
     def _open_summary(self):
         lug = self._luggage
@@ -401,7 +406,7 @@ class Server:
                 "unlocked_with": getattr(lug, "_unlocked_slot_type", None),
                 "name": os.path.basename(lug.path)}
 
-    def luggage_open(self, path, passphrase=None, accept_rollback=None):
+    def luggage_open(self, path, passphrase=None, accept_rollback=None, only=None, pin=None):
         """Tries the keyslots in the CLI's order: TPM, then a FIDO2 key, then the passphrase. With a
         `passphrase` param only the passphrase is tried (one shot: a wrong one is error
         `wrong_passphrase`, for an inline retry). Without one and nothing hardware worked, a
@@ -427,6 +432,28 @@ class Server:
             finally:
                 _zero(buf)
             self._opened_with = "passphrase"
+            return self._open_summary()
+
+        if only is not None:
+            # One way only (the web UI's per-method buttons): "tpm" or "fido2", nothing else is tried or asked.
+            if only not in ("tpm", "fido2"):
+                raise ServeError("bad_params", "only must be 'tpm' or 'fido2'.")
+            if only == "tpm":
+                if no_tpm or not Luggage.tpm_keyslots_present(path):
+                    raise ServeError("unlock_failed", "There is no TPM keyslot to try.")
+                try:
+                    self._luggage = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False,
+                                            accept_rollback=accept)
+                except BadPasswordOrCorruptedException as ex:
+                    reason = getattr(ex, "tpm_failure_reason", None)
+                    raise ServeError("unlock_failed", "The TPM did not open it" + (f" ({reason})." if reason else "."))
+            else:
+                if no_fido2 or not Luggage.fido2_keyslots_present(path):
+                    raise ServeError("unlock_failed", "There is no security-key keyslot to try.")
+                self._luggage = self._open_fido2(path, accept, pin=pin if isinstance(pin, str) and pin else None)
+                if self._luggage is None:
+                    raise ServeError("unlock_failed", "The security key did not open it.")
+            self._opened_with = getattr(self._luggage, "_unlocked_slot_type", None)
             return self._open_summary()
 
         counts = Luggage.public_keyslot_counts(path)
@@ -467,8 +494,9 @@ class Server:
             self._opened_with = getattr(self._luggage, "_unlocked_slot_type", None)
         return self._open_summary()
 
-    def _open_fido2(self, path, accept):
+    def _open_fido2(self, path, accept, pin=None):
         interaction = EventInteraction(self)
+        interaction._pin = pin             # a PIN typed on the page up front (otherwise it is asked for by an event)
         factor = self._fido2_factor(interaction)
         try:
             factor.info()
@@ -484,7 +512,7 @@ class Server:
             self.emit({"event": "info", "text": f"The security key did not open it ({ex})."})
             return None
 
-    def luggage_create(self, path, kind, passphrase=None, confirm=None):
+    def luggage_create(self, path, kind, passphrase=None, confirm=None, gui_config=False, pin=None):
         if self._luggage is not None:
             raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
         if kind not in CREATE_KINDS:
@@ -502,13 +530,22 @@ class Server:
                 _zero(buf)
             self._opened_with = "passphrase"
             return self._open_summary()
+        if kind == "none":
+            # An EMPTY passphrase: the file opens for anyone who can read it (the page tries it by itself).
+            if confirm != "OPEN":
+                raise ServeError("confirmation_required", "Type OPEN to confirm.", word="OPEN",
+                                 warning=self._hardware_create_warning("none", gui_config))
+            empty = bytearray()
+            self._luggage = Luggage.create_new(path=path, passphrase=empty)
+            self._opened_with = "passphrase"
+            return self._open_summary()
         # Hardware-only: the CLI's flow (cl create --fido2-nopin ...): throw-away passphrase, enrol, reopen
         # with only the new factor, then revoke the throw-away slot. The warning box + HARDWARE word are the
         # CLI's for the TPM; a FIDO2 key's touch is the confirmation.
         if kind.startswith("tpm") and confirm != "HARDWARE":
             raise ServeError("confirmation_required", "Type HARDWARE to confirm.", word="HARDWARE",
-                             warning=self._hardware_create_warning(kind))
-        self._luggage = self._create_hardware_only(path, kind)
+                             warning=self._hardware_create_warning(kind, gui_config))
+        self._luggage = self._create_hardware_only(path, kind, pin=pin if isinstance(pin, str) and pin else None)
         self._opened_with = self._luggage._unlocked_slot_type
         return self._open_summary()
 
@@ -516,10 +553,36 @@ class Server:
         """The CLI's box for creating a hardware-only Luggage, and the word to type (None: the touch confirms)."""
         if kind not in CREATE_KINDS or kind == "password":
             return {"warning": None, "word": None}
+        if kind == "none":
+            return {"warning": self._hardware_create_warning("none"), "word": "OPEN"}
         return {"warning": self._hardware_create_warning(kind), "word": "HARDWARE" if kind.startswith("tpm") else None}
 
     @staticmethod
-    def _hardware_create_warning(kind) -> str:
+    def _hardware_create_warning(kind, gui_config=False) -> str:
+        if gui_config:
+            # The GUI's own configuration holds only its list of recent luggages: losing the way in costs nothing but
+            # setting it up again, so the wording is calm (the CLI's wording for a real luggage is not).
+            if kind == "none":
+                return ("The GUI will open by itself, with no passphrase.\n"
+                        "• Anyone who can use this account can open it and see which luggages you have opened, but not "
+                        "their content.")
+            fido = kind.startswith("fido2")
+            if fido:
+                who = ("Anyone who can touch the plugged-in key can open the GUI (no PIN)." if kind == "fido2-nopin"
+                       else "Anyone with the plugged-in key and its PIN can open the GUI.")
+                lapse = "If the key is lost or reset"
+            else:
+                who = "Anyone who can run commands as you on this machine can open the GUI, unattended."
+                lapse = ("If the TPM is reset or the firmware changes" if kind == "tpm-machine"
+                         else "If the TPM is reset or the boot chain (bootloader, Secure Boot) changes")
+            return (f"The GUI will be unlocked with {'this security key' if fido else chr(0x74) + 'his machine' + chr(0x27) + 's TPM'}.\n"
+                    f"• {who}\n"
+                    f"• {lapse}, the GUI cannot be unlocked: set it up again (\"Reset GUI\" on the unlock page). "
+                    "Your luggages are not affected.")
+        if kind == "none":
+            return ("NO passphrase: this Luggage opens by itself, for anyone who can read the file.\n"
+                    "• It protects nothing against another person using this account or copying the file.\n"
+                    "• Use it only where the machine and the account are already trusted.")
         fido = kind.startswith("fido2")
         what = "this security key" if fido else "this machine's TPM"
         if fido:
@@ -534,7 +597,7 @@ class Server:
                 f"• {access[0].upper() + access[1:]}.\n"
                 f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.")
 
-    def _create_hardware_only(self, path, kind):
+    def _create_hardware_only(self, path, kind, pin=None):
         """Same steps as __main__._create_hardware_only_luggage, with events instead of the terminal and
         exceptions instead of sys.exit."""
         import secrets as _secrets
@@ -547,6 +610,7 @@ class Server:
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             main = self._luggage_main(lug)
             interaction = EventInteraction(self)
+            interaction._pin = pin          # typed on the page up front; otherwise asked for by an event
             if fido:
                 enrolled = main.trust_hw_key(confirm=False, interaction=interaction,
                                              pin=(kind == "fido2-pin"), fido2_device=self._fido2_device)

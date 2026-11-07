@@ -7,6 +7,7 @@ TPM is test/fake_tpm2's fake tpm2-tools behind the direct backend (same seams as
 test_fido2_keyslot.py / test_tpmd.py). The Argon2id cost of Luggage.create_new is swapped for
 pbkdf2 (orthogonal to what is tested here).
 """
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import contextlib
 import io
 import os
@@ -259,7 +260,7 @@ class TestCliSurface(unittest.TestCase):
         for flag in ("--hel", "--he", "--help"):
             result = self._run("create", flag)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            self.assertIn("Syntax: cl create <luggage_path>", result.stdout, msg=flag)
+            self.assertIn("Syntax: cl create <luggage>", result.stdout, msg=flag)
 
     def test_the_three_options_exclude_each_other_and_create_nothing(self):
         path = os.path.join(tempfile.mkdtemp(prefix="cl-hwcli-"), "x.lug")

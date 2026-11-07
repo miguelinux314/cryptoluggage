@@ -3,6 +3,7 @@
 """Unit tests to check whether luggages can be correctly created and opened
 """
 
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import sys
 import os
 import unittest

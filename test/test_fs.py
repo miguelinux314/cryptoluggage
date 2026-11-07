@@ -3,6 +3,7 @@
 """Unit tests for the encrypted file system
 """
 
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import sys
 import os
 import time

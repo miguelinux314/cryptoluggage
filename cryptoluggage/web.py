@@ -8,12 +8,12 @@ method layer of `cl serve` (cryptoluggage/serve.py): each request becomes one `S
 Layers, outermost first:
   1. Request defences (every request): exact Host, Origin on POST, JSON content type, bounded body, fixed
      static allowlist, security headers, no CORS, no logging of bodies/params.
-  2. Gate: until the *manager luggage* (the server's own config, `~/.config/cryptoluggage/manager.lug`, no
+  2. Gate: until the *web UI luggage* (the server's own config, `~/.config/cryptoluggage/webui.lug`, no
      secrets in it: only the recent-luggages list) is unlocked, every endpoint except the unlock/first-run page
      and its API answers 401. Unlock attempts are throttled server-wide.
   3. Session: one at a time, one random token (header only, never cookie/URL), idle expiry, explicit lock.
 
-The two Luggage objects (manager and the one being edited) each live in their own worker thread (sqlite
+The two Luggage objects (the web UI's and the one being edited) each live in their own worker thread (sqlite
 connections are thread-bound), see `Backend`.
 """
 import hmac
@@ -33,7 +33,8 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from cryptoluggage.serve import Server, ServeError
+import cryptoluggage
+from cryptoluggage.serve import Server, ServeError, passphrase_strength
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
@@ -60,8 +61,10 @@ STATIC_FILES = {
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-# Endpoints answered before the manager luggage is unlocked: the unlock/first-run page and its API.
+# Endpoints answered before the web UI luggage is unlocked: the unlock/first-run page and its API.
 PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST", "/api/gate/first_run"),
+              ("POST", "/api/gate/strength"), ("POST", "/api/gate/try_empty"), ("POST", "/api/gate/reset"),
+              ("POST", "/api/gate/auto"),
               ("GET", "/api/gate/events"), ("POST", "/api/gate/provide")}
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
@@ -235,21 +238,34 @@ def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int =
     return found
 
 
-def default_manager_path() -> str:
+def default_webui_path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "cryptoluggage", "manager.lug")
+    return os.path.join(base, "cryptoluggage", "webui.lug")
+
+
+def _migrate_old_name(path: str) -> None:
+    """The luggage behind the page used to be called manager.lug: move an existing one to its new name (only when
+    the new name does not exist yet, so nothing is ever overwritten)."""
+    old = os.path.join(os.path.dirname(path), "manager.lug")
+    if os.path.basename(path) == "webui.lug" and os.path.exists(old) and not os.path.exists(path):
+        try:
+            os.rename(old, path)
+        except OSError:
+            pass
 
 
 class App:
-    """The state behind the HTTP handler: gate, throttle, session, manager luggage. No HTTP in here, so
+    """The state behind the HTTP handler: gate, throttle, session, web UI luggage. No HTTP in here, so
     tests can drive it directly with a fake clock."""
 
-    def __init__(self, port=DEFAULT_PORT, manager_path=None, root=None, initial_path=None,
+    def __init__(self, port=DEFAULT_PORT, webui_path=None, root=None, initial_path=None,
                  clock=time.monotonic, wall_clock=time.time, session_idle=SESSION_IDLE_SECONDS,
                  server_idle=SERVER_IDLE_SECONDS, fido2_device=None, fido2_device_source=None, log=None):
         self.port = port
         self.allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
-        self.manager_path = manager_path or default_manager_path()
+        self.webui_path = webui_path or default_webui_path()
+        if webui_path is None:
+            _migrate_old_name(self.webui_path)
         self.root = os.path.abspath(root or os.getcwd())
         self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
         self.clock = clock
@@ -267,7 +283,9 @@ class App:
         self.last_request = clock()
         self.gate_hub = EventHub()
         self.session_hub = EventHub()
-        self._manager = None
+        self._webui = None
+        self._empty_tried = False
+        self._empty_works = False     # the empty passphrase opened the web UI luggage once in this run
         self._session = None
         self._helper = Server(None, None, log=io.StringIO())
         self.stop_requested = threading.Event()
@@ -320,13 +338,13 @@ class App:
             return {"token": self.token, "idle_seconds": self.session_idle}
 
     def lock(self) -> None:
-        """Close the open luggage and the manager luggage, forget the token."""
+        """Close the open luggage and the web UI luggage, forget the token."""
         with self._state_lock:
             self.token = None
-            session, manager = self._session, self._manager
-            self._session = self._manager = None
+            session, webui = self._session, self._webui
+            self._session = self._webui = None
             self.session_hub.clear()
-        for backend in (session, manager):
+        for backend in (session, webui):
             if backend is not None:
                 try:
                     backend.close()
@@ -338,34 +356,37 @@ class App:
 
     # ---- gate ------------------------------------------------------------------------------------
     def gate_state(self) -> dict:
-        exists = os.path.exists(self.manager_path)
-        out = {"state": "locked" if exists else "first_run", "session_active": self.session_active,
+        exists = os.path.exists(self.webui_path)
+        out = {"state": "locked" if exists else "first_run", "version": cryptoluggage.__version__,
+               "session_active": self.session_active,
                "retry_after": self.throttle.retry_after(), "locked_out": self.throttle.locked_out}
         if exists:
             try:
-                info = self._helper.luggage_info(self.manager_path)
-                out["manager"] = {k: info.get(k) for k in
+                info = self._helper.luggage_info(self.webui_path)
+                out["webui"] = {k: info.get(k) for k in
                                   ("has_passphrase", "has_fido2", "has_tpm", "pin_likely", "error")}
+                out["webui"]["empty_passphrase"] = self._empty_works
+                out["webui"]["path"] = self.webui_path
             except Exception as ex:
-                out["manager"] = {"error": f"{type(ex).__name__}: {ex}"}
+                out["webui"] = {"error": f"{type(ex).__name__}: {ex}"}
         return out
 
-    def _manager_backend(self) -> Backend:
+    def _webui_backend(self) -> Backend:
         with self._state_lock:
-            if self._manager is None:
-                self._manager = Backend(self.gate_hub, self._log, **self._server_kwargs)
-            return self._manager
+            if self._webui is None:
+                self._webui = Backend(self.gate_hub, self._log, **self._server_kwargs)
+            return self._webui
 
-    def _drop_manager(self) -> None:
+    def _drop_webui(self) -> None:
         with self._state_lock:
-            manager, self._manager = self._manager, None
-        if manager is not None:
-            manager.close()
+            webui, self._webui = self._webui, None
+        if webui is not None:
+            webui.close()
 
     def gate_unlock(self, params: dict) -> tuple:
         """Returns (http_status, reply). Wrong credentials feed the throttle; nothing else does."""
-        if not os.path.exists(self.manager_path):
-            return 409, _error("first_run", "There is no manager luggage yet: choose how to protect it.")
+        if not os.path.exists(self.webui_path):
+            return 409, _error("first_run", "There is no GUI luggage yet: set it up first.")
         if not self._gate_busy.acquire(blocking=False):
             return 409, _error("busy", "Another unlock attempt is in progress.")
         try:
@@ -382,19 +403,30 @@ class App:
             passphrase = params.get("passphrase")
             if passphrase is not None and not isinstance(passphrase, str):
                 return 400, _error("bad_params", "The passphrase must be a string.")
-            info = self.gate_state().get("manager") or {}
-            if passphrase is None and info.get("has_passphrase") and not (info.get("has_fido2") or info.get("has_tpm")):
+            info = self.gate_state().get("webui") or {}
+            method = params.get("method")
+            if method not in (None, "tpm", "fido2", "passphrase"):
+                return 400, _error("bad_params", "method must be tpm, fido2 or passphrase.")
+            if method == "passphrase" and passphrase is None:
                 return 400, _error("bad_params", "A passphrase is required.")
-            backend = self._manager_backend()
-            call = {"path": self.manager_path}
+            if passphrase is None and method is None and info.get("has_passphrase") \
+                    and not (info.get("has_fido2") or info.get("has_tpm")):
+                return 400, _error("bad_params", "A passphrase is required.")
+            backend = self._webui_backend()
+            call = {"path": self.webui_path}
             if passphrase is not None:
                 call["passphrase"] = passphrase
+            elif method in ("tpm", "fido2"):
+                call["only"] = method
+                if method == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
+                    call["pin"] = params["pin"]
             reply = backend.call("luggage.open", call)
             passphrase = call = None
             if not reply["ok"]:
                 code = reply["error"]["code"]
                 if code in ("wrong_passphrase", "unlock_failed"):
-                    self.throttle.failure()
+                    if method != "tpm":                 # a TPM that does not answer is not a wrong guess
+                        self.throttle.failure()
                     wait = self.throttle.retry_after()
                     return 401, _error(code, "Wrong passphrase or key.", retry_after=wait)
                 return STATUS_BY_CODE.get(code, 400), reply
@@ -403,24 +435,116 @@ class App:
         finally:
             self._gate_busy.release()
 
+    def gate_strength(self, params: dict) -> tuple:
+        """The passphrase strength estimate for the first-run page's live meter. Only before the web UI luggage
+        exists (afterwards the gate is closed to everything but unlocking); it changes and stores nothing."""
+        if os.path.exists(self.webui_path):
+            return 409, _error("exists", "The GUI luggage already exists.")
+        passphrase = params.get("passphrase")
+        if not isinstance(passphrase, str) or len(passphrase) > 1024:
+            return 400, _error("bad_params", "passphrase must be a string.")
+        return 200, {"ok": True, "result": passphrase_strength(passphrase)}
+
+    def gate_reset(self, params: dict) -> tuple:
+        """"Can't unlock?": delete the web UI luggage so the set-up can be done again. It holds only the GUI's own
+        list of recent luggages and pins, so nothing else is lost; luggages and their keys are untouched. Needs an
+        explicit confirm, and is refused while a session is open."""
+        if params.get("confirm") is not True:
+            return 400, _error("bad_params", "confirm must be true.")
+        if not self._gate_busy.acquire(blocking=False):
+            return 409, _error("busy", "Another attempt is in progress.")
+        try:
+            with self._state_lock:
+                if self.session_active:
+                    return 409, _error("session_active", "A session is active; lock it first.")
+            if not os.path.exists(self.webui_path):
+                return 409, _error("first_run", "There is no GUI luggage.")
+            self._drop_webui()
+            try:
+                os.remove(self.webui_path)
+            except OSError as ex:
+                return 500, _error("io_error", f"Could not delete {self.webui_path}: {ex.strerror or ex}")
+            self._empty_tried = self._empty_works = False
+            self.debug("web UI luggage deleted by the user (reset)")
+            return 200, {"ok": True, "result": {"deleted": True}}
+        finally:
+            self._gate_busy.release()
+
+    def gate_auto(self) -> tuple:
+        """The automatic ways, in order, without any input from the user: the TPM keyslot (if there is one), then the
+        empty passphrase (see gate_try_empty). Nothing here counts as a wrong attempt. Returns {"opened": bool, ...};
+        when the TPM was tried and refused, "tpm_error" says why."""
+        if not os.path.exists(self.webui_path):
+            return 409, _error("first_run", "There is no GUI luggage yet.")
+        info = self.gate_state().get("webui") or {}
+        tpm_error = None
+        if info.get("has_tpm") and self._gate_busy.acquire(blocking=False):
+            try:
+                with self._state_lock:
+                    busy = self.session_active
+                if not busy:
+                    reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "only": "tpm"})
+                    if reply["ok"]:
+                        self.throttle.success()
+                        return 200, {"ok": True, "result": {"opened": True, **self._start_session()}}
+                    tpm_error = reply["error"]["message"]
+                    if reply["error"]["code"] != "unlock_failed":
+                        self._drop_webui()
+            finally:
+                self._gate_busy.release()
+        status, reply = self.gate_try_empty()
+        if status == 200 and not reply["result"]["opened"] and tpm_error:
+            reply["result"]["tpm_error"] = tpm_error
+        return status, reply
+
+    def gate_try_empty(self) -> tuple:
+        """Automatic unlock: if the web UI luggage has a passphrase slot, try the EMPTY passphrase once (a luggage set
+        up with "No passphrase" opens by itself). A wrong guess here is not a failed login: it takes no input from the
+        client, only ever tries the empty passphrase, and is not counted by the throttle. A failure is remembered for
+        this run so the (slow) key derivation is not repeated on every page load."""
+        if not os.path.exists(self.webui_path):
+            return 409, _error("first_run", "There is no GUI luggage yet.")
+        if (self._empty_tried and not self._empty_works) or self.throttle.retry_after():
+            return 200, {"ok": True, "result": {"opened": False}}
+        if not self._gate_busy.acquire(blocking=False):
+            return 200, {"ok": True, "result": {"opened": False}}
+        try:
+            with self._state_lock:
+                if self.session_active:
+                    return 200, {"ok": True, "result": {"opened": False}}
+            info = self.gate_state().get("webui") or {}
+            if not info.get("has_passphrase"):
+                return 200, {"ok": True, "result": {"opened": False}}
+            self._empty_tried = True
+            reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "passphrase": ""})
+            if not reply["ok"]:
+                if reply["error"]["code"] not in ("wrong_passphrase", "unlock_failed"):
+                    self._drop_webui()
+                return 200, {"ok": True, "result": {"opened": False}}
+            self.throttle.success()
+            self._empty_works = True
+            return 200, {"ok": True, "result": {"opened": True, **self._start_session()}}
+        finally:
+            self._gate_busy.release()
+
     def gate_first_run(self, params: dict) -> tuple:
         if not self._gate_busy.acquire(blocking=False):
             return 409, _error("busy", "Another attempt is in progress.")
         try:
-            if os.path.exists(self.manager_path):
-                return 409, _error("exists", "The manager luggage already exists; it is never overwritten.")
+            if os.path.exists(self.webui_path):
+                return 409, _error("exists", "The GUI luggage already exists; it is never overwritten.")
             if self.session_active:
                 return 409, _error("session_active", "A session is already active.")
-            directory = os.path.dirname(self.manager_path)
+            directory = os.path.dirname(self.webui_path)
             os.makedirs(directory, mode=0o700, exist_ok=True)
             if os.stat(directory).st_uid == os.getuid() and os.stat(directory).st_mode & 0o077:
                 os.chmod(directory, 0o700)
             kind = params.get("kind")
-            call = {"path": self.manager_path, "kind": kind}
-            for key in ("passphrase", "confirm"):
+            call = {"path": self.webui_path, "kind": kind, "gui_config": True}
+            for key in ("passphrase", "confirm", "pin"):
                 if params.get(key) is not None:
                     call[key] = params[key]
-            backend = self._manager_backend()
+            backend = self._webui_backend()
             old_umask = os.umask(0o077)
             try:
                 reply = backend.call("luggage.create", call)
@@ -430,13 +554,15 @@ class App:
             if not reply["ok"]:
                 code = reply["error"]["code"]
                 if code != "confirmation_required":
-                    self._drop_manager()
+                    self._drop_webui()
                 return STATUS_BY_CODE.get(code, 400), reply
             try:
-                os.chmod(self.manager_path, 0o600)
+                os.chmod(self.webui_path, 0o600)
             except OSError:
                 pass
             backend.call("secrets.set", {"name": RECENTS_SECRET, "text": "[]"})
+            if kind == "none":
+                self._empty_tried = self._empty_works = True
             return 200, {"ok": True, "result": self._start_session()}
         finally:
             self._gate_busy.release()
@@ -444,21 +570,21 @@ class App:
     def gate_provide(self, params: dict) -> dict:
         """An answer (PIN, passphrase, cancel) to a prompt of the unlock/first-run attempt."""
         with self._state_lock:
-            manager = self._manager
-        if manager is None:
+            webui = self._webui
+        if webui is None:
             return _error("nothing_pending", "No prompt is waiting for an answer.")
-        return manager.provide(params)
+        return webui.provide(params)
 
-    # ---- recents (kept in the manager luggage) ---------------------------------------------------
-    def _manager_call(self, method, params=None) -> dict:
+    # ---- recents (kept in the web UI luggage) ---------------------------------------------------
+    def _webui_call(self, method, params=None) -> dict:
         with self._state_lock:
-            manager = self._manager
-        if manager is None:
-            raise ServeError("unauthorized", "The manager luggage is locked.")
-        return manager.call(method, params)
+            webui = self._webui
+        if webui is None:
+            raise ServeError("unauthorized", "The web UI luggage is locked.")
+        return webui.call(method, params)
 
     def recents_list(self) -> list:
-        reply = self._manager_call("secrets.get", {"name": RECENTS_SECRET})
+        reply = self._webui_call("secrets.get", {"name": RECENTS_SECRET})
         if not reply["ok"]:
             return []
         try:
@@ -473,7 +599,7 @@ class App:
     def _recents_save(self, items: list) -> None:
         pinned = [i for i in items if i["pinned"]]
         others = sorted((i for i in items if not i["pinned"]), key=lambda i: -i["last_used"])[:RECENTS_MAX]
-        reply = self._manager_call("secrets.set", {"name": RECENTS_SECRET, "text": json.dumps(pinned + others)})
+        reply = self._webui_call("secrets.set", {"name": RECENTS_SECRET, "text": json.dumps(pinned + others)})
         if not reply["ok"]:
             raise ServeError(reply["error"]["code"], reply["error"]["message"])
 
@@ -512,6 +638,8 @@ class App:
         if session is None:
             return 401, _error("unauthorized", "No session.")
         try:
+            if method == "luggage.create":
+                params.pop("gui_config", None)          # only the gate's set-up uses the calm wording
             if method == "luggage.provide":
                 reply = session.provide(params)
             elif method == "session.lock":
@@ -771,7 +899,15 @@ def make_handler(app: App):
             if route == "/api/gate/provide":
                 reply = app.gate_provide(body)
                 return self._send_json(200 if reply["ok"] else 400, reply)
-            if route == "/api/gate/unlock":
+            if route == "/api/gate/strength":
+                status, reply = app.gate_strength(body)
+            elif route == "/api/gate/try_empty":
+                status, reply = app.gate_try_empty()
+            elif route == "/api/gate/auto":
+                status, reply = app.gate_auto()
+            elif route == "/api/gate/reset":
+                status, reply = app.gate_reset(body)
+            elif route == "/api/gate/unlock":
                 status, reply = app.gate_unlock(body)
             else:
                 status, reply = app.gate_first_run(body)
@@ -806,7 +942,7 @@ def _reaper(httpd: WebServer) -> None:
 USAGE = "Usage: cl gui [--no-browser] [<luggage_path>]"
 
 
-def main(argv, port=DEFAULT_PORT, manager_path=None) -> int:
+def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     """Entry of `cl gui`."""
     open_browser = True
     paths = []
@@ -821,7 +957,7 @@ def main(argv, port=DEFAULT_PORT, manager_path=None) -> int:
     if len(paths) > 1:
         print(USAGE)
         return 2
-    app = App(port=port, manager_path=manager_path, initial_path=paths[0] if paths else None)
+    app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None)
     try:
         httpd = WebServer(app)
     except OSError as ex:

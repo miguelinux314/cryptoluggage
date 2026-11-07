@@ -386,12 +386,16 @@ async function showFront(message) {
   const found = listing.found.filter((f) => !recentPaths.has(f.path)).map((f) => row(f.path, el('span', { class: 'muted', text: humanSize(f.size) })));
   const typed = el('input', { class: 'mono', placeholder: '/path/to/file.lug', style: 'flex:1', autocomplete: 'off', spellcheck: 'false' });
   const open = () => { if (typed.value.trim()) showUnlock(typed.value.trim()); };
+  const browse = () => guarded(async () => {
+    const r = await http('POST', '/api/disk.choose_file', { start: typed.value.trim() || state.root });
+    if (r.path) showUnlock(r.path);
+  });
   typed.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
   render(el('div', { class: 'front' }, logoBlock(),
     el('div', { class: 'panel browser' },
       el('h2', { text: 'Recent' }), recents.length ? recents : el('div', { class: 'muted', text: 'Nothing yet.' }),
       el('h2', { text: 'Found in ' + listing.root }), found.length ? found : el('div', { class: 'muted', text: 'No other .lug files here.' }),
-      el('h2', { text: 'Open a path' }), el('div', { class: 'toolbar' }, typed, el('button', { class: 'primary', text: 'Open', onclick: open })),
+      el('h2', { text: 'Open a path' }), el('div', { class: 'toolbar' }, typed, el('button', { text: 'Browse...', title: 'Choose a luggage with the system file chooser', onclick: browse }), el('button', { class: 'primary', text: 'Open', onclick: open })),
       el('div', { class: 'actions' }, el('button', { text: 'Create a new one...', onclick: createFlow }),
         el('button', { text: 'Lock', onclick: async () => { try { await http('POST', '/api/session.lock', {}); } catch { /* already gone */ } setToken(null); endSession('Locked.'); } }))),
     message ? el('div', { class: 'note', text: message }) : null));
@@ -592,7 +596,7 @@ async function guardedLock() {
 
 // ---------------------------------------------------------------- Secrets tab
 function secretsTab(root) {
-  const s = { names: [], filter: '', current: null, original: '' };
+  const s = { names: [], filter: '', current: null, original: '', open: new Set() };
   const search = el('input', { placeholder: 'Search by name (* ? [ for a glob)', spellcheck: 'false' });
   const list = el('div', { class: 'list' });
   const title = el('div', { class: 'title' });
@@ -606,19 +610,48 @@ function secretsTab(root) {
     buttons.save.disabled = !dirty(); buttons.revert.disabled = !dirty();
     title.textContent = on ? s.current + (dirty() ? '  (unsaved)' : '') : 'Select a secret, or create a new one';
   }
+  // The secrets as a tree on "/" in their names, like the Files tab: "mail/work/bank" is a secret "bank" in
+  // the folder "work" of the folder "mail". A name can be both a secret and a folder ("a" and "a/b").
+  function buildTree(names) {
+    const top = { path: null, children: new Map(), secret: null, index: -1 };
+    names.forEach((name, i) => {
+      let node = top;
+      for (const part of name.split('/')) {
+        if (!node.children.has(part)) node.children.set(part, { path: node.path === null ? part : node.path + '/' + part, children: new Map(), secret: null, index: -1 });
+        node = node.children.get(part);
+      }
+      node.secret = name; node.index = i;
+    });
+    return top;
+  }
   function drawList() {
     const match = nameMatcher(s.filter);
-    const shown = s.names.map((n, i) => [i, n]).filter(([, n]) => match(n));
-    const width = shown.length ? String(shown[shown.length - 1][0]).length : 0;
-    const prefix = new Map(shown.filter(([, n]) => n.slice(0, 10).includes('/')).map(([, n]) => [n, n.indexOf('/')]));
-    const pad = Math.max(0, ...prefix.values());
-    list.replaceChildren(...shown.map(([i, n]) => {
-      const indent = ' '.repeat(Math.max(0, pad - (prefix.has(n) ? prefix.get(n) : n.length)));
-      const item = el('div', { class: 'item' + (n === s.current ? ' sel' : ''), onclick: () => select(n) },
-        el('span', { class: 'idx', text: `[${String(i).padStart(width)}] ` }), indent + n);
-      return item;
-    }));
-    if (!shown.length) list.append(el('div', { class: 'item muted', text: s.filter ? 'No secrets match.' : 'No secrets stored.' }));
+    const top = buildTree(s.names);
+    const hit = (node) => (node.hit = (node.secret !== null && match(node.secret)) || [...node.children.values()].map(hit).some(Boolean));
+    hit(top);
+    if (s.current) { const parts = s.current.split('/'); for (let k = 1; k < parts.length; k++) s.open.add(parts.slice(0, k).join('/')); }
+    const width = String(Math.max(0, s.names.length - 1)).length;
+    const rows = [];
+    (function walk(node, depth) {
+      const kids = [...node.children.entries()].sort(([a, x], [b, y]) =>
+        (x.children.size > 0) === (y.children.size > 0) ? a.toLowerCase().localeCompare(b.toLowerCase()) : x.children.size > 0 ? -1 : 1);
+      for (const [part, child] of kids) {
+        if (s.filter && !child.hit) continue;
+        const folder = child.children.size > 0;
+        const open = folder && (s.filter || s.open.has(child.path));
+        const toggle = () => { s.open.has(child.path) ? s.open.delete(child.path) : s.open.add(child.path); drawList(); };
+        const caret = el('span', { class: 'caret', text: folder ? (open ? '▾ ' : '▸ ') : '  ',
+          onclick: folder && !s.filter ? (e) => { e.stopPropagation(); toggle(); } : null });
+        rows.push(el('div', {
+          class: 'item' + (child.secret !== null && child.secret === s.current ? ' sel' : ''),
+          onclick: () => { if (child.secret !== null) select(child.secret); else if (folder && !s.filter) toggle(); },
+        }, '  '.repeat(depth), caret,
+          child.secret !== null ? el('span', { class: 'idx', text: `[${String(child.index).padStart(width)}] ` }) : '', part || '/'));
+        if (open) walk(child, depth + 1);
+      }
+    })(top, 0);
+    list.replaceChildren(...rows);
+    if (!rows.length) list.append(el('div', { class: 'item muted', text: s.filter ? 'No secrets match.' : 'No secrets stored.' }));
   }
   async function reload() {
     s.names = (await api.call('secrets.list')).map((x) => x.name);
@@ -757,8 +790,13 @@ function filesTab(root) {
         const open = r.type === 'dir' && (f.filter || f.expanded.has(r.path));
         const row = el('div', {
           class: 'row' + (r.path === f.selected ? ' sel' : ''), draggable: 'true',
-          onclick: () => { f.selected = r.path; if (r.type === 'dir' && !f.filter) { f.expanded.has(r.path) ? f.expanded.delete(r.path) : f.expanded.add(r.path); } drawTree(); },
-          ondblclick: () => { if (r.type === 'file') view(r.path); },
+          onclick: () => {
+            f.selected = r.path;
+            if (r.type === 'dir' && !f.filter) { f.expanded.has(r.path) ? f.expanded.delete(r.path) : f.expanded.add(r.path); }
+            if (r.type === 'file') showFile(r); else clearPreview();
+            drawTree();
+          },
+          ondblclick: () => { if (r.type === 'file') display(r); },
           ondragstart: (e) => { e.dataTransfer.setData('text/x-luggage-path', r.path); e.dataTransfer.effectAllowed = 'move'; },
         }, '  '.repeat(depth) + (r.type === 'dir' ? (open ? '▾ ' : '▸ ') : '  ') + basename(r.path),
         el('span', { class: 'size', text: r.type === 'file' ? humanSize(r.size) : '' }));
@@ -800,17 +838,42 @@ function filesTab(root) {
   tree.addEventListener('dragleave', () => tree.classList.remove('dropping'));
   tree.addEventListener('drop', (e) => dropOn(e, targetDir()));
 
-  async function view(path) {
-    await guarded(async () => {
-      const v = await api.call('files.view', { virtual_path: path });
-      preview.replaceChildren(el('div', { class: 'title', text: path }),
-        v.binary ? el('div', { class: 'box', text: v.too_large ? `Too large to preview (${humanSize(v.size)}). Extract it?` : `Binary file, ${v.size} bytes. Extract it?` })
-          : el('textarea', { readonly: true, class: 'mono', value: v.text, spellcheck: 'false' }),
-        el('div', { class: 'toolbar' }, el('button', { text: 'Extract...', onclick: () => { f.selected = path; extract(); } }),
-          el('button', { text: 'Close preview', onclick: clearPreview })));
-    }, { what: 'Viewing' });
+  const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i;
+  const TEXT_EXT = /\.(txt|md|csv|tsv|json|ya?ml|toml|ini|cfg|conf|log|xml|html?|css|js|py|sh|c|h|cpp|java|rs|go|tex|rst|sql)$/i;
+  const kindOf = (path) => IMAGE_EXT.test(path) ? 'image' : TEXT_EXT.test(path) ? 'text' : /\.pdf$/i.test(path) ? 'PDF'
+    : /\.(docx?|xlsx?|pptx?|odt|ods|odp)$/i.test(path) ? 'office document' : 'file';
+  // The selected file: its name and size, centred, and a button to try to display it (text and images are
+  // shown here from memory; nothing is written to disk).
+  function showFile(r) {
+    preview.replaceChildren(el('div', { class: 'filecard' },
+      el('div', { class: 'fname', text: basename(r.path) }),
+      el('div', { class: 'muted', text: r.path }),
+      el('div', { class: 'muted', text: `${humanSize(r.size)} \u00b7 ${kindOf(r.path)}` }),
+      el('div', { class: 'toolbar' },
+        el('button', { class: 'primary', text: 'Display', onclick: () => display(r) }),
+        el('button', { text: 'Extract...', onclick: () => { f.selected = r.path; extract(); } }))));
   }
-  function clearPreview() { preview.replaceChildren(el('div', { class: 'muted', text: 'Double-click a file to preview it. Use Import to add files from this machine.' })); }
+  async function display(r) {
+    const header = el('div', { class: 'title', text: `${r.path}  (${humanSize(r.size)})` });
+    const toolbar = el('div', { class: 'toolbar' }, el('button', { text: 'Back', onclick: () => showFile(r) }),
+      el('button', { text: 'Extract...', onclick: () => { f.selected = r.path; extract(); } }));
+    await guarded(async () => {
+      if (IMAGE_EXT.test(r.path)) {
+        const img = await api.call('files.image', { virtual_path: r.path });
+        preview.replaceChildren(header, el('div', { class: 'imgbox' }, el('img', { class: 'shown', src: `data:${img.mime};base64,${img.data}`, alt: basename(r.path) })), toolbar);
+        return;
+      }
+      const v = await api.call('files.view', { virtual_path: r.path });
+      if (v.binary) {
+        const why = v.too_large ? `Too large to preview (${humanSize(v.size)}).` : kindOf(r.path) === 'PDF' || kindOf(r.path) === 'office document'
+          ? `There is no built-in viewer for ${kindOf(r.path)}s yet.` : 'This looks like a binary file.';
+        preview.replaceChildren(header, el('div', { class: 'filecard' }, el('div', { class: 'box', text: why + ' Extract it to open it with another program.' })), toolbar);
+        return;
+      }
+      preview.replaceChildren(header, el('textarea', { readonly: true, class: 'mono', value: v.text, spellcheck: 'false' }), toolbar);
+    }, { what: 'Displaying' });
+  }
+  function clearPreview() { preview.replaceChildren(el('div', { class: 'muted filecard', text: 'Select a file to see it here, or double-click it to display it. Use Import to add files from this machine.' })); }
 
   async function extract() {
     const r = rowOf(f.selected);

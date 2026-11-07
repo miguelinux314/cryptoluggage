@@ -6,6 +6,7 @@ Most tests drive a `Server` in-process over two OS pipes (so the real reader/wor
 prompt-by-event flow run); a few start the real `python -m cryptoluggage serve` subprocess. FIDO2 uses
 test/fake_fido2.py's software authenticator; never real hardware, never a terminal.
 """
+import base64
 import json
 import os
 import shutil
@@ -223,7 +224,13 @@ class TestPassphraseLuggage(Base):
             f.write("hello files")
         with open(os.path.join(src, "sub", "b.bin"), "wb") as f:
             f.write(b"\x00\x01\x02binary")
+        with open(os.path.join(src, "pic.png"), "wb") as f:
+            f.write(b"\x89PNG fake image bytes")
         c.ok("files.import", disk_path=src, virtual_path="/docs")
+        image = c.ok("files.image", virtual_path="/docs/src/pic.png")
+        self.assertEqual((image["mime"], base64.b64decode(image["data"])), ("image/png", b"\x89PNG fake image bytes"))
+        self.assertEqual(c.err("files.image", virtual_path="/docs/src/a.txt")["code"], "not_image")
+        self.assertEqual(c.err("files.image", virtual_path="/docs")["code"], "not_image")
         tree = {row["path"]: row for row in c.ok("files.tree")}
         self.assertEqual(tree["/docs"]["type"], "dir")
         self.assertEqual(tree["/docs/src/a.txt"]["type"], "file")
@@ -244,7 +251,7 @@ class TestPassphraseLuggage(Base):
         self.assertEqual(c.err("files.extract", virtual_path="/empty/a2.txt", disk_path=out)["code"], "exists")
         c.ok("files.extract", virtual_path="/empty/a2.txt", disk_path=out, overwrite=True)
         counted = c.ok("files.delete", virtual_path="/docs", dry_run=True)
-        self.assertEqual((counted["count"], counted["deleted"]), (4, False))
+        self.assertEqual((counted["count"], counted["deleted"]), (5, False))
         self.assertIn("/docs", {row["path"] for row in c.ok("files.tree")})
         c.ok("files.delete", virtual_path="/docs")
         self.assertNotIn("/docs", {row["path"] for row in c.ok("files.tree")})

@@ -783,7 +783,10 @@ def make_handler(app: App):
 
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # SO_REUSEADDR on POSIX only lets a restart bind while the previous run's connections sit in TIME_WAIT (about a
+    # minute); it never allows a second listener on a port that is still being listened on, so a running `cl gui`
+    # (or another program) on the port is still refused. On Windows the option WOULD allow that, so it stays off there.
+    allow_reuse_address = os.name == "posix"
 
     def __init__(self, app: App):
         self.app = app

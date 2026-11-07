@@ -190,6 +190,11 @@ function kvTable(rows) {
     el('tr', {}, el('th', { text: name }), el('td', {}, bold ? el('b', { text: value }) : String(value))));
   return el('table', { class: 'kv' }, el('tbody', {}, ...body));
 }
+// A text box as tall as its content (the column scrolls, not the box).
+function fitTextarea(t) {
+  t.style.height = 'auto';
+  t.style.height = (t.scrollHeight + 2) + 'px';
+}
 function humanSize(n) {
   if (n < 1024) return `${n} B`;
   const units = ['KiB', 'MiB', 'GiB']; let v = n / 1024, i = 0;
@@ -1037,20 +1042,20 @@ function showMain() {
   const footer = el('div', { class: 'bottomrow', 'data-footer': '1' },
     el('span', { class: 'luggagebar' },
       el('span', { class: 'luggagename', text: state.name, title: tilde(state.path), onclick: () => go('keys') }),
-      el('button', { class: 'block kind reset', text: 'Lock', title: 'Lock this luggage', onclick: () => guardedLock() }),
+      el('button', { class: 'block kind reset', text: 'Lock luggage', title: 'Close this luggage and go back to the list', onclick: () => guardedLock() }),
       idleBar()),
     el('span', { class: 'rightpair' },
       el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock the luggage and the GUI', onclick: () => guardedLockGui() })));  render(el('div', { class: 'front' }, logoBlockWide(mainBody(left, right), footer)));
   go('secrets');
   bumpIdle();
 }
-async function guardedLockGui() {
-  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
-  lockGui();
-}
 async function guardedLock() {
   if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
   lock();
+}
+async function guardedLockGui() {
+  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
+  lockGui();
 }
 
 // ---------------------------------------------------------------- Secrets tab
@@ -1073,7 +1078,7 @@ function secretsTab(leftRoot, rightRoot) {
     const edit = s.mode === 'edit';
     meta.replaceChildren(...(on ? [
       el('div', { class: 'fname', text: s.current + (dirty() ? '  (unsaved)' : '') }),
-      kvTable([['Index', String(s.names.indexOf(s.current))], ['Lines', String(s.original.split('\\n').length)],
+      kvTable([['Index', String(s.names.indexOf(s.current))], ['Lines', String(s.original.split('\n').length)],
         ['Size', `${new TextEncoder().encode(s.original).length} bytes`]]),
     ] : [el('div', { class: 'muted', text: 'Select a secret, or create a new one.' })]));
     b.groupShow.style.display = on ? 'flex' : 'none';
@@ -1082,6 +1087,7 @@ function secretsTab(leftRoot, rightRoot) {
     b.show.disabled = edit && dirty();
     b.user.disabled = !field('user'); b.pass.disabled = !field('pass');
     editor.style.display = on && s.mode !== 'hidden' ? '' : 'none';
+    if (on && s.mode !== 'hidden') fitTextarea(editor);
     editor.readOnly = s.mode !== 'edit';
     b.editBar.style.display = on && edit ? 'flex' : 'none';
     b.save.disabled = !dirty(); b.revert.disabled = !dirty();
@@ -1213,7 +1219,7 @@ function secretsTab(leftRoot, rightRoot) {
   b.rename = el('button', { class: 'block', text: 'Rename', onclick: rename });
   b.del = el('button', { class: 'block danger', text: 'Delete', onclick: del });
   b.save = el('button', { text: 'Save', onclick: save });
-  b.revert = el('button', { text: 'Revert', onclick: () => { editor.value = s.original; refreshDetail(); } });
+  b.revert = el('button', { text: 'Revert', title: 'Discard the changes and leave the edit mode', onclick: () => { editor.value = s.original; s.mode = 'show'; refreshDetail(); } });
   b.gen = el('button', { text: 'Generate...', onclick: genMenu });
   b.groupShow = el('div', { class: 'rgroup' }, b.show, b.user, b.pass);
   b.groupCrud = el('div', { class: 'rgroup' }, b.edit, b.rename, b.del);
@@ -1368,7 +1374,8 @@ function filesTab(leftRoot, rightRoot) {
         shown(el('div', { class: 'box', text: why + ' Extract it to open it with another program.' }));
         return;
       }
-      shown(el('textarea', { readonly: true, class: 'mono', value: v.text, spellcheck: 'false' }));
+      const box = el('textarea', { readonly: true, class: 'mono', value: v.text, spellcheck: 'false' });
+      shown(box); fitTextarea(box);
     }, { what: 'Displaying' });
   }
   function clearPreview() { preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }

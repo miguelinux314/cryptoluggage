@@ -5,7 +5,7 @@ cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptol
 `cl serve` (cryptoluggage/serve.py, hidden). The Electron prototype (branch `gui`) and the Tauri plan are dropped.
 
 > **`cl gui [luggage]`** starts an HTTP server in the Python process, bound to **127.0.0.1:10099** (fixed; if busy it
-> prints one line and exits, no fallback port), and opens the default browser. **`cl serve`** is the same method layer over
+> prints one line and exits, no fallback port), and opens the default browser at `http://localhost:10099/` (the host name a passkey needs). **`cl serve`** is the same method layer over
 > JSON lines on stdin/stdout, kept hidden; the web server calls the same `Server` methods, so there is one implementation.
 
 ## 1. Decisions
@@ -117,7 +117,7 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 
 1. **Binding**: `127.0.0.1` only, port 10099 only. `Host` must be exactly `127.0.0.1:10099` or `localhost:10099` (against DNS rebinding); a POST must carry `Origin` equal to the server's own origin; JSON content type on POSTs; body at most 4 MiB. No CORS headers, ever.
 2. **Headers**: `Content-Security-Policy: default-src 'self'; ...` (no inline script, no remote content, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
-3. **Static files**: a fixed allowlist of four paths; no directory listing, no path joined from the request.
+3. **Static files**: a fixed allowlist of five paths (page, `app.js`, `logo.js`, `passkey.js`, `style.css`); no directory listing, no path joined from the request.
 4. **Gate**: until the web UI luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. The clock is injectable for tests.
 5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
 6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens.
@@ -126,6 +126,22 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 9. The server is the **same library**: its rollback record, locking and `check()` behave as in the CLI; the same luggage opened from the CLI at once is refused by the library's lock.
 
 Known limits: any local program running as the same user can read the user's files anyway, and a program that races the first run can choose the web UI luggage's password (it only protects the recents list); the page's JavaScript memory cannot be zeroed like a `bytearray`.
+
+### 4.1 Passkeys
+
+`passkey.js` (`window.PasskeyUI`) runs the WebAuthn ceremonies; the rest of the page only calls `PasskeyUI.enrol()` and `PasskeyUI.getSecret()`.
+- **Origin**: relying party id `localhost`, so the page must be served at `http://localhost:<port>/`; the server's Host/Origin checks stay exact.
+- **Enrol** (Keys tab, create flow, first run): `navigator.credentials.create` with `prf.eval.first = salt` (32 random bytes, per slot), then
+  one assertion for the secret (or the creation result if the browser gives it) and one more as a check. The page sends
+  `{credential_id, salt, prf, uv, prf_check, uv_check, attachment}` (base64); the server requires the two outputs to be equal and the two
+  user-verification flags to be equal, 32 bytes each, a 32-byte salt, a credential id of 16 to 1023 bytes; else nothing is enrolled.
+  No PRF support (`prf.enabled` false and no result) is refused in the page, before anything is sent.
+- **Unlock**: the page reads the credential ids, salts and `uv` hints (public) from `luggage.info` / the gate state, calls
+  `credentials.get` with `evalByCredential`, and sends `{credential_id, prf}`. A wrong secret or an unknown credential gives the same error
+  as a wrong passphrase and feeds the same throttle; a malformed payload is `bad_params` (400) and does not.
+- **Kek**: `HKDF-SHA256(ikm = prf, salt = slot salt, info = domain || luggage_id || credential id || slot_id)`, then the usual AES-GCM wrap of the master key.
+- **Slot layout**: the credential id, salt and `uv` hint are in the slot's `wrapped_key` as a small JSON container (`"t": "passkey"`), the type and
+  attachment in the encrypted label; `params` stays `{}`.
 
 ## 5. Review checklist (pending: independent security review before release)
 

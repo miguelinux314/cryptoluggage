@@ -757,6 +757,10 @@ def make_handler(app: App):
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
             status, reply = app.session_call(name, body)
+            for value in body.values():          # a passkey secret lives in a nested object: empty that too
+                if isinstance(value, dict):
+                    value.clear()
+            body.clear()
             body = None
             return self._send_json(status, reply)
 

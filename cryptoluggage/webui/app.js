@@ -19,6 +19,10 @@ const KEY_KINDS = [
   ['tpm-session', 'TPM, session', "this machine's TPM; works until the next reboot"],
 ];
 const CREATE_KINDS = KEY_KINDS.filter(([kind]) => kind !== 'tpm-session');
+// PASSKEY HOOK 1/4 (passkey.js): the passkey kind is offered by the Keys tab's "Add key" dialog only. To offer it on the first-run
+// screen and in the create flow too, add PASSKEY_KIND to the list those pickers draw (CREATE_KINDS) and, before the POST in
+// their submit(), set `params.passkey = await PasskeyUI.enrol();` for kind === 'passkey' (see doc/gui-design.md, "Passkeys").
+const PASSKEY_KIND = ['passkey', 'passkey (this browser)', 'a WebAuthn passkey: a security key, this device or a synced passkey; opens only in this page'];
 
 // ---------------------------------------------------------------- tiny DOM helpers
 function el(tag, attrs, ...children) {
@@ -301,8 +305,24 @@ async function showGate(message) {
       mgr.has_passphrase ? el('div', { class: 'row' }, el('label', { text: hardware ? 'Passphrase (leave empty to use the key)' : 'Passphrase' }), pass) : null,
       hardware && !mgr.has_passphrase ? el('div', { class: 'muted', text: 'Press Unlock and touch the key when asked.' }) : null,
       gate.session_active ? el('div', { class: 'warn', text: 'A session is already active; it must be locked or expire first.' }) : null,
-      errorLine, el('div', { class: 'actions' }, go))));
+      errorLine, el('div', { class: 'actions' }, go,
+        // PASSKEY HOOK 2/4 (passkey.js): unlock the manager luggage with a passkey.
+        mgr.has_passkey ? el('button', { text: 'Use passkey', title: 'Unlock with a passkey', onclick: passkeyUnlock }) : null))));
   pass.focus();
+  async function passkeyUnlock() {
+    errorLine.textContent = '';
+    status('Use your passkey when the browser asks...', 0);
+    try {
+      const passkey = await PasskeyUI.getSecret(mgr.passkeys);
+      const result = await http('POST', '/api/gate/unlock', { passkey });
+      status('');
+      setToken(result.token);
+      await enterSession();
+    } catch (err) {
+      status('');
+      errorLine.textContent = err.retry_after ? `${err.message} Wait ${err.retry_after} s.` : err.message;
+    }
+  }
 }
 
 async function showFirstRun() {
@@ -421,15 +441,18 @@ async function showUnlock(path) {
   if (info.has_passphrase) how.push('a passphrase');
   if (info.has_fido2) how.push(info.pin_likely ? 'a security key (touch + PIN)' : 'a security key (touch)');
   if (info.has_tpm) how.push("this machine's TPM");
+  if (info.has_passkey) how.push('a passkey');       // PASSKEY HOOK 3/4 (passkey.js)
+  let passkeyForAttempt = null;
 
   async function attempt() {
     errorLine.textContent = '';
+    const passkey = passkeyForAttempt; passkeyForAttempt = null;
     const typed = pass.value;
     const typedPin = pin ? pin.value : null;
     pass.value = ''; if (pin) pin.value = '';
-    if (!typed && !hardware) { errorLine.textContent = 'Type the passphrase.'; pass.focus(); return; }
+    if (!typed && !hardware && !passkey) { errorLine.textContent = 'Type the passphrase.'; pass.focus(); return; }
     const params = { path };
-    if (typed) params.passphrase = typed;
+    if (passkey) params.passkey = passkey; else if (typed) params.passphrase = typed;
     if (acceptWord) params.accept_rollback = 'ACCEPT';
     state.unlockContext = { pin: typedPin || null };
     unlockButton.disabled = true;
@@ -453,6 +476,12 @@ async function showUnlock(path) {
   }
   unlockButton.addEventListener('click', attempt);
   pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') attempt(); });
+  const passkeyButton = info.has_passkey ? el('button', { text: 'Use passkey', title: 'Unlock with a passkey', onclick: async () => {
+    errorLine.textContent = '';
+    status('Use your passkey when the browser asks...', 0);
+    try { passkeyForAttempt = await PasskeyUI.getSecret(info.passkeys); } catch (err) { status(''); errorLine.textContent = err.message; return; }
+    attempt();
+  } }) : null;
 
   render(el('div', { class: 'panel' }, el('h2', { text: basename(path) }),
     el('div', { class: 'kv' },
@@ -461,8 +490,9 @@ async function showUnlock(path) {
     info.has_passphrase ? el('div', { class: 'row' }, el('label', { text: hardware ? 'Passphrase (leave empty to use the key)' : 'Passphrase' }), pass) : null,
     pin ? el('div', { class: 'row' }, el('label', { text: 'Security key PIN' }), pin) : null,
     hardware && !info.has_passphrase ? el('div', { class: 'muted', text: 'Plug in the key, press Unlock and touch it when asked.' }) : null,
+    info.has_passkey && !info.has_passphrase && !hardware ? el('div', { class: 'muted', text: 'Press "Use passkey" and follow the browser. This page must be open as http://localhost:' + (location.port || 80) + '/.' }) : null,
     errorLine, accept,
-    el('div', { class: 'actions' }, el('button', { text: 'Back', onclick: () => showFront() }), unlockButton)));
+    el('div', { class: 'actions' }, el('button', { text: 'Back', onclick: () => showFront() }), passkeyButton, unlockButton)));
   pass.focus();
 }
 
@@ -977,10 +1007,18 @@ function keysTab(root) {
   async function refresh() { return guarded(async () => draw(await api.call('keys.list')), { what: 'Listing keys' }); }
 
   async function addKey() {
-    const kind = await choiceDialog('Add a key', KEY_KINDS);
+    const kind = await choiceDialog('Add a key', [...KEY_KINDS, PASSKEY_KIND]);
     if (!kind) return;
     await guarded(async () => {
-      if (kind === 'password') {
+      if (kind === 'passkey') {           // PASSKEY HOOK 4/4 (passkey.js)
+        const warning = await api.call('keys.warning', { kind });
+        const typed = await typedDialog(warning.warning, warning.word);
+        if (typed !== warning.word) return;
+        status('Create the passkey when the browser asks, then confirm it twice...', 0);
+        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name });
+        const r = await api.call('keys.add', { kind, passkey, confirm: typed });
+        status('Enrolled keyslot ' + r.slot_id.slice(0, 6) + '. It can now open this Luggage on its own.', 6000);
+      } else if (kind === 'password') {
         const first = await promptText('Passphrase for the new keyslot', '', { password: true, title: 'New passphrase' });
         if (first === null) return;
         const second = await promptText('Repeat it', '', { password: true, title: 'New passphrase' });

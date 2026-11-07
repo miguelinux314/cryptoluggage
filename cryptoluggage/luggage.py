@@ -3076,6 +3076,28 @@ class Luggage:
         return bytes(row[0]) if row is not None else None
 
     @classmethod
+    def public_passkeys(cls, path: str) -> list:
+        """The passkey keyslots' PUBLIC parts, read without a passphrase (the page needs the credential ids and salts
+        to ask the browser for the right credential before anything is unlocked):
+        [{"credential_id": base64, "salt": base64, "uv": bool | None}], in file order, bounded. Nothing here is
+        authenticated; a tampered file can only make an unlock fail. [] when there are none or the file cannot be read.
+        Never raises."""
+        try:
+            import urllib.parse
+            from .passkey_keyslot import public_passkeys_of
+            conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True)
+            try:
+                raw = cls._public_keyslots_raw_from(conn)
+                slots = json.loads(raw) if raw is not None else []
+            finally:
+                conn.close()
+            if not isinstance(slots, list):
+                return []
+            return [{k: v for k, v in item.items() if k != "slot"} for item in public_passkeys_of(slots)]
+        except Exception:
+            return []
+
+    @classmethod
     def public_fido2_uv_hints(cls, path: str) -> set:
         """The public `uv` hints ("required" / "discouraged", or None when a slot has none, as in files written
         before the hint existed) of the file's FIDO2-shaped keyslots. Only a hint for the order in which an open
@@ -3095,7 +3117,7 @@ class Luggage:
                     container = json.loads(base64.b64decode(slot.get("wrapped_key", ""), validate=True).decode("utf-8"))
                 except Exception:
                     container = None
-                if isinstance(container, dict) and container.get("t") == "tpm2-sealed":
+                if isinstance(container, dict) and container.get("t") in ("tpm2-sealed", "passkey"):
                     continue
                 hints.add(slot.get("uv") if slot.get("uv") in ("discouraged", "required") else None)
             return hints
@@ -3179,6 +3201,7 @@ class Luggage:
                             container = None
                         kind = ("tpm2" if isinstance(container, dict)
                                 and container.get("t") == _tpm_protocol.CONTAINER_TYPE
+                                else "passkey" if isinstance(container, dict) and container.get("t") == "passkey"
                                 else "fido2")
                     counts[kind] = counts.get(kind, 0) + 1
                 return counts
@@ -3223,6 +3246,9 @@ class Luggage:
                         container = None
                     if isinstance(container, dict) and container.get("t") == _tpm_protocol.CONTAINER_TYPE:
                         result.append({"kind": "tpm2", "needs_pin": False})
+                        continue
+                    if isinstance(container, dict) and container.get("t") == "passkey":
+                        result.append({"kind": "passkey", "needs_pin": container.get("uv") is True})
                         continue
                     uv = slot.get("uv")
                     result.append({"kind": "fido2",
@@ -4093,7 +4119,7 @@ class Luggage:
     def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
                 accept_rollback: bool = False, update_rollback_detector: bool = True,
                 try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-                fido2_device_source=None, try_tpm: bool = True):
+                fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string). None is only
@@ -4121,6 +4147,9 @@ class Luggage:
           (cryptoluggage.tpm_keyslot.Tpm2Factor), imported lazily so nothing imports it on a
           path with no TPM slot involved at all. CRYPTOLUGGAGE_NO_TPM=1 disables this for every
           caller regardless of this parameter, including tests.
+        :param extra_factors: format_version >= 2 only. Ready-made KeyslotFactor objects to try in addition to
+          the ones above, after them (e.g. a PasskeyFactor holding a WebAuthn PRF output the browser computed:
+          see cryptoluggage.passkey_keyslot). A Luggage opened only through them needs no passphrase.
         :param legacy: DEPRECATED. Only needed once, for a Luggage created with
           cryptoluggage < 3.1.0 whose parameters are still pickled instead of JSON-encoded.
           The pickle is loaded through a RestrictedUnpickler (same allowlist used for secrets/
@@ -4172,7 +4201,7 @@ class Luggage:
             self.db_conn, self.master_fernet, self.master_aead = self._open(
                 passphrase=passphrase, legacy=legacy, try_fido2=try_fido2,
                 fido2_interaction=fido2_interaction, fido2_device=fido2_device,
-                fido2_device_source=fido2_device_source, try_tpm=try_tpm)
+                fido2_device_source=fido2_device_source, try_tpm=try_tpm, extra_factors=extra_factors)
         except BaseException as ex:
             # Any failure in _open - malformed params (as before), and now also a keyslot
             # trial-unwrap that no enrolled slot accepted, or an envelope/params inconsistency -
@@ -5733,7 +5762,7 @@ class Luggage:
 
     def _open(self, passphrase: "Passphrase" = None, legacy: bool = False,
              try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-             fido2_device_source=None, try_tpm: bool = True):
+             fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None):
         """Open the database, read the parameters and store the master fernet.
         :param passphrase: master passphrasse for the luggage (utf8 string). May be None only
           for a format_version >= 2 Luggage being opened through a non-passphrase factor.
@@ -5822,6 +5851,14 @@ class Luggage:
                 factors.append(Fido2Factor(
                     interaction=fido2_interaction, device=fido2_device,
                     device_source=fido2_device_source, uv=second_uv, after=first))
+                # Passkey slots held on a roaming security key (the CLI path): the same key, the same touch rules.
+                if self.public_passkeys(self.path):
+                    from .passkey_keyslot import PasskeyDeviceFactor
+                    factors.append(PasskeyDeviceFactor(
+                        interaction=fido2_interaction, device=fido2_device,
+                        device_source=fido2_device_source, uv="discouraged", after=first))
+            if extra_factors:
+                factors.extend(extra_factors)
             if not factors:
                 raise ValueError(
                     "No unlock factor given: pass a passphrase, or leave try_tpm=True, or give "

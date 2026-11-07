@@ -631,6 +631,8 @@ class Tpm2Factor(KeyslotFactor):
             return None
         if not isinstance(container, dict):
             return None
+        if container.get("t") != protocol.CONTAINER_TYPE:
+            return None              # another slot type's container (e.g. a passkey): not malformed, just not ours
         try:
             protocol.validate_container(container)
         except protocol.ProtocolError as ex:

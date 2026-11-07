@@ -12,7 +12,8 @@ $ cl help luggage
 
 ### create
 
-Asks for a new passphrase twice, with a strength bar, and writes the file. Add `--fido2-nopin`, `--fido2-pin`,
+Asks for a new passphrase twice, with a strength bar, and writes the file (`--pass`, the default, says so
+explicitly). Add `--fido2-nopin`, `--fido2-pin`,
 `--tpm-machine` or `--tpm-os` for a Luggage whose only keyslot is hardware (see
 [Keyslots](keyslots.md#a-luggage-with-a-single-hardware-keyslot)).
 
@@ -42,7 +43,7 @@ $ cl open -h
 ### info
 
 `cl info` needs **no passphrase**: it shows only what the file reveals to anyone. Add `--json` for machines,
-`--keyslots` for just the keyslot kinds as JSON (`{"keyslots": [{"kind": "passphrase|fido2|tpm2", "needs_pin": true|false|null, "unlockable_here": true|false|null}], "counts": {...}}`; the same data is `cryptoluggage.keyslot_kinds(path)`), `--quiet` to skip the PyPI version lookup, `--check` (the one option that asks for the passphrase) to verify the
+`--keyslots` for just the keyslot kinds as JSON (`{"keyslots": [{"kind": "passphrase|fido2|tpm2", "needs_pin": true|false|null, "unlockable_here": true|false|null}], "counts": {...}}`; the same data is `cryptoluggage.keyslot_kinds(path)`), `--identity` to print just the identity public key (`cl info vault.lug --identity > identity.pub`), `--fido2` to list the connected FIDO2 keys with their `--fido2-device` index, `--quiet` to skip the PyPI version lookup, `--check` (the one option that unlocks the Luggage, through the usual TPM, FIDO2 and passphrase order) to verify the
 [rollback check](../security/rollback.md).
 
 ```cl-example

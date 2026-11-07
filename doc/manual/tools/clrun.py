@@ -27,6 +27,8 @@ SECRET_PROMPT_RE = re.compile(r"(passphrase|password|PIN|Repeat it|code)[^\[\]?]
 # ...for a new secret rather than the current one
 NEW_PROMPT_RE = re.compile(r"\bnew\b|Repeat it", re.IGNORECASE)
 # A prompt that wants a typed word or a yes/no: answered from the block's "> ..." lines, in order
+EDITOR_KEYS = {"enter": "\r", "tab": "\t", "ctrl+s": "\x13", "ctrl+g": "\x07", "ctrl+c": "\x03"}
+EDITOR_KEYS_RE = re.compile(r"\{(" + "|".join(re.escape(k) for k in EDITOR_KEYS) + r")\}")
 TYPED_PROMPT_RE = re.compile(r"^>\s*$|\[y/N\]:\s*$|\[Y/n\]:\s*$|Type \S+ to confirm:\s*$")
 
 
@@ -167,6 +169,13 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             cursor_line = "".join(screen.buffer[screen.cursor.y][x].data for x in range(screen.columns))
             shown = cursor_line.rstrip()
             at_prompt = shown.endswith((":", "◑")) and not SECRET_PROMPT_RE.search(shown)
+            if script and idle >= 0.8 and script[0].startswith("\x01"):    # keys for an editor: any idle screen
+                keys = script.pop(0)[1:]
+                typed_at.append((screen.cursor.y, screen.cursor.x, re.sub(r"\{[a-z+]+\}", "", keys)))
+                typed.append(keys)
+                os.write(fd, EDITOR_KEYS_RE.sub(lambda m: EDITOR_KEYS[m.group(1)], keys).encode())
+                idle = 0.0
+                continue
             if script and idle >= 0.8 and at_prompt:
                 while script and script[0].startswith("~"):      # shown as typed, never sent
                     text, _, image = script.pop(0)[1:].partition(" | ")

@@ -69,7 +69,8 @@ nav:
       - Signing: using/signing.md
       - Export and import: using/export.md
       - Web interface: using/gui.md
-      - Utilities: using/utilities.md
+      - Help and system info: using/utilities.md
+      - Command examples: using/examples.md
   - Security model:
       - Model: security/index.md
       - Cryptography: security/crypto.md

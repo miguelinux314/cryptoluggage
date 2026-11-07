@@ -285,3 +285,5 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 .logoframe.wide .meta .openlock { align-self: center; }
 .logoframe.wide .luggagename { cursor: pointer; }
 .logoframe.wide .askpanel .asktext { text-align: left; font-size: 13px; line-height: 1.3; }
+.logoframe .forgetbtn { width: auto; flex: none; padding: 0 10px; color: #ff4d4d; font-size: 14px; }
+.logoframe .forgetbtn:hover:not(:disabled) { color: #ff7a7a; }

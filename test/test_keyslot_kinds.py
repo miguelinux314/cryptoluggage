@@ -1,4 +1,5 @@
 """cryptoluggage.keyslot_kinds / `cl info --keyslots`: the public, passphrase-less view of the keyslots."""
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import json
 import os
 import subprocess

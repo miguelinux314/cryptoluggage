@@ -16,7 +16,7 @@ cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptol
 | Crypto and hardware | The existing Python library, unchanged | FIDO2, TPM, keyslots, format 2 and the rollback record stay in one place. |
 | Frontend | Plain JavaScript (no framework, no `innerHTML`), four screens | Tiny dependency surface; strict CSP possible. |
 | Link | `fetch` to `/api/<method>` with JSON; prompts as long-polled events | Same method names as the protocol below. |
-| Gate | A **manager luggage** unlocks the page | A vault page reachable by any local program or web page must not be open by default. |
+| Gate | A **web UI luggage** unlocks the page | A vault page reachable by any local program or web page must not be open by default. |
 
 ## 2. Architecture
 
@@ -87,7 +87,7 @@ Clean: the ASCII logo (monospace, centred, the orange of the CLI), two buttons u
 
 - **Open** -> the file browser (recents pinned first, `*.lug` found under the working directory, a path field) -> `luggage.info` -> an unlock panel that fits the file: passphrase field if a password slot exists; "Touch your key" (and a PIN field only when every FIDO2 slot's hint is `required`) for security keys; the TPM is tried without asking. Several slot kinds show the same panel, trying the library's order (it already prefers the hinted mode, so a PIN Luggage costs one touch). A wrong passphrase or PIN shows an inline error and allows a retry; the PIN retry counter is shown when the key reports it.
 - **Create** -> path field -> choose the first slot kind (password with a confirm field and a strength hint, security key without/with PIN, TPM machine/OS) -> the same confirmations as the CLI (typed `HARDWARE` for TPM kinds; the touch confirms a FIDO2 key) -> opens the new Luggage.
-- Recents live in the manager luggage and store only paths, never names of secrets.
+- Recents live in the web UI luggage and store only paths, never names of secrets.
 
 ### 3.2 Inside a Luggage
 A thin top bar: the file name, a **Lock** button (closes the Luggage and returns to the front page), and four tabs, **Secrets**, **Files**, **Keys** and **Utilities**. No settings page.
@@ -118,14 +118,14 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 1. **Binding**: `127.0.0.1` only, port 10099 only. `Host` must be exactly `127.0.0.1:10099` or `localhost:10099` (against DNS rebinding); a POST must carry `Origin` equal to the server's own origin; JSON content type on POSTs; body at most 4 MiB. No CORS headers, ever.
 2. **Headers**: `Content-Security-Policy: default-src 'self'; ...` (no inline script, no remote content, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
 3. **Static files**: a fixed allowlist of four paths; no directory listing, no path joined from the request.
-4. **Gate**: until the manager luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. The clock is injectable for tests.
-5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count) and on **Lock**, which closes the open luggage and the manager luggage and drops the event rings.
+4. **Gate**: until the web UI luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. The clock is injectable for tests.
+5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
 6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens.
 7. Secrets and file content are never written to disk by the page (no temp files for preview; extraction only to the typed path, mode 0600, never overwriting unless confirmed). The editor buffer is cleared on lock and after 5 min idle in the page; clipboard copies are cleared after 20 s (best effort: the browser may refuse).
 8. Hardware events show what the touch is for; a PIN is requested only when needed and never remembered.
 9. The server is the **same library**: its rollback record, locking and `check()` behave as in the CLI; the same luggage opened from the CLI at once is refused by the library's lock.
 
-Known limits: any local program running as the same user can read the user's files anyway, and a program that races the first run can choose the manager luggage's password (it only protects the recents list); the page's JavaScript memory cannot be zeroed like a `bytearray`.
+Known limits: any local program running as the same user can read the user's files anyway, and a program that races the first run can choose the web UI luggage's password (it only protects the recents list); the page's JavaScript memory cannot be zeroed like a `bytearray`.
 
 ## 5. Review checklist (pending: independent security review before release)
 

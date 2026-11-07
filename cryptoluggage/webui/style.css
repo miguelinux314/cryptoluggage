@@ -1,15 +1,16 @@
 :root {
   --bg: #14110f; --panel: #1d1915; --panel2: #262019; --line: #3a3128; --text: #e8e2da; --muted: #9a8f82;
-  --accent: #ff5500; --field: #ff9933; --head: #ffb066; --ok: #6fcf6f; --bad: #ff5c5c; --warn: #ffcc55;
+  --pale: #C4884A; --accent: #ff5500; --field: #ff9933; --head: #ffb066; --ok: #6fcf6f; --bad: #ff5c5c; --warn: #ffcc55;
   --mono: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
 #app { height: 100%; display: flex; flex-direction: column; }
-button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 14px; font: inherit; cursor: pointer; }
-button:hover:not(:disabled) { border-color: var(--accent); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+/* Every button is styled like the unlock-method buttons: short, accent border, white text, pale orange on hover. */
+button { background: transparent; color: #fff; border: 1px solid var(--accent); border-radius: 10px; padding: 5px 12px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+button:hover:not(:disabled) { color: var(--head); border-color: var(--head); }
 button.danger { border-color: #7a2b2b; color: #ff9a9a; }
+button.danger:hover:not(:disabled) { color: #ffb3b3; border-color: #b04444; }
 button:disabled { opacity: .4; cursor: default; }
 input, textarea, select { background: #0e0c0a; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; font: inherit; }
 input:focus, textarea:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
@@ -88,7 +89,6 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .lugname { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lugname:hover b { color: var(--accent); }
 .lugtools { display: flex; gap: 6px; flex: none; }
-.lugtools button { padding: 2px 10px; }
 
 .filecard { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; max-width: 90%; }
 .filecard .fname { font-family: var(--mono); font-size: 1.3em; font-weight: 600; color: var(--field); word-break: break-all; }
@@ -96,3 +96,53 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .right .imgbox { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
 .right img.shown { max-width: 100%; max-height: 100%; object-fit: contain; }
 .right iframe.pdfview { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--accent); background: #fff; }
+.logoframe { display: inline-block; border: 2px solid var(--accent); border-radius: 14px; padding: 16px 34px 8px; margin-bottom: 12px; }
+.logoframe .logo { margin-bottom: 0; }
+/* The frame has a fixed width: about 1.5 cm wider than the logo on each side, whatever the inputs hold. */
+.logoframe { width: 460px; max-width: 100%; }
+.logoframe .blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+.logoframe button.block { display: block; width: 100%; }
+.logoframe .version { text-align: center; color: var(--accent); font-family: var(--mono); font-size: 17.55px; margin: 6px 0 8px; }
+.logoframe .frametitle { text-align: center; font-size: 20px; font-weight: 600; margin-top: 16px; }
+.logoframe .framehint { text-align: center; color: var(--muted); font-size: 13px; margin: 4px 0; }
+.logoframe .blocks:has(button.kind) { gap: 6px; }
+.logoframe .blocks button.kind.sel { border-width: 2px; background: var(--panel2); }
+.logoframe .firstdetail { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.logoframe .firstdetail input { width: 100%; }
+.logoframe .error { text-align: center; }
+.logoframe .actionrow { display: flex; gap: 12px; margin-top: 8px; }
+.logoframe .actionrow button.block { width: auto; flex: 1; }
+.logoframe .actionrow button.back { flex: 0 0 auto; }
+.logoframe .framechosen { text-align: center; font-size: 16px; font-weight: 600; color: var(--pale); }
+.logoframe .groupname { text-align: center; color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin-top: 6px; }
+.logoframe .blocks.groups { gap: 6px; }
+.logoframe .framestatus { min-height: 30px; margin-top: 8px; font-size: 14px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 20px; background: #2a1608; color: #fff; visibility: hidden; }
+.logoframe .framestatus.show { visibility: visible; }
+.logoframe .framelist { margin: 6px auto; padding-left: 20px; max-width: 100%; text-align: left; color: var(--muted); font-size: 13px; }
+.logoframe .framelist li { margin: 2px 0; }
+.helplink { text-align: center; margin-top: 10px; font-size: 13px; }
+.helplink a { color: var(--head); }
+.helpsteps { line-height: 1.6; }
+.helpsteps .mono { margin: 4px 0; word-break: break-all; color: var(--head); }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--head); border-right-color: transparent; border-radius: 50%; vertical-align: -2px; margin-right: 12px; animation: clspin .8s linear infinite; }
+@keyframes clspin { to { transform: rotate(360deg); } }
+.logoframe button.reset { margin-top: 10px; }
+.logoframe .frameprompt:empty { display: none; }
+.logoframe .frameprompt { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.logoframe .frameprompt-text { text-align: center; white-space: pre-wrap; font-size: 13px; }
+.logoframe .frameprompt input { width: 100%; }
+.logoframe .frameprompt .actionrow { margin-top: 0; }
+.touchlabel { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.touchlabel.wait { color: var(--head); }
+.touchlabel.now { color: var(--ok); animation: cltouchblink 1s ease-in-out infinite; }
+@keyframes cltouchblink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .touchlabel.now { animation: none; } }
+.touchlabel.done { color: var(--muted); }
+.pinrow { position: relative; }
+.pinrow input { width: 100%; padding-right: 11.5em; }          /* as wide as the button below; the hint sits inside it */
+.pinrow .touchlabel { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.logoframe .inputgroup { display: flex; flex-direction: column; gap: 6px; }
+.logoframe .inputgroup .firstdetail, .logoframe .inputgroup .actionrow { margin-top: 0; }
+.logoframe .blocks:has(> .inputgroup) { gap: 20px; }
+.logoframe button.reset { width: 25%; align-self: flex-end; margin-top: 4px; padding: 3px 6px; font-size: 13px; }
+.logoframe .frameprompt-text { text-align: left; }

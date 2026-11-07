@@ -13,7 +13,7 @@ Ctrl+C stops it and closes everything. The server also stops after 30 minutes wi
 
 ## Unlocking
 
-The page itself is protected by the **manager luggage**, `~/.config/cryptoluggage/manager.lug` (file `0600`, directory
+The page itself is protected by the **web UI luggage**, `~/.config/cryptoluggage/webui.lug` (file `0600`, directory
 `0700`, never overwritten). It holds the list of recent luggages (path, pinned, last used) and no secrets. On first run
 you choose how it opens: password, security key (touch or touch + PIN) or TPM, the same kinds as `cl create`.
 

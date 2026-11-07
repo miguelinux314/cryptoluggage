@@ -7,6 +7,7 @@ Real-engine tests (opt-in, they pull a base image and install packages, so they 
     CL_TEST_CONTAINERS=1 python3 -m pytest test/test_container_configs.py
 They run once per engine found on PATH (podman, docker).
 """
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import os
 import shutil
 import stat

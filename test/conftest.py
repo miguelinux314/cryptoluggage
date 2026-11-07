@@ -3,6 +3,8 @@ deliberately not part of it."""
 
 import os
 
+import isolated_env  # noqa: F401
+
 
 def pytest_terminal_summary(terminalreporter):
     if not (os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"):

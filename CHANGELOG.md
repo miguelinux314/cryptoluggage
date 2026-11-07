@@ -14,6 +14,23 @@
   `cl sign export-identity` (and the prompt's) is gone: `cl info <luggage> --identity > identity.pub` prints just the
   identity public key (no passphrase), and `cl verify --luggage-path` needs no passphrase either.
 
+### Changed: web interface set-up and unlock screens
+- The framed logo (with the version) is the page's main control. Before the first use it has one button, "Set up GUI on
+  this machine"; the set-up screen groups the ways to unlock into Interactive (passphrase, FIDO2 key with touch or touch +
+  PIN) and Automatic (TPM machine / OS, "No passphrase"), shows only the inputs of the chosen way, and asks PINs and
+  confirmations inside the frame (no pop-ups, nothing to type for the TPM). An empty passphrase is accepted (it is the
+  "No passphrase" set-up) and the strength meter is shown from the start.
+- The unlock screen tries the automatic ways first (the TPM keyslot, an empty passphrase) with a spinner, then offers one
+  button per way the GUI has, goes straight to the controls when there is only one, and has a "Reset GUI" button that
+  deletes the GUI's setup after a confirmation (new `/api/gate/auto` and `/api/gate/reset`). A FIDO2 key shows "Don't
+  touch the key yet" / "Touch the key now". The page no longer replays old events after a reload.
+- Buttons share one style; the Browse button, the secrets tree, the file panel with image and PDF display and a restart
+  without waiting for the port are described in the entries above.
+
+### Changed: the web interface's luggage is `webui.lug`
+- `~/.config/cryptoluggage/manager.lug` is now `webui.lug`; an existing `manager.lug` is renamed on the next `cl gui`
+  (never over an existing `webui.lug`). Tests no longer write into the real `~/.config/cryptoluggage` (`test/isolated_env.py`).
+
 ### Added: Tab completion, several arguments and wildcards at the prompt
 - Tab completes commands, groups, subcommands, secret names, stored paths and disk paths. `cat`, `icat`, `scat` and
   `qr` accept several names and bash-like wildcards; `ecp` and `icp` accept several sources and a folder last
@@ -86,7 +103,7 @@
 - `cl gui [<luggage_path>]` starts a local web server (Python standard library only) on `127.0.0.1:10099` and opens the
   browser. Four tabs as in the shell: Secrets, Files, Keys, Utilities, plus a front page with the recent luggages (pinned
   first) and the `*.lug` files found under the working directory. If the port is busy it says so and exits.
-- The page is gated by a **manager luggage** (`~/.config/cryptoluggage/manager.lug`, `0600` in a `0700` directory, only
+- The page is gated by a **web UI luggage** (`~/.config/cryptoluggage/webui.lug`, `0600` in a `0700` directory, only
   the recents list inside), protected by a password, a security key or the TPM. Unlock attempts are throttled; one session
   token (header only), 5 minutes idle expiry, Lock closes everything.
 - Requests are accepted only with an exact `Host` and `Origin`; strict CSP, no CORS, no cookies, no directory listing,

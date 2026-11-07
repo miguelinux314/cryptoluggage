@@ -224,11 +224,18 @@ class TestPassphraseLuggage(Base):
             f.write("hello files")
         with open(os.path.join(src, "sub", "b.bin"), "wb") as f:
             f.write(b"\x00\x01\x02binary")
+        with open(os.path.join(src, "doc.pdf"), "wb") as f:
+            f.write(b"%PDF-1.4 fake pdf body")
+        with open(os.path.join(src, "fake.pdf"), "wb") as f:
+            f.write(b"not really a pdf")
         with open(os.path.join(src, "pic.png"), "wb") as f:
             f.write(b"\x89PNG fake image bytes")
         c.ok("files.import", disk_path=src, virtual_path="/docs")
         image = c.ok("files.image", virtual_path="/docs/src/pic.png")
         self.assertEqual((image["mime"], base64.b64decode(image["data"])), ("image/png", b"\x89PNG fake image bytes"))
+        self.assertEqual(base64.b64decode(c.ok("files.pdf", virtual_path="/docs/src/doc.pdf")["data"]), b"%PDF-1.4 fake pdf body")
+        self.assertEqual(c.err("files.pdf", virtual_path="/docs/src/fake.pdf")["code"], "not_pdf")
+        self.assertEqual(c.err("files.pdf", virtual_path="/docs/src/a.txt")["code"], "not_pdf")
         self.assertEqual(c.err("files.image", virtual_path="/docs/src/a.txt")["code"], "not_image")
         self.assertEqual(c.err("files.image", virtual_path="/docs")["code"], "not_image")
         tree = {row["path"]: row for row in c.ok("files.tree")}
@@ -251,7 +258,7 @@ class TestPassphraseLuggage(Base):
         self.assertEqual(c.err("files.extract", virtual_path="/empty/a2.txt", disk_path=out)["code"], "exists")
         c.ok("files.extract", virtual_path="/empty/a2.txt", disk_path=out, overwrite=True)
         counted = c.ok("files.delete", virtual_path="/docs", dry_run=True)
-        self.assertEqual((counted["count"], counted["deleted"]), (5, False))
+        self.assertEqual((counted["count"], counted["deleted"]), (7, False))
         self.assertIn("/docs", {row["path"] for row in c.ok("files.tree")})
         c.ok("files.delete", virtual_path="/docs")
         self.assertNotIn("/docs", {row["path"] for row in c.ok("files.tree")})

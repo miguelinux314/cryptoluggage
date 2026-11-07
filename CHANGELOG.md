@@ -14,6 +14,16 @@
   `cl sign export-identity` (and the prompt's) is gone: `cl info <luggage> --identity > identity.pub` prints just the
   identity public key (no passphrase), and `cl verify --luggage-path` needs no passphrase either.
 
+### Added: Tab completion, several arguments and wildcards at the prompt
+- Tab completes commands, groups, subcommands, secret names, stored paths and disk paths. `cat`, `icat`, `scat` and
+  `qr` accept several names and bash-like wildcards; `ecp` and `icp` accept several sources and a folder last
+  (`ecp /a /b dst/`, `icp ~/pics/*.jpg /photos/`).
+
+### Removed: `luggage upgrade`; old formats are upgraded by `cl open --legacy`
+- `cl luggage upgrade` (`upgrade-format`) is gone, and `key pass` no longer upgrades the format. A format_version 1 or
+  pre-3.1.0 luggage is refused by every command except `cl open --legacy <luggage>`, which asks for a typed `UPGRADE`
+  (cryptoluggage creates no backup; the change cannot be reversed) and upgrades the file atomically while opening it.
+
 ### Changed: help and error screens
 - The top-level help is split into "Luggages", "Secrets and files" and "System"; command cards show the summary as a
   plain line, colour the first three mandatory arguments and dim the options, and no longer have an `Example` row

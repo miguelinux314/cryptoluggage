@@ -9,18 +9,17 @@ hide:
 <div class="cl-hero" markdown>
 ::cl-logo::
 
-Encrypted vaults for secrets and files, in one portable `.lug` file.
+Encrypted secrets and files in discrete and discreet `.lug` files.
 { .cl-tagline }
 
-- **Secrets and files**: passwords and notes as plain text, documents, images, keys.
-- **Fully configurable key slots**: any one unlocks
-    - Passphrase
-    - FIDO2 hardware key
-    - TPM
-- **Safe at rest**: stolen copies of your vaults reveal nothing useful.
-- **Future-ready**
-    - Post-GPU and post-quantum algorithm choices ([security model](security/index.md)).
-    - Built on `sqlite3`, `cryptography`, `python-fido2` and `tpm2-tools`.
+- **Post-GPU and post-quantion** crypto choices: see [security model](security/index.md).
+
+- **Configurable key slots**: you choose how to unlock.
+    - Passphrases
+    - FIDO2 hardware keys
+    - TPM bindings: session, OS, machine
+    
+- **CLI and GUI** interfaces
 </div>
 
 === "0. Install cl"
@@ -90,11 +89,11 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
 
 === "5. Hardware key"
 
-    [Enrol](using/fido2.md) a FIDO2 security key, then open the luggage with a touch instead of a passphrase.
+    [Enrol](using/fido2.md) a FIDO2 security key, then open the luggage with a touch and the key's PIN instead of a passphrase.
 
     ```cl-example
     @fido2
-    $ cl key add vault.lug --fido2-nopin
+    $ cl key add vault.lug --fido2-pin
     > TRUST
     $ cl secret cat vault.lug example.org
     ```

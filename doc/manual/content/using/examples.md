@@ -19,7 +19,6 @@ $ cl gui notes.lug
 $ cl luggage create vault.lug
 $ cl luggage open vault.lug
 $ cl luggage info
-$ cl luggage upgrade vault.lug
 $ cl luggage compact vault.lug --lazy
 $ cl luggage check vault.lug
 $ cl luggage backup vault.lug backup.lug --force

@@ -880,7 +880,7 @@ def _format_version_label(format_version: int) -> str:
 
 _KEYSLOT_KIND_NAMES = {"passphrase": "passphrase", "fido2": "fido2 (hardware key)",
                        "fido2-nopin": "fido2-nopin", "fido2-pin": "fido2-pin",
-                       "tpm2": "tpm2 (TPM)", "unreadable": "unreadable"}
+                       "tpm2": "tpm2 (TPM)", "passkey": "passkey (browser)", "unreadable": "unreadable"}
 
 
 def _keyslot_counts(luggage) -> "dict | None":
@@ -2752,6 +2752,11 @@ class Main:
                 details.append("touch + PIN" if pin_slot else "touch only")
             elif kind == "tpm2":
                 details.append(f"bind {slot.get('pcr_binding')}, {slot.get('auth_scope')}")
+            elif kind == "passkey":
+                # Opens in the browser page (cl gui); from the command line only when it is on a roaming security key.
+                details.append("touch + PIN/biometric" if slot.get("uv") == "required" else "touch only")
+                details.append("security key" if slot.get("attachment") == "cross-platform"
+                               else "this device" if slot.get("attachment") == "platform" else "browser")
             counts[kind] = counts.get(kind, 0) + 1
             # creation_date: the current field name; created: what a slot enrolled before the
             # rename still carries.
@@ -2796,9 +2801,9 @@ class Main:
     def add_key(self, password: bool = False, fido2_nopin: bool = False,
                 fido2_pin: bool = False, tpm_machine: bool = False,
                 tpm_os: bool = False, tpm_session: bool = False,
-                no_auth: bool = False) -> bool:
+                no_auth: bool = False, passkey: bool = False) -> bool:
         """Add a key: a password (a passphrase you type), a FIDO2 hardware security key (touch
-        only, or touch + its PIN), or this machine's TPM.
+        only, or touch + its PIN), this machine's TPM, or a passkey on a roaming security key.
 
         Step by step when no kind is given: asks for the kind, then (tpm only) its scope.
         Given directly (at most one), skips straight to that kind's own flow and its
@@ -2812,6 +2817,9 @@ class Main:
         :param tpm_machine: add a TPM key bound to the firmware (PCR 0-3).
         :param tpm_os: add a TPM key bound to the boot chain (PCR 4,7).
         :param tpm_session: add a TPM key that works until the next reboot.
+        :param passkey: add a passkey kept on a roaming security key (WebAuthn PRF, relying party
+          localhost): it opens from the command line while the key is plugged in, and from the
+          browser page (`cl gui`). A passkey held by a device or an account is added from `cl gui`.
         :param no_auth: TPM machine/os only: seal with PCR alone, no auth file. ("no extra
           key" opt-in): seals with PCR alone, no local auth-secret file at all - booting into the right PCR state is the
           only gate, nothing to lose/sync/leak. Refused for tpm_session (there is nothing that
@@ -2822,12 +2830,12 @@ class Main:
         chosen = [name for name, on in (("--password", password), ("--fido2-nopin", fido2_nopin),
                                         ("--fido2-pin", fido2_pin),
                                         ("--tpm-machine", tpm_machine), ("--tpm-os", tpm_os),
-                                        ("--tpm-session", tpm_session)) if on]
+                                        ("--tpm-session", tpm_session), ("--passkey", passkey)) if on]
         if len(chosen) > 1:
             print(f"Give at most one kind of key, got {', '.join(chosen)}. "
                   "No keyslot was enrolled.")
             return False
-        if no_auth and (password or fido2_nopin or fido2_pin or tpm_session):
+        if no_auth and (password or fido2_nopin or fido2_pin or tpm_session or passkey):
             if tpm_session:
                 print("--no-auth cannot be combined with --tpm-session: 'session' only means "
                       "anything because the local auth secret (tmpfs) is what expires at "
@@ -2845,7 +2853,8 @@ class Main:
                 ("tpm-os", "this machine's TPM; lapses if the boot chain changes (PCR 4,7)"),
                 ("tpm-session", "this machine's TPM; works until the next reboot"),
                 ("fido2-nopin", "a FIDO2 security key, touch only"),
-                ("fido2-pin", "a FIDO2 security key, touch + its PIN")])
+                ("fido2-pin", "a FIDO2 security key, touch + its PIN"),
+                ("passkey", "a passkey on a roaming security key (also opens in `cl gui`)")])
             if kind is None:
                 return False
             if no_auth and kind == "tpm-session":
@@ -2854,8 +2863,11 @@ class Main:
                                                 kind == "tpm-session")
             password = kind == "password"
             fido2_nopin, fido2_pin = kind == "fido2-nopin", kind == "fido2-pin"
+            passkey = kind == "passkey"
         if password:
             return self.add_keyslot()
+        if passkey:
+            return self.add_passkey()
         if fido2_nopin or fido2_pin:
             return self.trust_hw_key(pin=fido2_pin)
         return self.add_tpm(machine=tpm_machine, os=tpm_os, session=tpm_session,
@@ -3189,6 +3201,71 @@ class Main:
             interaction.acknowledge_touch()
             slot_id = self.luggage.enroll_keyslot(factor)
             interaction.acknowledge_touch()
+        except KeyslotError as ex:
+            _reject_pin_if_needed(interaction, ex)
+            print(f"{ex}")
+            return False
+        print(f"Enrolled keyslot {_short_slot_id(slot_id)}. It can now open this Luggage on its own.")
+        return True
+
+    def add_passkey(self, confirm: bool = True, interaction=None, fido2_device=None) -> bool:
+        """Enroll a passkey kept on a ROAMING FIDO2 security key as another way in (`key add --passkey`).
+
+        The credential is a WebAuthn one for the relying party "localhost" and its secret is the WebAuthn PRF output
+        (the key's hmac-secret over a per-slot salt), so the same slot also opens in the browser page (`cl gui`, at
+        http://localhost:<port>/) with that key. It is separate from the `key add --fido2-*` credential. A passkey held
+        by a device or an account (a platform or synced passkey) cannot be created or used from here: add those in `cl gui`.
+
+        :param confirm: ask the typed TRUST confirmation.
+        :param interaction: share one CliFido2Interaction with the caller.
+        :param fido2_device: an already-resolved CTAP device (the tests' seam).
+        :return: True if a keyslot was enrolled; False if the command was aborted.
+        """
+        from cryptoluggage.passkey_keyslot import PasskeyDeviceFactor
+        if not self.luggage.envelope_active:
+            print("This is a format_version 1 Luggage, so keyslots (including a passkey) cannot be enrolled on it. "
+                  "Open it once with `cl open --legacy` first.")
+            return False
+        interaction = interaction or CliFido2Interaction()
+        extra = {"device": fido2_device} if fido2_device is not None else {}
+        device_factor = PasskeyDeviceFactor(interaction=interaction, timeout_ms=DEFAULT_ENROLL_TIMEOUT_MS, **extra)
+        try:
+            info = device_factor.info()
+        except Fido2NotAvailableError as ex:
+            print(str(ex))
+            return False
+        except KeyslotError as ex:
+            _print_message_box(str(ex))
+            hint = _fido2_udev_diagnostic()
+            if hint:
+                print(hint)
+            print("A passkey held by a device or an account is added from `cl gui` (the Keys tab), not from here.")
+            return False
+        if "hmac-secret" not in info.extensions:
+            print("This device does not support the hmac-secret extension (WebAuthn PRF), which a passkey keyslot "
+                  "needs. No keyslot was enrolled.")
+            return False
+        print(f"Key: {device_factor.product_name or 'this security key'}.")
+        if confirm:
+            confirm_text = "TRUST"
+            _print_message_box(
+                "Opening will need this key and a touch (and its PIN, if it has one set).\n"
+                "• The slot opens from the command line while the key is plugged in, and in the browser page "
+                "(`cl gui`, at http://localhost:<port>/).\n"
+                "• A lost or reset key disables its slot, so keep another way in.",
+                style=_BOX_VALUE_STYLE, title="Warning")
+            typed = prompt_toolkit.prompt(_confirm_prompt(confirm_text))
+            if typed != confirm_text:
+                print("Typed text did not match. No key was enrolled.")
+                return False
+        interaction.announce = True
+        try:
+            factor = device_factor.enrol_credential()
+            interaction.acknowledge_touch()
+            try:
+                slot_id = self.luggage.enroll_keyslot(factor)
+            finally:
+                factor.clear()
         except KeyslotError as ex:
             _reject_pin_if_needed(interaction, ex)
             print(f"{ex}")
@@ -3723,7 +3800,8 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
     """
     if no_fido2 or os.environ.get("CRYPTOLUGGAGE_NO_FIDO2"):
         return None
-    if not cryptoluggage.Luggage.fido2_keyslots_present(expanded_path):  # gate 1
+    if not (cryptoluggage.Luggage.fido2_keyslots_present(expanded_path)
+            or cryptoluggage.Luggage.public_passkeys(expanded_path)):  # gate 1 (FIDO2-shaped or passkey slots)
         return None
     interaction = interaction or CliFido2Interaction()
     factor = Fido2Factor(interaction=interaction, allow_low_pin_retries=force_fido2,
@@ -4214,7 +4292,9 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
             # A hardware-only Luggage (`cl create --fido2 | --tpm-machine | --tpm-os`): there is no passphrase to
             # fall back to, so prompting for one could only fail after the user typed it.
             kinds = " or ".join(sorted("a FIDO2 security key" if k == "fido2"
-                                       else "this machine's TPM" if k == "tpm2" else k
+                                       else "this machine's TPM" if k == "tpm2"
+                                       else "a passkey (from the command line only one on a roaming security key; "
+                                            "otherwise use `cl gui`)" if k == "passkey" else k
                                        for k in public_counts))
             _print_message_box(
                 f"This Luggage has no passphrase: it opens only with {kinds}, and that did not work.\n"
@@ -4500,6 +4580,7 @@ _PARAM_DESCRIPTIONS = {
     "password": "a passphrase keyslot.",
     "fido2_nopin": "a FIDO2 security key that opens with a touch only.",
     "fido2_pin": "a FIDO2 security key that opens with a touch and its PIN.",
+    "passkey": "a passkey on a roaming security key (also opens in `cl gui`).",
     "tpm_machine": "a TPM key bound to the firmware.",
     "tpm_os": "a TPM key bound to the boot chain.",
     "tpm_session": "a TPM key that works until the next reboot.",

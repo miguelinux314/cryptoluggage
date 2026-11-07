@@ -133,14 +133,14 @@ GROUPS = (
         Sub(("add",), "key-add",
             "Add a keyslot; the kind is a flag, or a menu if omitted.",
             bare_flags=("password", "pass=password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os",
-                        "tpm-session", "no-auth"),
+                        "tpm-session", "passkey", "no-auth"),
             removed_words=tuple(
                 [(t, _KEY_ADD_OLD_TYPE_MESSAGE) for t in ("--type", "--mode", "tpm", "fido",
                                                           "machine", "os", "session")]
                 + [(t, _KEY_ADD_FIDO2_MESSAGE) for t in ("--fido2", "fido2")]),
-            usage_shell="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session] "
+            usage_shell="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session | --passkey] "
                         "[--no-auth]",
-            usage_cli="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session] "
+            usage_cli="[--password | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os | --tpm-session | --passkey] "
                       "[--no-auth]"),
         Sub(("remove",), "key-remove", "Remove a keyslot.", bare_flags=_FORCE_BARE,
             aliases=("rm",)),

@@ -5844,15 +5844,19 @@ class Luggage:
                 # first (one touch + the PIN); the other mode stays as the fallback either way.
                 pin_first = Luggage.public_fido2_uv_hints(self.path) == {"required"}
                 first_uv, second_uv = ("required", "discouraged") if pin_first else ("discouraged", "required")
-                first = Fido2Factor(
-                    interaction=fido2_interaction, device=fido2_device,
-                    device_source=fido2_device_source, uv=first_uv)
-                factors.append(first)
-                factors.append(Fido2Factor(
-                    interaction=fido2_interaction, device=fido2_device,
-                    device_source=fido2_device_source, uv=second_uv, after=first))
+                # A Luggage with passkey slots and no FIDO2-shaped one never needs the FIDO2 pair (and its PIN prompt).
+                passkey_slots = bool(self.public_passkeys(self.path))
+                first = None
+                if not passkey_slots or self.fido2_keyslots_present(self.path):
+                    first = Fido2Factor(
+                        interaction=fido2_interaction, device=fido2_device,
+                        device_source=fido2_device_source, uv=first_uv)
+                    factors.append(first)
+                    factors.append(Fido2Factor(
+                        interaction=fido2_interaction, device=fido2_device,
+                        device_source=fido2_device_source, uv=second_uv, after=first))
                 # Passkey slots held on a roaming security key (the CLI path): the same key, the same touch rules.
-                if self.public_passkeys(self.path):
+                if passkey_slots:
                     from .passkey_keyslot import PasskeyDeviceFactor
                     factors.append(PasskeyDeviceFactor(
                         interaction=fido2_interaction, device=fido2_device,

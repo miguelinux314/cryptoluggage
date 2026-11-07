@@ -377,5 +377,95 @@ class TestRoamingKeyFromTheCli(Base):
         self.assertEqual(device.make_credential_count, 0)
 
 
+class TestCliPorcelain(Base):
+    def _capture(self, func, *args, **kwargs):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = func(*args, **kwargs)
+        return result, out.getvalue()
+
+    def test_key_add_passkey_enrols_lists_and_opens(self):
+        from cryptoluggage.__main__ import Main
+        device = FakeCtap2Device(product_name="Roaming Key")
+        main = Main(luggage=self.lug)
+        with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", return_value="TRUST"):
+            ok, printed = self._capture(main.add_passkey, fido2_device=device)
+        self.assertTrue(ok, printed)
+        self.assertIn("Enrolled keyslot", printed)
+        self.assertEqual(device.make_credential_count, 1)
+        self.assertGreaterEqual(device.get_assertion_count, 2)     # the secret and the check (python-fido2 may probe too)
+        _, listing = self._capture(main.list_keyslots)
+        self.assertIn("passkey", listing)
+        self.assertIn("security key", listing)
+        self.assertEqual(Luggage.public_keyslot_counts(self.path), {"passphrase": 1, "passkey": 1})
+        self.lug.close()
+        from cryptoluggage.__main__ import CliFido2Interaction
+        self.lug = Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False,
+                           fido2_interaction=CliFido2Interaction(), fido2_device=device)
+        self.assertEqual(self.lug._unlocked_slot_type, "passkey")
+        self.assertEqual(device.make_credential_count, 1)
+
+    def test_key_add_passkey_declined_or_unsupported_enrols_nothing(self):
+        from cryptoluggage.__main__ import Main
+        main = Main(luggage=self.lug)
+        device = FakeCtap2Device()
+        with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", return_value="no"):
+            ok, printed = self._capture(main.add_passkey, fido2_device=device)
+        self.assertFalse(ok)
+        self.assertEqual(device.make_credential_count, 0)
+        no_hmac = FakeCtap2Device()
+        original_info = no_hmac._handle_get_info
+
+        def without_hmac():
+            from fido2 import cbor
+            data = original_info()
+            decoded = cbor.decode(data[1:])
+            decoded[2] = []
+            return bytes([0]) + cbor.encode(decoded)
+        no_hmac._handle_get_info = without_hmac
+        with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", return_value="TRUST"):
+            ok, printed = self._capture(main.add_passkey, fido2_device=no_hmac)
+        self.assertFalse(ok)
+        self.assertIn("hmac-secret", printed)
+        self.assertEqual(no_hmac.make_credential_count, 0)
+        self.assertEqual(Luggage.public_keyslot_counts(self.path), {"passphrase": 1})
+
+    def test_no_key_plugged_in_is_a_polite_message(self):
+        from cryptoluggage.__main__ import Main
+        main = Main(luggage=self.lug)
+        with unittest.mock.patch("cryptoluggage.fido2_keyslot.Fido2Factor._resolve_device",
+                                 side_effect=KeyslotError("No FIDO2 security key found.")):
+            ok, printed = self._capture(main.add_passkey)
+        self.assertFalse(ok)
+        self.assertIn("cl gui", printed)
+
+    def test_command_surface_knows_the_flag(self):
+        from cryptoluggage import cli_groups
+        res = cli_groups.resolve(["key", "add", "x.lug", "passkey"], "cli")
+        self.assertEqual(res.args, ["x.lug", "--passkey"])
+        res = cli_groups.resolve(["key", "add", "passkey"], "shell")
+        self.assertEqual(res.args, ["--passkey"])
+
+    def test_key_list_and_info_show_the_type_for_a_browser_enrolled_slot(self):
+        from cryptoluggage.__main__ import Main, _format_keyslot_counts, _keyslot_counts
+        self.enrol(FakeBrowserPasskeys(attachment="platform"))
+        main = Main(luggage=self.lug)
+        _, listing = self._capture(main.list_keyslots)
+        self.assertIn("passkey", listing)
+        self.assertIn("this device", listing)
+        self.assertIn("passkey (browser)", _format_keyslot_counts(_keyslot_counts(self.lug)))
+
+    def test_adding_both_flags_is_refused(self):
+        from cryptoluggage.__main__ import Main
+        main = Main(luggage=self.lug)
+        ok, printed = self._capture(main.add_key, passkey=True, fido2_nopin=True)
+        self.assertFalse(ok)
+        self.assertIn("at most one", printed)
+        ok, printed = self._capture(main.add_key, passkey=True, no_auth=True)
+        self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()

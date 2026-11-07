@@ -705,18 +705,107 @@ class TestFido2KeyslotReview(unittest.TestCase):
                 result.close()
         self.assertEqual(intruder.touch_count, 0)
 
-    def test_two_devices_refused_at_open_with_zero_touches(self):
+    def test_two_devices_race_at_open_and_the_enrolled_one_opens(self):
+        """Several keys connected: the automatic open waits for a touch on any of them. The one without a
+        cryptoluggage credential answers with no touch at all; the enrolled one opens the luggage."""
         device_a, device_b = FakeCtap2Device(), FakeCtap2Device()
         _, path, luggage = self._create_luggage()
         with luggage:
             _enroll_fido2(luggage, device_a)
         touches = device_a.touch_count
-        result, output = self._try_open_with(path, [device_a, device_b], force_fido2=False)
-        self.assertIsNone(result)
-        self.assertNotIn("Trying the FIDO2", output)
-        self.assertEqual((device_a.touch_count, device_b.touch_count), (touches, 0))
-        with self.assertRaises(SystemExit):
-            self._try_open_with(path, [device_a, device_b], force_fido2=True)
+        result, output = self._try_open_with(path, [device_b, device_a], force_fido2=False)
+        self.assertIsNotNone(result)
+        try:
+            self.assertEqual(result._unlocked_slot_type, "fido2")
+        finally:
+            result.close()
+        self.assertEqual((device_a.touch_count, device_b.touch_count), (touches + 1, 0))
+
+    def test_the_waits_on_the_other_keys_are_cancelled_once_one_is_touched(self):
+        import threading
+        import time
+        from fido2.ctap2.base import Ctap2
+        from fido2.hid import CTAPHID
+
+        class _Waiting(FakeCtap2Device):
+            """Its getAssertion waits for a touch that never comes, until it is cancelled."""
+            def __init__(self):
+                super().__init__()
+                self.waiting = threading.Event()
+                self.cancelled = threading.Event()
+
+            def call(self, cmd, data=b"", event=None, on_keepalive=None):
+                if cmd == CTAPHID.CBOR and data and data[0] == Ctap2.CMD.GET_ASSERTION:
+                    self.waiting.set()
+                    deadline = time.monotonic() + 20
+                    while event is not None and not event.is_set() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.cancelled.set()
+                    return self._error(CtapError.ERR.KEEPALIVE_CANCEL)
+                return super().call(cmd, data, event, on_keepalive)
+
+        enrolled, idle = FakeCtap2Device(), _Waiting()
+        _, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, enrolled)
+        started = time.monotonic()
+        opened = self._open_fido2(path, [idle, enrolled])
+        try:
+            self.assertEqual(opened._unlocked_slot_type, "fido2")
+        finally:
+            opened.close()
+        self.assertLess(time.monotonic() - started, 15)       # it did not wait for the idle key's timeout
+        self.assertTrue(idle.waiting.is_set())
+        self.assertTrue(idle.cancelled.is_set())              # its wait was ended
+        self.assertEqual(idle.touch_count, 0)
+
+    def test_the_race_never_offers_a_pin_so_a_pin_factor_refuses_several_keys(self):
+        device_a, device_b = FakeCtap2Device(pin="1234"), FakeCtap2Device(pin="1234")
+        factor = Fido2Factor(uv="required", race=True, device=[device_a, device_b])
+        with self.assertRaises(KeyslotError):
+            factor.unwrap(b"x" * 80, "0" * 64, "slot", {})
+        self.assertEqual((device_a.touch_count, device_b.touch_count), (0, 0))
+        self.assertEqual((device_a.pin_retries, device_b.pin_retries), (8, 8))
+
+    def test_a_failed_race_reports_its_real_cause_not_the_pin_factor_refusal(self):
+        device_a, device_b = FakeCtap2Device(), FakeCtap2Device()
+        _, path, luggage = self._create_luggage()
+        with luggage:
+            _enroll_fido2(luggage, FakeCtap2Device())               # a third key: neither connected key is enrolled
+        with self.assertRaises(BadPasswordOrCorruptedException) as caught:
+            self._open_fido2(path, [device_a, device_b])
+        self.assertIn("credential", str(caught.exception))
+        self.assertNotIn("connected at once", str(caught.exception))
+
+    def test_a_real_io_failure_is_not_hidden_by_a_key_without_credential(self):
+        from fido2.hid import CTAPHID
+        from fido2.ctap2.base import Ctap2
+
+        class _Broken(FakeCtap2Device):
+            def call(self, cmd, data=b"", event=None, on_keepalive=None):
+                if cmd == CTAPHID.CBOR and data and data[0] == Ctap2.CMD.GET_ASSERTION:
+                    raise OSError("device vanished")
+                return super().call(cmd, data, event, on_keepalive)
+
+        factor = Fido2Factor(race=True, device=[_Broken(), FakeCtap2Device()])
+        with self.assertRaises(KeyslotError) as caught:
+            factor.unwrap(b"x" * 80, "0" * 64, "slot", {})
+        self.assertIn("device vanished", str(caught.exception))
+
+    def test_enrolment_never_races_several_keys(self):
+        device_a, device_b = FakeCtap2Device(), FakeCtap2Device()
+        factor = Fido2Factor(race=True, device=[device_a, device_b])
+        with self.assertRaises(KeyslotError):
+            factor.enroll_or_reuse_credential("0" * 64)
+        self.assertEqual((device_a.touch_count, device_b.touch_count, device_a.make_credential_count), (0, 0, 0))
+
+    def test_no_key_holds_a_credential_in_a_race(self):
+        device_a, device_b = FakeCtap2Device(), FakeCtap2Device()
+        factor = Fido2Factor(race=True, device_source=lambda: [device_a, device_b])
+        with self.assertRaises(Exception) as caught:
+            factor.unwrap(b"x" * 80, "0" * 64, "slot", {})
+        self.assertIn("credential", str(caught.exception))
+        self.assertEqual((device_a.touch_count, device_b.touch_count), (0, 0))
 
     def test_wrong_device_failure_names_the_reason(self):
         _, path, luggage = self._create_luggage()

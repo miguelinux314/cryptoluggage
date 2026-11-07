@@ -291,11 +291,15 @@ class Fido2Factor(AEADKeyslotFactor):
     def __init__(self, interaction: "Fido2Interaction" = None, device=None,
                  timeout_ms: int = None,
                  allow_low_pin_retries: bool = False, device_source=None,
-                 uv: str = "discouraged", after: "Fido2Factor" = None):
+                 uv: str = "discouraged", after: "Fido2Factor" = None, race: bool = False):
         """
         :param interaction: a Fido2Interaction (or duck-type-compatible object). Defaults to
           a silent, refusing Fido2Interaction() - see its docstring.
-        :param device: an already-resolved fido2 CtapDevice to use, skipping enumeration.
+        :param device: an already-resolved fido2 CtapDevice to use, skipping enumeration; or a list of
+          devices (what `device()` returns when `race` found several) to be raced by touch.
+        :param race: when more than one key is connected, wait for a touch on ANY of them (touch-only
+          opening, never enrolment) instead of refusing: see `_race_assert`. Never with a PIN: a PIN
+          offered to several keys would count as a wrong guess on all but one.
         :param timeout_ms: deadline for a blocking touch-wait (enrollment should pass a
           longer one - see DEFAULT_ENROLL_TIMEOUT_MS). None means unlock_timeout_ms() -
           DEFAULT_UNLOCK_TIMEOUT_MS, or the CRYPTOLUGGAGE_FIDO2_TIMEOUT override.
@@ -322,6 +326,13 @@ class Fido2Factor(AEADKeyslotFactor):
         self.timeout_ms = timeout_ms if timeout_ms is not None else unlock_timeout_ms()
         self.allow_low_pin_retries = allow_low_pin_retries
         self._device_source = device_source
+        self.race = race
+        self._race_devices = None        # several keys to be raced by touch (see _race_assert)
+        if isinstance(device, (list, tuple)):
+            device = list(device)
+            if len(device) > 1:
+                self._race_devices = device
+            device = device[0] if device else None
         self._device = device
         self._client_obj = None
         self._info_obj = None
@@ -350,6 +361,13 @@ class Fido2Factor(AEADKeyslotFactor):
         if not devices:
             self.last_error = "no FIDO2 security key found"
             raise KeyslotError("No FIDO2 security key found.")
+        if len(devices) > 1 and self.race and self.uv == "discouraged":
+            # Raced by touch once the Luggage is known (see _race_assert); the first one answers the touch-free
+            # questions (GET_INFO) meanwhile.
+            self._race_devices = devices
+            self._device = devices[0]
+            self.product_name = getattr(self._device, "product_name", None)
+            return self._device
         if len(devices) > 1:
             self.last_error = f"{len(devices)} FIDO2 security keys connected at once - refusing to guess"
             raise KeyslotError(
@@ -368,7 +386,8 @@ class Fido2Factor(AEADKeyslotFactor):
         PIN-retry gates) should hand the SAME object to the Luggage open that follows
         (Luggage(fido2_device=...)), so no second enumeration can resolve to a different
         key than the one just checked."""
-        return self._resolve_device()
+        found = self._resolve_device()
+        return list(self._race_devices) if self._race_devices else found
 
     def _client(self):
         if self._client_obj is not None:
@@ -403,6 +422,8 @@ class Fido2Factor(AEADKeyslotFactor):
         """(retries, power_cycle_state) if this device has a PIN configured, else None (no
         touch either way - GET_INFO plus, if a PIN is configured, a getPinRetries call)."""
         info = self.info()
+        if self._race_devices:           # touch-only race: no PIN is ever offered, whatever key answers
+            return None
         if "clientPin" not in info.options or not info.options.get("clientPin"):
             return None
         _require_fido2()
@@ -422,7 +443,6 @@ class Fido2Factor(AEADKeyslotFactor):
         if self.after is not None and self.after.pin_rejected:
             self.last_error = "the key rejected the PIN just now - not offering it again"
             raise KeyslotError("The key rejected the PIN; not trying again.")
-        client = self._client()
         options = {
             "rpId": FIDO2_RP_ID,
             "challenge": secrets.token_bytes(32),
@@ -431,21 +451,23 @@ class Fido2Factor(AEADKeyslotFactor):
             "extensions": {"hmacGetSecret": {
                 "salt1": _kek_salt(luggage_id), "salt2": _device_id_salt()}},
         }
-        try:
-            with cancellable(self.timeout_ms) as cancellation:
-                selection = client.get_assertion(options, event=cancellation.event)
-        except ClientError as ex:
-            cause = getattr(ex, "cause", None)
-            if (ex.code == ClientError.ERR.DEVICE_INELIGIBLE
-                    and getattr(cause, "code", None) == CtapError.ERR.NO_CREDENTIALS):
-                self.last_error = "this key holds no cryptoluggage credential"
-                raise Fido2NoCredentialError(
-                    "This device holds no cryptoluggage credential.") from ex
-            detail = _describe_client_error(ex, cancellation)
-            self.last_error = f"{type(ex).__name__}: {detail}"
-            self.pin_rejected = any(name in str(detail) for name in (
-                "PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED"))
-            raise KeyslotError(f"FIDO2 assertion failed: {detail}") from ex
+        if self._race_devices and self.uv != "discouraged":
+            # The earlier (touch-only) factor of the same open already raced: its failure is the real cause, so keep it.
+            earlier = getattr(self.after, "last_error", None)
+            self.last_error = earlier or f"{len(self._race_devices)} FIDO2 security keys connected at once - refusing to guess"
+            raise KeyslotError(
+                f"{len(self._race_devices)} FIDO2 security keys are connected at once and this one asks for a PIN: "
+                f"unplug all but the one you mean, or pass --fido2-device (a PIN offered to a different key would be "
+                f"recorded as a wrong guess).")
+        if self._race_devices:
+            selection = self._race_assert(options)
+        else:
+            client = self._client()
+            try:
+                with cancellable(self.timeout_ms) as cancellation:
+                    selection = client.get_assertion(options, event=cancellation.event)
+            except ClientError as ex:
+                self._raise_for_client_error(ex, cancellation)
 
         assertions = selection.get_assertions()
         candidates = []
@@ -476,6 +498,106 @@ class Fido2Factor(AEADKeyslotFactor):
         self.last_error = None
         return candidates
 
+    def _raise_for_client_error(self, ex, cancellation):
+        """Turn a ClientError from a getAssertion into this module's exceptions (always raises)."""
+        from fido2.client import ClientError
+        from fido2.ctap import CtapError
+        cause = getattr(ex, "cause", None)
+        if (ex.code == ClientError.ERR.DEVICE_INELIGIBLE
+                and getattr(cause, "code", None) == CtapError.ERR.NO_CREDENTIALS):
+            self.last_error = "this key holds no cryptoluggage credential"
+            raise Fido2NoCredentialError(
+                "This device holds no cryptoluggage credential.") from ex
+        detail = _describe_client_error(ex, cancellation)
+        self.last_error = f"{type(ex).__name__}: {detail}"
+        self.pin_rejected = any(name in str(detail) for name in (
+            "PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED"))
+        raise KeyslotError(f"FIDO2 assertion failed: {detail}") from ex
+
+    def _race_assert(self, options):
+        """Several keys are connected and the opening is touch-only: wait for a touch on ANY of them, each key in its
+        own thread, and once one answers cancel the waits on the others. Never offers a PIN (a PIN given to every key
+        would count as a wrong guess on all but one), so a key that asks for one just fails. The key that answered
+        becomes this factor's device, and its answer is returned like a single key's."""
+        _require_fido2()
+        from fido2.client import ClientError, Fido2Client, DefaultClientDataCollector
+        from fido2.ctap2.extensions import HmacSecretExtension
+        outer = self.interaction
+
+        class _OneTouchPrompt:
+            """Prompts for the touch once however many keys wait; never gives a PIN or a built-in UV."""
+            def __init__(self):
+                self._lock = threading.Lock()
+                self._prompted = False
+
+            def prompt_up(self):
+                with self._lock:
+                    first, self._prompted = not self._prompted, True
+                if first:
+                    outer.prompt_up()
+
+            def request_pin(self, permissions, rp_id):
+                return None
+
+            def request_uv(self, permissions, rp_id):
+                return False
+
+        interaction = _OneTouchPrompt()
+        devices = list(self._race_devices)
+        outcomes = [None] * len(devices)
+        lock = threading.Lock()
+        winner = []
+
+        with cancellable(self.timeout_ms) as cancellation:
+            def wait_on(index, device):
+                try:
+                    client = Fido2Client(
+                        device,
+                        DefaultClientDataCollector(
+                            origin=FIDO2_ORIGIN,
+                            verify=lambda rp_id, origin: rp_id == FIDO2_RP_ID and origin == FIDO2_ORIGIN),
+                        interaction, extensions=[HmacSecretExtension(allow_hmac_secret=True)])
+                    selection = client.get_assertion(options, event=cancellation.event)
+                    outcome = ("ok", client, selection)
+                except BaseException as ex:       # a thread must always report: the main one is waiting
+                    outcome = ("error", ex)
+                with lock:
+                    outcomes[index] = outcome
+                    if outcome[0] == "ok" and not winner:
+                        winner.append(index)
+                        cancellation.event.set()    # the others stop waiting
+
+            threads = [threading.Thread(target=wait_on, args=(i, d), daemon=True) for i, d in enumerate(devices)]
+            try:
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            finally:
+                cancellation.event.set()    # whatever ended the wait (a second Ctrl-C included), no key keeps waiting
+        if winner:
+            _, client, selection = outcomes[winner[0]]
+            self._device = devices[winner[0]]
+            self.product_name = getattr(self._device, "product_name", None)
+            self._client_obj = client
+            self._info_obj = client.info
+            self._race_devices = None        # settled: this is the key now
+            return selection
+        errors = [o[1] for o in outcomes if o is not None and o[0] == "error"]
+        for ex in errors:                    # prefer a real failure over "holds no credential"
+            if isinstance(ex, ClientError) and not (
+                    ex.code == ClientError.ERR.DEVICE_INELIGIBLE):
+                self._raise_for_client_error(ex, cancellation)
+        for ex in errors:
+            if not isinstance(ex, ClientError):
+                self.last_error = f"{type(ex).__name__}: {ex}"
+                raise KeyslotError(f"Could not talk to a FIDO2 device: {ex}") from ex
+        for ex in errors:
+            if isinstance(ex, ClientError):
+                self._raise_for_client_error(ex, cancellation)
+        self.last_error = "no key answered"
+        raise KeyslotError(f"Could not talk to the FIDO2 devices: {errors[0] if errors else 'no answer'}")
+
     def _candidate_keks(self, luggage_id, slot_params: dict):
         if slot_params:
             raise KeyslotError("A FIDO2 keyslot never has slot parameters.")
@@ -496,7 +618,14 @@ class Fido2Factor(AEADKeyslotFactor):
     def new_slot_params(self) -> dict:
         return {}
 
+    def _refuse_to_race(self):
+        """Enrolment is never raced: it must be told which key it is for."""
+        if self._race_devices:
+            raise KeyslotError(f"{len(self._race_devices)} FIDO2 security keys are connected at once: enrolling needs "
+                               f"exactly one (unplug the others, or pass --fido2-device).")
+
     def wrap(self, master_key: bytes, luggage_id, slot_id: str, slot_params: dict) -> bytes:
+        self._refuse_to_race()
         self._luggage_id = luggage_id
         kek, candidate = self._candidate_keks(luggage_id, slot_params)[0]
         self._enrollment_uv = candidate.uv
@@ -596,6 +725,7 @@ class Fido2Factor(AEADKeyslotFactor):
     # --- enrollment (key add --fido2) ---------------------------------------------------------
 
     def enroll_or_reuse_credential(self, luggage_id, require_uv_match: bool = False) -> dict:
+        self._refuse_to_race()
         """The enrollment discovery rule (ROADMAP.md - mandatory): never call makeCredential
         without first proving no cryptoluggage credential exists on this device. Tries the
         ordinary KEK assertion first (which, on a device that already holds the credential,

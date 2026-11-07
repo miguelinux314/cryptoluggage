@@ -292,3 +292,4 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 .logoframe.wide .previewbox { flex: none; }
 .logoframe.wide iframe.pdfview { min-height: 560px; }
 .logoframe.wide .imgbox { flex: none; }
+.logoframe .xicon { color: #ff4d4d; margin-right: 6px; }

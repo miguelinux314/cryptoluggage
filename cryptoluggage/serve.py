@@ -505,7 +505,7 @@ class Server:
     def _open_fido2(self, path, accept, pin=None):
         interaction = EventInteraction(self)
         interaction._pin = pin             # a PIN typed on the page up front (otherwise it is asked for by an event)
-        factor = self._fido2_factor(interaction)
+        factor = self._fido2_factor(interaction, race=True)       # several keys connected: a touch on any opens
         try:
             factor.info()
         except (Fido2NotAvailableError, KeyslotError) as ex:

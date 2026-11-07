@@ -1,47 +1,22 @@
-# Utilities
-
-The `util` group needs no Luggage. `help` and `passgen` are also available at the top level (`cl help`,
-`cl passgen`).
-
-## Command group `util`
-
-```cl-example
-$ cl help util
-```
-
-### passgen
-
-```cl-example
-$ cl util passgen
-$ cl util passgen --length 8 --alphabet-type alpha
-```
-
-```cl-example
-$ cl util passgen -h
-```
-
-### help
+# Help
 
 `cl help` lists the groups, `-v` expands every subcommand, `cl help <group>` shows one group and
-`cl help <group> <sub>` (or `<group> <sub> -h`) one command.
+`cl help <group> <sub>` (or `<group> <sub> -h`) one command. At the prompt it is `help` and `quit` closes the luggage.
 
 ```cl-example
 $ cl help
 ```
 
 ```cl-example
-$ cl util help -h
+$ cl help -h
 ```
 
-### info
-
-The System info box: versions and the machine's capabilities. `--json` for machines, `--quiet` to skip the PyPI lookup.
+The System info box (versions and the machine's capabilities) is `cl info` with no path; `--json` for machines,
+`--quiet` to skip the PyPI lookup. With a path, or at the prompt, `info` shows the Luggage as well.
 
 ```cl-example
 @boxes
-$ cl util info --quiet
+$ cl info --quiet
 ```
 
-```cl-example
-$ cl util info -h
-```
+A strong random password is generated inside the secret editor (`secret set`, then `Ctrl+G` in the editor).

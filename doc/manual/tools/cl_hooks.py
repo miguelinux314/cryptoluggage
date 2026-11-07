@@ -24,6 +24,8 @@ $ cl key list demo.lug
     ``% run CMD`` (after a ``$`` line) runs CMD instead of the shown command, e.g. a container standing in for
     a fresh machine; ``$~ cmd`` shows a command without running it; ``% image PATH`` puts a picture under the last command.
     ``^ text`` types text at the next prompt of a running shell or guided command (one per idle moment).
+    ``^| keys`` types raw keys into a full-screen editor (the secret editor) once the screen is idle, with no Enter
+    added: ``{enter}``, ``{tab}``, ``{ctrl+s}`` and ``{ctrl+g}`` stand for those keys.
     ``@recorded NAME`` shows the output recorded by ``python doc/manual/tools/record.py NAME`` (for what the
     build machine cannot do, e.g. a real TPM) instead of running anything. ``@fake-tpm-install`` lets `cl tpm install` run to its end with sudo answered, never executed (doc/manual/tools/fakeinstall.py).
     ``@fido2`` runs it against a software security key (doc/manual/tools/fakekey.py; docs only).
@@ -198,7 +200,11 @@ class Block:
                 if not self.steps:
                     raise PluginError("cl-example: '^~ input' before any command")
                 self.steps[-1]["script"].append("~" + line[3:])
-            elif line == "^" or line.startswith("^ "):          # a bare ^ types just Enter
+            elif line.startswith("^| "):                        # raw keys for a full-screen editor: "text{enter}{ctrl+s}"
+                if not self.steps:
+                    raise PluginError("cl-example: '^| keys' before any command")
+                self.steps[-1]["script"].append("\x01" + line[3:])
+            elif line == "^" or line == "^ " or line.startswith("^ "):          # a bare ^ types just Enter
                 if not self.steps:
                     raise PluginError("cl-example: '^ input' before any command")
                 self.steps[-1]["script"].append(line[2:])

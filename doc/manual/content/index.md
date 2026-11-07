@@ -55,11 +55,7 @@ Encrypted vaults for secrets and files, in one portable `.lug` file.
     ```cl-example
     $ cl open vault.lug
     ^ secret set example.org
-    ^ example.org
-    ^ n
-    ^ me@example.org
-    ^ y
-    ^ n
+    ^| user: me@example.org{enter}pass: correct-horse-1{enter}{ctrl+s}
     ^ secret ls *.org
     ^ quit
     $ cl secret cat vault.lug example.org

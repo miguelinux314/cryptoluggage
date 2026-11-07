@@ -25,7 +25,7 @@ subprocess.check_call([sys.executable, "-m", "pip", "install", *meta["dependenci
 PY
 RUN rm -rf /tmp/build && chmod -R a+rwX "$VIRTUAL_ENV"
 
-COPY container/docs/entrypoint.sh /usr/local/bin/cl-docs-entrypoint.sh
+COPY --chmod=755 container/docs/entrypoint.sh /usr/local/bin/cl-docs-entrypoint.sh
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/cl-docs-entrypoint.sh"]
 CMD ["mkdocs", "build", "-f", "doc/manual/mkdocs.yml"]

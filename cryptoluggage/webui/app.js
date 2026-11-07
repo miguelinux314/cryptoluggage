@@ -19,7 +19,7 @@ const KEY_KINDS = [
   ['tpm-session', 'TPM, session', "this machine's TPM; works until the next reboot"],
 ];
 const CREATE_KINDS = KEY_KINDS.filter(([kind]) => kind !== 'tpm-session');
-
+// Passkeys (passkey.js): a way to unlock the GUI and luggages, to create them and to add as a keyslot (the PASSKEY HOOK 2-4 marks).
 // ---------------------------------------------------------------- tiny DOM helpers
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -552,6 +552,14 @@ function unlockMethodsView(cfg) {
         touch: true, run: (value) => value ? attempt({ method: 'fido2', pin: value }, 'Unlocking...') : (errorLine.textContent = "Type the key's PIN.") }
     : { name: 'FIDO2 key (touch)', tip: 'Plug in the FIDO2 key and touch it.', action: 'Unlock', touch: true,
         run: () => attempt({ method: 'fido2' }, 'Unlocking...') });
+  if (mgr.has_passkey) methods.push({ name: 'Passkey', tip: 'Use a passkey: the browser asks for it.', action: 'Use passkey',
+    run: async () => {
+      errorLine.textContent = '';
+      status('Use your passkey when the browser asks...', 0);
+      let passkey;
+      try { passkey = await PasskeyUI.getSecret(mgr.passkeys); } catch (err) { status(''); errorLine.textContent = err.message; return; }
+      attempt({ method: 'passkey', passkey }, 'Unlocking...');
+    } });
   if (mgr.has_tpm) methods.push({ name: 'TPM', tip: "Try this machine's TPM again.", action: 'Try the TPM again',
     run: () => attempt({ method: 'tpm' }, 'Asking the TPM...') });
 
@@ -583,7 +591,7 @@ function unlockMethodsView(cfg) {
 
 const WAYS = {
   label: { 'password': 'Passphrase', 'fido2-nopin': 'FIDO2 key (touch)', 'fido2-pin': 'FIDO2 key (touch + PIN)',
-    'tpm-machine': 'TPM (machine)', 'tpm-os': 'TPM (OS)', 'tpm-session': 'TPM (session)', 'none': 'No passphrase' },
+    'tpm-machine': 'TPM (machine)', 'tpm-os': 'TPM (OS)', 'tpm-session': 'TPM (session)', 'none': 'No passphrase', 'passkey': 'Passkey' },
   tip: {
     'password': 'Type a passphrase each time.',
     'fido2-nopin': 'A FIDO2 hardware key (YubiKey and similar): plug it in and touch it.',
@@ -592,6 +600,7 @@ const WAYS = {
     'tpm-os': "Opens by itself with this computer's TPM. Stops working after a bootloader or Secure Boot certificate update.",
     'tpm-session': "Opens by itself with this computer's TPM until the next reboot.",
     'none': 'Opens by itself; nothing to type.',
+    'passkey': 'A passkey (security key, phone, password manager) used through this page: the browser asks for it.',
   },
 };
 
@@ -718,6 +727,12 @@ function unlockSetupView(cfg) {
       pass1.value = ''; pass2.value = '';
     } else if (kind === 'fido2-pin') {
       params.pin = pin1.value; pin1.value = '';
+    } else if (kind === 'passkey') {                              // the browser creates the passkey (PASSKEY HOOK, passkey.js)
+      try {
+        status('Create the passkey when the browser asks, then confirm it twice...', 0);
+        params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage' });
+        status('');
+      } catch (err) { status(''); errorLine.textContent = err.message; return; }
     }
     create.disabled = true;
     status('Creating...', 0, true);
@@ -766,11 +781,12 @@ async function showFirstRun(started = false) {
   unlockSetupView({
     title: 'Setting up GUI', hint: 'Choose how to unlock the GUI.', actionText: 'Set up GUI', failText: 'Nothing was set up.',
     allowEmpty: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
+    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
     texts: {
       'password': ['Type a passphrase to open the GUI.'],
       'fido2-nopin': ['Plug in a FIDO2 key and touch it to open the GUI.'],
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the GUI.', 'The key must already have a PIN.'],
+      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI.', 'The browser asks for it; it works only in this page.'],
       'tpm-machine': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a firmware/UEFI change.'],
       'tpm-os': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a bootloader or Secure Boot certificate update.'],
       'none': ['The GUI opens by itself; nothing to type.', 'Anyone who can use this account can see which luggages you have opened, but not their content.'],
@@ -886,6 +902,7 @@ async function showUnlock(path) {
       const call = { path };
       if (acceptWord) call.accept_rollback = 'ACCEPT';
       if (params.method === 'passphrase') call.passphrase = params.passphrase;
+      else if (params.method === 'passkey') call.passkey = params.passkey;
       else { call.only = params.method; if (params.pin) call.pin = params.pin; }
       return api.call('luggage.open', call);
     },
@@ -909,7 +926,7 @@ function createFlow() {
   unlockSetupView({
     title: 'Creating new luggage', hint: 'Unlock method', note: '(More unlock methods can be added after creation)', actionText: 'Create luggage',
     failText: 'Nothing was created.', allowEmpty: true, pathField: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
+    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
     texts: {
       'none': ['The luggage opens by itself; nothing to type.', 'Anyone who can read the file can open it and see everything in it.'],
       'password': ['Type a passphrase to open the luggage.', 'If you forget it, the data cannot be recovered. Leave it empty for no passphrase.'],
@@ -917,6 +934,8 @@ function createFlow() {
         'If the key is lost or reset, the data is gone for good. Add a passphrase afterwards as a way back in.'],
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the luggage.', 'The key must already have a PIN.',
         'If the key is lost or reset, the data is gone for good. Add a passphrase afterwards as a way back in.'],
+      'passkey': ['Use a passkey (security key, phone or password manager) to open the luggage.', 'Anyone who can use the passkey can open it. It works only in this page.',
+        'If the passkey is lost or deleted, the data is gone for good. Add a passphrase afterwards as a way back in.'],
       'tpm-machine': ["Opens with this machine's TPM only; nothing to type.", 'Anyone who can run commands as you on this machine can open it.',
         'A TPM reset or a firmware change makes the data gone for good.'],
       'tpm-os': ["Opens with this machine's TPM only; nothing to type.", 'Anyone who can run commands as you on this machine can open it.',
@@ -1504,12 +1523,19 @@ function keysTab(leftRoot, rightRoot) {
 
   async function addKey() {
     const way = (value) => [value, WAYS.label[value], WAYS.tip[value]];
-    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin'].map(way)],
+    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey'].map(way)],
       ['Automatic', ['tpm-machine', 'tpm-os', 'tpm-session'].map(way)]] });
     if (!kind) return;
     await guarded(async () => {
       let r;
-      if (kind === 'password') {
+      if (kind === 'passkey') {           // PASSKEY HOOK 4/4 (passkey.js)
+        const warning = await api.call('keys.warning', { kind });
+        const typed = await warningDialog(warning.warning, warning.word);
+        if (typed !== warning.word) return;
+        note('Create the passkey when the browser asks, then confirm it twice...', 0);
+        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name });
+        r = await api.call('keys.add', { kind, passkey, confirm: typed });
+      } else if (kind === 'password') {
         const first = await promptText('Passphrase for the new keyslot', '', { password: true, title: 'New passphrase', yes: 'Next' });
         if (first === null) return;
         const second = await promptText('Repeat it', '', { password: true, title: 'New passphrase', yes: 'Add' });

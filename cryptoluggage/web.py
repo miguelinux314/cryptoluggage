@@ -34,7 +34,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
-from cryptoluggage.serve import Server, ServeError, passphrase_strength
+from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY_PARAM_KEYS
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
@@ -58,6 +58,7 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/logo.js": ("logo.js", "text/javascript; charset=utf-8"),
+    "/passkey.js": ("passkey.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -377,7 +378,7 @@ class App:
             try:
                 info = self._helper.luggage_info(self.webui_path)
                 out["webui"] = {k: info.get(k) for k in
-                                  ("has_passphrase", "has_fido2", "has_tpm", "pin_likely", "error")}
+                                  ("has_passphrase", "has_fido2", "has_tpm", "has_passkey", "passkeys", "passkey_rp_id", "pin_likely", "error")}
                 out["webui"]["empty_passphrase"] = self._empty_works
                 out["webui"]["path"] = self.webui_path
             except Exception as ex:
@@ -416,14 +417,17 @@ class App:
             passphrase = params.get("passphrase")
             if passphrase is not None and not isinstance(passphrase, str):
                 return 400, _error("bad_params", "The passphrase must be a string.")
+            passkey = params.get("passkey")
+            if passkey is not None and (passphrase is not None or not isinstance(passkey, dict)):
+                return 400, _error("bad_params", "Give either a passphrase or a passkey (an object).")
             info = self.gate_state().get("webui") or {}
             method = params.get("method")
-            if method not in (None, "tpm", "fido2", "passphrase"):
-                return 400, _error("bad_params", "method must be tpm, fido2 or passphrase.")
+            if method not in (None, "tpm", "fido2", "passphrase", "passkey"):
+                return 400, _error("bad_params", "method must be tpm, fido2, passphrase or passkey.")
             if method == "passphrase" and passphrase is None:
                 return 400, _error("bad_params", "A passphrase is required.")
-            if passphrase is None and method is None and info.get("has_passphrase") \
-                    and not (info.get("has_fido2") or info.get("has_tpm")):
+            if passphrase is None and passkey is None and method is None and info.get("has_passphrase") \
+                    and not (info.get("has_fido2") or info.get("has_tpm") or info.get("has_passkey")):
                 return 400, _error("bad_params", "A passphrase is required.")
             backend = self._webui_backend()
             call = {"path": self.webui_path}
@@ -433,8 +437,11 @@ class App:
                 call["only"] = method
                 if method == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
                     call["pin"] = params["pin"]
+            if passkey is not None:
+                call["passkey"] = {key: passkey.get(key) for key in ("credential_id", "prf")}
+                passkey.clear()
             reply = backend.call("luggage.open", call)
-            passphrase = call = None
+            passphrase = passkey = call = None
             if not reply["ok"]:
                 code = reply["error"]["code"]
                 if code in ("wrong_passphrase", "unlock_failed"):
@@ -568,6 +575,9 @@ class App:
             for key in ("passphrase", "confirm", "pin"):
                 if params.get(key) is not None:
                     call[key] = params[key]
+            if isinstance(params.get("passkey"), dict):
+                call["passkey"] = {key: params["passkey"].get(key) for key in PASSKEY_PARAM_KEYS}
+                params["passkey"].clear()
             backend = self._webui_backend()
             old_umask = os.umask(0o077)
             try:
@@ -989,6 +999,10 @@ def make_handler(app: App):
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
             status, reply = app.session_call(name, body)
+            for value in body.values():          # a passkey secret lives in a nested object: empty that too
+                if isinstance(value, dict):
+                    value.clear()
+            body.clear()
             body = None
             return self._send_json(status, reply)
 
@@ -1080,7 +1094,7 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
               "Close it first.")
         return 1
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://localhost:{port}/"
     print(f"cl gui listening on {url} (Ctrl+C to stop).")
     sys.stdout.flush()
     real_stdout = sys.stdout

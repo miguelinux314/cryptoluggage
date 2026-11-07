@@ -9,6 +9,7 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 | FIDO2 key, touch only | `key add --fido2-nopin` | the key plugged in + touch | [FIDO2](fido2.md) |
 | FIDO2 key, touch + PIN | `key add --fido2-pin` | the key plugged in + touch + its PIN | [FIDO2](fido2.md) |
 | TPM | `key add --tpm-machine`, `--tpm-os`, `--tpm-session` | this machine | [TPM](tpm.md) |
+| passkey (WebAuthn) | **web interface** (Keys tab, "passkey"); `key add --passkey` for one on a security key | the passkey in the browser page (`cl gui`); on the command line only if it is on a security key | [Passkeys](#passkeys-webauthn) |
 
 Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
 
@@ -76,6 +77,32 @@ No `.bak` or other copy is written (the change is one all-or-nothing transaction
 $ cl key pass -h
 ```
 
+
+## Passkeys (WebAuthn)
+
+A **passkey** keyslot unlocks with a WebAuthn credential through the browser page of `cl gui`, using the `prf` extension:
+the authenticator computes 32 bytes from a random per-slot salt, the page hands them to the local server over the loopback
+connection, and the server derives the key-encryption key with HKDF. Any authenticator the browser offers works as long as
+it supports PRF: a security key, a platform authenticator (Touch ID, Windows Hello, an Android phone) or a synced passkey
+(a password manager, iCloud Keychain, Google Password Manager). One that does not is refused when you add it, and nothing is
+enrolled. If the authenticator needed a PIN or biometric when you added it, it needs it again to open the Luggage; the
+slot records that.
+
+- The credential's relying party is `localhost`, so the page must be open as `http://localhost:10099/` (`cl gui` opens that
+  address; the IP address does not work for passkeys). These credentials are separate from the `--fido2-*` ones (relying
+  party `cryptoluggage`).
+- Add one in the **Keys** tab, "Add key", "passkey (this browser)". The browser asks you to create the passkey and then to
+  use it twice (the second use proves it gives the same secret again). Unlock any luggage with "Use passkey"; the page's own
+  manager luggage can be protected with one too.
+- A synced passkey is only as safe as the account that syncs it, and is lost if that account is. A security key is lost
+  with the key. Keep another way in.
+- **From the command line**: a passkey that lives on a roaming **security key** also opens with `cl open` (the WebAuthn PRF
+  is the key's `hmac-secret` over `SHA-256("WebAuthn PRF" || 0x00 || salt)` for that credential), and `cl key add --passkey`
+  creates one there. A platform or synced passkey cannot be used from the command line: `cl open` finds no such credential on
+  the plugged-in key and falls back to the passphrase, and a Luggage that has only such a passkey is opened with `cl gui`.
+- `cl key list` shows `passkey` with how it opens (touch only, or touch + PIN/biometric) and where it lives
+  (security key, this device, or browser). An older cryptoluggage does not know the type: the slot opens nothing there and
+  the other slots are unaffected.
 
 ## A Luggage with a single hardware keyslot
 

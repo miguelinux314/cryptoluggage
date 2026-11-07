@@ -817,10 +817,18 @@ async function showFront(message) {
       showUnlock(r.path);
     }
   }) });
+  // Forgets the selected entry of the list (the file itself is not touched).
+  const forget = el('button', { class: 'forgetbtn', text: '\u2715', title: 'Forget this luggage (the file is not touched)', disabled: !recents.length,
+    onclick: () => guarded(async () => {
+      if (!combo.value) return;
+      const gone = combo.value;
+      await http('POST', '/api/recents.delete', { path: gone });
+      showFront(`Forgot ${basename(gone)}.`);
+    }, { what: 'Forgetting the luggage' }) });
   const lock = el('button', { class: 'block kind reset lockbtn', text: 'Lock GUI', title: 'Lock the GUI', onclick: () => lockGui() });
   const reset = el('button', { class: 'block kind reset', text: 'Reset GUI', title: 'Set the GUI up again', onclick: () => resetGui() });
   render(el('div', { class: 'front' }, logoBlock(
-    el('div', { class: 'blocks groups frontgroup first' }, el('div', { class: 'comborow' }, combo, browse), openButton),
+    el('div', { class: 'blocks groups frontgroup first' }, el('div', { class: 'comborow' }, forget, combo, browse), openButton),
     el('div', { class: 'blocks groups frontgroup' }, el('button', { class: 'block', text: 'Create luggage', onclick: createFlow })),
     errorLine, el('div', { class: 'bottomrow', 'data-footer': '1' },
       el('span', { class: 'luggagebar' }, lock, idleBar(() => lockGui('Idle for 5 minutes'), 'Time left before the GUI locks itself')), reset))));

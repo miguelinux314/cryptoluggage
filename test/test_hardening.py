@@ -134,7 +134,6 @@ from cryptoluggage.__main__ import (
     print_upgrade_recommendation_if_needed,
     _format_size_human,
     _format_luggage_id_display,
-    _read_identity_public_key_hex,
     _print_box,
     _print_message_box,
     _box_widths,
@@ -1903,15 +1902,14 @@ class TestV2PQIdentitySigning(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    # --- `cl sign export-identity` / `cl sign verify-identity` CLI, end to end ------------------
+    # --- `cl verify` CLI, end to end ------------------
 
-    def test_cli_export_and_verify_identity_end_to_end(self):
+    def test_cli_verify_identity_end_to_end(self):
         luggage, path, password = self._v2_lug()
         try:
             record = luggage.sign_identity(b"cli round trip message")
         finally:
             luggage.close()
-
         tmp_dir = tempfile.mkdtemp()
         try:
             message_path = os.path.join(tmp_dir, "message.bin")
@@ -1920,121 +1918,65 @@ class TestV2PQIdentitySigning(unittest.TestCase):
             record_path = os.path.join(tmp_dir, "record.json")
             with open(record_path, "w") as f:
                 json.dump(record, f)
-            identity_path = os.path.join(tmp_dir, "identity.pub")
-
-            export_result = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "export-identity",
-                 path, identity_path],
-                capture_output=True, text=True)
-            self.assertEqual(export_result.returncode, 0,
-                             msg=export_result.stdout + export_result.stderr)
-            with open(identity_path, "r") as f:
-                exported = f.read()
-            self.assertEqual(len(exported), 5184)
-
-            # --public-key-file
-            verify_result = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path, "--public-key-file", identity_path],
-                capture_output=True, text=True)
-            self.assertEqual(verify_result.returncode, 0,
-                             msg=verify_result.stdout + verify_result.stderr)
-            self.assertIn("Valid signature.", verify_result.stdout)
-
-            # --public-key
-            verify_result2 = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path, "--public-key", exported],
-                capture_output=True, text=True)
-            self.assertEqual(verify_result2.returncode, 0)
-            self.assertIn("Valid signature.", verify_result2.stdout)
-
-            # --luggage-path (no passphrase prompt - must not hang waiting for stdin)
-            verify_result3 = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path, "--luggage-path", path],
+            # The luggage's public identity key: no passphrase prompt (must not hang on stdin).
+            result = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "verify", path, message_path, record_path],
                 capture_output=True, text=True, timeout=30)
-            self.assertEqual(verify_result3.returncode, 0,
-                             msg=verify_result3.stdout + verify_result3.stderr)
-            self.assertIn("Valid signature.", verify_result3.stdout)
-
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("Valid signature.", result.stdout)
             # Tampering the message must make verification fail (nonzero exit).
             with open(message_path, "ab") as f:
                 f.write(b"TAMPERED")
-            tampered_result = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path, "--public-key-file", identity_path],
-                capture_output=True, text=True)
-            self.assertNotEqual(tampered_result.returncode, 0)
-            self.assertIn("INVALID signature.", tampered_result.stdout)
+            tampered = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "verify", path, message_path, record_path],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(tampered.returncode, 1)
+            self.assertIn("INVALID signature.", tampered.stdout)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_export_identity_refuses_for_non_v2_luggage(self):
-        path = _tmp_lug_path()
+    def test_cli_info_identity_prints_only_the_public_key(self):
+        luggage, path, password = self._v2_lug()
+        luggage.close()
         try:
-            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
-                                               format_version=1, kdf="pbkdf2",
-                                               allow_pbkdf2=True):
-                pass
-            tmp_dir = tempfile.mkdtemp()
-            try:
-                out_path = os.path.join(tmp_dir, "identity.pub")
-                result = subprocess.run(
-                    [sys.executable, "-m", "cryptoluggage", "sign", "export-identity",
-                     path, out_path],
-                    capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(os.path.exists(out_path))
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+            result = subprocess.run([sys.executable, "-m", "cryptoluggage", "info", path, "--identity"],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            self.assertEqual(result.stdout, Luggage.inspect(path)["luggage_id"] + "\n")
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_verify_identity_requires_exactly_one_key_source(self):
+    def test_cli_verify_identity_needs_a_luggage_with_an_identity(self):
         tmp_dir = tempfile.mkdtemp()
         try:
             message_path = os.path.join(tmp_dir, "message.bin")
-            with open(message_path, "wb") as f:
-                f.write(b"irrelevant")
             record_path = os.path.join(tmp_dir, "record.json")
-            with open(record_path, "w") as f:
-                json.dump({"version": "x", "luggage_id": "a" * 5184, "timestamp": "t",
-                          "message_hash": "h", "algorithms": ["mldsa87"],
-                          "signatures": {"mldsa87": "00"}}, f)
-            # Zero sources.
-            result_none = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path],
+            for p in (message_path, record_path):
+                with open(p, "w") as f:
+                    f.write("{}")
+            missing = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "verify", message_path, record_path],
                 capture_output=True, text=True)
-            self.assertNotEqual(result_none.returncode, 0)
-            # Two sources at once.
-            result_both = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "sign", "verify",
-                 message_path, record_path, "--public-key", "a" * 5184,
-                 "--public-key-file", record_path],
-                capture_output=True, text=True)
-            self.assertNotEqual(result_both.returncode, 0)
+            self.assertEqual(missing.returncode, 2)               # the luggage is mandatory
+            self.assertIn("Missing: <signature>", missing.stdout)
+            no_file = subprocess.run(
+                [sys.executable, "-m", "cryptoluggage", "verify", os.path.join(tmp_dir, "x.lug"),
+                 message_path, record_path], capture_output=True, text=True)
+            self.assertNotEqual(no_file.returncode, 0)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # --- shell-surface (Main) wrappers for the same two commands ---------------------------------
 
-    def test_shell_export_and_verify_identity(self):
+    def test_shell_verify_identity(self):
         luggage, path, password = self._v2_lug()
         try:
             main = Main(luggage=luggage)
             tmp_dir = tempfile.mkdtemp()
             try:
-                out_path = os.path.join(tmp_dir, "id.pub")
-                self.assertTrue(main.export_identity(out_path))
-                with open(out_path, "r") as f:
-                    exported = f.read()
-                self.assertEqual(exported, luggage.params.luggage_id)
-
                 message_path = os.path.join(tmp_dir, "msg.bin")
                 with open(message_path, "wb") as f:
                     f.write(b"shell round trip")
@@ -2050,24 +1992,6 @@ class TestV2PQIdentitySigning(unittest.TestCase):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
         finally:
             luggage.close()
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_shell_export_identity_refuses_for_non_v2_luggage(self):
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
-                                               format_version=1, kdf="pbkdf2",
-                                               allow_pbkdf2=True) as l:
-                main = Main(luggage=l)
-                tmp_dir = tempfile.mkdtemp()
-                try:
-                    out_path = os.path.join(tmp_dir, "id.pub")
-                    self.assertFalse(main.export_identity(out_path))
-                    self.assertFalse(os.path.exists(out_path))
-                finally:
-                    shutil.rmtree(tmp_dir, ignore_errors=True)
-        finally:
             if os.path.exists(path):
                 os.remove(path)
 
@@ -2113,28 +2037,6 @@ class TestV2PQIdentitySigning(unittest.TestCase):
         uuid_id = uuid.uuid4().hex
         self.assertEqual(_format_luggage_id_display(uuid_id), uuid_id)
         self.assertIsNone(_format_luggage_id_display(None))
-
-    # --- _read_identity_public_key_hex helper (CLI's `sign verify` hand-written command only -
-    # the shell's own `sign verify` always uses its own open session's identity, no flags) ------
-
-    def test_read_identity_public_key_hex_resolution(self):
-        luggage, path, password = self._v2_lug()
-        try:
-            luggage_id = luggage.params.luggage_id
-        finally:
-            luggage.close()
-        try:
-            self.assertEqual(
-                _read_identity_public_key_hex(luggage_path=path), luggage_id)
-            self.assertEqual(
-                _read_identity_public_key_hex(public_key=luggage_id), luggage_id)
-            with self.assertRaises(ValueError):
-                _read_identity_public_key_hex()
-            with self.assertRaises(ValueError):
-                _read_identity_public_key_hex(luggage_path=path, public_key=luggage_id)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
 
 
 class TestAtomicRekey(unittest.TestCase):
@@ -6735,15 +6637,15 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         labels = [row[0] for row in rows]
         self.assertEqual(labels, ["Hostname", "Python version",
                                   "cryptoluggage version", "cryptography version",
-                                  "Hardware key support", "TPM support"])
+                                  "FIDO2 key support", "TPM support"])
         # Default (check_updates=False): plain 2-tuples for every row that depends on the
-        # (skipped) network check - "Hardware key support" is a local, no-network check, so
+        # (skipped) network check - "FIDO2 key support" is a local, no-network check, so
         # it is always styled, check_updates or not. TPM support is forced unavailable above
         # so this assertion is deterministic across machines (ROADMAP.md Workstream E:
         # _system_info_rows never touches the TPM itself, only reports whether an access
         # route exists).
-        self.assertTrue(all(len(row) == 2 for row in rows if row[0] != "Hardware key support"))
-        self.assertEqual(len(next(row for row in rows if row[0] == "Hardware key support")), 3)
+        self.assertTrue(all(len(row) == 2 for row in rows if row[0] != "FIDO2 key support"))
+        self.assertEqual(len(next(row for row in rows if row[0] == "FIDO2 key support")), 3)
 
     def test_system_info_rows_check_updates_ok_when_up_to_date(self):
         with unittest.mock.patch(
@@ -6887,7 +6789,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         self.assertIn("System info", printed)
         self.assertIn(cryptoluggage.__version__, printed)
         self.assertIn(socket.gethostname(), printed)
-        self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.", printed)
+        self.assertIn("Usage: cl info <luggage> to inspect a specific Luggage file.", printed)
         self.assertNotIn("Luggage info", printed)
         self.assertNotIn("Name :", printed)
 
@@ -7427,7 +7329,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             result = self._run_cli_info(["-q"], cwd=empty_dir)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
-            self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
+            self.assertIn("Usage: cl info <luggage> to inspect a specific Luggage file.",
                           result.stdout)
             self.assertNotIn("Luggage info", result.stdout)
             self.assertNotIn("FileNotFoundError", result.stdout + result.stderr)
@@ -7495,7 +7397,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
             result = self._run_cli_info(["--json", "-q"], cwd=empty_dir)
             self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
             self.assertIn("System info", result.stdout)
-            self.assertIn("Usage: cl info <luggage_path> to inspect a specific Luggage file.",
+            self.assertIn("Usage: cl info <luggage> to inspect a specific Luggage file.",
                           result.stdout)
             self.assertNotIn("Luggage info", result.stdout)
             # Not parseable as a bare JSON document (it's the box + usage text, not JSON).
@@ -7591,7 +7493,7 @@ class TestCliCreateDefaults(unittest.TestCase):
                 [sys.executable, "-m", "cryptoluggage", "open", path, "--exit-after-create"],
                 input=f"{password}\n", text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("cl open: unknown option", result.stdout)
+            self.assertIn("Error: Unknown option", result.stdout)
             self.assertIn("--exit-after-create", result.stdout)
             self.assertNotIn("usage:", result.stdout + result.stderr)
         finally:
@@ -7645,13 +7547,12 @@ class TestAutoFireIntegration(unittest.TestCase):
                     # kept top-level names
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "tree", "ls",
                     "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
-                    "compact", "sign", "passgen", "quit", "help",
+                    "compact", "sign", "quit", "help",
                     # reachable only through their group
                     "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
                     "tpm-install", "tpm-uninstall", "tpm-info",
-                    "sign-verify", "util-info",
-                    "sign-export-identity",
-                })
+                    "sign-verify",
+                                    })
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -7837,7 +7738,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
             "upgrade-format", "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
-            "sign", "passgen",
+            "sign",
         })
 
     def test_every_group_entry_resolves_to_a_registered_command(self):
@@ -7853,7 +7754,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 os.remove(path)
         cli_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
         handwritten = {"open", "create", "info", "tpm-install", "tpm-uninstall",
-                       "tpm-info", "help", "sign-export-identity", "sign-verify"}
+                       "tpm-info", "help", "sign-verify"}
         for group in cli_groups.GROUPS:
             for sub in group.subs:
                 if sub.shell:
@@ -8050,7 +7951,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 labels.append(line.split(" : ", 1)[0].strip("│ "))
         return " ".join(labels)
 
-    GROUP_NAMES = ("secret", "file", "luggage", "key", "tpm", "sign", "util")
+    GROUP_NAMES = ("secret", "file", "luggage", "key", "tpm", "sign")
 
     def test_prompt_help_shows_groups_first_with_a_purpose_each(self):
         printed = self._with_main(
@@ -8059,8 +7960,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                               ("luggage", "Vault file management"),
                               ("key", "Keyslot management"),
                               ("tpm", "TPM broker service management"),
-                              ("sign", "Data signing and verification"),
-                              ("util", "System utilities")):
+                              ("sign", "Sign a file with this Luggage")):
             self.assertIn(name, printed)
             self.assertIn(purpose, printed)
         # Not expanded: group subcommands are not listed, and the secret/file top-level
@@ -8077,11 +7977,13 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             printed = self._capture(main.dispatch_tokens, ["help", "-v"])
             for group in cli_groups.GROUPS:
+                if len(group.subs) == 1 and group.subs[0].path == ():
+                    continue                    # `sign`, `verify`: commands, listed as shortcuts
                 self.assertIn(f"Syntax: {group.name} <subcommand>", printed)
                 for sub in group.subs:
                     if sub.shell and sub.path:
                         self.assertIn(" ".join(sub.path), printed)
-            for top in ("scat", "sls", "esecrets", "upgrade-format", "passgen", "quit"):
+            for top in ("scat", "sls", "esecrets", "upgrade-format", "quit"):
                 self.assertIn(top, printed)
             shortcuts = printed.split("Top-level shortcuts")[1]
             labels = [line.split(" : ")[0] for line in shortcuts.splitlines() if " : " in line]
@@ -8109,8 +8011,9 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertIn("install", printed, msg=words)
                 self.assertNotIn("--print-only", printed, msg=words)
             printed = self._capture(main.dispatch_tokens, ["help", "sign"])
-            self.assertIn("verify <file> <signature>", printed)
-            self.assertIn("Syntax: sign <subcommand>", printed)
+            self.assertIn("Syntax: sign <file> <signature>", printed)
+            printed = self._capture(main.dispatch_tokens, ["help", "verify"])
+            self.assertIn("Syntax: verify <file> <signature>", printed)
             # Reached via a bare group name or -h (not the `help` command itself): the title
             # must not claim "help", which the user never typed (see the CLI-side regression,
             # test_cli_group_section_title_names_how_it_was_reached).
@@ -8138,7 +8041,8 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("slot_id", printed)
             printed = self._capture(main.dispatch_tokens, ["help", "scat"])
             self.assertIn("Syntax: scat <secret_key>", printed)
-            self.assertIn("Summary", printed)
+            self.assertIn("Show a secret", printed)         # the summary: a plain line, no "Summary" label
+            self.assertNotIn("Summary", printed)
             self.assertNotIn("cl scat", printed)
             with self.assertRaises(autofire.UnknownCommandError):
                 main.dispatch_tokens(["help", "definitely-not-a-command"])
@@ -8162,7 +8066,8 @@ class TestAutoFireIntegration(unittest.TestCase):
         def check(main, l):
             printed = self._capture(main.fire.dispatch, "help", "scat")
             self.assertIn("╭", printed)
-            self.assertIn("Summary", printed)
+            self.assertIn("Show a secret", printed)
+            self.assertNotIn("Summary", printed)
             self.assertIn("Syntax: scat <secret_key>", printed)
             self.assertNotIn("cl scat", printed)
             self.assertNotIn("cl ", printed)
@@ -8181,9 +8086,9 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn(name, result.stdout)
         for name in ("secret", "file", "sign", "tpm"):
             self.assertIn(name, result.stdout)
-        for name in self.GROUP_NAMES:
-            if name not in ("secret", "file", "sign", "tpm"):
-                self.assertNotIn(name, result.stdout)
+        self.assertIn("verify", result.stdout)
+        self.assertNotRegex(result.stdout, r"│\s+key\s+:")             # `key` is not an everyday row
+        self.assertNotRegex(result.stdout, r"│\s+luggage\s+:")
         self.assertNotIn("System info", result.stdout)
         self.assertNotIn("Insufficient commands", result.stdout)
 
@@ -8215,8 +8120,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("Syntax: cl <command>", result.stdout)
             for name in ("create", "open", "info", "secret", "file", "sign", "tpm"):
                 self.assertIn(name, result.stdout)
-            for name in ("luggage", "key", "util"):
-                self.assertNotIn(name, result.stdout.replace("Luggage", ""))
+            self.assertNotRegex(result.stdout, r"│\s+key\s+:")        # the key group is not an everyday row
             self.assertIn("Secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)
             self.assertNotIn("add-passphrase", result.stdout)
@@ -8233,9 +8137,8 @@ class TestAutoFireIntegration(unittest.TestCase):
             # flattened labels undo that wrapping so these multi-word phrases can still be
             # found regardless of exactly where a given terminal width happens to wrap them.
             labels = self._flattened_box_labels(result.stdout)
-            for sub in ("ls <luggage_path>", "add <luggage_path>", "remove <luggage_path>", "install",
-                        "verify <file> <signature>", "passgen",
-                        "open <luggage_path>", "create <luggage_path>"):
+            for sub in ("ls <luggage>", "add <luggage>", "remove <luggage>", "install",
+                        "open <luggage>", "create <luggage>"):
                 self.assertIn(sub, labels, msg=args)
             self.assertIn("Top-level shortcuts", result.stdout)
             self.assertNotIn("[--", labels)    # options are left to each command's own card
@@ -8251,7 +8154,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertNotIn("secret management", result.stdout)
             self.assertNotIn("System info", result.stdout)  # no banner for group help
         result = self._cl("help", "sign")
-        self.assertIn("Syntax: cl sign <subcommand>", result.stdout)
+        self.assertIn("Syntax: cl sign <luggage> <file> <signature>", result.stdout)
 
     def test_cli_group_section_title_names_how_it_was_reached(self):
         """Found live, 2026-10-10: a bare group name or a trailing -h shares the exact same
@@ -8271,19 +8174,19 @@ class TestAutoFireIntegration(unittest.TestCase):
         result = self._cl("help", "key", "add")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("cl key add", result.stdout)
-        self.assertIn("<luggage_path> [--password | --fido2-nopin |", result.stdout)
+        self.assertIn("<luggage> [--password | --fido2-nopin |", result.stdout)
         self.assertNotIn("System info", result.stdout)
         result = self._cl("key", "remove", "-h")
-        self.assertIn("cl key remove <luggage_path> [--slot-id] [--force]", result.stdout)
+        self.assertIn("cl key remove <luggage> [--slot-id] [--force]", result.stdout)
         result = self._cl("scat", "-h")
         self.assertIn("╭", result.stdout)
-        self.assertIn("Syntax: cl scat <luggage_path> <secret_key>", result.stdout)
+        self.assertIn("Syntax: cl scat <luggage> <secret_key>", result.stdout)
         result = self._cl("help", "scat")
-        self.assertIn("Syntax: cl scat <luggage_path> <secret_key>", result.stdout)
+        self.assertIn("Syntax: cl scat <luggage> <secret_key>", result.stdout)
         result = self._cl("key", "pass", "--help")
         self.assertIn("╭", result.stdout)
         self.assertIn("cl key pass", result.stdout)
-        self.assertIn("<luggage_path>", result.stdout)
+        self.assertIn("<luggage>", result.stdout)
         result = self._cl("help", "tpm", "install")
         self.assertIn("cl tpm install", result.stdout)
         self.assertIn("--print-only", result.stdout)
@@ -8311,9 +8214,6 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertIn("Unknown subcommand 'frobnicate' for 'key'", result.stdout)
         result = self._cl("key", "tpm", "frobnicate")
         self.assertEqual(result.returncode, 2)
-        result = self._cl("util", "quit")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("only available at the interactive prompt", result.stdout)
 
     def test_cli_open_help_is_boxed_not_plain_argparse(self):
         """cl open -h (and every other subcommand's -h) is boxed like cl info, sourced from
@@ -8341,7 +8241,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         result = self._cl("create", "-h")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("╭", result.stdout)
-        self.assertIn("luggage_path", result.stdout)
+        self.assertIn("luggage", result.stdout)
 
     def test_cli_help_flag_on_every_group_subcommand_prints_a_box(self):
         from cryptoluggage import cli_groups
@@ -8354,8 +8254,8 @@ class TestAutoFireIntegration(unittest.TestCase):
                                  msg=f"{group.name} {sub.path}: {result.stdout}{result.stderr}")
                 self.assertIn("╭", result.stdout, msg=f"{group.name} {sub.path}")
                 self.assertNotIn("System info", result.stdout)
-        result = self._cl("sign", "-h")   # the group itself
-        self.assertIn("verify", result.stdout)
+        result = self._cl("verify", "-h")   # a command of its own
+        self.assertIn("Syntax: cl verify <luggage> <file> <signature>", result.stdout)
 
     def test_print_message_box_wraps_text_in_a_rounded_box(self):
         """The interactive shell's dispatch-layer feedback (unrecognized command/invalid
@@ -9720,7 +9620,7 @@ class TestEnvelopeKeyslots(unittest.TestCase):
 
 class TestCommandGroups(unittest.TestCase):
     """The group layer (cryptoluggage/cli_groups.py): `secret`, `file`, `luggage`, `key`,
-    `sign` and `util` on the prompt (Main.dispatch_tokens) and on the one-shot CLI."""
+    and `sign` on the prompt (Main.dispatch_tokens) and on the one-shot CLI."""
 
     OLD_NAMES = TestAutoFireIntegration.OLD_NAMES
 
@@ -9782,20 +9682,17 @@ class TestCommandGroups(unittest.TestCase):
             "key list": "key-list", "key pass": "key-pass", "key add": "key-add",
             "key remove": "key-remove",
             "tpm install": "tpm-install", "tpm uninstall": "tpm-uninstall",
-            "tpm info": "tpm-info", "sign verify": "sign-verify",
-            "sign somefile": "sign", "util passgen": "passgen", "util help": "help",
-            "util quit": "quit", "util info": "util-info",
+            "tpm info": "tpm-info", "verify f s": "sign-verify",
+            "sign somefile sig": "sign",
         }
         for words, command in expected.items():
             res = cli_groups.resolve(words.split(), "shell")
             self.assertEqual((res.kind, res.command), ("command", command), msg=words)
-        # CLI: luggage create/open exist only there, `util info` is the System info box.
+        # CLI: luggage create/open exist only there.
         self.assertEqual(cli_groups.resolve(["luggage", "open", "x.lug"], "cli").command, "open")
         self.assertEqual(cli_groups.resolve(["luggage", "create", "x.lug"], "cli").command, "create")
-        self.assertEqual(cli_groups.resolve(["util", "info"], "cli").command, "info")
         self.assertEqual(cli_groups.resolve(["luggage", "info", "x.lug"], "cli").command, "info")
         self.assertEqual(cli_groups.resolve(["luggage", "open", "x.lug"], "shell").kind, "error")
-        self.assertEqual(cli_groups.resolve(["util", "quit"], "cli").kind, "error")
 
     def test_resolve_leaves_top_level_names_alone_and_sections_and_errors(self):
         res = cli_groups.resolve(["scat", "my", "secret"], "shell")
@@ -9806,16 +9703,13 @@ class TestCommandGroups(unittest.TestCase):
         for words in (["key", "nope"], ["secret", "nope"], ["key", "tpm", "nope"]):
             self.assertEqual(cli_groups.resolve(words, "shell").kind, "error", msg=words)
 
-    def test_sign_subcommand_name_wins_over_a_file_of_that_name(self):
-        for word in ("verify",):
-            res = cli_groups.resolve(["sign", word], "shell")
-            self.assertEqual(res.command, f"sign-{word}")
-            res = cli_groups.resolve(["sign", f"./{word}"], "shell")
-            self.assertEqual((res.command, res.args), ("sign", [f"./{word}"]))
-            res = cli_groups.resolve(["sign", "lug.lug", f"./{word}"], "cli")
-            self.assertEqual((res.command, res.args), ("sign", ["lug.lug", f"./{word}"]))
-        res = cli_groups.resolve(["sign", "verify", "lug.lug", "f", "r"], "cli")
+    def test_verify_resolves_to_its_own_command_on_both_surfaces(self):
+        res = cli_groups.resolve(["verify", "lug.lug", "f", "r"], "cli")
         self.assertEqual((res.command, res.args), ("sign-verify", ["lug.lug", "f", "r"]))
+        res = cli_groups.resolve(["verify", "f", "r"], "shell")
+        self.assertEqual((res.command, res.args), ("sign-verify", ["f", "r"]))
+        res = cli_groups.resolve(["sign", "lug.lug", "f", "s"], "cli")
+        self.assertEqual((res.command, res.args), ("sign", ["lug.lug", "f", "s"]))
 
     def test_bare_level_words_become_flags_on_both_surfaces(self):
         # `key add tpm-machine` / `pass`: each kind is a bare word that becomes its flag; the
@@ -9860,7 +9754,7 @@ class TestCommandGroups(unittest.TestCase):
         with self._lug() as (main, l, password, path):
             for name in self.OLD_NAMES + (
                     "key-list", "key-add", "tpm-info", "sign-verify",
-                    "sign-info", "secret-info", "file-info", "util-info",
+                    "sign-info", "secret-info", "file-info", "util-info", "passgen",
                     "key-passwd", "key-remove-tpm", "key-add-tpm", "key-add-passphrase",
                     "key-add-hw-key", "key-remove-passphrase",
                     "key-remove-hw-key", "key-add-guided", "key-tpm-install",
@@ -10223,17 +10117,6 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn("System info", grouped)
             self.assertRegex(grouped, r"Secrets\s*:\s*1")
 
-    def test_util_info_is_only_the_system_info_box(self):
-        with self._lug() as (main, l, password, path):
-            printed = self._run(main, "util info -q")
-            self.assertIn("System info", printed)
-            self.assertNotIn("Luggage info", printed)
-            self.assertNotIn(os.path.basename(path), printed)
-
-    # --- sign group ------------------------------------------------------------------------------
-    # "sign info" is gone (2026-10-10 "clean setup" - see ROADMAP.md): just sign/verify/
-    # export-identity, all backed by the ML-DSA-87 identity, format_version 2 only.
-
     def test_sign_group_round_trip_via_the_prompt(self):
         with self._lug(2) as (main, l, password, path):
             files = {}
@@ -10242,41 +10125,28 @@ class TestCommandGroups(unittest.TestCase):
                 with open(files[name], "wb") as f:
                     f.write(body)
             try:
-                rec_a = json.loads(self._run(main, f"sign {files['a']}"))
-                with open(files["a"] + ".sig", "w") as f:
-                    json.dump(rec_a, f)
-                rec_b = json.loads(self._run(main, f"sign {files['b']}"))
-                with open(files["b"] + ".sig", "w") as f:
-                    json.dump(rec_b, f)
+                self.assertIn("Signature written", self._run(main, f"sign {files['a']} {files['a']}.sig"))
+                with open(files["a"] + ".sig") as f:
+                    rec_a = json.load(f)
+                self._run(main, f"sign {files['b']} {files['b']}.sig")
+                with open(files["b"] + ".sig") as f:
+                    rec_b = json.load(f)
+                self.assertIn("already exists", self._run(main, f"sign {files['a']} {files['a']}.sig"))
+                self.assertIn("Signature written", self._run(main, f"sign {files['a']} {files['a']}.sig force"))
                 self.assertEqual(set(rec_a), {"version", "luggage_id", "timestamp",
                                               "message_hash", "algorithms", "signatures"})
                 self.assertEqual(rec_a["message_hash"], hashlib.sha256(b"first").hexdigest())
-                ok = self._run(main, f"sign verify {files['a']} {files['a']}.sig")
+                ok = self._run(main, f"verify {files['a']} {files['a']}.sig")
                 self.assertIn("Valid signature.", ok)
-                ok = self._run(main, f"sign verify {files['b']} {files['b']}.sig")
+                ok = self._run(main, f"verify {files['b']} {files['b']}.sig")
                 self.assertIn("Valid signature.", ok)
-                bad = self._run(main, f"sign verify {files['c']} {files['a']}.sig")
+                bad = self._run(main, f"verify {files['c']} {files['a']}.sig")
                 self.assertIn("INVALID signature.", bad)
-                bad = self._run(main, f"sign verify {files['a']} {files['b']}.sig")   # wrong record for this file
+                bad = self._run(main, f"verify {files['a']} {files['b']}.sig")   # wrong record for this file
                 self.assertIn("INVALID signature.", bad)
                 # file sized by bytes, and the legacy message-as-string form is gone: a
                 # non-file argument is an error, not a message.
-                self.assertIn("Cannot read", self._run(main, "sign hello"))
-                # ./verify reaches a file called verify
-                verify_file = os.path.join(os.path.dirname(path), "verify")
-                with open(verify_file, "wb") as f:
-                    f.write(b"v")
-                try:
-                    cwd = os.getcwd()
-                    os.chdir(os.path.dirname(path))
-                    try:
-                        rec = json.loads(self._run(main, "sign ./verify"))
-                    finally:
-                        os.chdir(cwd)
-                    self.assertTrue(cryptoluggage.verify_identity_signature(
-                        l.params.luggage_id, b"v", rec))
-                finally:
-                    os.remove(verify_file)
+                self.assertIn("Cannot read", self._run(main, "sign hello hello.sig"))
             finally:
                 for p in list(files.values()) + [f + ".sig" for f in files.values()]:
                     if os.path.exists(p):
@@ -10288,7 +10158,7 @@ class TestCommandGroups(unittest.TestCase):
             with open(file_path, "wb") as f:
                 f.write(b"data")
             try:
-                printed = self._run(main, f"sign {file_path}")
+                printed = self._run(main, f"sign {file_path} {file_path}.sig")
                 self.assertIn("requires a format_version 2 Luggage", printed)
             finally:
                 os.remove(file_path)
@@ -10602,20 +10472,6 @@ class TestCommandGroups(unittest.TestCase):
                                      return_value="TPM support: fake report"):
                 self.assertIn("TPM support: fake report", self._run(main, "tpm info"))
 
-    # --- util group ---------------------------------------------------------------------------
-
-    def test_util_passgen_and_flag_binding(self):
-        with self._lug() as (main, l, password, path):
-            printed = self._run(main, "util passgen 12 alpha")
-            self.assertRegex(printed, r"^pass: [A-Za-z0-9]{12}\n$")
-            printed = self._run(main, "passgen --alphabet-type alpha --length 7")
-            self.assertRegex(printed, r"^pass: [A-Za-z0-9]{7}\n$")
-            self.assertRegex(self._run(main, "passgen"), r"^pass: .{32}\n$")
-            printed = self._run(main, "passgen --alphabet-type safe --length 10")
-            self.assertRegex(printed, r"^pass: [A-Za-z0-9\-_.~@+=%#&?/]{10}\n$")
-            printed = self._run(main, "passgen --alphabet-type bogus")
-            self.assertIn("Unrecognized password type", printed)
-
     def test_generate_password_helper_safe_alphabet_and_bad_type(self):
         import cryptoluggage.__main__ as main_module
         password = main_module._generate_password(length=200, alphabet_type="safe")
@@ -10718,15 +10574,13 @@ class TestCommandGroups(unittest.TestCase):
             code, out = self._cl_run(["key", "list", path], [password])
             self.assertEqual((code, "Summary: 1 (1 passphrase)." in out), (0, True))
             # the info family prints its own System info box - once, and asks for no passphrase
-            for argv in (["info", "-q"], ["luggage", "info", "-q"], ["util", "info", "-q"],
+            for argv in (["info", "-q"], ["luggage", "info", "-q"],
                          ["info", "-q", path], ["luggage", "info", path, "-q"]):
                 code, out = self._cl_run(argv, [])
                 self.assertEqual(code, 0, msg=argv)
                 self.assertEqual(out.count("System info"), 1, msg=argv)
             code, out = self._cl_run(["luggage", "info", path, "-q"], [])
             self.assertIn("Luggage info", out)
-            code, out = self._cl_run(["util", "info", path], [])
-            self.assertEqual(code, 2)
             code, out = self._cl_run(["luggage", "info", "--json", path], [])
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(out)["format_version"], 2)   # pure JSON, no banner
@@ -10888,7 +10742,7 @@ class TestCommandGroups(unittest.TestCase):
     def test_cli_sign_and_verify_round_trip_with_exit_codes(self):
         """`cl sign`/`cl sign verify` (format_version 2, ML-DSA-87 identity - 2026-10-10
         "clean setup", see ROADMAP.md): signing still needs the passphrase (an open
-        session), verifying never does - --luggage-path reads only the plaintext public
+        session), verifying never does - it reads only the plaintext public
         key, no prompt."""
         password = _random_password()
         path = _tmp_lug_path()
@@ -10899,26 +10753,29 @@ class TestCommandGroups(unittest.TestCase):
                 pass
             with open(data, "wb") as f:
                 f.write(b"payload")
-            code, out = self._cl_run(["sign", path, data], [password])
+            code, out = self._cl_run(["sign", path, data, record], [password])
             self.assertEqual(code, 0)
-            with open(record, "w") as f:
-                f.write(out[out.index("{"):])
-            code, out = self._cl_run(["sign", "verify", data, record, "--luggage-path", path])
+            code, out = self._cl_run(["sign", path, data, record], [password])     # refuses to overwrite
+            self.assertEqual(code, 1)
+            self.assertIn("--force", out)
+            code, out = self._cl_run(["sign", path, data, record, "--force"], [password])
+            self.assertEqual(code, 0)
+            code, out = self._cl_run(["verify", path, data, record])
             self.assertEqual(code, 0)
             self.assertIn("Valid signature.", out)
             with open(data, "wb") as f:
                 f.write(b"tampered")
-            code, out = self._cl_run(["sign", "verify", data, record, "--luggage-path", path])
+            code, out = self._cl_run(["verify", path, data, record])
             self.assertEqual(code, 1)
             self.assertIn("INVALID signature.", out)
-            code, out = self._cl_run(["sign", path, data + ".missing"], [password])
+            code, out = self._cl_run(["sign", path, data + ".missing", record + "2"], [password])
             self.assertEqual(code, 1)
         finally:
             for p in (path, data, record):
                 if os.path.exists(p):
                     os.remove(p)
 
-    def test_cli_compact_lazy_and_passgen_top_level(self):
+    def test_cli_compact_lazy_top_level(self):
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -10930,43 +10787,30 @@ class TestCommandGroups(unittest.TestCase):
             code, out = self._cl_run(["compact", path], [password])
             self.assertEqual(code, 0)
             self.assertIn("Compacted", out)
-            code, out = self._cl_run(["util", "passgen", "--length", "9", "--alphabet-type", "alpha"])
-            self.assertEqual(code, 0)
-            self.assertRegex(out, r"pass: [A-Za-z0-9]{9}\n")
-            code, out = self._cl_run(["passgen", "--alphabet-type", "bogus"])
-            self.assertEqual(code, 1)
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
     # --- review additions ------------------------------------------------------------------------
 
-    def test_cli_sign_stdout_is_exactly_the_record(self):
-        """`cl sign <path> <file> > record.json` must save a loadable record: the banner, the
-        Luggage info box and everything else the open path prints go to stderr."""
+    def test_cli_sign_writes_the_record_to_the_signature_file(self):
+        """`cl sign <path> <file> <signature>` writes a loadable record to the signature file."""
         password = _random_password()
         path = _tmp_lug_path()
         data = path + ".data"
+        record_path = path + ".sig"
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2):
                 pass
             with open(data, "wb") as f:
                 f.write(b"payload")
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                code, out = self._cl_run(["sign", path, data], [password])
+            code, out = self._cl_run(["sign", path, data, record_path], [password])
             self.assertEqual(code, 0)
-            record = json.loads(out)     # nothing but the record on stdout
+            with open(record_path) as f:
+                record = json.load(f)
             self.assertEqual(record["version"], "cryptoluggage-identity-signature-v1")
-            self.assertIn("System info", err.getvalue())
-            self.assertIn("Luggage info", err.getvalue())
-            # other luggage commands keep the boxes on stdout, as documented - sign is the
-            # exception, not the rule.
-            with contextlib.redirect_stderr(io.StringIO()):
-                code, out = self._cl_run(["key", "list", path], [password])
-            self.assertIn("System info", out)
         finally:
-            for p in (path, data):
+            for p in (path, data, record_path):
                 if os.path.exists(p):
                     os.remove(p)
 
@@ -10979,34 +10823,36 @@ class TestCommandGroups(unittest.TestCase):
                     if cli_groups.is_hidden(c)]
         self.assertTrue(internal)
         for argv, title, body, card_usage in (
-                (["icat"], "cl icat: missing arguments", "Missing: <luggage_path>, <virtual_path>.",
-                 "cl icat <luggage_path> <virtual_path> [--width]"),
+                (["icat"], "cl icat: missing arguments", "Missing: <luggage>, <virtual_path>.",
+                 "cl icat <luggage> <virtual_path> [--width]"),
                 (["secret", "cat"], "cl secret cat: missing arguments",
-                 "Missing: <luggage_path>, <secret_key>.", "cl secret cat <luggage_path> <secret_key>"),
+                 "Missing: <luggage>, <secret_key>.", "cl secret cat <luggage> <secret_key>"),
                 (["secret", "cat", "x.lug"], "cl secret cat: missing arguments",
-                 "Missing: <secret_key> (got x.lug as <luggage_path>).",
-                 "cl secret cat <luggage_path> <secret_key>"),
+                 "Missing: <secret_key> (got x.lug as <luggage>).",
+                 "cl secret cat <luggage> <secret_key>"),
                 # A group's own command: its card (not the group's section), and the one word
                 # given is said to be the luggage, so the missing one is clearly the file.
                 (["sign", "x.c"], "cl sign: missing arguments",
-                 "Missing: <file> (got x.c as <luggage_path>).", "cl sign <luggage_path> <file>"),
-                (["sign", "verify", "x.lug"], "cl sign verify: missing arguments",
-                 "Missing:", "cl sign verify"),
+                 "Missing: <file>, <signature> (got x.c as <luggage>).",
+                 "cl sign <luggage> <file> <signature>"),
+                (["verify", "x.lug"], "cl verify: missing arguments",
+                 "Missing:", "cl verify <luggage> <file> <signature>"),
                 (["key", "remove", "x.lug", "a", "b", "c"], "cl key remove: too many arguments",
                  "Unexpected:", "cl key remove"),
                 (["key", "add", "x.lug", "--nope"], "cl key add: unknown option",
-                 "Unknown option: --nope.", "cl key add <luggage_path>"),
-                (["open"], "cl open: missing arguments", "Missing: <luggage_path>.",
-                 "cl open <luggage_path>"),
+                 "Unknown option: --nope.", "cl key add <luggage>"),
+                (["open"], "cl open: missing arguments", "Missing: <luggage>.",
+                 "cl open <luggage>"),
                 (["open", "x.lug", "--zz"], "cl open: unknown option", "Unknown option: --zz.",
-                 "cl open <luggage_path>")):
+                 "cl open <luggage>")):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code, out = self._cl_run(argv, [])
             text = out + err.getvalue()
             self.assertEqual(code, 2, msg=argv)
-            self.assertIn(title, text, msg=argv)
-            self.assertIn(body, text, msg=argv)
+            self.assertIn("Error: " + body, text, msg=argv)         # one line under the card
+            self.assertLess(text.index("Syntax: "), text.index("Error: "), msg=argv)
+            self.assertNotIn("System info", text, msg=argv)
             self.assertIn(card_usage, text, msg=argv)
             self.assertIn("Syntax: ", text, msg=argv)
             self.assertNotIn("usage:", text, msg=argv)
@@ -11021,23 +10867,21 @@ class TestCommandGroups(unittest.TestCase):
         result = run("file", "icat", "-h")
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         out = result.stdout
-        # The real syntax as the title, then Summary, one row per argument AND option, Example -
+        # The real syntax as the title, then Summary, one row per argument AND option -
         # in that order; no Description or Usage rows, no "cl help" title.
         order = [out.index(word) for word in
-                 ("Syntax: cl file icat <luggage_path> <virtual_path> [--width]", "Summary",
-                  "<luggage_path> :", "<virtual_path> :", "--width :", "Example")]
+                 ("Syntax: cl file icat <luggage> <virtual_path> [--width]", "Show a stored image",
+                  "<luggage> :", "<virtual_path> :", "--width :")]
         self.assertEqual(order, sorted(order))
         for gone in ("Description", "Usage", "Syntax: cl help", "kitten"):
             self.assertNotIn(gone, out)
-        self.assertIn("cl file icat vault.lug /img/logo.png --width 40", out)
+        self.assertNotIn("Example", out)             # the examples live in doc/manual/content/using/examples.md
         self.assertEqual(out.rstrip().splitlines()[-1][0], "╰")      # nothing below the box
         out = run("secret", "cat", "-h").stdout
         self.assertIn("<secret_key> : Name or index of the secret.", out)
-        self.assertIn("Example : cl secret cat vault.lug github", out)
         # The options of a flag-style command are rows too (and `key add`'s example).
         out = run("key", "add", "-h").stdout
         self.assertIn("--tpm-machine :", out)
-        self.assertIn("Example : cl key add vault.lug --password", out)
 
     def test_prompt_leaf_card_has_no_cl_prefix_and_no_luggage_path(self):
         main = Main(luggage=None)
@@ -11052,11 +10896,8 @@ class TestCommandGroups(unittest.TestCase):
             self.assertNotIn("Description", printed)
             self.assertIn("Syntax: icat <virtual_path> [width]", printed)
             self.assertIn("[width] :", printed)
-            self.assertIn("Example : icat /img/logo.png 40", printed)
             self.assertNotIn("cl ", printed)
             self.assertNotIn("luggage_path", printed)
-            printed = capture(["help", "ecp"])
-            self.assertIn("Example : ecp /img/logo.png ./logo.png --force", printed)
 
     def test_every_parameter_of_every_command_has_a_description(self):
         """The card shows one row per argument and option; none may be blank."""
@@ -11113,12 +10954,7 @@ class TestCommandGroups(unittest.TestCase):
         """Every group section's own title states the help-drill-down syntax
         (`Syntax: cl help <group> <subcommand>`); each row shows every mandatory argument,
         <luggage_path> included, except for subcommands that take no luggage (see _group_section)."""
-        code, out = self._cl_run(["help", "util"])
-        self.assertEqual(code, 0)
-        self.assertIn("Syntax: cl util <subcommand>", out)
-        self.assertNotIn("<luggage_path>", out)
-        # the tpm group is entirely machine-level now (install/uninstall/info) - same shape
-        # as util, no luggage path at all.
+        # the tpm group is entirely machine-level (install/uninstall/info): no luggage path at all.
         code, out = self._cl_run(["help", "tpm"])
         self.assertEqual(code, 0)
         self.assertIn("Syntax: cl tpm <subcommand>", out)
@@ -11127,16 +10963,16 @@ class TestCommandGroups(unittest.TestCase):
         # carries <luggage_path>.
         code, out = self._cl_run(["help", "key"])
         self.assertIn("Syntax: cl key <subcommand>", out)
-        self.assertIn("list <luggage_path>", out)
+        self.assertIn("list <luggage>", out)
         code, out = self._cl_run(["help", "secret"])
         self.assertIn("Syntax: cl secret <subcommand>", out)
-        self.assertIn("cat <luggage_path> <secret_key>", out)
+        self.assertIn("cat <luggage> <secret_key>", out)
         code, out = self._cl_run(["help", "sign"])
-        self.assertIn("cl sign <luggage_path> <file>", out)
-        self.assertIn("verify <file> <signature>", out)       # no luggage of its own
-        self.assertNotIn("verify <luggage_path>", out)
+        self.assertIn("cl sign <luggage> <file> <signature>", out)
+        code, out = self._cl_run(["help", "verify"])
+        self.assertIn("cl verify <luggage> <file> <signature>", out)
         code, out = self._cl_run(["help", "-v"])
-        self.assertIn("<luggage_path>", out)
+        self.assertIn("<luggage>", out)
 
     def test_prompt_loop_messages_name_the_words_the_user_typed(self):
         """The prompt loop's own error boxes (through _dispatch_prompt_line, the loop body):
@@ -11155,13 +10991,13 @@ class TestCommandGroups(unittest.TestCase):
             self.assertIn("Type 'help luggage'", run("help luggage open"))
             text = run("key add fido2-pin extra1")
             self.assertIn("Invalid parameters for command 'key add'", text)
-            self.assertIn("Type 'help key add'", text)
-            self.assertIn("Type 'help tpm install'", run("tpm install a b"))
+            self.assertIn("Syntax: key add", text)               # the card, then the error line
+            self.assertIn("Syntax: tpm install", run("tpm install a b"))
             # `keys` is a silent alias of the `key` group, never an unknown command.
             self.assertEqual(run("keys"), run("key"))
             self.assertEqual(run("help keys"), run("help key"))
             self.assertIn("Secret 'zzz' not found", run("secret cat zzz"))
-            self.assertIn("Type 'help sls'", run("sls --filter"))
+            self.assertIn("Syntax: sls", run("sls --filter"))
 
 
 class TestFileCatIcat(unittest.TestCase):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, `sign` and `util`.
+"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, and `sign`.
 
 This sits ON TOP of the vendored autofire registry (which is left untouched): a static table
 maps (group, subcommand[, subsubcommand]) to the canonical name a command is registered
@@ -110,7 +110,7 @@ GROUPS = (
     )),
     Group("luggage", "vault file management", (
         Sub(("create",), "create", "Create a new luggage (then open it).", shell=False,
-            usage_cli="<luggage_path> [--fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os]",
+            usage_cli="<luggage_path> [--pass | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os]",
             top_level=("create",)),
         Sub(("open",), "open", "Open a luggage (interactive prompt).", shell=False,
             top_level=("open",),
@@ -158,37 +158,19 @@ GROUPS = (
             "Report which TPM access route this machine has (read-only).",
             usage_shell="", usage_cli="", machine_level=True),
     )),
-    # Clean setup (2026-10-10, owner's request - "let's keep just the sign, verify and
-    # export-identity porcelain only"): just these three, all backed by the ML-DSA-87
-    # identity (format_version 2 only) - the symmetric sign()/verify_signature() primitive
-    # and `sign info` are no longer CLI-exposed (see ROADMAP.md).
-    Group("sign", "data signing and verification", (
+    # `sign` and `verify` are commands of their own, each a group with only its own command (so
+    # `cl sign <luggage> <file>` and `cl verify <file> <signature> ...`): all backed by the
+    # ML-DSA-87 identity (format_version 2 only). The symmetric sign()/verify_signature()
+    # primitive and `sign info` are not CLI-exposed (see ROADMAP.md).
+    Group("sign", "sign a file with this Luggage's identity", (
         Sub((), "sign", "Sign a file with this Luggage's identity.",
-            top_level=("sign",)),
-        Sub(("verify",), "sign-verify",
-            "Verify a signature with a public key only.",
-            # Shell: this session already has exactly one identity to verify against
-            # (self.luggage.params.luggage_id) - no override flags, no choice to make (owner's
-            # request: "each luggage uses its own and peace"). The CLI one-shot form has no
-            # open session at all, so it keeps its three flags - that's the real external-
-            # verifier use case (a separate, low-trust process with no Luggage of its own).
-            machine_level=True,     # no luggage of its own: the key comes from an option
-            usage_shell="<file> <signature>",
-            usage_cli="<file> <signature> (--luggage-path PATH | "
-                      "--public-key HEX | --public-key-file FILE)"),
-        Sub(("export-identity",), "sign-export-identity",
-            "Export the identity's public key (no passphrase).",
-            usage_shell="<output_file>", usage_cli="<luggage_path> <output_file>"),
+            top_level=("sign",), bare_flags=_FORCE_BARE),
     )),
-    Group("util", "system utilities", (
-        Sub(("passgen",), "passgen", "Generate a random password.", top_level=("passgen",),
-            machine_level=True),
-        Sub(("help",), "help", "Show this overview (-v expands it).", top_level=("help",), machine_level=True,
-            usage_shell="[<group>|<command>] [-v]", usage_cli="[<group>|<command>] [-v]"),
-        Sub(("quit",), "quit", "Close the luggage and leave the prompt.", top_level=("quit",),
-            cli=False),
-        Sub(("info",), "util-info", "Show versions and what this machine supports.", cli_command="info",
-            usage_cli="[--json] [--quiet]", usage_shell="[--quiet]", machine_level=True),
+    Group("verify", "verify a file signature produced by a luggage", (
+        Sub((), "sign-verify",
+            "Verify a file signature produced by a luggage.",
+            top_level=("verify",),
+            usage_shell="<file> <signature>"),
     )),
 )
 

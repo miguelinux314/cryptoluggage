@@ -82,7 +82,7 @@ def _digest_of_code() -> str:
     if _code_digest is None:
         h = hashlib.sha256()
         for f in sorted(list((REPO / "cryptoluggage").rglob("*.py")) + list(HERE.glob("*.py"))
-                        + [REPO / "pyproject.toml"]):
+                        + list((HERE / "recorded").glob("*.json")) + [REPO / "pyproject.toml"]):
             h.update(f.relative_to(REPO).as_posix().encode())
             h.update(f.read_bytes())
         _code_digest = h.hexdigest()

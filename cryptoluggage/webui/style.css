@@ -9,8 +9,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 /* Every button is styled like the unlock-method buttons: short, accent border, white text, pale orange on hover. */
 button { background: transparent; color: #fff; border: 1px solid var(--accent); border-radius: 10px; padding: 5px 12px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
 button:hover:not(:disabled) { color: var(--head); border-color: var(--head); }
-button.danger { border-color: #7a2b2b; color: #ff9a9a; }
-button.danger:hover:not(:disabled) { color: #ffb3b3; border-color: #b04444; }
+button.danger { color: #ff4d4d; }
+button.danger:hover:not(:disabled) { color: #ff7a7a; }
 button:disabled { opacity: .4; cursor: default; }
 input, textarea, select { background: #0e0c0a; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; font: inherit; }
 input:focus, textarea:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
@@ -21,7 +21,7 @@ h2 { color: var(--head); margin: 0 0 12px; font-weight: 600; }
 
 /* front page */
 .front { margin: auto; text-align: center; padding: 24px; }
-.logo { font-family: var(--mono); font-size: 11px; line-height: 1.05; color: var(--accent); white-space: pre; display: inline-block; text-align: left; margin-bottom: 8px; }
+.logo { font-family: var(--mono); font-size: 13.31px; line-height: 1.05; color: var(--accent); white-space: pre; display: inline-block; text-align: left; margin-bottom: 8px; }
 .logo.pad { font-size: 12px; }
 .front .buttons { margin-top: 28px; display: flex; gap: 14px; justify-content: center; }
 .front .buttons button { padding: 10px 26px; font-size: 15px; }
@@ -96,14 +96,14 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .right .imgbox { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
 .right img.shown { max-width: 100%; max-height: 100%; object-fit: contain; }
 .right iframe.pdfview { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--accent); background: #fff; }
-.logoframe { display: inline-block; border: 2px solid var(--accent); border-radius: 14px; padding: 16px 34px 8px; margin-bottom: 12px; }
+.logoframe { display: inline-block; border: 2px solid var(--accent); border-radius: 14px; padding: 16px 34px 8px; margin-bottom: 0; }
 .logoframe .logo { margin-bottom: 0; }
 /* The frame has a fixed width: about 1.5 cm wider than the logo on each side, whatever the inputs hold. */
-.logoframe { width: 460px; max-width: 100%; }
-.logoframe .blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+.logoframe { width: 529px; max-width: 100%; }
+.logoframe .blocks { display: flex; flex-direction: column; gap: 12px; margin: 0; }
 .logoframe button.block { display: block; width: 100%; }
-.logoframe .version { text-align: center; color: var(--accent); font-family: var(--mono); font-size: 17.55px; margin: 6px 0 8px; }
-.logoframe .frametitle { text-align: center; font-size: 20px; font-weight: 600; margin-top: 16px; }
+.logoframe .version { text-align: center; color: var(--accent); font-family: var(--mono); font-size: 17.55px; margin: 0; }
+.logoframe .frametitle { text-align: center; font-size: 20px; font-weight: 600; margin: 0; }
 .logoframe .framehint { text-align: center; color: var(--muted); font-size: 13px; margin: 4px 0; }
 .logoframe .blocks:has(button.kind) { gap: 6px; }
 .logoframe .blocks button.kind.sel { border-width: 2px; background: var(--panel2); }
@@ -146,3 +146,142 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe .blocks:has(> .inputgroup) { gap: 20px; }
 .logoframe button.reset { width: 25%; align-self: flex-end; margin-top: 4px; padding: 3px 6px; font-size: 13px; }
 .logoframe .frameprompt-text { text-align: left; }
+.logoframe .comborow { display: flex; gap: 8px; }
+.logoframe .comborow select { flex: 1; min-width: 0; }
+.logoframe .blocks .blocks { margin-top: 0; }
+.logoframe .bottomrow { display: flex; justify-content: space-between; align-items: center; }
+.logoframe .bottomrow button.reset { margin-top: 0; }
+.logoframe .pathrow { display: flex; flex-direction: column; gap: 6px; }
+.logoframe .pathrow input { flex: 1; min-width: 0; }
+.logoframe .blocks.blocks:has(> .frontgroup) { gap: 23px; }
+.logoframe .blocks > .error:empty { display: none; }              /* an empty error line takes no room (nor a gap) */
+/* groups are told apart by space, not by lines */
+.logoframe .framefooter { display: flex; justify-content: flex-start; margin-top: 6px; }
+.logoframe .framefooter > button:not(.backbtn) { margin-left: auto; }          /* Back on the left edge, the other one on the right */
+.logoframe .framefooter .bottomrow { width: 100%; }
+.logoframe .framefooter button.reset { margin-top: 0; }
+.logoframe .subtitle { text-align: left; font-weight: 700; font-size: 14px; margin: 4px 0 2px; }
+.logoframe .groupname { margin: 0; text-align: left; text-transform: none; letter-spacing: 0; font-size: 13px; }
+.logoframe .framehint.leftnote { text-align: left; margin: 2px 0 0; }
+.logoframe .pathrow + .subtitle { margin-top: 26px; }
+.logoframe pre.logo { margin-top: 0; }
+.logoframe pre.logo.pad { margin-top: 0; margin-bottom: 14px; }
+/* One size for every framed page: the creation view's (529 x 944 px, with the room under the padlock), so the block never changes size between pages. The
+   small buttons sit at the very bottom of it. */
+.logoframe { display: flex; flex-direction: column; align-items: center; min-height: min(944px, calc(100vh - 28px)); width: 529px; margin-bottom: 0; }
+.logoframe > .blocks, .logoframe > .frameprompt, .logoframe > .framestatus, .logoframe > .framefooter { align-self: stretch; }
+/* what lies between the padlock and the small buttons is one block, its contents centred vertically (group spacing kept) */
+.logoframe > .blocks { flex: 1 1 auto; justify-content: center; }
+/* the status row sits right above the small buttons, both pushed to the bottom of the frame */
+.logoframe > .framestatus { margin-top: auto; }
+.logoframe > .framefooter { margin-top: 6px; }
+/* The block must fit the window: app.js shrinks the padlock (the tallest part) when the window is not tall enough. */
+.front { padding-top: 14px; padding-bottom: 14px; }
+.logoframe .pathrow input { width: 100%; }
+.logoframe .pathnote { min-height: 0; font-size: 13px; text-align: left; }
+.logoframe .pathrow .leftnote { margin: 4px 0 0; }
+
+/* main view: the framed block, twice as wide, two columns */
+.logoframe.wide { width: 1058px; height: min(944px, calc(100vh - 28px)); min-height: 0; }
+.logoframe.wide .logo.pad { display: none; }
+.logoframe.wide > .blocks.fill { flex: 1 1 0; min-height: 0; justify-content: flex-start; }
+.logoframe.wide .mainbody { display: flex; gap: 24px; flex: 1; min-height: 0; width: 100%; }
+.logoframe.wide .maincol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.logoframe.wide .maintitle { text-align: center; font-weight: 600; color: var(--pale); font-family: var(--mono); }
+.logoframe.wide .tabs { display: flex; gap: 8px; }
+.logoframe.wide .tabs button { flex: 1; width: auto; }
+.logoframe.wide .tabs button.active { border-width: 2px; background: var(--panel2); }
+.logoframe.wide .maincolbody { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.logoframe.wide .maincolbody .head, .logoframe.wide .addbar { display: flex; gap: 6px; flex-wrap: wrap; }
+.logoframe.wide .maincolbody .head input { flex: 1; min-width: 0; }
+.logoframe.wide .maincolbody .list { border: 1px solid var(--line); border-radius: 5px; }
+.logoframe.wide .detail { align-items: center; overflow: auto; }
+.logoframe.wide .detail .meta, .logoframe.wide .filedetail .meta { text-align: center; display: flex; flex-direction: column; gap: 4px; margin-top: 20px; width: 100%; }
+.logoframe.wide .fname { font-family: var(--mono); font-size: 1.2em; font-weight: 600; color: var(--field); word-break: break-all; }
+.logoframe.wide .btngroup { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.logoframe.wide .filedetail { display: flex; flex-direction: column; gap: 12px; align-items: center; width: 100%; }
+.logoframe.wide .previewbox { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.logoframe.wide .detail > textarea, .logoframe.wide .previewbox textarea { flex: 1; width: 100%; min-height: 200px; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
+.logoframe.wide .imgbox { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.logoframe.wide img.shown { max-width: 100%; max-height: 100%; object-fit: contain; }
+.logoframe.wide iframe.pdfview { flex: 1; width: 100%; min-height: 300px; border: 1px solid var(--accent); background: #fff; }
+.logoframe.wide .rightpair { display: flex; gap: 10px; }
+.logoframe.wide .rightpair button.reset { width: auto; padding: 3px 14px; }
+.logoframe.wide .bottomrow button.reset { width: auto; padding: 3px 14px; }
+.logoframe.wide .tabs { flex: none; }
+.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid var(--accent); border-radius: 8px; color: var(--text); }
+.logoframe.wide .rightpair { margin-left: auto; }
+.logoframe.wide .mainbody { gap: 0; }
+.logoframe.wide .divider { flex: 0 0 13px; cursor: col-resize; position: relative; }
+.logoframe.wide .divider::after { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: var(--accent); opacity: .6; }
+.logoframe.wide .divider:hover::after { opacity: 1; width: 2px; left: 5px; }
+body.resizing { cursor: col-resize; user-select: none; }
+.logoframe.wide .maincol:first-child { padding-right: 6px; }
+.logoframe.wide .detail { justify-content: flex-start; padding-left: 6px; padding-top: 4px; }
+.logoframe.wide .detail .meta, .logoframe.wide .filedetail .meta { margin-top: 0; }
+.logoframe.wide .filedetail { flex: 0 0 auto; }
+.logoframe.wide .previewbox:empty { display: none; }
+.logoframe.wide .list, .logoframe.wide .list .item { text-align: left; }
+.logoframe.wide .headrow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; }
+.logoframe.wide .headrow .logo { margin: 0; }
+.logoframe.wide .headrow .version { justify-self: end; padding-left: 12px; }
+.logoframe .luggagebar { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; margin-right: 24px; }
+.logoframe.wide .luggagename { font-family: var(--mono); color: var(--pale); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.logoframe .idlebar { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 80px; }
+.logoframe .idletrack { flex: 1; height: 8px; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; }
+.logoframe .idlefill { height: 100%; width: 100%; background: var(--accent); transition: width .5s linear; }
+.logoframe .pauselabel { display: inline-flex; cursor: pointer; }
+.logoframe .pausebox { appearance: none; width: 18px; height: 18px; margin: 0; border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; display: grid; place-content: center; }
+.logoframe .pauseicon { display: none; }
+.logoframe.wide .tabs button.active { color: var(--pale); }
+.logoframe.wide > .headrow, .logoframe.wide > .framestatus, .logoframe.wide > .frameprompt, .logoframe.wide > .framefooter { flex-shrink: 0; }
+.logoframe.wide .headrow { margin-bottom: 14px; }
+.logoframe.wide .headrow .logo { line-height: 1.15; overflow: visible; }
+.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; }
+.logoframe.wide .sigactions button { width: 60%; }
+.logoframe.wide .sigactions button.sel { border-width: 2px; background: var(--panel2); color: var(--pale); }
+.logoframe.wide .sigform { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: stretch; text-align: center; }
+.logoframe.wide .sigfield { text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.logoframe.wide .siglabel { color: var(--pale); font-size: 13px; }
+.logoframe.wide .sigrow { display: flex; gap: 8px; }
+.logoframe.wide .sigrow input { flex: 1; min-width: 0; }
+.logoframe.wide .sigresult { min-height: 1.4em; word-break: break-all; }
+.logoframe.wide .askpanel { display: flex; flex-direction: column; gap: 12px; width: 100%; text-align: center; }
+.logoframe.wide .askpanel .asktext { white-space: pre-wrap; text-align: center; }
+.logoframe.wide .askpanel .siglabel, .logoframe.wide .askpanel .sigrow { text-align: left; }
+.logoframe .luggagebar button.reset { width: auto; padding: 3px 12px; margin-top: 0; align-self: center; }
+.logoframe .bottomrow .luggagebar { margin-right: 12px; }
+.logoframe.wide .rgroup { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 14px; }
+.logoframe.wide .rgroup .groupname { text-align: left; color: var(--muted); font-size: 12px; }
+.logoframe.wide .rgroup button.block { width: 100%; }
+.logoframe.wide .filedetail { align-items: stretch; }
+.logoframe.wide .detail { justify-content: flex-start; }
+.logoframe.wide .detailbody { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; }
+.logoframe.wide .detailbody > .previewbox:empty { display: none; }
+.logoframe.wide .metabox { width: 100%; }
+.logoframe.wide .detail .meta { margin-top: 4px; }
+.logoframe.wide .filedetail { flex: 0 0 auto; width: 100%; }
+.logoframe.wide .resultnote { min-height: 2.6em; width: 100%; text-align: center; font-size: 16px; color: var(--text); word-break: break-word; display: flex; align-items: center; justify-content: center; }
+.logoframe.wide .sigresult { font-size: 16px; min-height: 2.6em; }
+.logoframe.wide .askpanel .asktext, .logoframe.wide .sigform .muted { font-size: 15px; }
+.logoframe.wide .list .item.hit { background: #1e3a1e; }
+.logoframe.wide .tabs { flex-wrap: wrap; }
+.logoframe.wide .tabs button { padding: 6px 8px; font-size: 14px; }
+.logoframe.wide .tabs button { white-space: nowrap; font-size: 13px; padding: 6px 6px; flex: 1 1 auto; }
+.logoframe .pausebox { width: 20px; height: 20px; border: none; background: center / 20px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+.logoframe .pausebox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3Cpath d='M3 3l18 18' stroke='%23ff5500' stroke-width='2.5'/%3E%3C/svg%3E"); }
+.logoframe .pausebox::before { content: none; }
+.logoframe.wide .keytype { color: var(--text); }
+.logoframe.wide .cancelfull { margin-top: 18px; }
+.faintnote { color: var(--muted); font-size: 12px; text-align: left; }
+.faintnote code { font-family: var(--mono); }
+button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px; color: var(--pale); text-decoration: underline; cursor: pointer; display: inline; width: auto; }
+.logoframe.wide .openlock { font-size: 9px; margin: 0 0 6px; }
+.logoframe table.kv { display: table; border-collapse: separate; border-spacing: 12px 3px; margin: 4px auto; width: auto; max-width: 100%; }
+.logoframe table.kv th { text-align: right; color: var(--muted); font-weight: 400; font-family: inherit; padding: 0; border: none; white-space: nowrap; vertical-align: top; }
+.logoframe table.kv td { text-align: left; font-family: var(--mono); font-size: 13px; padding: 0; border: none; word-break: break-all; }
+.logoframe table.kv td b { color: var(--text); }
+.logo { cursor: default; user-select: none; -webkit-user-select: none; }
+.logoframe.wide .meta .openlock { align-self: center; }
+.logoframe.wide .luggagename { cursor: pointer; }
+.logoframe.wide .askpanel .asktext { text-align: left; font-size: 13px; line-height: 1.3; }

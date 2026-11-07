@@ -15,6 +15,7 @@ thread so it can unblock a request that is waiting for it.
 
 Logging: this module logs method names and error codes to stderr, never params, never results.
 """
+import base64
 import contextlib
 import io
 import json
@@ -36,6 +37,9 @@ from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction, Fido2NotA
 PROTOCOL_VERSION = 1
 PROMPT_TIMEOUT_SECONDS = 300
 PREVIEW_MAX_BYTES = 256 * 1024
+IMAGE_MAX_BYTES = 16 * 1024 * 1024
+_IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")
@@ -334,6 +338,7 @@ class Server:
             "files.move": self.files_move,
             "files.delete": self.files_delete,
             "files.view": self.files_view,
+            "files.image": self.files_image,
             "keys.list": self.keys_list,
             "keys.warning": self.keys_warning,
             "keys.add": self.keys_add,
@@ -734,6 +739,23 @@ class Server:
         if "\x00" in text:
             return {"binary": True, "size": len(data)}
         return {"binary": False, "size": len(data), "text": text}
+
+    def files_image(self, virtual_path):
+        """An image file's bytes as base64 plus its MIME type, for a page to show in memory (a data: URL; nothing
+        is written to disk). Only the common image extensions, up to IMAGE_MAX_BYTES."""
+        mime = _IMAGE_MIME.get(os.path.splitext(virtual_path)[1].lower())
+        if mime is None:
+            raise ServeError("not_image", "This is not a known image type.")
+        fs = self._lug().encrypted_fs
+        try:
+            contents = fs[virtual_path]
+        except KeyError:
+            raise BadPathException(f"Path {virtual_path!r} not found.")
+        if hasattr(contents, "children") or not isinstance(contents, (bytes, bytearray)):
+            raise ServeError("is_folder", f"{virtual_path!r} is a folder, not a file.")
+        if len(contents) > IMAGE_MAX_BYTES:
+            raise ServeError("too_large", f"The image is larger than {IMAGE_MAX_BYTES // (1024 * 1024)} MiB.")
+        return {"mime": mime, "size": len(contents), "data": base64.b64encode(bytes(contents)).decode("ascii")}
 
     # ---- keys ------------------------------------------------------------------------------------
     def keys_list(self):

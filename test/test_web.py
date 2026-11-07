@@ -152,7 +152,7 @@ class TestGate(Base):
             self.assertEqual(status, 401, path)
         post_paths = ["/api/luggage.open", "/api/luggage.create", "/api/secrets.list", "/api/secrets.get",
                       "/api/files.tree", "/api/keys.add", "/api/sign.sign", "/api/session.lock",
-                      "/api/recents.pin", "/api/recents.delete", "/api/disk.read_text", "/api/disk.write_text",
+                      "/api/recents.pin", "/api/recents.delete", "/api/disk.read_text", "/api/disk.write_text", "/api/disk.choose_file",
                       "/api/luggage.provide", "/api/nope.nothing", "/api/app.version", "/api/luggage.info"]
         for path in post_paths:
             status, reply, _ = self.post(path, {"path": "/etc/passwd"})
@@ -468,6 +468,29 @@ class TestSessionAndRecents(Base):
         self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
         self.ok("/api/disk.write_text", {"path": target, "text": "new", "overwrite": True})
         self.assertEqual(self.ok("/api/disk.read_text", {"path": target})["text"], "new")
+
+    def test_choose_file_uses_the_system_chooser_and_reports_cancel(self):
+        chosen = os.path.join(self.root, "a.lug")
+
+        def fake_run(command, **kwargs):
+            self.last_command = command
+            return unittest.mock.Mock(returncode=0, stdout=chosen + "\n")
+        with unittest.mock.patch.object(web.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n == "zenity" else None), \
+             unittest.mock.patch.object(web.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(self.ok("/api/disk.choose_file", {"start": self.root}), {"path": chosen})
+        self.assertEqual(self.last_command[0], "zenity")
+        self.assertTrue(any("*.lug" in part for part in self.last_command))            # the *.lug filter
+        self.assertTrue(any("All files" in part for part in self.last_command))        # and everything
+        with unittest.mock.patch.object(web.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n == "zenity" else None), \
+             unittest.mock.patch.object(web.subprocess, "run",
+                                        return_value=unittest.mock.Mock(returncode=1, stdout="")):
+            self.assertEqual(self.ok("/api/disk.choose_file", {}), {"path": None})        # cancelled
+
+    def test_choose_file_without_any_chooser_says_so(self):
+        with unittest.mock.patch.object(web.shutil, "which", return_value=None), \
+             unittest.mock.patch.object(web.subprocess, "run", side_effect=OSError("no tk")):
+            status, reply, _ = self.post("/api/disk.choose_file", {})
+        self.assertEqual(reply["error"]["code"], "no_chooser")
 
     def test_luggage_info_needs_a_session_but_no_passphrase(self):
         path = self.make_luggage()

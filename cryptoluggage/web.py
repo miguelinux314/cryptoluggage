@@ -23,7 +23,9 @@ import math
 import os
 import queue
 import secrets as _secrets
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -528,6 +530,8 @@ class App:
             elif method == "disk.write_text":
                 return 200, {"ok": True, "result": write_text(_str(params, "path"), params.get("text"),
                                                                 bool(params.get("overwrite")))}
+            elif method == "disk.choose_file":
+                return 200, {"ok": True, "result": choose_file(params.get("start"))}
             elif method == "disk.read_text":
                 return 200, {"ok": True, "result": read_text(_str(params, "path"))}
             elif method not in session.server._handlers():
@@ -568,6 +572,46 @@ def write_text(path: str, text, overwrite: bool = False) -> dict:
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
     return {"written": path}
+
+
+_TK_CHOOSER = (
+    "import sys, tkinter\nfrom tkinter import filedialog\nroot = tkinter.Tk(); root.withdraw()\n"
+    "print(filedialog.askopenfilename(title='Open a luggage', initialdir=sys.argv[1], "
+    "filetypes=[('Luggages', '*.lug'), ('All files', '*.*')]))\n")
+CHOOSER_TIMEOUT_SECONDS = 600
+
+
+def choose_file(start=None) -> dict:
+    """The system's file chooser, shown on the machine running this server (a page in the browser cannot
+    learn the path of a file it picks): kdialog on KDE, else zenity, else kdialog, else tkinter. The filters are
+    `*.lug` and everything. Returns {"path": the chosen path or None when cancelled}."""
+    start = os.path.expanduser(start) if isinstance(start, str) and start else os.getcwd()
+    if not os.path.isdir(start):
+        start = os.path.dirname(start) or os.getcwd()
+    kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    commands = []
+    if shutil.which("kdialog"):
+        commands.append(["kdialog", "--title", "Open a luggage", "--getopenfilename", start + "/",
+                         "*.lug|Luggages (*.lug)\n*|All files (*)"])
+    if shutil.which("zenity"):
+        commands.append(["zenity", "--file-selection", "--title=Open a luggage", f"--filename={start}/",
+                         "--file-filter=Luggages | *.lug", "--file-filter=All files | *"])
+    if not kde:
+        commands.reverse()
+    commands.append([sys.executable, "-c", _TK_CHOOSER, start])
+    for command in commands:
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=CHOOSER_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        chosen = done.stdout.strip()
+        if done.returncode == 0 and chosen:
+            return {"path": chosen}
+        if done.returncode == 1 and command[0] != sys.executable:      # cancelled in kdialog / zenity
+            return {"path": None}
+        if command[0] == sys.executable and done.returncode == 0:      # tkinter answers "" when cancelled
+            return {"path": None}
+    raise ServeError("no_chooser", "No file chooser is available here (install zenity or kdialog); type the path instead.")
 
 
 def read_text(path: str) -> dict:

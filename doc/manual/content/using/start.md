@@ -13,7 +13,8 @@ $ cl help luggage
 ### create
 
 Asks for a new passphrase twice, with a strength bar, and writes the file (`--pass`, the default, says so
-explicitly). Add `--fido2-nopin`, `--fido2-pin`,
+explicitly). The luggage is closed again as soon as it is created: open it with `cl open` before adding anything, which
+checks that the passphrase or key you just set really works. Add `--fido2-nopin`, `--fido2-pin`,
 `--tpm-machine` or `--tpm-os` for a Luggage whose only keyslot is hardware (see
 [Keyslots](keyslots.md#a-luggage-with-a-single-hardware-keyslot)).
 

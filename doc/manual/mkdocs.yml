@@ -56,7 +56,7 @@ markdown_extensions:
 
 nav:
   - TL;DR: index.md
-  - Manual:
+  - User manual:
       - Create and open: using/start.md
       - Interactive shell: using/shell.md
       - Secrets: using/secrets.md

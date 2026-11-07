@@ -23,9 +23,12 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 import fake_fido2  # noqa: E402
 
 
+PIN = "elephant within boa"       # the examples' default passphrase, which the runner also types at PIN prompts
+
+
 class PersistentFakeKey(fake_fido2.FakeCtap2Device):
     def __init__(self, state_file: str):
-        super().__init__(product_name="FIDO2 security key", aaguid=bytes(range(16)), has_pin_capability=False)
+        super().__init__(product_name="FIDO2 security key", aaguid=bytes(range(16)), has_pin_capability=True, pin=PIN)
         self.state_file = Path(state_file)
         if self.state_file.exists():
             self._load(json.loads(self.state_file.read_text()))

@@ -7,7 +7,7 @@ PORT      ?= 8000
 RUN        = $(CONTAINER) run --rm $(if $(filter podman,$(CONTAINER)),--userns=keep-id --user $$(id -u):$$(id -g),--user $$(id -u):$$(id -g)) \
              -e HOME=/tmp -e NO_MKDOCS_2_WARNING=true -v "$(CURDIR)":/work:Z -w /work
 
-.PHONY: docs docs-image docs-serve docs-clean serve dist
+.PHONY: docs docs-image docs-serve docs-stop docs-clean serve dist
 
 docs-image:
 	$(CONTAINER) build -f container/docs/Containerfile -t $(IMAGE) .
@@ -25,6 +25,11 @@ ifeq ($(LIVE),1)
 else
 	$(RUN) -p $(PORT):8000 $(IMAGE) sh -c "mkdocs build -f doc/manual/mkdocs.yml && python -m http.server 8000 -d doc/manual/site"
 endif
+
+# Remove every container of the docs image still running (a previous `make docs-serve` that kept port $(PORT))
+docs-stop:
+	@ids=$$($(CONTAINER) ps -aq --filter ancestor=$(IMAGE)); \
+	if [ -n "$$ids" ]; then $(CONTAINER) rm -f $$ids; else echo "No docs containers to remove."; fi
 
 # `make serve`: build the image if needed, build the manual, serve it (no auto-reload)
 serve: docs-serve

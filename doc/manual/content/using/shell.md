@@ -31,6 +31,17 @@ Passphrase:
 
 Every command, alias and flag is kebab-case.
 
+## Tab completion, several files and wildcards
+
+At the prompt, **Tab** completes command and group names, subcommands, secret names (`scat gi<Tab>`), stored paths
+(`cat /docs/n<Tab>`) and, where a command takes a disk path (`ecp`, `icp`), paths on disk. Names with spaces are
+inserted quoted.
+
+The commands that only read the luggage take any number of names, and bash-like wildcards (`*`, `?`, `[abc]`;
+`*` never crosses a `/`): `cat /docs/*.txt`, `icat /img/*.png 40`, `scat mail*`. `ecp` and `icp` take several
+sources and a folder last: `ecp /a.txt /b/c.txt ~/out/`, `icp ~/pics/*.jpg /photos/`. With one source they keep the
+plain form (`ecp /a.txt copy.txt`).
+
 ## Help
 
 | | |

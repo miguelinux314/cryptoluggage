@@ -17,9 +17,12 @@ import json
 import os
 import platform
 import platformdirs
+import glob
+import posixpath
 import prompt_toolkit
 import prompt_toolkit.auto_suggest
 import prompt_toolkit.completion
+import prompt_toolkit.document
 import prompt_toolkit.filters
 import prompt_toolkit.key_binding
 import prompt_toolkit.lexers
@@ -1066,7 +1069,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             rows.append(("Parameters", f"could not be read - {info['params_error']}"))
         else:
             # OK (green) if this is as good as an actual, reachable upgrade would get it,
-            # WARN (amber) otherwise - a nudge towards `cl luggage upgrade`/`cl key pass`, not
+            # WARN (amber) otherwise - a nudge towards `cl open --legacy`/`cl key pass`, not
             # a claim that the current choice is unsafe. Deliberately NOT
             # LuggageParams.current_format_version directly - see
             # _ACHIEVABLE_FORMAT_UPGRADE_TARGET's own comment.
@@ -1077,7 +1080,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             rows.append(("Format version", _format_version_label(info["format_version"]),
                         format_style))
             # KDF itself is colorless: format_version already carries the OK/WARN nudge above,
-            # and `cl create`/`key pass`/`luggage upgrade` all default to the best KDF alongside
+            # and `cl create`/`cl open --legacy` all default to the best KDF alongside
             # the best format_version - coloring both would just repeat the same nudge twice.
             # Only worth a row when it is NOT the default every new Luggage gets (argon2id, 2 GiB, 1 pass, 4 lanes):
             # an old pbkdf2 file or custom Argon2 settings. A default KDF is not information.
@@ -1092,7 +1095,7 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             # There is deliberately no separate "Envelope" row any more: envelope encryption
             # (a random master key wrapped under keyslots) IS part of what format_version 2
             # means, so the "Format version" row above already says it, and its OK/WARN styling
-            # is already the nudge towards `cl luggage upgrade` that a v1 Luggage needs. How many
+            # is already the nudge towards `cl open --legacy` that a v1 Luggage needs. How many
             # keyslots a Luggage has stays behind the passphrase, in `key list` - never in this
             # unauthenticated box.
             if info["format_version"] >= 2:
@@ -1939,7 +1942,7 @@ def _run_with_spinner(fn, label):
 
 
 # format_version -> the best format_version an ACTUAL upgrade path can reach from it today
-# (1 -> 2, via `key pass`/`luggage upgrade` - the original format_version 2 was removed
+# (1 -> 2, via `cl open --legacy` - the original format_version 2 was removed
 # entirely on 2026-10-10, and this redesign (format_version 4 at the time) was renumbered to
 # 2 on 2026-10-13 for numbering continuity, see ROADMAP.md). A format_version not present
 # here (2) has no further upgrade target, so it maps to itself - "already as good as it
@@ -1968,7 +1971,7 @@ def print_upgrade_recommendation_if_needed(luggage):
     """
     # Deliberately NOT LuggageParams.current_format_version directly - see
     # _ACHIEVABLE_FORMAT_UPGRADE_TARGET's own comment. For format_version 1 this now
-    # correctly recommends the real, reachable target (2, via `key pass`/`luggage upgrade`).
+    # correctly recommends the real, reachable target (2, via `cl open --legacy`).
     best_format_version = _ACHIEVABLE_FORMAT_UPGRADE_TARGET.get(
         luggage.params.format_version, luggage.params.format_version)
     if luggage.params.format_version >= best_format_version and luggage.params.kdf == "argon2id":
@@ -1983,8 +1986,6 @@ def print_upgrade_recommendation_if_needed(luggage):
         (_BOX_WARN_STYLE, f"{benchmark_seconds:.1f}s"),
         (_BOX_LABEL_STYLE, ". Upgrade: "),
         (_BOX_ACCENT_STYLE, "key pass"),
-        (_BOX_LABEL_STYLE, " or "),
-        (_BOX_ACCENT_STYLE, "luggage upgrade"),
     ]), file=sys.stdout)
     print()
 
@@ -2512,43 +2513,14 @@ class Main:
         Also resets the kdf/argon2 settings to this cryptoluggage version's current
         strongest (Argon2id by default) regardless of what this Luggage used before - a
         routine passphrase change is also an opportunity to bring an old/weaker kdf up to
-        today's best. If this Luggage is not yet at the latest format_version this
-        cryptoluggage version supports, passwd now ALSO upgrades it there as part of the
-        same action (a structural, one-way change - requires typing an explicit confirmation
-        sentence first, separate from the passphrase itself). Only via this CLI command: the
-        Python API's change_passphrase()/upgrade_format() stay two separate calls, each with
-        their own existing constraints unchanged.
+        today's best. Upgrading an old format happens only when opening (`cl open --legacy`).
 
-        :return: True if the passphrase (and, if applicable, the format) was actually
-          changed; False if the command was aborted for any reason (declined confirmation,
+        :return: True if the passphrase was actually changed; False if the command was aborted for any reason (declined confirmation,
           mismatched passphrases) - used by the one-shot `cl key pass` to report an
           accurate exit code; ignored by the interactive shell.
         """
         if not self._reauth_guard():
             return False
-        # upgrade_format()'s only remaining target is 2 (the original format_version 2 was
-        # removed 2026-10-10, and this redesign renumbered from 4 to 2 on 2026-10-13 - see
-        # ROADMAP.md) - pinned explicitly here (not derived from
-        # LuggageParams.current_format_version) so this stays correct even if that constant
-        # ever changes again for an unrelated reason.
-        best_format_version = 2
-        needs_format_upgrade = self.luggage.params.format_version < best_format_version
-        if needs_format_upgrade:
-            confirm_text = "UPGRADE"
-            _print_message_box(
-                f"This Luggage is at format_version {self.luggage.params.format_version}; "
-                f"changing its passphrase will also upgrade it to format_version "
-                f"{_format_version_label(best_format_version)}.\n"
-                "• A structural, one-way change (see ROADMAP.md: random node ids reshuffled on "
-                "every write, decoy writes, an ML-DSA-87 identity, a structured secret model).\n"
-                "• There is no downgrade path back; no backup copy is written (the change is all or nothing).",
-                style=_BOX_VALUE_STYLE, title="Warning")
-            typed = prompt_toolkit.prompt(
-                _confirm_prompt(confirm_text))
-            if typed != confirm_text:
-                print("Typed text did not match. Passphrase unchanged.")
-                return False
-
         new_passphrase = getpass_bytes(prompt="New passphrase: ")
         confirm_passphrase = getpass_bytes(prompt="Repeat new passphrase: ")
         try:
@@ -2560,17 +2532,7 @@ class Main:
             # No backup copy is written: the re-key is a single database transaction (all or
             # nothing), so an interruption leaves the file as it was.
             self.luggage.change_passphrase(new_passphrase)
-            if needs_format_upgrade:
-                # Re-derives from new_passphrase (already the Luggage's current passphrase,
-                # set just above) rather than asking for it a second time - see docstring.
-                # new_format_version passed explicitly (even though it happens to match
-                # upgrade_format()'s own default right now) so this never silently drifts
-                # out of sync with best_format_version above again.
-                self.luggage.upgrade_format(new_passphrase, new_format_version=best_format_version)
-                print(f"Passphrase changed and format upgraded to format_version "
-                      f"{self.luggage.params.format_version} successfully.")
-            else:
-                print("Passphrase changed successfully.")
+            print("Passphrase changed successfully.")
             # Re-keying rewrites every row anyway, so the
             # marginal cost of also compacting is small - unlike an ordinary single-secret
             # write, which is deliberately gated behind compact()'s automatic thresholds.
@@ -2579,50 +2541,6 @@ class Main:
         finally:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
-
-    @autofire.method("upgrade-format", category="luggage", surfaces="shell")
-    def upgrade_format(self, kdf: str = None) -> bool:
-        """Upgrade this Luggage's on-disk format in place.
-
-        format_version 1 -> 2, keeping the same passphrase. No backup copy is written. This
-        also gives the Luggage a random master key wrapped under an initial passphrase
-        keyslot and an ML-DSA-87 identity, so `key list`/`key add --password`/`sign` work on it
-        afterwards - one operation, nothing extra to run. Also resets kdf/argon2 settings to
-        this cryptoluggage version's current strongest (Argon2id by default) regardless of what
-        this Luggage used before - same reasoning as `key pass`. kdf="pbkdf2" is deprecated and
-        refused (use the Python API's allow_pbkdf2=True if you specifically need it).
-
-        :return: True if the format is at (or was just brought to) the latest supported
-          format_version - includes the idempotent "already there, nothing to do" case, same
-          convention as e.g. `git pull` already being up to date. False only if the command
-          was actually aborted (wrong passphrase, invalid kdf) - used by the one-shot
-          `cl luggage upgrade` to report an accurate exit code; ignored by the interactive
-          shell.
-        """
-        if self.luggage.params.format_version != 1:
-            print(f"This Luggage is already at format_version "
-                  f"{self.luggage.params.format_version}; nothing to upgrade.")
-            return True
-
-        passphrase = getpass_bytes(prompt="Current passphrase: ")
-
-        try:
-            # No backup copy is written: the upgrade is a single database transaction.
-            try:
-                self.luggage.upgrade_format(passphrase, kdf=kdf)
-            except cryptoluggage.BadPasswordOrCorruptedException:
-                print("Cannot upgrade: incorrect passphrase. Nothing was changed.")
-                return False
-            except InvalidLuggageParamsError as ex:
-                print(f"Cannot upgrade: {ex}")
-                return False
-            print(f"Luggage upgraded to format_version {self.luggage.params.format_version}.")
-            # Same reasoning as key pass: the upgrade already rewrote every row,
-            # so compacting on top of it costs comparatively little.
-            self.luggage.compact(force=True)
-            return True
-        finally:
-            zero_bytearray(passphrase)
 
     @autofire.method("info", category="luggage", surfaces="shell")
     def print_info(self, quiet=False):
@@ -2778,7 +2696,7 @@ class Main:
         key, or the TPM in a later version. They all wrap the same master key, so any one of
         them opens the Luggage on its own, and adding or removing one never re-encrypts its
         contents. Every format_version 2 Luggage has keyslots; a format_version 1 one has
-        none at all (run `luggage upgrade` to move it to format_version 2).
+        none at all (open it once with `cl open --legacy` to move it to format_version 2).
 
         Each slot's type and device fingerprint are decrypted with the master key here - they
         are never stored in the clear, so nobody who cannot already open this Luggage can tell
@@ -3213,7 +3131,7 @@ class Main:
         """
         if not self.luggage.envelope_active:
             print("This is a format_version 1 Luggage, so keyslots (including a FIDO2 one) "
-                  "cannot be enrolled on it. Run `luggage upgrade` first.")
+                  "cannot be enrolled on it. Open it once with `cl open --legacy` first.")
             return False
         interaction = interaction or CliFido2Interaction()
         extra = {"device": fido2_device} if fido2_device is not None else {}
@@ -3350,7 +3268,7 @@ class Main:
 
         if not self.luggage.envelope_active:
             print("This Luggage has no envelope (format_version 1) - keyslots (and therefore "
-                  "the TPM) are not available on it. Run `luggage upgrade` first.")
+                  "the TPM) are not available on it. Open it once with `cl open --legacy` first.")
             return False
         bind = (bind or "none").strip().lower()
         if bind not in BIND_LEVELS:
@@ -3630,6 +3548,9 @@ class Main:
                      if resolution.kind == "command" else [name])
             _print_help(surface="shell", words=words, fire=self.fire, via_help=False)
             return None
+        expanded = self._dispatch_expanding(cmd, args)
+        if expanded is not NotImplemented:
+            return expanded
         if name in _TRAILING_TOKENS_REJOIN and len(args) > 1 and not any(
                 a.startswith("--") for a in args):
             # Accept spaces in secret names unquoted (e.g. `scat my secret`) - autofire
@@ -3637,6 +3558,101 @@ class Main:
             # into one here rather than in each command's own body.
             args = [" ".join(args)]
         return cmd.func(**cli_groups.bind_arguments(cmd, args))
+
+    # --- several arguments and wildcards at the prompt ---------------------------------------------
+
+    def _virtual_paths(self) -> list:
+        """Every stored path (folders end in "/"), for wildcards and completion."""
+        paths = []
+        for node in self.luggage.encrypted_fs.root.get_descendents(get_files=True, get_dirs=True):
+            if node.parent is None:
+                continue
+            paths.append(node.path + ("/" if hasattr(node, "children") else ""))
+        return sorted(paths)
+
+    def _expand_virtual(self, pattern: str) -> list:
+        """The stored paths a bash-like pattern matches (`*` and `?` never cross a "/"); a pattern
+        with no wildcard is returned as it is (the command reports a missing path itself)."""
+        if not _GLOB_CHARS.search(pattern):
+            return [pattern]
+        regex = _glob_regex(pattern.rstrip("/"))
+        return [path for path in self._virtual_paths() if regex.match(path.rstrip("/"))]
+
+    def _dispatch_expanding(self, cmd, args):
+        """Several arguments and wildcards for the commands that read the luggage or write to disk:
+        `cat`/`icat`/`scat`/`qr` take any number of names or patterns (`cat /docs/*.txt`), `ecp
+        /a /b /c dst/` extracts several into a folder, `icp a b c /dst/` imports several (disk wildcards
+        are expanded too). NotImplemented = not one of those, or the ordinary one-argument form."""
+        names = set(cmd.names)
+        head, options = _split_options(args)
+        if names & {"qr"} and len(head) > 1:                # `qr <name> [prefix]`: only the name can be a pattern
+            head, options = head[:1], head[1:] + options
+        if names & {"icat"} and len(head) > 1 and head[-1].isdigit():     # `icat <path>... [width]`
+            head, options = head[:-1], ["--width", head[-1], *options]
+        if names & {"scat", "qr"}:
+            if not any(_GLOB_CHARS.search(a) for a in head):
+                return NotImplemented               # the ordinary form (a name with spaces, an index)
+            targets = []
+            for token in head:
+                if _GLOB_CHARS.search(token):
+                    matches = sorted(n for n in self.luggage.secrets.keys() if fnmatch.fnmatchcase(n, token))
+                    if not matches:
+                        print(f"No secret matches {token!r}.")
+                        return False
+                    targets.extend(matches)
+                else:
+                    targets.append(token)
+            for target in targets:
+                if len(targets) > 1:
+                    print(f"# {target}")
+                cmd.func(**cli_groups.bind_arguments(cmd, [target, *options]))
+            return None
+        if names & {"cat", "icat"}:
+            if not head or (len(head) == 1 and not _GLOB_CHARS.search(head[0])):
+                return NotImplemented
+            paths = []
+            for token in head:
+                matches = self._expand_virtual(token)
+                if not matches:
+                    print(f"No stored path matches {token!r}.")
+                    return False
+                paths.extend(matches)
+            for path in paths:
+                cmd.func(**cli_groups.bind_arguments(cmd, [path, *options]))
+            return None
+        if names & {"ecp", "icp"}:
+            force_words = [a for a in head if a.lower() in ("force", "true")]
+            positional = [a for a in head if a not in force_words] if len(head) > 2 else list(head)
+            if len(positional) < 2:
+                return NotImplemented
+            extra = ["--force"] if force_words and len(head) > 2 else []
+            *sources, destination = positional
+            had_wildcard = any(_GLOB_CHARS.search(token) for token in sources)
+            if "ecp" in names:
+                sources = [path for token in sources for path in self._expand_virtual(token)]
+            else:
+                sources = [path for token in sources
+                           for path in (sorted(glob.glob(os.path.expanduser(token)))
+                                        if _GLOB_CHARS.search(token) else [token])]
+            if not sources:
+                print("Nothing matches the given patterns.")
+                return False
+            if len(positional) == 2 and len(sources) == 1 and not had_wildcard:
+                return NotImplemented               # the ordinary `ecp src dst` / `icp src dst`
+            if "ecp" in names:
+                destination = os.path.expanduser(destination)
+                os.makedirs(destination, exist_ok=True)
+                for source in sources:
+                    leaf = posixpath.basename(source.rstrip("/")) or "root"
+                    cmd.func(**cli_groups.bind_arguments(
+                        cmd, [source, os.path.join(destination, leaf), *extra, *options]))
+            else:
+                for source in sources:
+                    leaf = os.path.basename(os.path.expanduser(source).rstrip("/"))
+                    cmd.func(**cli_groups.bind_arguments(
+                        cmd, [source, posixpath.join(destination.rstrip("/") or "/", leaf), *options]))
+            return None
+        return NotImplemented
 
     def parse_secret_name_or_index(self, param):
         """Return a secret's name contained in the luggage.
@@ -4074,6 +4090,51 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         zero_bytearray(throwaway)
 
 
+def _old_format_kind(path: str) -> "str | None":
+    """"pickle" for a pre-3.1.0 file (parameters still pickled), "v1" for format_version 1, else
+    None (current format, or not a readable Luggage - the normal open reports that)."""
+    try:
+        info = cryptoluggage.Luggage.inspect(path)
+    except FileNotFoundError:
+        return None
+    if info.get("format_version") == 1:
+        return "v1"
+    if "format_version" not in info and "params_error" in info and "legacy" in info["params_error"].lower():
+        return "pickle"
+    return None
+
+
+def _confirm_old_format_upgrade(luggage_path: str, kind: str) -> None:
+    """The typed confirmation for `cl open --legacy` on an old-format file; exits if it does not match."""
+    confirm_text = "UPGRADE"
+    what = ("a pre-3.1.0 file (parameters are read with a restricted unpickler: only do this with a file "
+            "you trust)" if kind == "pickle" else "format_version 1")
+    _print_message_box(
+        f"{luggage_path} is {what}. Opening it with --legacy upgrades it to the current format.\n"
+        "• cryptoluggage does NOT create a backup copy: copy the file yourself first if you want one.\n"
+        "• The change cannot be reversed: older versions will not open it afterwards.",
+        style=_BOX_VALUE_STYLE, title="Warning")
+    typed = prompt_toolkit.prompt(_confirm_prompt(confirm_text))
+    if typed != confirm_text:
+        print("Typed text did not match. Nothing was changed.")
+        sys.exit(-1)
+
+
+def _upgrade_opened_luggage(luggage, passphrase) -> None:
+    """Finish `cl open --legacy`: a format_version 1 Luggage opened with its passphrase becomes
+    the current format (one database transaction), then is compacted."""
+    if luggage.params.format_version != 1:
+        return
+    try:
+        luggage.upgrade_format(passphrase)
+    except (cryptoluggage.BadPasswordOrCorruptedException, InvalidLuggageParamsError) as ex:
+        print(f"Cannot upgrade: {ex}. Nothing was changed.")
+        luggage.close()
+        sys.exit(-1)
+    luggage.compact(force=True)
+    print(f"Luggage upgraded to format_version {luggage.params.format_version}.")
+
+
 def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido2=False,
                           fido2_device_index=None, no_tpm=False, update_rollback_detector=True):
     """Shared by the open command and the one-shot luggage commands: tries an enrolled TPM keyslot,
@@ -4095,19 +4156,17 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
       message and calls sys.exit(-1) (or raises SystemExit via a declined confirmation)
       instead.
     """
-    if legacy:
-        print("--legacy is not available directly from this CLI: it loads the Luggage's "
-              "stored parameters through a restricted unpickler, which is never fully "
-              "safe against a file tampered with by someone without the passphrase. Run "
-              "it inside the sandboxed Docker tool instead:\n\n"
-              "  container/legacy-migrate/migrate-legacy.sh "
-              f"{luggage_path}\n\n"
-              "That performs the same one-time migration (and needs your passphrase "
-              "too), isolated in a network-disabled container so a worst-case exploit of "
-              "the unpickler cannot reach anything beyond that one file.")
-        sys.exit(-1)
-
     expanded_path = os.path.expanduser(luggage_path)
+    old_format = _old_format_kind(expanded_path)
+    if old_format and not legacy:
+        print(f"{luggage_path} uses an old format. Open it with `cl open --legacy {luggage_path}` to upgrade "
+              "it (one way, and cryptoluggage creates no backup).")
+        sys.exit(-1)
+    if old_format:
+        _confirm_old_format_upgrade(luggage_path, old_format)
+    elif legacy:
+        print("--legacy is not needed: this Luggage is already in the current format.")
+    legacy = old_format == "pickle"          # the library flag: only for the pickled parameters
     no_tpm = no_tpm or os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1"
     # Luggage.tpm_keyslots_present is a read-only, no-lock, no-passphrase peek: a v1/missing/
     # corrupt file never reaches a TPM attempt, so behavior for those is exactly as before.
@@ -4180,6 +4239,8 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                 try_tpm=False,
                 update_rollback_detector=update_rollback_detector)
             working.unlocked()
+        if old_format:
+            _upgrade_opened_luggage(luggage, passphrase)
     except cryptoluggage.BadPasswordOrCorruptedException:
         print(f"Cannot open {luggage_path}. Is the password OK?"
               + (f" (TPM: {tpm_reason})" if tpm_reason else ""))
@@ -4264,6 +4325,121 @@ def _register_categories(fire: autofire.AutoFire) -> None:
 # see the loop in __main__().
 _TRAILING_TOKENS_REJOIN = frozenset({"scat", "sprint", "sset", "srm", "rmsecret"})
 
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _glob_regex(pattern: str):
+    """A bash-like pattern as a regex: `*` and `?` stop at "/", `[abc]` / `[!abc]` are sets."""
+    out, i = [], 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[" and pattern.find("]", i + 2) != -1:
+            j = pattern.find("]", i + 2)
+            body = pattern[i + 1:j]
+            if body[:1] in ("!", "^"):
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def _split_options(args) -> tuple:
+    """(the leading positional words, the rest from the first `--option` on)."""
+    for index, token in enumerate(args):
+        if token.startswith("--"):
+            return list(args[:index]), list(args[index:])
+    return list(args), []
+
+
+# What the prompt's Tab completes after a command's name: per command, the kind of each argument by
+# position (the last kind repeats). "secret" = a secret name, "vpath" = a stored path, "disk" = a path
+# on disk; "a+b" offers both.
+_COMPLETION_ARGS = {
+    "scat": ("secret",), "qr": ("secret",), "sset": ("secret",), "srm": ("secret",), "smv": ("secret", None),
+    "cat": ("vpath",), "icat": ("vpath",), "frm": ("vpath",), "mv": ("vpath",),
+    "ecp": ("vpath+disk",), "icp": ("disk+vpath",),
+}
+
+
+def _current_word(text: str) -> tuple:
+    """(start index, the word being typed) at the end of text, with quotes honoured."""
+    quote, start = "", 0
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char.isspace():
+            start = index + 1
+    return start, text[start:]
+
+
+class _PromptCompleter(prompt_toolkit.completion.Completer):
+    """Tab at the prompt: command and group names, subcommands, then secret names, stored paths and
+    disk paths according to the command (see _COMPLETION_ARGS)."""
+
+    def __init__(self, main):
+        self._main = main
+
+    def _command_words(self) -> list:
+        words = {n for cmd in self._main.fire.commands(surface="shell")
+                 if not cli_groups.is_hidden(cmd) for n in cmd.names}
+        words |= {g.name for g in cli_groups.GROUPS}
+        return sorted(words)
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        start, raw = _current_word(text)
+        quote = raw[:1] if raw[:1] in ("'", '"') else ""
+        word = raw[len(quote):]
+        try:
+            done = shlex.split(text[:start])
+        except ValueError:
+            return
+        if raw.startswith("-"):
+            return
+        candidates = None
+        if not done or done == ["help"]:
+            candidates = self._command_words()
+        elif len(done) == 1 and done[0] in cli_groups.GROUP_BY_NAME:
+            candidates = sorted({s.path[0] for s in cli_groups.GROUP_BY_NAME[done[0]].subs if s.path})
+        else:
+            resolution = cli_groups.resolve(done, "shell")
+            if resolution.kind not in ("command", "toplevel"):
+                return
+            cmd = next((c for c in self._main.fire.commands(surface="shell")
+                        if resolution.command in c.names), None)
+            kinds = next((v for n, v in _COMPLETION_ARGS.items() if cmd is not None and n in cmd.names), None)
+            if kinds is None:
+                return
+            position = len([a for a in resolution.args if not a.startswith("--")])
+            kind = kinds[position] if position < len(kinds) else kinds[-1]
+            if kind is None:
+                return
+            candidates = []
+            if "secret" in kind:
+                candidates += list(self._main.luggage.secrets.keys())
+            if "vpath" in kind:
+                candidates += self._main._virtual_paths()
+            if "disk" in kind:
+                completer = prompt_toolkit.completion.PathCompleter(expanduser=True)
+                for completion in completer.get_completions(
+                        prompt_toolkit.document.Document(word), complete_event):
+                    yield completion
+        for candidate in candidates or ():
+            if candidate.lower().startswith(word.lower()) and candidate != word:
+                yield prompt_toolkit.completion.Completion(
+                    candidate if quote else shlex.quote(candidate), start_position=-len(raw),
+                    display=candidate)
+
 
 def _split_docstring_params(detail: str) -> tuple:
     """Split a docstring's detail text into (free text, [(param name, description)]), so the
@@ -4313,7 +4489,6 @@ _PARAM_DESCRIPTIONS = {
     "kdf": "key derivation function (default: the strongest).",
     "force": "skip the confirmation.",
     "replace": "replace what is already there instead of refusing.",
-    "identity": "which identity: its 1-based number, name or user.",
     "name": "name to give it.",
     "type": "type to give it.",
     "width": "maximum width, in terminal cells (columns).",
@@ -4634,6 +4809,9 @@ def _group_section(group: "cli_groups.Group", fire: autofire.AutoFire, surface: 
                 label.append((_ARG_STYLES[position] if position < len(_ARG_STYLES)
                               else _BOX_LABEL_PLAIN_STYLE,
                               (" " if subcommand or position else "") + word))
+            if surface == "cli" and re.match(r"\s*\[luggage_path\]", usage or ""):
+                # `cl info [<luggage>]`: the luggage is optional there (none = the System info box).
+                label.append((_OPTION_LABEL_STYLE, (" " if subcommand or needed else "") + "[<luggage_path>]"))
             rows.append((label, sub.summary))
             continue
         # Full: the row is the actual, complete command line - "cl <group> " ahead of the subcommand words -
@@ -4819,7 +4997,9 @@ def _print_help(surface: str, words, verbose: bool = False, fire: autofire.AutoF
     cmd = _find_command(fire, first, surface)
     if cmd is not None and not cli_groups.is_hidden(cmd):
         sub = _sub_for_command(cmd.name, surface)
-        _print_autofire_command_help(cmd, prefix=prefix, summary=sub.summary if sub else None)
+        usage = (f"{prefix}{first} {sub.usage_shell}"
+                 if sub is not None and surface == "shell" and sub.usage_shell else None)
+        _print_autofire_command_help(cmd, prefix=prefix, usage=usage, summary=sub.summary if sub else None)
         return
     if surface == "cli" and first in _CLI_HANDWRITTEN_TOPLEVEL:
         if first == "help":
@@ -4932,7 +5112,7 @@ _CLI_WRAPPED_METHODS = (
     "export_secret_csv", "delete_secret", "rename_secret", "secret_info",
     "print_tree", "print_file_list", "cat_file", "icat_file", "extract_file_or_dir", "insert_file_or_dir", "move",
     "delete_node", "file_info",
-    "upgrade_format", "check_luggage", "backup_luggage",
+    "check_luggage", "backup_luggage",
     "list_keyslots", "change_password", "add_key", "remove_key",
     "sign_data",
 )
@@ -4976,7 +5156,7 @@ def _build_invocation_parser():
     open_parser.add_argument("luggage_path")
     open_parser.add_argument(
         "--legacy", action="store_true", default=False,
-        help="Migrate a pre-3.1.0 Luggage (container/legacy-migrate/).")
+        help="Upgrade an old-format Luggage while opening it (one way, no backup; asks to confirm).")
     open_parser.add_argument(
         "--no-fido2", action="store_true", default=False, dest="no_fido2",
         help="Do not try a FIDO2 keyslot if present; ask for the passphrase.")
@@ -5409,8 +5589,8 @@ def __main__():
 
     index = 0
     speed = 1
-    session = prompt_toolkit.PromptSession()
     main = Main(luggage=luggage)
+    session = prompt_toolkit.PromptSession(completer=_PromptCompleter(main), complete_while_typing=False)
     # Show the same System info/Luggage info boxes `info` prints, once, right as the
     # interactive session starts - immediate context (format version, KDF, size, signature
     # chain...) about the Luggage just opened/created, without the user having to ask.

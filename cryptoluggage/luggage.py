@@ -1271,7 +1271,7 @@ def verify_identity_signature(public_key_hex: str, message: "Passphrase", record
     passphrase, no open Luggage, no .lug file required at all. Deliberately a module-level
     function, not a Luggage method: this is the concrete mechanism behind an external,
     low-trust verifier process/device that only ever holds a bare hex public-key string
-    (e.g. exported via `cl sign export-identity`), persisted however it likes, never a
+    (e.g. printed by `cl info <luggage> --identity`), persisted however it likes, never a
     Luggage's passphrase or any of its secrets.
 
     :param public_key_hex: the identity's raw ML-DSA-87 public key, hex-encoded (5184 hex

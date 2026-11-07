@@ -51,11 +51,9 @@ $ cl luggage compact vault.lug
 $ cl luggage compact -h
 ```
 
-### upgrade
+### Old formats
 
-Upgrades an older on-disk format in place (no backup copy is written, the passphrase stays). It also resets the
-KDF settings to the current strongest. A Luggage already in the current format has nothing to upgrade.
-
-```cl-example
-$ cl luggage upgrade -h
-```
+There is no upgrade command. A luggage in an older format is refused by every command except
+`cl open --legacy <luggage>`: it asks you to type `UPGRADE` after warning that cryptoluggage makes **no backup copy**
+and that the change **cannot be reversed**, then upgrades the file in one all-or-nothing step (the passphrase stays,
+the KDF is reset to the current strongest) and opens it. Copy the file first if you want a safety net.

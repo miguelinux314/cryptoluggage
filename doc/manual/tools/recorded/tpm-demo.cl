@@ -1,14 +1,10 @@
 @tpm
 @fresh
-! cl create vault.lug --exit-after-create
+! cl create vault.lug
 ! cl open vault.lug
 ^ secret set example.org
-^ example.org
-^ n
-^ me@example.org
-^ y
-^ n
+^| user: me@example.org{enter}pass: hE46yRD750MYusKAlpLIOXR7Wb5EJQMKZkpS1ePeWD482VSTc5m-3AQLDka2UecO{enter}{ctrl+s}
 ^ quit
-$ cl key add vault.lug --tpm-machine
-> MACHINE
+$ cl key add vault.lug --tpm-os
+> OS
 $ cl secret cat vault.lug example.org

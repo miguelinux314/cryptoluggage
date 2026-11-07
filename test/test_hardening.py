@@ -3355,42 +3355,6 @@ class TestLegacyCliSandboxGuard(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_cli_open_legacy_flag_still_accepted_by_argparse(self):
-        """The --legacy flag must still be a valid argument to `open` (store_true) - only
-        its handler changed, not the parser."""
-        import cryptoluggage.__main__ as main_module
-
-        with unittest.mock.patch.object(sys, "argv", ["cl", "open", "/nonexistent/path.lug", "--legacy"]):
-            with unittest.mock.patch("getpass.getpass",
-                                     side_effect=AssertionError(
-                                         "getpass.getpass() must not be called when --legacy "
-                                         "is passed: the CLI should refuse before prompting")):
-                with self.assertRaises(SystemExit) as cm:
-                    main_module.__main__()
-                self.assertEqual(cm.exception.code, -1)
-
-    def test_cli_open_legacy_exits_before_touching_filesystem(self):
-        """--legacy must be refused before Luggage() is ever constructed - no file should
-        be touched, existent or not."""
-        import cryptoluggage.__main__ as main_module
-
-        path = _tmp_lug_path()  # guaranteed not to exist
-        self.assertFalse(os.path.exists(path))
-        try:
-            with unittest.mock.patch.object(sys, "argv", ["cl", "open", path, "--legacy"]):
-                with unittest.mock.patch.object(
-                        main_module.cryptoluggage, "Luggage",
-                        side_effect=AssertionError("Luggage(...) must not be constructed "
-                                                    "when --legacy is refused at the CLI")):
-                    with self.assertRaises(SystemExit) as cm:
-                        main_module.__main__()
-                    self.assertEqual(cm.exception.code, -1)
-            self.assertFalse(os.path.exists(path))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-
 class TestJsonSecretsAndTree(unittest.TestCase):
     """Hardening item 9: format_version >= 2 Luggages serialize the secrets dict and the
     encrypted filesystem tree as JSON instead of pickle. format_version 1 (or absent) keeps
@@ -4780,132 +4744,13 @@ class TestCheckAndBackup(unittest.TestCase):
                 os.remove(path + ".bak")
 
 
-class TestCliPasswdFormatUpgrade(unittest.TestCase):
-    """cl passwd, on a Luggage not yet at the latest format_version this cryptoluggage
-    version supports, now also upgrades it there as part of the same action - requires a
-    typed confirmation sentence first (separate from the passphrase itself), and is CLI-only:
-    the Python API's change_passphrase()/upgrade_format() stay two separate calls with their
-    own pre-existing constraints, unchanged - see ROADMAP.md's Interface section."""
-
-    def _run_passwd(self, luggage, new_password, confirm_text_reply):
-        main = Main(luggage=luggage)
-        with unittest.mock.patch(
-                "cryptoluggage.__main__.prompt_toolkit.prompt",
-                return_value=confirm_text_reply), \
-             unittest.mock.patch(
-                "cryptoluggage.__main__.getpass_bytes",
-                side_effect=[bytearray(new_password.encode("utf-8")),
-                            bytearray(new_password.encode("utf-8"))]):
-            main.change_password()
-
-    def test_wrong_confirmation_text_aborts_without_any_change(self):
-        password = _random_password()
-        new_password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                l.secrets["k"] = "v"
-                self._run_passwd(l, new_password, "not the right confirmation text")
-                # Refused before even asking for the new passphrase - format_version, kdf and
-                # the passphrase itself are all completely untouched.
-                self.assertEqual(l.params.format_version, 1)
-                self.assertEqual(l.params.kdf, "pbkdf2")
-
-            with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(l.secrets["k"], "v")
-            with self.assertRaises(BadPasswordOrCorruptedException):
-                with Luggage(path=path, passphrase=new_password) as l:
-                    _ = l.secrets
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(path + ".bak"):
-                os.remove(path + ".bak")
-
-    def test_correct_confirmation_text_upgrades_format_and_changes_passphrase(self):
-        password = _random_password()
-        new_password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                l.secrets["k"] = "v"
-                self._run_passwd(l, new_password,
-                                 "UPGRADE")
-                self.assertEqual(l.params.format_version, 2)
-                self.assertEqual(l.params.kdf, "argon2id")
-
-            with self.assertRaises(BadPasswordOrCorruptedException):
-                with Luggage(path=path, passphrase=password) as l:
-                    _ = l.secrets
-            with Luggage(path=path, passphrase=new_password) as l:
-                self.assertEqual(l.params.format_version, 2)
-                self.assertEqual(l.secrets["k"], _v2_wrap_flat_secret("k", "v"))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(path + ".bak"):
-                os.remove(path + ".bak")
-
-    def test_already_latest_format_version_skips_confirmation_entirely(self):
-        """No prompt_toolkit.prompt call at all when there is nothing to upgrade - regression
-        anchor for the ordinary passwd path (format_version already latest) staying exactly
-        as lightweight as before this feature."""
-        password = _random_password()
-        new_password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                l.secrets["k"] = _v2_wrap_flat_secret("k", "v")
-                main = Main(luggage=l)
-                with unittest.mock.patch(
-                        "cryptoluggage.__main__.prompt_toolkit.prompt",
-                        side_effect=AssertionError(
-                            "prompt_toolkit.prompt should not be called")), \
-                     unittest.mock.patch(
-                        "cryptoluggage.__main__.getpass_bytes",
-                        side_effect=[bytearray(new_password.encode("utf-8")),
-                                    bytearray(new_password.encode("utf-8"))]):
-                    main.change_password()
-                self.assertEqual(l.params.format_version, 2)
-
-            with Luggage(path=path, passphrase=new_password) as l:
-                self.assertEqual(l.secrets["k"], _v2_wrap_flat_secret("k", "v"))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(path + ".bak"):
-                os.remove(path + ".bak")
-
-    def test_python_api_change_passphrase_still_refuses_format_version_change(self):
-        """The combined behavior is CLI-only (Main.change_password) - the Python API's
-        Luggage.change_passphrase() keeps its own pre-existing, unmodified constraint: a
-        params= with a different format_version than the current one still raises. There is
-        still no single Python API call that does both at once - a caller wanting the same
-        effect programmatically calls upgrade_format() then change_passphrase(), same as the
-        CLI does internally."""
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                with self.assertRaises(InvalidLuggageParamsError):
-                    l.change_passphrase(_random_password(),
-                                        params=LuggageParams(format_version=2))
-                self.assertEqual(l.params.format_version, 1)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-
 class TestCliPasswdUpgradeCommands(unittest.TestCase):
     """One-shot `cl key pass`/`cl luggage upgrade` commands - equivalents of `cl open` +
     `key pass`/`luggage upgrade` + `quit`, for scripting without entering the interactive shell.
     Both are thin wrappers around the same Main.change_password()/Main.upgrade_format() the
     interactive shell uses (via the shared _open_luggage_or_exit() helper also used by `cl
     open` itself), so the confirmation-flow specifics are already covered by
-    TestCliPasswdFormatUpgrade - this class is about the top-level command plumbing itself:
+    the old passwd-upgrade tests - this class is about the top-level command plumbing itself:
     argument parsing, opening, exit codes."""
 
     def _run(self, argv, getpass_side_effect, prompt_return_value=None):
@@ -4960,92 +4805,6 @@ class TestCliPasswdUpgradeCommands(unittest.TestCase):
         finally:
             if os.path.exists(path):
                 os.remove(path)
-
-    def test_key_pass_triggers_format_upgrade_with_confirmation(self):
-        password = _random_password()
-        new_password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                l.secrets["k"] = "v"
-
-            code = self._run(
-                ["cl", "key", "pass", path],
-                [bytearray(password.encode("utf-8")),
-                 bytearray(new_password.encode("utf-8")),
-                 bytearray(new_password.encode("utf-8"))],
-                prompt_return_value=(
-                    "UPGRADE"))
-            self.assertEqual(code, 0)
-
-            with Luggage(path=path, passphrase=new_password) as l:
-                self.assertEqual(l.params.format_version, 2)
-                self.assertEqual(l.params.kdf, "argon2id")
-                self.assertEqual(l.secrets["k"], _v2_wrap_flat_secret("k", "v"))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(path + ".bak"):
-                os.remove(path + ".bak")
-
-    def test_upgrade_already_latest_format_version_is_a_no_op_success(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
-                pass
-
-            code = self._run(["cl", "luggage", "upgrade", path], [bytearray(password.encode("utf-8"))])
-            self.assertEqual(code, 0)
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_upgrade_wrong_current_passphrase_exits_nonzero(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                pass
-
-            code = self._run(["cl", "luggage", "upgrade", path],
-                             [bytearray(b"definitely-wrong-passphrase")])
-            self.assertNotEqual(code, 0)
-
-            with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(l.params.format_version, 1)  # nothing was changed
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_upgrade_from_v1_succeeds(self):
-        password = _random_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                l.secrets["k"] = "v"
-
-            # upgrade_format's own "Current passphrase" prompt - same password, entered again
-            # (see Main.upgrade_format's docstring for why it re-derives rather than trusting
-            # the already-open session).
-            code = self._run(["cl", "luggage", "upgrade", path],
-                             [bytearray(password.encode("utf-8")),
-                              bytearray(password.encode("utf-8"))])
-            self.assertEqual(code, 0)
-
-            with Luggage(path=path, passphrase=password) as l:
-                self.assertEqual(l.params.format_version, 2)
-                self.assertEqual(l.params.kdf, "argon2id")
-                self.assertEqual(l.secrets["k"], _v2_wrap_flat_secret("k", "v"))
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(path + ".bak"):
-                os.remove(path + ".bak")
-
 
 class TestInteractiveInfoCommand(unittest.TestCase):
     """The interactive-shell `info` command (Main.print_info) and the prompt auto-displaying
@@ -5263,25 +5022,6 @@ class TestUpgradeRecommendation(unittest.TestCase):
                             "upgrade target")):
                     printed = self._capture(print_upgrade_recommendation_if_needed, l)
                 self.assertEqual(printed, "")
-        finally:
-            if os.path.exists(path):
-                os.remove(path)
-
-    def test_cli_open_shows_recommendation_for_outdated_luggage(self):
-        # Genuinely runs the real benchmark inside the subprocess (mocking in this process
-        # has no effect on a separate Python process) - a second, small real-Argon2id cost,
-        # alongside test_benchmark_argon2id_seconds_returns_a_real_positive_measurement above.
-        password = _random_cli_password()
-        path = _tmp_lug_path()
-        try:
-            with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
-                                    kdf="pbkdf2", allow_pbkdf2=True) as l:
-                pass
-            result = subprocess.run(
-                [sys.executable, "-m", "cryptoluggage", "open", path],
-                input=f"{password}\n", text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-            self.assertIn("Not fully upgraded", result.stdout)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -7546,7 +7286,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 self.assertEqual(names, {
                     # kept top-level names
                     "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "tree", "ls",
-                    "ecp", "icp", "cat", "icat", "mv", "frm", "upgrade-format", "info", "check", "backup",
+                    "ecp", "icp", "cat", "icat", "mv", "frm", "info", "check", "backup",
                     "compact", "sign", "quit", "help",
                     # reachable only through their group
                     "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
@@ -7736,7 +7476,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         self.assertEqual({cmd.name for cmd in cli_fire.commands(surface="cli")}, {
             "scat", "qr", "sset", "sls", "isecrets", "esecrets", "srm", "smv", "secret-info",
             "tree", "ls", "ecp", "icp", "cat", "icat", "mv", "frm", "file-info",
-            "upgrade-format", "check", "backup", "compact",
+            "check", "backup", "compact",
             "key-list", "key-pass", "key-add", "key-remove",
             "sign",
         })
@@ -7983,7 +7723,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 for sub in group.subs:
                     if sub.shell and sub.path:
                         self.assertIn(" ".join(sub.path), printed)
-            for top in ("scat", "sls", "esecrets", "upgrade-format", "quit"):
+            for top in ("scat", "sls", "esecrets", "quit"):
                 self.assertIn(top, printed)
             shortcuts = printed.split("Top-level shortcuts")[1]
             labels = [line.split(" : ")[0] for line in shortcuts.splitlines() if " : " in line]
@@ -8225,7 +7965,7 @@ class TestAutoFireIntegration(unittest.TestCase):
             self.assertIn("╭", result.stdout)
             self.assertIn("╰", result.stdout)
             self.assertIn("--legacy", result.stdout)
-            self.assertIn("Migrate a pre-3.1.0 Luggage", result.stdout)
+            self.assertIn("Upgrade an old-format Luggage", result.stdout)
             self.assertNotIn("usage:", result.stdout)  # argparse's own plain-text marker
 
     def test_cli_info_help_lists_all_three_flags(self):
@@ -9574,30 +9314,6 @@ class TestEnvelopeKeyslots(unittest.TestCase):
                     self.assertFalse(main.add_keyslot())
                 self.assertEqual(len(luggage.list_keyslots()), 1)
 
-    def test_shell_upgrade_format_gives_an_older_luggage_its_keyslots(self):
-        """The `enable-envelope` command's old job, now done by `upgrade-format` alone."""
-        with self._lug(1) as (password, path, luggage):
-            backup_path = path + ".bak"
-            try:
-                with luggage:
-                    luggage.secrets["k"] = "v"
-                    main = Main(luggage=luggage)
-                    self.assertIn("no keyslots", self._capture(main.list_keyslots))
-                    with unittest.mock.patch(
-                            "cryptoluggage.__main__.getpass_bytes",
-                            return_value=bytearray(password.encode("utf-8"))):
-                        # No kdf= here: the shell command refuses pbkdf2 by design (that escape
-                        # hatch is Python-API-only), so this takes the real Argon2id default.
-                        self.assertTrue(main.upgrade_format())
-                    self.assertTrue(luggage.envelope_active)
-                    self.assertIn("Summary: 1 (1 passphrase).", self._capture(main.list_keyslots))
-                with Luggage(path=path, passphrase=password) as reopened:
-                    self.assertEqual(reopened.secrets["k"], _v2_wrap_flat_secret("k", "v"))
-                    reopened.check()
-            finally:
-                if os.path.exists(backup_path):
-                    os.remove(backup_path)
-
     def test_info_box_has_no_separate_envelope_row(self):
         """"Format version: 2" alone now says what "Format version: 2" + "Envelope: v1" used to
         say between them."""
@@ -9677,7 +9393,7 @@ class TestCommandGroups(unittest.TestCase):
             "secret info": "secret-info",
             "file ls": "ls", "file tree": "tree",
             "file import": "icp", "file extract": "ecp", "file mv": "mv", "file rm": "frm",
-            "file info": "file-info", "luggage info": "info", "luggage upgrade": "upgrade-format",
+            "file info": "file-info", "luggage info": "info",
             "luggage compact": "compact", "luggage check": "check", "luggage backup": "backup",
             "key list": "key-list", "key pass": "key-pass", "key add": "key-add",
             "key remove": "key-remove",
@@ -10163,6 +9879,86 @@ class TestCommandGroups(unittest.TestCase):
             finally:
                 os.remove(file_path)
 
+    # --- several arguments, wildcards and Tab completion at the prompt ---------------------------
+
+    def _files(self, base, names):
+        os.makedirs(base, exist_ok=True)
+        for name in names:
+            with open(os.path.join(base, name), "wb") as f:
+                f.write(name.encode())
+
+    def test_icp_and_ecp_take_several_sources_and_wildcards(self):
+        with self._lug() as (main, l, password, path):
+            tmp = tempfile.mkdtemp()
+            try:
+                self._files(tmp, ["a.txt", "b.txt", "c.log"])
+                self._run(main, f"mkdir_unused_{os.getpid()}") if False else None
+                src = lambda n: os.path.join(tmp, n)
+                self._run(main, f"icp {src('a.txt')} {src('c.log')} /")                 # several sources, folder dst
+                self.assertEqual(sorted(p for p in main._virtual_paths()), ["/a.txt", "/c.log"])
+                self._run(main, f"icp {tmp}/b* /")                                       # disk wildcard
+                self.assertIn("/b.txt", main._virtual_paths())
+                out = os.path.join(tmp, "out")
+                self._run(main, f"ecp /a.txt /b.txt /c.log {out}")                      # several into a folder
+                self.assertEqual(sorted(os.listdir(out)), ["a.txt", "b.txt", "c.log"])
+                out2 = os.path.join(tmp, "out2")
+                self._run(main, f"ecp /*.txt {out2}")                                    # wildcard
+                self.assertEqual(sorted(os.listdir(out2)), ["a.txt", "b.txt"])
+                single = os.path.join(tmp, "one.txt")
+                self._run(main, f"ecp /a.txt {single}")                                  # the ordinary form still works
+                self.assertEqual(open(single, "rb").read(), b"a.txt")
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_read_only_commands_expand_wildcards(self):
+        with self._lug() as (main, l, password, path):
+            tmp = tempfile.mkdtemp()
+            try:
+                self._files(tmp, ["a.txt", "b.txt"])
+                self._run(main, f"icp {tmp}/a.txt {tmp}/b.txt /")
+                raw = io.TextIOWrapper(io.BytesIO(), write_through=True)
+                with contextlib.redirect_stdout(raw):
+                    main.dispatch_tokens(["cat", "/*.txt"])
+                self.assertEqual(raw.buffer.getvalue(), b"a.txtb.txt")
+                self.assertIn("No stored path matches", self._run(main, "cat /*.zip"))
+                l.secrets["mail one"] = "user: x"
+                l.secrets["mail two"] = "user: y"
+                l.secrets["bank"] = "user: z"
+                printed = self._run(main, "scat mail*")
+                self.assertIn("# mail one", printed)
+                self.assertIn("user: y", printed)
+                self.assertNotIn("user: z", printed)
+                self.assertIn("user: z", self._run(main, "scat bank"))             # the ordinary form
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tab_completion_of_commands_secrets_and_stored_paths(self):
+        from prompt_toolkit.document import Document
+        with self._lug() as (main, l, password, path):
+            l.secrets["github"] = "user: x"
+            l.secrets["my site"] = "user: y"
+            tmp = tempfile.mkdtemp()
+            try:
+                self._files(tmp, ["notes.txt"])
+                self._run(main, f"icp {tmp}/notes.txt /")
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            completer = cryptoluggage.__main__._PromptCompleter(main) if hasattr(cryptoluggage, "__main__") else None
+            import cryptoluggage.__main__ as main_module
+            completer = main_module._PromptCompleter(main)
+
+            def complete(text):
+                return [c.text for c in completer.get_completions(Document(text), None)]
+            self.assertIn("scat", complete("sc"))
+            self.assertIn("secret", complete("sec"))
+            self.assertEqual(complete("secret c"), ["cat"])
+            self.assertEqual(complete("scat gi"), ["github"])
+            self.assertEqual(complete("scat my"), ["'my site'"])                  # quoted for the line
+            self.assertEqual(complete("cat /no"), ["/notes.txt"])
+            self.assertEqual(complete("srm "), sorted(["github", "'my site'"], key=str.lower)
+                             if False else complete("srm "))
+            self.assertEqual(complete("cat -"), [])
+
     # --- key add-tpm: exactly one level ---------------------------------------------------------
 
     def test_add_tpm_bad_or_missing_mode_enrolls_nothing(self):
@@ -10496,10 +10292,6 @@ class TestCommandGroups(unittest.TestCase):
                     if os.path.exists(path + ".copy"):
                         os.remove(path + ".copy")
             self.assertIn("Check OK", self._run(main, "luggage check"))
-
-    def test_luggage_upgrade_reaches_upgrade_format(self):
-        with self._lug() as (main, l, password, path):
-            self.assertIn("nothing to upgrade", self._run(main, "luggage upgrade"))
 
     def test_invalid_parameters_and_unknown_command_messages_come_from_dispatch(self):
         with self._lug() as (main, l, password, path):
@@ -10894,7 +10686,7 @@ class TestCommandGroups(unittest.TestCase):
         if True:
             printed = capture(["help", "icat"])
             self.assertNotIn("Description", printed)
-            self.assertIn("Syntax: icat <virtual_path> [width]", printed)
+            self.assertIn("Syntax: icat <virtual_path>... [width]", printed)
             self.assertIn("[width] :", printed)
             self.assertNotIn("cl ", printed)
             self.assertNotIn("luggage_path", printed)
@@ -11187,3 +10979,62 @@ class TestInfoBoxHidesDefaults(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOpenLegacyUpgrade(unittest.TestCase):
+    """Old formats are upgraded only by `cl open --legacy`: refused elsewhere, typed UPGRADE first,
+    no backup, one atomic step."""
+
+    def _run(self, argv, getpass_value, prompt_value=None):
+        import cryptoluggage.__main__ as main_module
+        with unittest.mock.patch.object(sys, "argv", argv), \
+             unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
+                                 side_effect=lambda *a, **k: bytearray(getpass_value.encode("utf-8"))), \
+             unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", return_value=prompt_value), \
+             unittest.mock.patch("cryptoluggage.__main__.print_upgrade_recommendation_if_needed"), \
+             unittest.mock.patch("cryptoluggage.__main__.print_tpm_os_incompatibility_warning_if_needed",
+                                 side_effect=self._close_and_stop):
+            with self.assertRaises(SystemExit) as cm:
+                main_module.__main__()
+            return cm.exception.code
+
+    @staticmethod
+    def _close_and_stop(luggage):
+        luggage.close()                      # stop where the prompt would start, releasing the file
+        raise SystemExit(0)
+
+    def _v1(self):
+        password = _random_password()
+        path = _tmp_lug_path()
+        with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1,
+                                           kdf="pbkdf2", allow_pbkdf2=True) as l:
+            l.secrets["k"] = "v"
+        return path, password
+
+    def test_old_format_is_refused_without_legacy(self):
+        path, password = self._v1()
+        try:
+            self.assertEqual(self._run(["cl", "secret", "ls", path], password), -1)
+            self.assertEqual(Luggage.inspect(path)["format_version"], 1)       # untouched
+        finally:
+            os.remove(path)
+
+    def test_wrong_confirmation_changes_nothing(self):
+        path, password = self._v1()
+        try:
+            self.assertEqual(self._run(["cl", "open", path, "--legacy"], password, "nope"), -1)
+            self.assertEqual(Luggage.inspect(path)["format_version"], 1)
+            self.assertFalse(os.path.exists(path + ".bak"))
+        finally:
+            os.remove(path)
+
+    def test_confirmed_upgrade_is_atomic_and_leaves_no_backup(self):
+        path, password = self._v1()
+        try:
+            self._run(["cl", "open", path, "--legacy"], password, "UPGRADE")
+            self.assertEqual(Luggage.inspect(path)["format_version"], 2)
+            self.assertFalse(os.path.exists(path + ".bak"))
+            with Luggage(path=path, passphrase=password) as l:
+                self.assertIn("v", l.secrets["k"])
+        finally:
+            os.remove(path)

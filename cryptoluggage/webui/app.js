@@ -793,7 +793,7 @@ function unlockSetupView(cfg) {
       params.pin = pin1.value; pin1.value = '';
     } else if (kind === 'passkey') {                              // the browser creates the passkey (PASSKEY HOOK, passkey.js)
       try {
-        status('Create the passkey when the browser asks, then confirm it twice...', 0);
+        status('Create the passkey when the browser asks (up to 3 prompts)', 0);
         params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage' });
         status('');
       } catch (err) { status(''); errorLine.textContent = err.message; return; }
@@ -1610,7 +1610,7 @@ function keysTab(leftRoot, rightRoot) {
         const warning = await api.call('keys.warning', { kind });
         const typed = await warningDialog(warning.warning, warning.word);
         if (typed !== warning.word) return;
-        note('Create the passkey when the browser asks, then confirm it twice...', 0);
+        note('Create the passkey when the browser asks (up to 3 prompts)', 0);
         const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name });
         try { r = await api.call('keys.add', { kind, passkey, confirm: typed }); } finally { wipePasskey(passkey); }
       } else if (kind === 'password') {

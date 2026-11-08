@@ -116,7 +116,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe .framechosen { text-align: center; font-size: 16px; font-weight: 600; color: var(--pale); }
 .logoframe .groupname { text-align: center; color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin-top: 6px; }
 .logoframe .blocks.groups { gap: 6px; }
-.logoframe .framestatus { min-height: 30px; margin-top: 8px; font-size: 14px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 20px; background: #2a1608; color: #fff; visibility: hidden; }
+.logoframe .framestatus { min-height: 30px; margin-top: 8px; margin-bottom: 12px; white-space: nowrap; font-size: 14px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 20px; background: #2a1608; color: #fff; visibility: hidden; }
 .logoframe .framestatus.show { visibility: visible; }
 .logoframe .framelist { margin: 6px auto; padding-left: 20px; max-width: 100%; text-align: left; color: var(--muted); font-size: 13px; }
 .logoframe .framelist li { margin: 2px 0; }

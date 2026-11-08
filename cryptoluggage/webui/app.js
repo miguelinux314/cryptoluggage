@@ -1708,10 +1708,10 @@ function keysTab(leftRoot, rightRoot) {
       metaBox.replaceChildren(el('div', { class: 'meta' }, el('pre', { class: 'logo openlock' }, tidyArt(window.LOGO_PADLOCK_OPEN)),
         el('div', { class: 'fname', text: i ? i.name : '' }),
         ...(i ? [kvTable([['Format', i.format_label || String(i.format_version)],
-          ['KDF', i.kdf ? i.kdf + (i.argon2_memory_cost_kib ? ` (${Math.round(i.argon2_memory_cost_kib / 1024)} MiB, t=${i.argon2_time_cost}, p=${i.argon2_parallelism})` : '') : ''],
-          ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)], ['Keyslots', k.data.summary],
-          ['Unlocked with', k.data.slots.filter((x) => x.opened_this_session).map((x) => x.type).join(', ')],
-          ['Rollback', k.data.rollback.status]])] : [])));
+          ['KDF', nonDefaultKdf(i)],
+          ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)],
+          ['Rollback', k.data.rollback.status]])] : []),
+        ...(k.data && k.data.system && k.data.system.length ? [el('div', { class: 'paneltitle', text: 'System' }), kvTable(k.data.system)] : [])));
       detail.replaceChildren();
       return;
     }
@@ -1805,6 +1805,14 @@ function keysTab(leftRoot, rightRoot) {
       await refresh(); note('Passphrase changed.');
     }, { what: 'Changing the passphrase' });
   }
+  // The KDF is a luggage property worth showing only when it is not what every new luggage gets (argon2id, 2 GiB, 1 pass, 4 lanes):
+  // an old pbkdf2 file or custom settings. The fixed parameters belong in the manual, not here.
+  function nonDefaultKdf(i) {
+    if (!i.kdf) return '';
+    const isDefault = i.kdf === 'argon2id' && i.argon2_memory_cost_kib === 2097152 && i.argon2_time_cost === 1 && i.argon2_parallelism === 4;
+    if (isDefault) return '';
+    return i.kdf + (i.argon2_memory_cost_kib ? ` (${Math.round(i.argon2_memory_cost_kib / 1024)} MiB, t=${i.argon2_time_cost}, p=${i.argon2_parallelism})` : '');
+  }
   // "Space efficiency": how much of the file is live data (full bar = nothing to reclaim), with the Compact button in the same row.
   function efficiencyRow(i) {
     const size = i.file_size_bytes || 0, reclaimable = i.reclaimable_bytes || 0;
@@ -1823,7 +1831,7 @@ function keysTab(leftRoot, rightRoot) {
         : `Nothing to compact: only ${humanSize(r.reclaimable_before)} reclaimable.`);
     }, { what: 'Compacting' });
   }
-  leftRoot.append(list, el('div', { class: 'head addbar' }, el('button', { text: 'Add keyslot', title: 'Add a keyslot', onclick: addKey })));
+  leftRoot.append(el('div', { class: 'paneltitle', text: 'Keyslots' }), list, el('div', { class: 'head addbar' }, el('button', { text: 'Add keyslot', title: 'Add a keyslot', onclick: addKey })));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot()));
   tabCleanup = () => true;
   refresh();

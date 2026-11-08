@@ -210,7 +210,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe.wide .rightpair button.reset { width: auto; padding: 3px 14px; }
 .logoframe.wide .bottomrow button.reset { width: auto; padding: 3px 14px; }
 .logoframe.wide .tabs { flex: none; }
-.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
+.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid #7d6f60; border-radius: 8px; color: var(--text); }
 .logoframe.wide .rightpair { margin-left: auto; }
 .logoframe.wide .mainbody { gap: 0; }
 .logoframe.wide .divider { flex: 0 0 13px; cursor: col-resize; position: relative; }
@@ -238,7 +238,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .logoframe.wide > .headrow, .logoframe.wide > .framestatus, .logoframe.wide > .frameprompt, .logoframe.wide > .framefooter { flex-shrink: 0; }
 .logoframe.wide .headrow { margin-bottom: 14px; }
 .logoframe.wide .headrow .logo { line-height: 1.15; overflow: visible; }
-.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 6px; }
+.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: stretch; gap: 6px; }
 .logoframe.wide .sigactions button { width: 100%; }
 .logoframe.wide .sigactions button.sel { border-width: 2px; background: var(--panel2); color: var(--pale); }
 .logoframe.wide .sigform { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: stretch; text-align: center; }
@@ -339,7 +339,7 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .logoframe.wide .tabs > button { flex: 1 1 0; min-width: 0; }
 .logoframe.wide .previewbox textarea { box-sizing: border-box; min-height: 120px; }
 .logoframe.wide .addbar button { flex: 1 1 auto; padding: 5px 8px; white-space: nowrap; }
-.logoframe.wide .sigactions { padding-top: 6px; }
+.logoframe.wide .sigactions { padding-top: 0; }
 
 /* ---- small windows: nothing is clipped ---- */
 /* the right column may shrink (it scrolls only as a last resort) and a PDF/image preview takes what is left, never a fixed height */
@@ -356,3 +356,6 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .logoframe table.kv .efftrack { flex: 1; min-width: 80px; height: 8px; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; }
 .logoframe table.kv .efffill { display: block; height: 100%; background: var(--accent); transition: width .4s; }
 .logoframe table.kv .effbtn { flex: none; width: auto; padding: 2px 12px; font-size: 13px; margin: 0; }
+
+/* a title above a list in the left column (Keyslots) and above a table group on the right (System) */
+.logoframe.wide .paneltitle { text-align: center; font-weight: 700; color: var(--pale); margin: 2px 0; }

@@ -283,6 +283,10 @@ class TestPassphraseLuggage(Base):
         self.assertEqual(listing["slots"][0]["type"], "passphrase")
         self.assertIn("info", listing)
         self.assertEqual(listing["rollback"]["status"] in ("ok", "unknown"), True)
+        # the system information the keyslots view shows as a table (label, value), and no KDF parameters of a default luggage
+        labels = [row[0] for row in listing["system"]]
+        for label in ("Hostname", "Python version", "cryptoluggage version", "FIDO2 key support", "TPM support"):
+            self.assertIn(label, labels)
         only = listing["slots"][0]["slot_id"]
         self.assertEqual(c.err("keys.remove", slot_id=only)["code"], "keyslot_error")
         added = c.ok("keys.add", kind="password", passphrase="second passphrase here")

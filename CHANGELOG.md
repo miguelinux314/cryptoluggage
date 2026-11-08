@@ -3,6 +3,7 @@
 ## v4.0.1 - Under development
 
 ### Changed: secrets view, keyslots view, compaction
+- `cl gui`: the maximize button now really widens and heightens the main box (it came out narrower than the normal size on wide windows).
 - `cl gui` (Secrets): while a secret is shown read-only, "name:" in every "name: value" line is accented and clickable;
   a click copies the value to the clipboard (cleared after the same delay as Copy user / Copy pass). The tree-view icon
   looks like a tree. "+ New folder" is now "+ Folder".

@@ -350,3 +350,9 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 /* the buttons under the left list wrap instead of running under the divider */
 .logoframe.wide .maincolbody .head.addbar { flex-wrap: wrap; }
 .front { box-sizing: border-box; max-width: 100%; }      /* shrink-wrapped by its flex parent: never wider than the window */
+
+/* luggage information: the "Space efficiency" row (bar + Compact button) */
+.logoframe table.kv .effrow { display: flex; align-items: center; gap: 10px; }
+.logoframe table.kv .efftrack { flex: 1; min-width: 80px; height: 8px; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; }
+.logoframe table.kv .efffill { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.logoframe table.kv .effbtn { flex: none; width: auto; padding: 2px 12px; font-size: 13px; margin: 0; }

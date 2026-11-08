@@ -869,13 +869,8 @@ _FORMAT_VERSION_SINCE_VERSION = {
 
 
 def _format_version_label(format_version: int) -> str:
-    """Return e.g. '2 (cryptoluggage >= v4.0.0)' for display, falling back gracefully for an
-    unknown (future) format_version this running version doesn't know the introduction
-    version of."""
-    since_version = _FORMAT_VERSION_SINCE_VERSION.get(format_version)
-    if since_version is None:
-        return str(format_version)
-    return f"{format_version} (cryptoluggage >= v{since_version})"
+    """The format version as shown (CLI and web): just the number."""
+    return str(format_version)
 
 
 _KEYSLOT_KIND_NAMES = {"passphrase": "passphrase", "fido2": "fido2 (hardware key)",

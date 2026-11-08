@@ -6098,7 +6098,7 @@ class TestLuggageInfo(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_print_luggage_info_format_version_shows_release_range(self):
+    def test_print_luggage_info_format_version_shows_just_the_number(self):
         password = _random_password()
         path_v1 = _tmp_lug_path()
         path_v2 = _tmp_lug_path()
@@ -6110,12 +6110,14 @@ class TestLuggageInfo(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v1))
-            self.assertIn("1 (cryptoluggage >= v0.0.1)", buf.getvalue())
+            self.assertRegex(buf.getvalue(), r"Format version\s*:\s*1\b")
+            self.assertNotIn("cryptoluggage >=", buf.getvalue())
 
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 print_luggage_info(Luggage.inspect(path_v2))
-            self.assertIn("2 (cryptoluggage >= v4.0.0)", buf.getvalue())
+            self.assertRegex(buf.getvalue(), r"Format version\s*:\s*2\b")
+            self.assertNotIn("cryptoluggage >=", buf.getvalue())
         finally:
             for path in (path_v1, path_v2):
                 if os.path.exists(path):

@@ -665,11 +665,15 @@ class Server:
             self._opened_with = "passphrase"
             return self._open_summary()
         if kind == "passkey":
-            if confirm != self._PASSKEY_WORD:
-                raise ServeError("confirmation_required", f"Type {self._PASSKEY_WORD} to confirm.",
-                                 word=self._PASSKEY_WORD, warning=self._hardware_create_warning(kind))
             factor = self._passkey_enrol_factor(passkey)
             try:
+                # The page enrols first. A passkey that verified the user (a PIN or fingerprint was asked) needs no
+                # typed word; one that did not opens for anyone who can use it, so that one does. The flag comes from
+                # the page and cannot be proved here (the assertion is made in the browser): like every typed word of
+                # this API it guards the user against a mistake, not against a script that calls the API.
+                if not factor.uv and confirm != self._PASSKEY_WORD:
+                    raise ServeError("confirmation_required", f"Type {self._PASSKEY_WORD} to confirm.",
+                                     word=self._PASSKEY_WORD, warning=self._hardware_create_warning(kind, gui_config))
                 self._luggage = self._create_passkey_only(path, factor)
             finally:
                 factor.clear()
@@ -701,11 +705,11 @@ class Server:
         if kind == "passkey":
             if gui_config:
                 return ("The GUI will be unlocked with a passkey, in the browser page of this machine.\n"
-                        "• Anyone who can use the passkey (touch, PIN or fingerprint, as it asks) can open the GUI.\n"
+                        "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open the GUI.\n"
                         "• If the passkey is lost or deleted, the GUI cannot be unlocked: set it up again (\"Reset GUI\" "
                         "on the unlock page). Your luggages are not affected.\n" + PASSKEY_COPY_NOTE)
             return ("NO passphrase: only this passkey will open this Luggage.\n"
-                    "• Anyone who can use the passkey (touch, PIN or fingerprint, as it asks) can open it.\n"
+                    "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open this Luggage.\n"
                     "• If the passkey is lost or deleted (a security key lost or reset; an account or device whose "
                     "synced passkeys are gone) the data is gone for good.\n"
                     "• It opens only in the browser page, on this machine (localhost); a passkey in your device or "
@@ -1081,8 +1085,10 @@ class Server:
         "fido2-pin": ("Opening will need this key, a touch and its PIN.\n"
                       "• A lost or reset key disables its slot in every Luggage it was enrolled in, "
                       "so keep another way in.", "TRUST"),
-        "passkey": ("Opening will need this passkey (touch, PIN or fingerprint, as the authenticator asks) in the "
-                    "browser page.\n"
+        "passkey": ("This passkey did not ask for a PIN or fingerprint: opening will need only the passkey itself in "
+                    "the browser page.\n"
+                    "• Anyone who can use the passkey (touch it, or unlock the device that holds it) can open this "
+                    "Luggage.\n"
                     "• It opens only in the page on localhost, never from the command line unless it is on a "
                     "roaming security key.\n"
                     "• A security key that is lost or reset, or a synced passkey whose account or device is gone, "
@@ -1140,11 +1146,14 @@ class Server:
                 _zero(buf)
             return {"slot_id": slot_id, "output": "", "enrolled": True}
         text, word = self._KEY_WARNINGS[kind]
-        if confirm != word:
+        if kind != "passkey" and confirm != word:
             raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=text)
         if kind == "passkey":
             factor = self._passkey_enrol_factor(passkey)
             try:
+                # Typed word only when the passkey did not verify the user (see luggage_create); the flag is the page's.
+                if not factor.uv and confirm != word:
+                    raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=text)
                 if any(item["credential_id"] == _passkey_b64encode(factor.credential_id)
                        for item in public_passkeys_of(lug._v2_read_keyslots())):
                     raise ServeError("keyslot_error", "That passkey is already a keyslot of this Luggage.")

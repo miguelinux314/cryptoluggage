@@ -362,6 +362,93 @@ class TestRoamingKeyFromTheCli(Base):
             Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False,
                     fido2_interaction=CliFido2Interaction(), fido2_device_source=lambda: [])
 
+    def test_several_keys_connected_never_ask_the_wrong_key_for_a_passkey(self):
+        """With several keys connected the CLI hands a LIST of devices over (the FIDO2 touch race). A passkey slot is
+        not raced: taking the first key silently would miss the one that holds the passkey and, worse, offer a PIN to
+        the wrong key. Refusing with a clear message is the safe answer; with one key everything works as before."""
+        from cryptoluggage.__main__ import CliFido2Interaction
+        holder, other = FakeCtap2Device(product_name="holder"), FakeCtap2Device(product_name="other", pin="1234")
+        factor = PasskeyDeviceFactor(interaction=CliFido2Interaction(), device=holder).enrol_credential()
+        self.lug.enroll_keyslot(factor)
+        factor.clear()
+        self.lug.close()
+
+        class NoPin(CliFido2Interaction):
+            def request_pin(self, permissions, rp_id):
+                raise AssertionError("a PIN was asked for")
+
+        for devices in ([other, holder], [holder, other]):
+            asked = (other.get_assertion_count, holder.get_assertion_count)
+            with self.assertRaises(BadPasswordOrCorruptedException) as raised:
+                Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False, fido2_interaction=NoPin(),
+                        fido2_device=devices)
+            self.assertIn("connected at once", str(raised.exception))
+            self.assertEqual((other.get_assertion_count, holder.get_assertion_count), asked)    # nobody was asked
+        self.lug = Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False,
+                           fido2_interaction=CliFido2Interaction(), fido2_device=holder)
+        self.assertEqual(self.lug._unlocked_slot_type, "passkey")
+
+    def _flip_public_uv_hint(self, value):
+        """Rewrite the (unauthenticated) `uv` member of every passkey container in the file, as an attacker with the
+        file could."""
+        conn = sqlite3.connect(self.path)
+        try:
+            slots = json.loads(Luggage._public_keyslots_raw_from(conn))
+        finally:
+            conn.close()
+        for slot in slots:
+            container = parse_container(base64.b64decode(slot["wrapped_key"]))
+            if container is None:
+                continue
+            raw = json.loads(base64.b64decode(slot["wrapped_key"]))
+            raw["uv"] = value
+            slot["wrapped_key"] = b64(json.dumps(raw, separators=(",", ":")).encode())
+        lug = Luggage(self.path, passphrase=bytearray(PASS.encode()), try_fido2=False, try_tpm=False)
+        try:
+            cursor = lug.db_conn.cursor()
+            lug._v2_write_keyslots(slots, cursor)
+            lug.db_conn.commit()
+        finally:
+            lug.close()
+
+    def test_a_flipped_public_uv_hint_cannot_downgrade_a_pin_protected_passkey(self):
+        """CTAP 2.0-era keys keep one hmac-secret CredRandom for both UV states, so a touch-only assertion gives the
+        same PRF output as one after the PIN. The public `uv` hint is not authenticated: with it flipped to false, the
+        CLI path asks for a touch only, the slot unwraps, and the Luggage would open without the PIN the slot was
+        enrolled with. The encrypted label knows the enrolment-time state: the open must be refused."""
+        from cryptoluggage.__main__ import CliFido2Interaction
+        device = FakeCtap2Device(single_cred_random=True)
+        client, credential_id = self.browser_create_on(device)
+        salt = os.urandom(32)
+        prf = self.browser_prf(client, credential_id, salt)                  # the same bytes with or without UV here
+        # ... enrolled by the page after a PIN-verified assertion (the page saw the UV flag and recorded it)
+        factor = PasskeyFactor(credential_id, prf, salt=salt, uv=True, attachment="cross-platform")
+        slot_id = self.lug.enroll_keyslot(factor)
+        label = [s for s in self.lug.list_keyslots() if s["slot_id"] == slot_id][0]
+        self.assertEqual(label["uv"], "required")
+        self.lug.close()
+        self.assertEqual(Luggage.public_passkeys(self.path)[0]["uv"], True)
+        self._flip_public_uv_hint(False)
+        self.assertEqual(Luggage.public_passkeys(self.path)[0]["uv"], False)
+
+        class NoPin(CliFido2Interaction):
+            def request_pin(self, permissions, rp_id):
+                raise AssertionError("a PIN was asked for")
+
+        with self.assertRaises(BadPasswordOrCorruptedException) as raised:
+            Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False, fido2_interaction=NoPin(),
+                    fido2_device=device)
+        self.assertIn("user verification", str(raised.exception))
+        self.assertIn("'required'", str(raised.exception))
+        # The hint restored, a key that cannot verify the user (no PIN) still cannot open it touch-only...
+        self._flip_public_uv_hint(True)
+        with self.assertRaises(BadPasswordOrCorruptedException):
+            Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False, fido2_interaction=NoPin(),
+                    fido2_device=device)
+        # ... and the passphrase slot is untouched by all this.
+        self.lug = Luggage(self.path, passphrase=bytearray(PASS.encode()), try_fido2=False, try_tpm=False)
+        self.assertEqual(self.lug._unlocked_slot_type, "passphrase")
+
     def test_key_without_prf_support_cannot_enrol_from_the_cli(self):
         from cryptoluggage.__main__ import CliFido2Interaction
         device = FakeCtap2Device()

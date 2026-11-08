@@ -449,6 +449,41 @@ class TestRoamingKeyFromTheCli(Base):
         self.lug = Luggage(self.path, passphrase=bytearray(PASS.encode()), try_fido2=False, try_tpm=False)
         self.assertEqual(self.lug._unlocked_slot_type, "passphrase")
 
+    def _enrol_with_pin(self, device, **kwargs):
+        from cryptoluggage.__main__ import CliFido2Interaction
+        interaction = CliFido2Interaction()
+        interaction._pin = "1234"
+        return PasskeyDeviceFactor(interaction=interaction, device=device).enrol_credential(**kwargs)
+
+    def test_pin_passkey_enrols_on_a_key_that_keeps_pin_and_touch_secrets_apart(self):
+        factor = self._enrol_with_pin(FakeCtap2Device(pin="1234"))
+        self.assertTrue(factor.uv)
+
+    def test_pin_passkey_refused_on_a_key_with_one_secret_for_both_states(self):
+        device = FakeCtap2Device(pin="1234", single_cred_random=True)
+        with self.assertRaises(KeyslotError) as raised:
+            self._enrol_with_pin(device)
+        self.assertIn("same secret with and without its PIN", str(raised.exception))
+        self.assertIn("--touch-only", str(raised.exception))
+
+    def test_touch_only_enrols_without_the_pin_on_such_a_key(self):
+        from cryptoluggage.__main__ import Main
+        device = FakeCtap2Device(product_name="Old", pin="1234", single_cred_random=True)
+        main = Main(luggage=self.lug)
+        with unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", return_value="TRUST"):
+            from cryptoluggage.__main__ import CliFido2Interaction
+            interaction = CliFido2Interaction()
+            interaction._pin = "1234"                        # creating a credential on a key with a PIN needs it
+            ok, printed = TestCliPorcelain._capture(self, main.add_passkey, fido2_device=device, touch_only=True,
+                                                    interaction=interaction)
+        self.assertTrue(ok, printed)
+        label = [s for s in self.lug.list_keyslots() if s["type"] == "passkey"][0]
+        self.assertEqual(label["uv"], "discouraged")
+
+    def test_pin_passkey_on_an_always_uv_key_is_not_wrongly_refused(self):
+        factor = self._enrol_with_pin(FakeCtap2Device(pin="1234", always_uv=True, single_cred_random=True))
+        self.assertTrue(factor.uv)
+
     def test_pin_protected_key_enrols_and_opens_a_passkey_slot_from_the_cli(self):
         """A security key with a PIN: `key add --passkey` enrols with user verification (like a browser's "preferred"),
         the label records it, and opening asks for the PIN once (python-fido2 pre-flights the allow list with the same

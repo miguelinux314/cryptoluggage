@@ -25,6 +25,7 @@ ever one at enrollment time), unwrap() tries every candidate in turn.
 """
 import contextlib
 import hashlib
+import hmac
 import os
 import secrets
 import signal
@@ -759,7 +760,31 @@ class Fido2Factor(AEADKeyslotFactor):
                                    "(it enforces user verification)." if observed else
                                    "did not verify a PIN although a PIN slot was requested.")
                     + " No keyslot was enrolled.")
+            if observed and self.uv == "required":
+                self._refuse_if_pin_is_not_a_factor(luggage_id)
         return result
+
+    def _refuse_if_pin_is_not_a_factor(self, luggage_id) -> None:
+        """A PIN slot is only worth its name if the key derives a DIFFERENT secret once the user is verified. Some keys
+        (CTAP 2.0 era hmac-secret, one CredRandom for both states) return the same bytes for a bare touch: anyone holding
+        the key and the file could then skip the PIN. Ask once more, touch only, and refuse when the secret is the same.
+        One extra touch, at enrolment only."""
+        pinned = self._assertion_cache[luggage_id]
+        self._phase("compare")
+        self.uv = "discouraged"
+        del self._assertion_cache[luggage_id]
+        try:
+            bare = self._assert_cached(luggage_id)
+        finally:
+            self.uv = "required"
+            self._assertion_cache[luggage_id] = pinned
+        for mine in pinned:
+            if any(not other.uv and hmac.compare_digest(mine.output1, other.output1) for other in bare):
+                self.last_error = "the PIN does not change this key's secret"
+                raise KeyslotError(
+                    "This key returns the same secret with and without its PIN, so the PIN would not protect this "
+                    "slot (anyone with the key and the file could open it with a touch). No keyslot was enrolled. "
+                    "Use --fido2-nopin if a touch alone is what you want.")
 
     def _phase(self, name: str) -> None:
         """Tell an interaction that has a `phase` attribute (the CLI's) what the next touch is for."""

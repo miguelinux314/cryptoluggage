@@ -360,10 +360,11 @@ def _device_factor_class():
             return master_key
 
         # -- enrol (key add --passkey) --
-        def enrol_credential(self, require_uv: bool = None):
+        def enrol_credential(self, require_uv: bool = None, touch_only: bool = False):
             """Create a credential for rpId localhost on this key, then take two PRF outputs (secret and check, one touch
             each) over a fresh salt. :return: a PasskeyFactor ready for Luggage.enroll_keyslot. Refuses (KeyslotError) when
-            the key has no PRF/hmac-secret support or the two outputs differ."""
+            the key has no PRF/hmac-secret support or the two outputs differ, or when a PIN would not protect the slot on this
+            key. :param touch_only: enrol without user verification even though the key has a PIN."""
             _require_fido2()
             from fido2.client import ClientError
             client = self._client()
@@ -375,7 +376,7 @@ def _device_factor_class():
             info = client.info
             configured = any(info.options.get(name) for name in ("uv", "clientPin", "bioEnroll")) \
                 or bool(info.options.get("alwaysUv"))
-            uv_request = "required" if configured else "discouraged"
+            uv_request = "required" if configured and not touch_only else "discouraged"
             options = {
                 "rp": {"id": PASSKEY_RP_ID, "name": "cryptoluggage"},
                 "user": {"id": secrets.token_bytes(16), "name": "cryptoluggage", "displayName": "cryptoluggage"},
@@ -407,6 +408,17 @@ def _device_factor_class():
                                    "No keyslot was enrolled.")
             if require_uv is not None and uv_secret != require_uv:
                 raise KeyslotError("User verification did not match what was asked for. No keyslot was enrolled.")
+            if uv_secret:
+                # A PIN is only a second factor if the key derives a DIFFERENT secret once the user is verified. Keys with
+                # one hmac-secret CredRandom for both states (some CTAP 2.0 era keys) return the same bytes for a bare
+                # touch, so anyone holding the key and the file could skip the PIN. Ask once more, touch only.
+                self._phase("compare")
+                bare, bare_uv = self._assert_prf(credential_id, salt, "discouraged")
+                if not bare_uv and hmac.compare_digest(secret, bare):
+                    raise KeyslotError(
+                        "This key returns the same secret with and without its PIN, so the PIN would not protect this "
+                        "slot (anyone with the key and the file could open it with a touch). No keyslot was enrolled. "
+                        "Add it without a PIN (`key add --passkey --touch-only`) if a touch alone is what you want.")
             self.product_name = self.product_name or getattr(self._device, "product_name", None)
             return PasskeyFactor(credential_id, secret, salt=salt, uv=uv_secret, attachment="cross-platform")
 

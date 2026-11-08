@@ -19,6 +19,16 @@
 - Older cryptoluggage versions read these luggages: a passkey slot is an unknown slot type that simply opens nothing for
   them, and the other keyslots keep working.
 
+### Fixed: passkey and PIN keyslots on the command line (security review)
+- With several FIDO2 keys connected, `cl open` of a passkey slot no longer silently asks the first key (and offers it
+  the PIN): it refuses and says to unplug the others or pass `--fido2-device`.
+- A passkey slot now gets the same user-verification post-check a FIDO2 slot has: an edited public `uv` hint can no longer
+  turn a PIN-enrolled slot into a touch-only one (the encrypted label records what was true at enrolment).
+- Enrolling a PIN-protected passkey (`key add --passkey`) or a `--fido2-pin` slot now asks for one extra touch-only
+  assertion and compares: keys that return the same secret with and without the PIN (some CTAP 2.0 era keys) are refused
+  as PIN slots, since the PIN would protect nothing. For a passkey, `key add --passkey --touch-only` enrols it without the
+  PIN; for FIDO2 use `--fido2-nopin`. The browser enrolment path cannot make this check on the server.
+
 ### Removed: `passgen` and the `util` group
 - `passgen` (`cl passgen`, `cl util passgen`, and the prompt command) is gone: `secret set` generates a password when the
   password answer is left blank. The `util` group is gone with it: `help` and `quit` stay as plain commands, and

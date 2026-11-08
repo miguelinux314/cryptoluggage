@@ -1074,10 +1074,15 @@ class Server:
                          "created": created, "opened_this_session": slot["slot_id"] == getattr(lug, "_unlocked_slot_id", None)})
         public = self.luggage_info(lug.path)
         public.pop("error", None)
-        from cryptoluggage.__main__ import _system_info_rows
+        from cryptoluggage.__main__ import (_system_info_rows, _BOX_OK_STYLE, _BOX_WARN_STYLE, _BOX_ERROR_STYLE,
+                                            _BOX_DEV_STYLE, _BOX_INFO_STYLE)
+        # the CLI's colour coding as a word the GUI colours: [label, value, level or None]
+        levels = {_BOX_OK_STYLE: "ok", _BOX_WARN_STYLE: "warn", _BOX_ERROR_STYLE: "error",
+                  _BOX_DEV_STYLE: "dev", _BOX_INFO_STYLE: "info"}
         return {"slots": rows, "summary": _format_keyslot_counts(counts) if counts else "no keyslots",
                 "info": public, "rollback": self.rollback_check(),
-                "system": [[row[0], row[1]] for row in _system_info_rows(check_updates=False)]}
+                "system": [[row[0], row[1], levels.get(row[2]) if len(row) > 2 else None]
+                           for row in _system_info_rows(check_updates=False)]}
 
     _KEY_WARNINGS = {
         "fido2-nopin": ("Opening will need only this key and a touch (no PIN).\n"

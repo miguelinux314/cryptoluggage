@@ -44,10 +44,11 @@ function render(...nodes) { $app().replaceChildren(...nodes); }
 // A result of an action in the right column (copied, saved, extracted...): shown there, in a slot kept free, in larger
 // type; the pill below is only for messages without such a place.
 let noteSlot = null, noteTimer = null;
-function note(text, ms = 8000) {
+function note(text, ms = 8000, cls = '') {
   if (!noteSlot || !document.body.contains(noteSlot)) return status(text, ms === 0 ? 0 : Math.min(ms, 6000));
   clearTimeout(noteTimer);
   noteSlot.textContent = text || '';
+  noteSlot.className = cls ? `resultnote ${cls}` : 'resultnote';
   if (text && ms) noteTimer = setTimeout(() => { noteSlot.textContent = ''; }, ms);
 }
 function newNoteSlot() { noteSlot = el('div', { class: 'resultnote', role: 'status' }); return noteSlot; }
@@ -219,6 +220,15 @@ function joinVirtual(dir, name) { return (dir === '/' ? '' : dir) + '/' + name; 
 function parentOf(p) { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); }
 // key: value lines as a two-column table: the names right-aligned, the values left-aligned. Rows are [name, value, bold];
 // those without a value are left out.
+// The rollback verdict as the CLI shows it: green "valid", red "invalid", yellow when there is nothing to compare with.
+function rollbackValue(rb, info) {
+  let text, cls;
+  if (rb.status === 'ok') { text = 'valid'; cls = 'okmsg'; }
+  else if (rb.status === 'invalid') { text = 'invalid'; cls = 'error'; }
+  else if (info && info.format_version < 2) { text = 'N/A'; cls = 'warn'; }
+  else { text = 'not present'; cls = 'warn'; }
+  return el('span', { class: cls, text, title: rb.explanation || '' });
+}
 function kvTable(rows) {
   const shownValue = (v) => v !== undefined && v !== null && v !== '' && v !== '-';
   const body = rows.filter((r) => r && shownValue(r[1])).map(([name, value, bold]) =>
@@ -1071,7 +1081,7 @@ function svgIcon(name, cls = '') {
     case 'pdf': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); { const t = add('text', { x: '12.5', y: '17', 'text-anchor': 'middle', class: 'icontext' }); t.textContent = 'PDF'; } break;
     case 'image': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); add('path', { d: 'M7.5 18l3-3.5 2 2 2-2.5 2.5 4' }); add('circle', { cx: '10', cy: '11.5', r: '1.2' }); break;
     case 'up': add('path', { d: 'M12 19V6 M6 11l6-6 6 6' }); break;
-    case 'tree': add('path', { d: 'M4 6h16 M8 12h12 M12 18h8' }); break;
+    case 'tree': add('path', { d: 'M3 3h8v4H3z M11 9h9v4h-9z M11 17h9v4h-9z M7 7v12 M7 11h4 M7 19h4' }); break;
     case 'rows': add('path', { d: 'M4 6h16 M4 12h16 M4 18h16' }); break;
     case 'grid': add('path', { d: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z' }); break;
     case 'expand': add('path', { d: 'M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7' }); break;
@@ -1223,6 +1233,27 @@ function secretsTab(leftRoot, rightRoot) {
   const list = el('div', { class: 'list' });
   const meta = el('div', { class: 'meta' });
   const editor = el('textarea', { class: 'reservebox', spellcheck: 'false', autocomplete: 'off' });
+  const viewer = el('div', { class: 'reservebox secretview' });     // read-only display: "key:" parts are click-to-copy
+  // "name: value" lines (the first colon splits; a "://" right after it is part of a link, not a field): the name is
+  // accented and copies the value to the clipboard (cleared after CLIPBOARD_SECONDS, like Copy user / Copy pass).
+  function drawViewer(text) {
+    const lines = text.split('\n').map((line) => {
+      const m = /^(\s*)([^:\s][^:]*?:)(?!\/\/)(.*)$/.exec(line);
+      const row = el('div', { class: 'svline' });
+      if (!m) { row.textContent = line === '' ? '\u200b' : line; return row; }
+      const value = m[3].replace(/^\s+/, '').trimEnd();
+      const key = el('span', { class: 'svkey', text: m[2], title: value ? 'Click to copy the value' : '' });
+      if (value) key.addEventListener('click', async () => {
+        try {
+          await api.copyWithExpiry(value, CLIPBOARD_SECONDS);
+          note(`"${m[2].slice(0, -1)}" is copied. The clipboard is cleared in ${CLIPBOARD_SECONDS} s.`);
+        } catch { note('The browser refused to copy.'); }
+      });
+      row.append(m[1], key, line.slice(m[1].length + m[2].length));
+      return row;
+    });
+    viewer.replaceChildren(...lines);
+  }
   const dirty = () => s.current !== null && s.mode === 'edit' && editor.value !== s.original;
   const b = {};
 
@@ -1248,6 +1279,10 @@ function secretsTab(leftRoot, rightRoot) {
     editor.placeholder = !on ? 'No secret selected.' : s.mode === 'hidden' ? 'The secret is hidden. Press Show to display it.' : '';
     editor.style.visibility = on && s.mode === 'hidden' ? 'hidden' : '';       // hidden secret: no box at all (its room stays reserved)
     editor.readOnly = s.mode !== 'edit';
+    const viewing = on && s.mode === 'show';
+    if (viewing) drawViewer(s.original); else viewer.replaceChildren();
+    viewer.style.display = viewing ? '' : 'none';
+    editor.style.display = viewing ? 'none' : '';
     b.editBar.style.display = on && edit ? 'flex' : 'none';
     b.save.disabled = !dirty(); b.revert.disabled = !dirty();
   }
@@ -1403,7 +1438,7 @@ function secretsTab(leftRoot, rightRoot) {
   drawViewBtn();
   leftRoot.append(el('div', { class: 'head' }, search, viewBtn), list,
     el('div', { class: 'head addbar' }, el('button', { text: 'New secret', onclick: newSecret })));
-  rightRoot.append(el('div', { class: 'detailbody' }, meta, b.groupShow, b.groupCrud, newNoteSlot(), editor, b.editBar));
+  rightRoot.append(el('div', { class: 'detailbody' }, meta, b.groupShow, b.groupCrud, newNoteSlot(), editor, viewer, b.editBar));
   tabCleanup = async (mode) => {
     if (mode !== 'force' && !(await leave())) return false;
     clearSelection();                       // the text is dropped when leaving the tab or locking
@@ -1589,15 +1624,12 @@ function filesTab(leftRoot, rightRoot) {
         return;
       }
       if (/\.pdf$/i.test(r.path)) {
-        // Browser viewer on: its own viewer, fed from memory (a blob: URL that lives until we leave this view).
-        // Viewer off (the browser would download the file): draw the pages ourselves with the bundled pdf.js.
-        const viewerOff = navigator.pdfViewerEnabled === false;
+        // Always drawn by the bundled pdf.js, from memory: the browser's own viewer is not used. navigator.pdfViewerEnabled
+        // does not tell whether a PDF in a frame would be shown or offered as a download (Firefox set to "Save File"), and
+        // a download would put the plaintext on disk.
         const pdf = await api.call('files.pdf', { virtual_path: r.path });
         const bytes = Uint8Array.from(atob(pdf.data), (c) => c.charCodeAt(0));
-        if (viewerOff) { await drawPdf(bytes, basename(r.path), shown); return; }
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-        revokeOnLeave(url);
-        shown(el('iframe', { class: 'pdfview', src: url, title: basename(r.path) }));
+        await drawPdf(bytes, basename(r.path), shown);
         return;
       }
       const v = await api.call('files.view', { virtual_path: r.path });
@@ -1663,7 +1695,7 @@ function filesTab(leftRoot, rightRoot) {
   btn.files = el('button', { text: '+ Files...', title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } });
   btn.folder = el('button', { text: '+ Folder...', title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
-  btn.mkdir = el('button', { text: '+ New folder', title: 'Create an empty folder in the luggage', onclick: mkdir });
+  btn.mkdir = el('button', { text: '+ Folder', title: 'Create an empty folder in the luggage', onclick: mkdir });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });
   btn.del = el('button', { class: 'danger', text: 'Delete', onclick: del });
   function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }
@@ -1702,6 +1734,7 @@ function keysTab(leftRoot, rightRoot) {
   const list = el('div', { class: 'list' });
   const metaBox = el('div', { class: 'metabox' });
   const detail = el('div', { class: 'filedetail' });
+  const backSlot = el('div', { class: 'backslot' });        // the Back button, floated to the bottom of the column
   const slotOf = (id) => (k.data ? k.data.slots : []).find((x) => x.slot_id === id);
   const shown = (v) => v !== undefined && v !== null && v !== '' && v !== '-';
 
@@ -1732,18 +1765,18 @@ function keysTab(leftRoot, rightRoot) {
         ...(i ? [kvTable([['Format', i.format_label || String(i.format_version)],
           ['KDF', nonDefaultKdf(i)],
           ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)],
-          ['Rollback', k.data.rollback.status]])] : []),
-        ...(k.data && k.data.system && k.data.system.length ? [el('div', { class: 'paneltitle', text: 'System' }), kvTable(k.data.system)] : [])));
-      detail.replaceChildren();
+          ['Rollback', rollbackValue(k.data.rollback, i)]])] : []),
+        ...(k.data && k.data.system && k.data.system.length ? [el('div', { class: 'paneltitle', text: 'System' }), kvTable(k.data.system.map(([name, value, level]) => [name, level ? el('span', { class: `lv-${level}`, text: value }) : value]))] : [])));
+      detail.replaceChildren(); backSlot.replaceChildren();
       return;
     }
     metaBox.replaceChildren(el('div', { class: 'meta' }, el('div', { class: 'fname', text: 'Keyslot ' + sl.id }),
-      kvTable([['Type', sl.type, true], ['Device', sl.device], ['Host', sl.host], ['Difficulty', sl.difficulty],
-        ['Details', sl.details], ['Created (UTC)', sl.created], ['Opened this session', sl.opened_this_session ? 'yes' : '']])));
+      kvTable([['Type', sl.type, true], ['Device', sl.device], ['Host', sl.host],
+        ['Details', sl.details], ['Created (UTC)', sl.created]])));
     detail.replaceChildren(...[
       group(['passphrase', 'password'].includes(sl.type) ? el('button', { class: 'block', text: 'Change passphrase...', onclick: changePass }) : null,
-        el('button', { class: 'block danger', text: 'Remove', onclick: removeKey })),
-      group(el('button', { class: 'block', text: 'Back', title: 'Back to the luggage information', onclick: () => { k.selected = null; drawList(); drawDetail(); } }))].filter(Boolean));
+        el('button', { class: 'block danger', text: 'Remove', onclick: removeKey }))].filter(Boolean));
+    backSlot.replaceChildren(group(el('button', { class: 'block', text: 'Back', title: 'Back to the luggage information', onclick: () => { k.selected = null; drawList(); drawDetail(); } })));
   }
   async function refresh() {
     return guarded(async () => {
@@ -1850,11 +1883,11 @@ function keysTab(leftRoot, rightRoot) {
       const r = await api.call('luggage.compact', { force: true });
       await refresh();
       note(r.compacted ? `Compacted: ${humanSize(r.size_before)} -> ${humanSize(r.size_after)} (${humanSize(r.size_before - r.size_after)} reclaimed).`
-        : `Nothing to compact: only ${humanSize(r.reclaimable_before)} reclaimable.`);
+        : `Nothing to compact: only ${humanSize(r.reclaimable_before)} reclaimable.`, 8000, r.compacted ? 'okmsg' : '');
     }, { what: 'Compacting' });
   }
   leftRoot.append(el('div', { class: 'paneltitle', text: 'Keyslots' }), list, el('div', { class: 'head addbar' }, el('button', { text: 'Add keyslot', title: 'Add a keyslot', onclick: addKey })));
-  rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot()));
+  rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot(), backSlot));
   tabCleanup = () => true;
   refresh();
 }

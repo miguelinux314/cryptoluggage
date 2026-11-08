@@ -2,6 +2,18 @@
 
 ## v4.0.1 - Under development
 
+### Changed: the open-luggage view, round 2 (`cl gui`)
+- The columns start at 1/3 - 2/3. The tabs (Secrets, Files, Signatures, Keyslots) are four equal-width buttons across the
+  main box under the logo, with a dim neutral border. The right column is top aligned and the box for the secret (or the
+  file preview) keeps the rest of the column whether it holds anything or not, so the view does not change size.
+- A square button next to the search box cycles the list mode. Secrets: the tree or plain full names (`node/test`, no
+  nesting). Files: the tree or an icon view (folder, PDF, image and plain file icons, no thumbnails): a click on a folder
+  goes into it, Up goes back, a click on a file selects it as in the tree.
+- A maximize / restore button at the top right corner of the main box makes it fill the window (14 px margin all round).
+- Kept in the web UI luggage with the lock timer's on/off (`idle_pause`), checked by the server and restored on every
+  unlock: the divider position (`column_split`, between 1/3 and 2/3), `secrets_view`, `files_view` and `maximized`.
+- Signatures: the Sign / Verify action buttons in the right column span the column like the other block buttons.
+
 ### Added: passkey keyslots (WebAuthn PRF, in the browser)
 - A new keyslot type, `passkey`: a WebAuthn credential used through `cl gui`, with whatever authenticator the browser
   offers (a security key, this device's platform authenticator, a synced passkey). Its secret is the WebAuthn `prf`

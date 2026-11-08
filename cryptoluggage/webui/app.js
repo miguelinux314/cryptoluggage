@@ -1050,6 +1050,36 @@ let idleTimer = null;
 let lastPing = 0;
 let idleDeadline = 0;
 let idlePaused = false;
+
+// The GUI's own settings (kept in the web UI luggage, see web.py SETTINGS_KEYS): loaded when the main view opens, saved on change.
+let uiSettings = {};
+function saveSetting(key, value) {
+  uiSettings[key] = value;
+  api.call('settings.set', { key, value }).catch(() => { /* the setting is just not saved */ });
+}
+
+// Small line icons (inline SVG built with the DOM, drawn with the accent colour by CSS classes).
+function svgIcon(name, cls = '') {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'icon ' + cls); svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); svg.append(n); return n; };
+  const FILE = 'M6 3h8l5 5v13H6z';
+  switch (name) {
+    case 'folder': add('path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }); break;
+    case 'file': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); break;
+    case 'pdf': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); { const t = add('text', { x: '12.5', y: '17', 'text-anchor': 'middle', class: 'icontext' }); t.textContent = 'PDF'; } break;
+    case 'image': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); add('path', { d: 'M7.5 18l3-3.5 2 2 2-2.5 2.5 4' }); add('circle', { cx: '10', cy: '11.5', r: '1.2' }); break;
+    case 'up': add('path', { d: 'M12 19V6 M6 11l6-6 6 6' }); break;
+    case 'tree': add('path', { d: 'M4 6h16 M8 12h12 M12 18h8' }); break;
+    case 'rows': add('path', { d: 'M4 6h16 M4 12h16 M4 18h16' }); break;
+    case 'grid': add('path', { d: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z' }); break;
+    case 'expand': add('path', { d: 'M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7' }); break;
+    case 'shrink': add('path', { d: 'M20 10h-6V4 M14 10l7-7 M4 14h6v6 M10 14l-7 7' }); break;
+    default: break;
+  }
+  return svg;
+}
 let idleBarEl = null;
 let idleAction = null;
 const idleBarLive = () => idleBarEl !== null && document.body.contains(idleBarEl);
@@ -1070,11 +1100,8 @@ function idleBar(action = () => lock('Idle for 5 minutes'), title = 'Time left b
   idleBarEl = fill; idleAction = action;
   const box = el('input', { type: 'checkbox', class: 'pausebox', title: 'Enable/disable automatic lock timer' });
   box.checked = idlePaused;
-  box.addEventListener('change', async () => {
-    idlePaused = box.checked; bumpIdle();
-    try { await api.call('settings.set', { key: 'idle_pause', value: idlePaused }); } catch { /* the setting is just not saved */ }
-  });
-  api.call('settings.get').then((c) => { idlePaused = !!c.idle_pause; box.checked = idlePaused; bumpIdle(); }).catch(() => {});
+  box.addEventListener('change', () => { idlePaused = box.checked; bumpIdle(); saveSetting('idle_pause', idlePaused); });
+  api.call('settings.get').then((c) => { uiSettings = { ...uiSettings, ...c }; idlePaused = !!c.idle_pause; box.checked = idlePaused; bumpIdle(); }).catch(() => {});
   return el('span', { class: 'idlebar', title },
     el('div', { class: 'idletrack' }, fill), el('label', { class: 'pauselabel', title: 'Enable/disable automatic lock timer' }, box, el('span', { class: 'pauseicon' })));
 }
@@ -1104,18 +1131,26 @@ function logoBlockWide(...controls) {
   return frame;
 }
 
-// Two columns with a thin divider that can be dragged: each column stays between 1/3 and 2/3 of the width.
+// Two columns with a thin divider that can be dragged: each column stays between 1/3 and 2/3 of the width. The position
+// (the left column's share) is a setting of the web UI luggage; the default is 1/3 - 2/3.
 function mainBody(left, right) {
   const body = el('div', { class: 'mainbody' });
   const bar = el('div', { class: 'divider', title: 'Drag to resize the columns' });
+  const clamp = (r) => Math.min(2 / 3, Math.max(1 / 3, r));
+  const place = (r) => { left.style.flex = `0 0 calc(${(r * 100).toFixed(2)}% - 7px)`; };
+  let share = typeof uiSettings.column_split === 'number' ? clamp(uiSettings.column_split) : 1 / 3;
+  place(share);
   bar.addEventListener('mousedown', (e) => {
     e.preventDefault();
     const move = (ev) => {
       const box = body.getBoundingClientRect();
-      const r = Math.min(2 / 3, Math.max(1 / 3, (ev.clientX - box.left) / box.width));
-      left.style.flex = `0 0 calc(${(r * 100).toFixed(2)}% - 7px)`;
+      share = clamp((ev.clientX - box.left) / box.width);
+      place(share);
     };
-    const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); };
+    const up = () => {
+      document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing');
+      saveSetting('column_split', Math.round(share * 10000) / 10000);
+    };
     document.body.classList.add('resizing');
     document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
   });
@@ -1123,7 +1158,9 @@ function mainBody(left, right) {
   return body;
 }
 
-function showMain() {
+async function showMain() {
+  try { uiSettings = await api.call('settings.get'); } catch { uiSettings = {}; }
+  idlePaused = !!uiSettings.idle_pause;
   state.tab = 'secrets';
   const left = el('div', { class: 'maincol' });
   const right = el('div', { class: 'maincol detail' });
@@ -1142,14 +1179,29 @@ function showMain() {
     ({ secrets: secretsTab, files: filesTab, signatures: signaturesTab, keys: keysTab })[tab](leftBody, right);
   }
   for (const [id, label] of TABS) tabs.append(el('button', { 'data-tab': id, text: label, onclick: () => go(id) }));
-  left.append(tabs, leftBody);
+  left.append(leftBody);
   const footer = el('div', { class: 'bottomrow', 'data-footer': '1' },
     el('span', { class: 'luggagebar' },
       el('span', { class: 'luggagename', text: state.name, title: tilde(state.path), onclick: () => go('keys') }),
       idleBar()),
     el('span', { class: 'rightpair' },
       el('button', { class: 'block kind reset', text: 'Lock luggage', title: 'Close this luggage and go back to the list', onclick: () => guardedLock() }),
-      el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock the luggage and the GUI', onclick: () => guardedLockGui() })));  render(el('div', { class: 'front' }, logoBlockWide(mainBody(left, right), footer)));
+      el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock the luggage and the GUI', onclick: () => guardedLockGui() })));
+  const page = el('div', { class: 'front' });
+  const frame = logoBlockWide(tabs, mainBody(left, right), footer);
+  // Maximize / restore, at the top right corner of the main box: kept in the web UI luggage like the other layout settings.
+  const maxBtn = el('button', { class: 'maxbtn' });
+  const applyMax = () => {
+    const on = !!uiSettings.maximized;
+    page.classList.toggle('maxed', on); frame.classList.toggle('maxed', on);
+    maxBtn.replaceChildren(svgIcon(on ? 'shrink' : 'expand'));
+    maxBtn.title = on ? 'Back to the normal size' : 'Use the whole window';
+  };
+  maxBtn.addEventListener('click', () => { saveSetting('maximized', !uiSettings.maximized); applyMax(); });
+  applyMax();
+  frame.append(maxBtn);
+  page.append(frame);
+  render(page);
   go('secrets');
   bumpIdle();
 }
@@ -1166,11 +1218,11 @@ async function guardedLock() {
 // Left: search, the tree of secrets (on "/" in their names), "New secret". Right: the selected secret's meta information,
 // then Show / Copy user / Copy pass, then Edit / Rename / Delete; its text appears only after Show or Edit.
 function secretsTab(leftRoot, rightRoot) {
-  const s = { names: [], filter: '', current: null, original: '', open: new Set(), mode: 'hidden' };
+  const s = { names: [], filter: '', current: null, original: '', open: new Set(), mode: 'hidden', view: uiSettings.secrets_view === 'flat' ? 'flat' : 'tree' };
   const search = el('input', { placeholder: 'Search by name (* ? [ for a glob)', spellcheck: 'false' });
   const list = el('div', { class: 'list' });
   const meta = el('div', { class: 'meta' });
-  const editor = el('textarea', { spellcheck: 'false', autocomplete: 'off', style: 'display:none' });
+  const editor = el('textarea', { class: 'reservebox', spellcheck: 'false', autocomplete: 'off' });
   const dirty = () => s.current !== null && s.mode === 'edit' && editor.value !== s.original;
   const b = {};
 
@@ -1190,8 +1242,10 @@ function secretsTab(leftRoot, rightRoot) {
     b.show.textContent = s.mode === 'show' ? 'Hide' : 'Show';
     b.show.disabled = edit && dirty();
     b.user.disabled = !field('user'); b.pass.disabled = !field('pass');
-    editor.style.display = on && s.mode !== 'hidden' ? '' : 'none';
-    if (on && s.mode !== 'hidden') fitTextarea(editor);
+    // The box below the buttons is always there (the rest of the column is reserved for it): the view does not change size
+    // as secrets are selected, shown or hidden. While hidden it is empty and disabled.
+    editor.disabled = !on || s.mode === 'hidden';
+    editor.placeholder = !on ? 'No secret selected.' : s.mode === 'hidden' ? 'The secret is hidden. Press Show to display it.' : '';
     editor.readOnly = s.mode !== 'edit';
     b.editBar.style.display = on && edit ? 'flex' : 'none';
     b.save.disabled = !dirty(); b.revert.disabled = !dirty();
@@ -1210,7 +1264,14 @@ function secretsTab(leftRoot, rightRoot) {
     });
     return top;
   }
+  function drawFlat() {
+    const match = nameMatcher(s.filter);
+    const names = s.names.filter((n) => match(n)).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    list.replaceChildren(...names.map((name) => el('div', { class: 'item' + (name === s.current ? ' sel' : ''), title: name, onclick: () => select(name) }, name)));
+    if (!names.length) list.append(el('div', { class: 'item muted', text: s.filter ? 'No secrets match.' : 'No secrets stored.' }));
+  }
   function drawList() {
+    if (s.view === 'flat') return drawFlat();
     const match = nameMatcher(s.filter);
     const top = buildTree(s.names);
     const hit = (node) => (node.hit = (node.secret !== null && match(node.secret)) || [...node.children.values()].map(hit).some(Boolean));
@@ -1332,7 +1393,14 @@ function secretsTab(leftRoot, rightRoot) {
   editor.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's' && s.mode === 'edit') { e.preventDefault(); if (dirty()) save(); } });
   search.addEventListener('input', () => { s.filter = search.value; drawList(); });
 
-  leftRoot.append(el('div', { class: 'head' }, search), list,
+  const viewBtn = el('button', { class: 'squarebtn' });
+  const drawViewBtn = () => {
+    viewBtn.replaceChildren(svgIcon(s.view === 'tree' ? 'tree' : 'rows'));
+    viewBtn.title = s.view === 'tree' ? 'Tree view (click for plain names)' : 'Plain names (click for the tree view)';
+  };
+  viewBtn.addEventListener('click', () => { s.view = s.view === 'tree' ? 'flat' : 'tree'; saveSetting('secrets_view', s.view); drawViewBtn(); drawList(); });
+  drawViewBtn();
+  leftRoot.append(el('div', { class: 'head' }, search, viewBtn), list,
     el('div', { class: 'head addbar' }, el('button', { text: 'New secret', onclick: newSecret })));
   rightRoot.append(el('div', { class: 'detailbody' }, meta, b.groupShow, b.groupCrud, newNoteSlot(), editor, b.editBar));
   tabCleanup = async (mode) => {
@@ -1345,7 +1413,7 @@ function secretsTab(leftRoot, rightRoot) {
 
 // ---------------------------------------------------------------- Files tab
 function filesTab(leftRoot, rightRoot) {
-  const f = { rows: [], expanded: new Set(['/']), selected: '/', filter: '' };
+  const f = { rows: [], expanded: new Set(['/']), selected: '/', filter: '', view: uiSettings.files_view === 'icons' ? 'icons' : 'tree', cwd: '/' };
   const search = el('input', { placeholder: 'Search by name', spellcheck: 'false' });
   const tree = el('div', { class: 'list tree' });
   const preview = el('div', { class: 'previewbox' });
@@ -1372,7 +1440,41 @@ function filesTab(leftRoot, rightRoot) {
     })('/', 0);
     return out;
   }
+  // The icon view (like a file manager's icons): the folder being looked at as tiles, a folder icon, a PDF icon, an image icon
+  // or a plain file icon each (no thumbnails), a bar with Up and the path above. A click on a folder goes into it, a click on a
+  // file selects it exactly as in the tree; with a search text, the matches from the whole luggage are shown as tiles.
+  function iconFor(r) { return r.type === 'dir' ? 'folder' : IMAGE_EXT.test(r.path) ? 'image' : /\.pdf$/i.test(r.path) ? 'pdf' : 'file'; }
+  function drawIcons() {
+    const match = nameMatcher(f.filter);
+    if (!rowOf(f.cwd) && f.cwd !== '/') f.cwd = '/';
+    const entries = (f.filter ? f.rows.filter((r) => match(basename(r.path))) : f.rows.filter((r) => parentOf(r.path) === f.cwd))
+      .sort((a, b) => (a.type === b.type ? basename(a.path).toLowerCase().localeCompare(basename(b.path).toLowerCase()) : a.type === 'dir' ? -1 : 1));
+    const up = el('button', { class: 'squarebtn', title: 'Up one folder', disabled: f.cwd === '/' || !!f.filter, onclick: () => {
+      f.cwd = parentOf(f.cwd); f.selected = f.cwd; dismissRightPanel(); const r = rowOf(f.cwd); if (r) showFile(r); else clearPreview(); drawTree();
+    } }, svgIcon('up'));
+    const bar = el('div', { class: 'iconbar' }, up, el('span', { class: 'iconpath', title: f.cwd, text: f.filter ? `Search results (${entries.length})` : f.cwd }));
+    const tiles = entries.map((r) => {
+      const tile = el('div', {
+        class: 'tile' + (r.path === f.selected ? ' sel' : ''), draggable: 'true', title: r.path,
+        onclick: () => {
+          dismissRightPanel();
+          f.selected = r.path;
+          if (r.type === 'dir') { f.cwd = r.path; f.filter = ''; search.value = ''; }
+          showFile(r);
+          drawTree();
+        },
+        ondblclick: () => { if (r.type === 'file') display(r); },
+        ondragstart: (e) => { e.dataTransfer.setData('text/x-luggage-path', r.path); e.dataTransfer.effectAllowed = 'move'; },
+      }, svgIcon(iconFor(r), 'big'), el('span', { class: 'tilename', text: basename(r.path) }));
+      if (r.type === 'dir') { tile.addEventListener('dragover', allowDrop); tile.addEventListener('drop', (e) => dropOn(e, r.path)); }
+      return tile;
+    });
+    tree.replaceChildren(bar, el('div', { class: 'tilegrid' }, ...tiles));
+    if (!tiles.length) tree.append(el('div', { class: 'item muted', text: f.filter ? 'No files match.' : 'This folder is empty.' }));
+    refreshButtons();
+  }
   function drawTree() {
+    if (f.view === 'icons') return drawIcons();
     const rows = visibleRows();
     tree.replaceChildren(
       ...rows.map(([r, depth]) => {
@@ -1425,7 +1527,7 @@ function filesTab(leftRoot, rightRoot) {
     }
     if (e.dataTransfer.files.length) note('A browser cannot tell the server where a dropped file lives: use Import and type its path.', 6000);
   }
-  tree.addEventListener('click', (e) => { if (e.target === tree) { f.selected = '/'; clearPreview(); drawTree(); } });   // empty space: the top
+  tree.addEventListener('click', (e) => { if (e.target === tree || e.target.classList.contains('tilegrid')) { f.selected = f.view === 'icons' ? f.cwd : '/'; if (f.view === 'icons' && rowOf(f.cwd)) showFile(rowOf(f.cwd)); else clearPreview(); drawTree(); } });   // empty space: the top
   tree.addEventListener('dragover', (e) => { e.preventDefault(); tree.classList.add('dropping'); });
   tree.addEventListener('dragleave', () => tree.classList.remove('dropping'));
   tree.addEventListener('drop', (e) => dropOn(e, targetDir()));
@@ -1479,7 +1581,7 @@ function filesTab(leftRoot, rightRoot) {
         return;
       }
       const box = el('textarea', { readonly: true, class: 'mono', value: v.text, spellcheck: 'false' });
-      shown(box); fitTextarea(box);
+      shown(box);
     }, { what: 'Displaying' });
   }
   function clearPreview() { preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }
@@ -1540,7 +1642,24 @@ function filesTab(leftRoot, rightRoot) {
   function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }
   search.addEventListener('input', () => { f.filter = search.value; drawTree(); });
 
-  leftRoot.append(el('div', { class: 'head' }, search), tree,
+  const viewBtn = el('button', { class: 'squarebtn' });
+  const drawViewBtn = () => {
+    viewBtn.replaceChildren(svgIcon(f.view === 'tree' ? 'tree' : 'grid'));
+    viewBtn.title = f.view === 'tree' ? 'Tree view (click for the icon view)' : 'Icon view (click for the tree view)';
+  };
+  viewBtn.addEventListener('click', () => {
+    if (f.view === 'tree') {            // into the icons: look at the folder of the selection
+      const r = rowOf(f.selected);
+      f.cwd = !r ? '/' : r.type === 'dir' ? r.path : parentOf(r.path);
+      f.view = 'icons';
+    } else {                            // back to the tree: open the way to the selection
+      for (let p = parentOf(f.selected); p && p !== '/'; p = parentOf(p)) f.expanded.add(p);
+      f.view = 'tree';
+    }
+    saveSetting('files_view', f.view); drawViewBtn(); drawTree();
+  });
+  drawViewBtn();
+  leftRoot.append(el('div', { class: 'head' }, search, viewBtn), tree,
     el('div', { class: 'head addbar' }, btn.files, btn.folder, btn.mkdir));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot(), preview));
   clearPreview();
@@ -1727,7 +1846,7 @@ function signaturesTab(leftRoot, rightRoot) {
     const file = pathInput('Path of the file to sign'), sig = pathInput('Path of the signature to write');
     linked(file, sig);
     const out = result();
-    const sign = el('button', { text: 'Sign', onclick: () => guarded(async () => {
+    const sign = el('button', { class: 'block', text: 'Sign', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the file to sign and the signature file to write.');
       const call = (target, overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: target, overwrite });
       const written = await writeFollowingLink(sig.value.trim(), async (target) => {
@@ -1743,13 +1862,13 @@ function signaturesTab(leftRoot, rightRoot) {
     return [el('div', { class: 'fname', text: 'Sign a file' }),
       el('div', { class: 'muted', text: "With this luggage's identity." }),
       pathRow('File to sign', file, pickFile(file)), pathRow('Signature file', sig, pickFolder(sig)),
-      el('div', { class: 'btngroup' }, sign), out];
+      el('div', { class: 'rgroup' }, sign), out];
   }
   function verifyForm() {
     const file = pathInput('Path of the file that was signed'), sig = pathInput('Path of the signature');
     linked(file, sig);
     const out = result();
-    const verify = el('button', { text: 'Verify', onclick: () => guarded(async () => {
+    const verify = el('button', { class: 'block', text: 'Verify', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the signed file and its signature file.');
       const r = await api.call('sign.verify', { disk_path: file.value.trim(), signature_path: sig.value.trim() });
       out.className = 'sigresult ' + (r.valid ? 'okmsg' : 'error'); out.textContent = r.reason;
@@ -1757,7 +1876,7 @@ function signaturesTab(leftRoot, rightRoot) {
     return [el('div', { class: 'fname', text: 'Verify a signature' }),
       el('div', { class: 'muted', text: "Against this luggage's identity." }),
       pathRow('Signed file', file, pickFile(file)), pathRow('Signature file', sig, pickFile(sig)),
-      el('div', { class: 'btngroup' }, verify), out];
+      el('div', { class: 'rgroup' }, verify), out];
   }
   function choose(action) {
     g.action = action;

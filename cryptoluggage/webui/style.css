@@ -183,15 +183,15 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe .pathrow .leftnote { margin: 4px 0 0; }
 
 /* main view: the framed block, twice as wide, two columns */
-.logoframe.wide { width: 1058px; height: min(944px, calc(100vh - 28px)); min-height: 0; }
+.logoframe.wide { position: relative; width: 1058px; height: min(944px, calc(100vh - 28px)); min-height: 0; }
 .logoframe.wide .logo.pad { display: none; }
 .logoframe.wide > .blocks.fill { flex: 1 1 0; min-height: 0; justify-content: flex-start; }
 .logoframe.wide .mainbody { display: flex; gap: 24px; flex: 1; min-height: 0; width: 100%; }
 .logoframe.wide .maincol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .logoframe.wide .maintitle { text-align: center; font-weight: 600; color: var(--pale); font-family: var(--mono); }
-.logoframe.wide .tabs { display: flex; gap: 8px; }
+.logoframe.wide .tabs { display: flex; gap: 8px; width: 100%; }
 .logoframe.wide .tabs button { flex: 1; width: auto; }
-.logoframe.wide .tabs button.active { border-width: 2px; background: var(--panel2); }
+.logoframe.wide .tabs button.active { background: var(--panel2); border-color: #8a7a68; }
 .logoframe.wide .maincolbody { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .logoframe.wide .maincolbody .head, .logoframe.wide .addbar { display: flex; gap: 6px; flex-wrap: wrap; }
 .logoframe.wide .maincolbody .head input { flex: 1; min-width: 0; }
@@ -210,7 +210,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe.wide .rightpair button.reset { width: auto; padding: 3px 14px; }
 .logoframe.wide .bottomrow button.reset { width: auto; padding: 3px 14px; }
 .logoframe.wide .tabs { flex: none; }
-.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid var(--accent); border-radius: 8px; color: var(--text); }
+.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
 .logoframe.wide .rightpair { margin-left: auto; }
 .logoframe.wide .mainbody { gap: 0; }
 .logoframe.wide .divider { flex: 0 0 13px; cursor: col-resize; position: relative; }
@@ -238,8 +238,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .logoframe.wide > .headrow, .logoframe.wide > .framestatus, .logoframe.wide > .frameprompt, .logoframe.wide > .framefooter { flex-shrink: 0; }
 .logoframe.wide .headrow { margin-bottom: 14px; }
 .logoframe.wide .headrow .logo { line-height: 1.15; overflow: visible; }
-.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; }
-.logoframe.wide .sigactions button { width: 60%; }
+.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 6px; }
+.logoframe.wide .sigactions button { width: 100%; }
 .logoframe.wide .sigactions button.sel { border-width: 2px; background: var(--panel2); color: var(--pale); }
 .logoframe.wide .sigform { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: stretch; text-align: center; }
 .logoframe.wide .sigfield { text-align: left; display: flex; flex-direction: column; gap: 4px; }
@@ -289,7 +289,7 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 .logoframe .forgetbtn { width: auto; flex: none; padding: 0 10px; color: #ff4d4d; font-size: 14px; }
 .logoframe .forgetbtn:hover:not(:disabled) { color: #ff7a7a; }
 .logoframe.wide .detailbody { flex: 1 0 auto; justify-content: safe center; }
-.logoframe.wide .detailbody > textarea, .logoframe.wide .previewbox textarea { flex: none; width: 100%; min-height: 3em; overflow: hidden; resize: none; box-sizing: border-box; }
+
 .logoframe.wide .previewbox { flex: none; }
 .logoframe.wide iframe.pdfview { min-height: 560px; }
 .logoframe.wide .imgbox { flex: none; }
@@ -301,3 +301,42 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 
 /* "Reset GUI" on the GUI's unlock screen: left edge, like in the unlocked view (with its cross) */
 .logoframe .framefooter > button.leftbtn { margin-left: 0; margin-right: auto; width: auto; padding: 3px 12px; }
+
+/* ---- main view, round 2 ---- */
+.logoframe.wide .detailbody { justify-content: flex-start; }                 /* the right column starts at the top */
+/* the box under the buttons keeps the rest of the column whether it holds anything or not */
+.logoframe.wide .reservebox { box-sizing: border-box; flex: 1 1 0; min-height: 120px; width: 100%; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
+.logoframe.wide .reservebox:disabled { opacity: 1; color: var(--muted); }
+.logoframe.wide .previewbox { flex: 1 1 0; min-height: 120px; }
+.logoframe.wide .previewbox:empty, .logoframe.wide .detailbody > .previewbox:empty { display: block; border: 1px solid var(--line); border-radius: 5px; }
+.logoframe.wide .previewbox:empty::before { content: 'Nothing is displayed. Select a file and press Display.'; display: block; padding: 8px; font-size: 13px; color: var(--muted); }
+.logoframe.wide .detail .btngroup { width: 100%; }
+.logoframe.wide .detail .btngroup > button, .logoframe.wide .detail .btngroup > .menu { flex: 1; }
+.logoframe.wide .detail .btngroup > .menu > button { width: 100%; }
+/* list view button, square, next to the search box */
+.logoframe.wide .maincolbody .head { flex-wrap: nowrap; }
+.logoframe.wide .maincolbody .head input { height: 34px; }
+.squarebtn { flex: 0 0 34px; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+svg.icon { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.big { width: 46px; height: 46px; }
+svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; font-weight: 700; font-family: var(--mono); }
+/* icon view of the Files tab */
+.logoframe.wide .iconbar { display: flex; align-items: center; gap: 8px; padding: 6px; border-bottom: 1px solid var(--line); }
+.logoframe.wide .iconbar .squarebtn { flex-basis: 28px; width: 28px; height: 28px; }
+.logoframe.wide .iconpath { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logoframe.wide .tilegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 6px; padding: 8px; }
+.logoframe.wide .tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; min-width: 0; text-align: center; }
+.logoframe.wide .tile:hover { background: var(--panel2); }
+.logoframe.wide .tile.sel { border-color: var(--accent); background: var(--panel2); }
+.logoframe.wide .tilename { font-size: 12px; max-width: 100%; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* maximize / restore, at the top right corner of the main box */
+.logoframe.wide .maxbtn { position: absolute; top: 6px; right: 8px; width: 26px; height: 26px; padding: 0; border: none; background: none; display: grid; place-items: center; z-index: 2; }
+.logoframe.wide .maxbtn:hover { background: var(--panel2); }
+.logoframe.wide .maxbtn svg.icon { width: 18px; height: 18px; stroke-width: 2; }
+.front.maxed { padding: 14px; }
+.logoframe.wide.maxed { width: calc(100vw - 28px); height: calc(100vh - 28px); max-width: none; }
+
+.logoframe.wide .tabs > button { flex: 1 1 0; min-width: 0; }
+.logoframe.wide .previewbox textarea { box-sizing: border-box; min-height: 120px; }
+.logoframe.wide .addbar button { flex: 1 1 auto; padding: 5px 8px; white-space: nowrap; }
+.logoframe.wide .sigactions { padding-top: 6px; }

@@ -1541,6 +1541,7 @@ function filesTab(leftRoot, rightRoot) {
   // shown here from memory; nothing is written to disk).
   function showFile(r) {
     if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
     preview.replaceChildren();
     const isFile = r.type === 'file';
     metaBox.replaceChildren(el('div', { class: 'meta' },
@@ -1556,7 +1557,29 @@ function filesTab(leftRoot, rightRoot) {
   }
   let blobUrl = null;
   let dispBtn = null;                // Display <-> Hide: one button, whichever applies
-  function revokeOnLeave(url) { if (blobUrl) URL.revokeObjectURL(blobUrl); blobUrl = url; }
+  let pdfDoc = null;                                    // the pdf.js document being shown (destroyed when we leave it)
+  async function drawPdf(bytes, name, shown) {
+    const pdfjs = await import('/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
+    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false, useSystemFonts: true }).promise;
+    pdfDoc = doc;
+    const box = el('div', { class: 'pdfpages', title: name });
+    shown(box);
+    const width = Math.max(200, box.clientWidth - 20);
+    for (let n = 1; n <= doc.numPages && pdfDoc === doc; n++) {
+      const page = await doc.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const ratio = window.devicePixelRatio || 1;
+      const vp = page.getViewport({ scale: width / base.width * ratio });
+      const canvas = el('canvas', { class: 'pdfpage' });
+      canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+      canvas.style.width = `${Math.floor(vp.width / ratio)}px`;
+      box.append(canvas);
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    }
+  }
+  function revokeOnLeave(url) { if (blobUrl) URL.revokeObjectURL(blobUrl); blobUrl = url; if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; } }
   async function display(r) {
     const shown = (...nodes) => { preview.replaceChildren(...nodes); if (dispBtn) dispBtn.textContent = 'Hide'; };
     await guarded(async () => {
@@ -1566,13 +1589,12 @@ function filesTab(leftRoot, rightRoot) {
         return;
       }
       if (/\.pdf$/i.test(r.path)) {
-        // The browser's own PDF viewer, fed from memory: a blob: URL that lives until we leave this view.
-        if (navigator.pdfViewerEnabled === false) {         // the browser is set to download PDFs (or has no viewer): an empty frame would only offer a download
-          shown(el('div', { class: 'resultnote', text: "This browser is set to download PDFs instead of showing them. Use Extract..., or turn on its PDF viewer (Chrome: Settings > Privacy and security > Site settings > PDF documents)." }));
-          return;
-        }
+        // Browser viewer on: its own viewer, fed from memory (a blob: URL that lives until we leave this view).
+        // Viewer off (the browser would download the file): draw the pages ourselves with the bundled pdf.js.
+        const viewerOff = navigator.pdfViewerEnabled === false;
         const pdf = await api.call('files.pdf', { virtual_path: r.path });
         const bytes = Uint8Array.from(atob(pdf.data), (c) => c.charCodeAt(0));
+        if (viewerOff) { await drawPdf(bytes, basename(r.path), shown); return; }
         const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
         revokeOnLeave(url);
         shown(el('iframe', { class: 'pdfview', src: url, title: basename(r.path) }));
@@ -1668,7 +1690,7 @@ function filesTab(leftRoot, rightRoot) {
     el('div', { class: 'head addbar' }, btn.files, btn.folder, btn.mkdir));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot(), preview));
   clearPreview();
-  tabCleanup = () => { preview.replaceChildren(); if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; } return true; };
+  tabCleanup = () => { preview.replaceChildren(); if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; } if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; } return true; };
   guarded(reload, { what: 'Listing files' });
 }
 

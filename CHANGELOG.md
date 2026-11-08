@@ -2,6 +2,11 @@
 
 ## v4.0.1 - Under development
 
+### Changed: PDF preview without the browser's viewer
+- `cl gui` (Files): when the browser's own PDF viewer is off (Firefox set to save PDFs, for example) the PDF is drawn page by
+  page on a canvas with the bundled pdf.js 4.10.38 (Apache-2.0, served from the local server, nothing fetched from the
+  internet), from memory: nothing is written to disk. With the viewer on, the browser's viewer is still used.
+
 ### Changed: luggage information
 - `cl gui` (Keyslots tab, luggage information): a "Space efficiency" row under the file size shows how much of the file is in
   use as a bar (full = nothing to reclaim) with the Compact button in the same row; compacting brings the bar back to full.

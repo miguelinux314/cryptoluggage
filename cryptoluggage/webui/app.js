@@ -222,7 +222,7 @@ function parentOf(p) { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.sli
 function kvTable(rows) {
   const shownValue = (v) => v !== undefined && v !== null && v !== '' && v !== '-';
   const body = rows.filter((r) => r && shownValue(r[1])).map(([name, value, bold]) =>
-    el('tr', {}, el('th', { text: name }), el('td', {}, bold ? el('b', { text: value }) : String(value))));
+    el('tr', {}, el('th', { text: name }), el('td', {}, value instanceof Node ? value : bold ? el('b', { text: value }) : String(value))));
   return el('table', { class: 'kv' }, el('tbody', {}, ...body));
 }
 // A text box as tall as its content (the column scrolls, not the box).
@@ -1709,11 +1709,10 @@ function keysTab(leftRoot, rightRoot) {
         el('div', { class: 'fname', text: i ? i.name : '' }),
         ...(i ? [kvTable([['Format', i.format_label || String(i.format_version)],
           ['KDF', i.kdf ? i.kdf + (i.argon2_memory_cost_kib ? ` (${Math.round(i.argon2_memory_cost_kib / 1024)} MiB, t=${i.argon2_time_cost}, p=${i.argon2_parallelism})` : '') : ''],
-          ['File size', humanSize(i.file_size_bytes)], ['Keyslots', k.data.summary],
+          ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)], ['Keyslots', k.data.summary],
           ['Unlocked with', k.data.slots.filter((x) => x.opened_this_session).map((x) => x.type).join(', ')],
           ['Rollback', k.data.rollback.status]])] : [])));
-      detail.replaceChildren(...[group(el('button', { class: 'block', text: 'Compact', onclick: compactLuggage,
-        title: 'Rewrite the file without the space freed by deleted secrets and files' }))].filter(Boolean));
+      detail.replaceChildren();
       return;
     }
     metaBox.replaceChildren(el('div', { class: 'meta' }, el('div', { class: 'fname', text: 'Keyslot ' + sl.id }),
@@ -1805,6 +1804,16 @@ function keysTab(leftRoot, rightRoot) {
       await api.call('keys.change_passphrase', { old, new: first, allow_empty: first === '' });
       await refresh(); note('Passphrase changed.');
     }, { what: 'Changing the passphrase' });
+  }
+  // "Space efficiency": how much of the file is live data (full bar = nothing to reclaim), with the Compact button in the same row.
+  function efficiencyRow(i) {
+    const size = i.file_size_bytes || 0, reclaimable = i.reclaimable_bytes || 0;
+    const fraction = size > 0 ? Math.max(0, Math.min(1, 1 - reclaimable / size)) : 1;
+    const fill = el('span', { class: 'efffill' }); fill.style.width = Math.round(fraction * 100) + '%';
+    return el('div', { class: 'effrow' },
+      el('span', { class: 'efftrack', title: `${Math.round(fraction * 100)}% of the file is in use; ${humanSize(reclaimable)} can be reclaimed` }, fill),
+      el('button', { class: 'effbtn', text: 'Compact', onclick: compactLuggage,
+        title: 'Rewrite the file without the space freed by deleted secrets and files' }));
   }
   async function compactLuggage() {
     await guarded(async () => {

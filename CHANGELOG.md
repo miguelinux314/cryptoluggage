@@ -2,6 +2,12 @@
 
 ## v4.0.1 - Under development
 
+### Changed: luggage information
+- `cl gui` (Keyslots tab, luggage information): a "Space efficiency" row under the file size shows how much of the file is in
+  use as a bar (full = nothing to reclaim) with the Compact button in the same row; compacting brings the bar back to full.
+  The separate Compact button is gone.
+- The format version is shown as just the number ("2") in the CLI (`cl info`) and in the GUI, without the release note.
+
 ### Changed: the open-luggage view, round 2 (`cl gui`)
 - The columns start at 1/3 - 2/3. The tabs (Secrets, Files, Signatures, Keyslots) are four equal-width buttons across the
   main box under the logo, with a dim neutral border. The right column is top aligned and the box for the secret (or the

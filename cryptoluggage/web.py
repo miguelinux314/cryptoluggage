@@ -380,7 +380,6 @@ class App:
                 out["webui"] = {k: info.get(k) for k in
                                   ("has_passphrase", "has_fido2", "has_tpm", "has_passkey", "passkeys", "passkey_rp_id", "pin_likely", "error")}
                 out["webui"]["empty_passphrase"] = self._empty_works
-                out["webui"]["path"] = self.webui_path
             except Exception as ex:
                 out["webui"] = {"error": f"{type(ex).__name__}: {ex}"}
         return out

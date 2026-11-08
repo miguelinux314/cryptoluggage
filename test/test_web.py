@@ -234,6 +234,15 @@ class TestGate(Base):
         status, reply, _ = self.post("/api/gate/unlock", {"method": "passphrase", "passphrase": WEBUI_PASS}, token=None)
         self.assertEqual(status, 200, reply)
 
+    def test_gate_state_does_not_publish_the_configuration_path(self):
+        """The gate state is public (any local process can GET it): the GUI luggage's path (the home directory, the
+        user name) is nothing the page needs."""
+        self.first_run()
+        self.ok("/api/session.lock")
+        state = self.get("/api/gate/state", token=None)[1]["result"]
+        self.assertNotIn("path", state["webui"])
+        self.assertNotIn(self.webui_path, json.dumps(state))
+
     def test_gate_state_tells_the_version_before_unlock(self):
         import cryptoluggage
         status, reply, _ = self.get("/api/gate/state")

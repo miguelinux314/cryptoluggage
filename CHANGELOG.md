@@ -19,6 +19,19 @@
 - Older cryptoluggage versions read these luggages: a passkey slot is an unknown slot type that simply opens nothing for
   them, and the other keyslots keep working.
 
+### Changed: passkey enrolment and unlock in the web interface
+- A passkey is enrolled in the browser first, in both "Create luggage" and "Add keyslot". If the authenticator verified you
+  (a PIN or fingerprint), nothing else is asked: no warning, no typed word. Only a touch-only passkey, which opens for anyone
+  who can use it, still shows the warning and asks for the typed word. The server asks for it only then (`confirmation_required`
+  after the page has enrolled). The "verified" flag comes from the page and cannot be proved by the server (the assertion is
+  made in the browser), like every confirmation of this API it protects against a mistake, not against a script.
+- While enrolling, the status row counts the browser prompts ("Step 1 of 3: create the passkey", ...; 2 steps when the
+  authenticator gives the secret at creation). Each step may ask for the PIN and a touch.
+- The description of the Passkey method says that a PIN or fingerprint it asks for is needed each time, and keeps the
+  extra-copy-in-memory note.
+- Unlocking a luggage (or the GUI) that has only a passkey starts the browser's passkey prompt by itself; the "Use passkey"
+  button stays for a retry. Passphrase, FIDO2 and TPM behave as before.
+
 ### Changed: web interface (security review)
 - Loading the page (`GET /`) no longer closes the open luggage: that request is public, so any web page could send it. The
   page that was reloaded (F5) tells the server with its session token (`session.fresh`), which closes the luggage and

@@ -121,8 +121,13 @@
   async function enrol(options) {
     need();
     const label = (options && options.label) || RP_NAME;
+    // Progress for the page: onStep(n, total, text) before each browser ceremony (each may ask for the PIN and a touch).
+    // The total starts at 3 (create, read the secret, confirm) and drops to 2 when the authenticator gives the secret at creation.
+    let total = 3;
+    const step = (n, text) => { try { if (options && typeof options.onStep === 'function') options.onStep(n, total, text); } catch { /* progress only */ } };
     return guarded(async () => {
       const salt = bytes(32);
+      step(1, 'create the passkey');
       const created = await navigator.credentials.create({
         publicKey: {
           rp: { id: RP_ID, name: RP_NAME },
@@ -149,13 +154,16 @@
         secret = new Uint8Array(atCreate.slice(0));
         wipe(atCreate);
         uv = userVerified(created.response.getAuthenticatorData());
+        total = 2;
       } else {
+        step(2, 'read the secret');
         const first = await assertion([id], evals, 'preferred');
         secret = new Uint8Array(first.prf.slice(0));
         wipe(first.prf);
         uv = first.uv;
       }
       // The check: a second assertion must give the same secret and the same user-verification state (the server enforces it).
+      step(total, 'confirm');
       const second = await assertion([id], evals, uv ? 'required' : 'discouraged');
       const payload = {
         credential_id: toB64(id), salt: toB64(salt), prf: secret, uv,

@@ -615,7 +615,7 @@ function unlockMethodsView(cfg) {
         touch: true, run: (value) => value ? attempt({ method: 'fido2', pin: value }, 'Unlocking...') : (errorLine.textContent = "Type the key's PIN.") }
     : { name: 'FIDO2 key (touch)', tip: 'Plug in the FIDO2 key and touch it.', action: 'Unlock', touch: true,
         run: () => attempt({ method: 'fido2' }, 'Unlocking...') });
-  if (mgr.has_passkey) methods.push({ name: 'Passkey', tip: 'Use a passkey: the browser asks for it.', action: 'Use passkey',
+  if (mgr.has_passkey) methods.push({ name: 'Passkey', tip: 'Use a passkey: the browser asks for it.', action: 'Use passkey', auto: true,
     run: async () => {
       errorLine.textContent = '';
       status('Use your passkey when the browser asks...', 0);
@@ -649,7 +649,12 @@ function unlockMethodsView(cfg) {
   if (!methods.length) choices.append(el('div', { class: 'framehint', text: 'There is no usable way to unlock this.' }));
   if (cfg.notice) errorLine.textContent = cfg.notice;
   render(el('div', { class: 'front' }, box));
-  if (methods.length === 1) showMethod(methods[0]);                // one way only: straight to its controls
+  if (methods.length === 1) {                                      // one way only: straight to its controls
+    showMethod(methods[0]);
+    // A passkey needs no typing: its ceremony starts by itself (the button stays for a retry after a cancel or an error).
+    // Passphrase, FIDO2 and TPM behave as before (a field, or the touch / TPM attempt the page already makes by itself).
+    if (methods[0].auto && !message && !cfg.notice) setTimeout(() => methods[0].run(), 0);
+  }
 }
 
 const WAYS = {
@@ -663,7 +668,7 @@ const WAYS = {
     'tpm-os': "Opens by itself with this computer's TPM. Stops working after a bootloader or Secure Boot certificate update.",
     'tpm-session': "Opens by itself with this computer's TPM until the next reboot.",
     'none': 'Opens by itself; nothing to type.',
-    'passkey': 'A passkey (security key, phone, password manager) used through this page: the browser asks for it.',
+    'passkey': 'A passkey (security key, phone, password manager) used through this page. A PIN or fingerprint it asks for is needed each time. Its secret passes through the browser and the local server (an extra copy in memory).',
   },
 };
 
@@ -793,13 +798,14 @@ function unlockSetupView(cfg) {
       params.pin = pin1.value; pin1.value = '';
     } else if (kind === 'passkey') {                              // the browser creates the passkey (PASSKEY HOOK, passkey.js)
       try {
-        status('Create the passkey when the browser asks (up to 3 prompts)', 0);
-        params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage' });
+        status('Create the passkey when the browser asks', 0);
+        params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage', onStep: (n, total, text) => status(`Step ${n} of ${total}: ${text}`, 0) });
         status('');
       } catch (err) { status(''); errorLine.textContent = err.message; return; }
     }
     create.disabled = true;
-    status('Creating...', 0, true);
+    // A passkey that verified the user (PIN or fingerprint) needs no warning; the server asks for the typed word only when it did not.
+    status(kind === 'passkey' && params.passkey && params.passkey.uv ? 'Creating (passkey + PIN or fingerprint)...' : 'Creating...', 0, true);
     if (kind.startsWith('fido2')) setTouch('wait');
     try {
       let result;
@@ -850,7 +856,8 @@ async function showFirstRun(started = false) {
       'password': ['Type a passphrase to open the GUI.'],
       'fido2-nopin': ['Plug in a FIDO2 key and touch it to open the GUI.'],
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the GUI.', 'The key must already have a PIN.'],
-      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI.', 'The browser asks for it; it works only in this page.',
+      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI. It works only in this page.',
+        'If the passkey asks for a PIN or fingerprint, that is needed each time; otherwise anyone who can use it can open the GUI.',
         'EXTRA COPY OF THE SECRET: it passes through your browser and this local web server\'s memory, and the OS network stack and the browser may also keep copies this program cannot erase.'],
       'tpm-machine': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a firmware/UEFI change.'],
       'tpm-os': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a bootloader or Secure Boot certificate update.'],
@@ -1000,7 +1007,8 @@ function createFlow() {
         'If the key is lost or reset, the data is gone for good. Add a passphrase afterwards as a way back in.'],
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the luggage.', 'The key must already have a PIN.',
         'If the key is lost or reset, the data is gone for good. Add a passphrase afterwards as a way back in.'],
-      'passkey': ['Use a passkey (security key, phone or password manager) to open the luggage.', 'Anyone who can use the passkey can open it. It works only in this page.',
+      'passkey': ['Use a passkey (security key, phone or password manager) to open the luggage. It works only in this page.',
+        'If the passkey asks for a PIN or fingerprint, that is needed each time; otherwise anyone who can use it can open it.',
         'If the passkey is lost or deleted, the data is gone for good. Add a passphrase afterwards as a way back in.',
         'EXTRA COPY OF THE SECRET: it passes through your browser and this local web server\'s memory, and the OS network stack and the browser may also keep copies this program cannot erase.'],
       'tpm-machine': ["Opens with this machine's TPM only; nothing to type.", 'Anyone who can run commands as you on this machine can open it.',
@@ -1607,12 +1615,19 @@ function keysTab(leftRoot, rightRoot) {
     await guarded(async () => {
       let r;
       if (kind === 'passkey') {           // PASSKEY HOOK 4/4 (passkey.js)
-        const warning = await api.call('keys.warning', { kind });
-        const typed = await warningDialog(warning.warning, warning.word);
-        if (typed !== warning.word) return;
-        note('Create the passkey when the browser asks (up to 3 prompts)', 0);
-        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name });
-        try { r = await api.call('keys.add', { kind, passkey, confirm: typed }); } finally { wipePasskey(passkey); }
+        // Enrol first. A passkey that verified the user (PIN or fingerprint) is added with no warning; one that did not
+        // (touch only) opens for anyone who can use it, so the server asks for the typed word and we show the warning then.
+        note('Create the passkey when the browser asks', 0);
+        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name, onStep: (n, total, text) => note(`Step ${n} of ${total}: ${text}`, 0) });
+        try {
+          try { r = await api.call('keys.add', { kind, passkey }); } catch (err) {
+            if (err.code !== 'confirmation_required') throw err;
+            note('');
+            const typed = await warningDialog(err.warning, err.word);
+            if (typed !== err.word) return;
+            r = await api.call('keys.add', { kind, passkey, confirm: typed });
+          }
+        } finally { wipePasskey(passkey); }
       } else if (kind === 'password') {
         const first = await promptText('Passphrase for the new keyslot', '', { password: true, title: 'New passphrase', yes: 'Next', acceptEmpty: true });
         if (first === null) return;

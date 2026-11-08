@@ -138,16 +138,11 @@ class TestServeMethods(ts.Base):
         self.assertEqual(reply["error"]["code"], "keyslot_error")
 
     def test_create_a_passkey_only_luggage(self):
+        # A passkey that verified the user (PIN / fingerprint, uv true) needs no typed word.
         authenticator = FakeBrowserPasskeys(uv=True)
         c = self.start()
         payload = authenticator.enrol_payload()
-        err = c.err("luggage.create", path=self.path, kind="passkey", passkey=payload)
-        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "PASSKEY"))
-        self.assertIn("NO passphrase", err["warning"])
-        self.assertFalse(os.path.exists(self.path))
-        warning = c.ok("luggage.create_warning", kind="passkey")
-        self.assertEqual(warning["word"], "PASSKEY")
-        summary = c.ok("luggage.create", path=self.path, kind="passkey", passkey=payload, confirm="PASSKEY")
+        summary = c.ok("luggage.create", path=self.path, kind="passkey", passkey=payload)
         self.assertEqual(summary["unlocked_with"], "passkey")
         slots = c.ok("keys.list")["slots"]
         self.assertEqual([s["type"] for s in slots], ["passkey"])
@@ -157,6 +152,33 @@ class TestServeMethods(ts.Base):
         self.assertFalse(info["has_passphrase"])
         self.assertTrue(info["pin_likely"] is False)
         c.ok("luggage.open", path=self.path, passkey=authenticator.unlock_payload(info["passkeys"]))
+
+    def test_a_touch_only_passkey_still_needs_the_typed_word_to_create_a_luggage(self):
+        authenticator = FakeBrowserPasskeys(uv=False)
+        c = self.start()
+        payload = authenticator.enrol_payload()
+        err = c.err("luggage.create", path=self.path, kind="passkey", passkey=payload)
+        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "PASSKEY"))
+        self.assertIn("NO passphrase", err["warning"])
+        self.assertIn("did not ask for a PIN or fingerprint", err["warning"])
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(c.ok("luggage.create_warning", kind="passkey")["word"], "PASSKEY")
+        summary = c.ok("luggage.create", path=self.path, kind="passkey", passkey=payload, confirm="PASSKEY")
+        self.assertEqual(summary["unlocked_with"], "passkey")
+
+    def test_add_keyslot_asks_for_the_word_only_when_the_passkey_did_not_verify_the_user(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        verified = FakeBrowserPasskeys(uv=True)
+        reply = c.call("keys.add", kind="passkey", passkey=verified.enrol_payload())
+        self.assertTrue(reply["ok"], reply)
+        touch_only = FakeBrowserPasskeys(uv=False)
+        err = c.err("keys.add", kind="passkey", passkey=touch_only.enrol_payload())
+        self.assertEqual((err["code"], err["word"]), ("confirmation_required", "TRUST"))
+        self.assertIn("did not ask for a PIN or fingerprint", err["warning"])
+        self.assertEqual(len(c.ok("keys.list")["slots"]), 2)          # nothing was added by the refused call
+        self.assertTrue(c.call("keys.add", kind="passkey", passkey=touch_only.enrol_payload(), confirm="TRUST")["ok"])
+        self.assertEqual(len(c.ok("keys.list")["slots"]), 3)
 
     def test_create_with_an_unstable_passkey_leaves_no_file(self):
         authenticator = FakeBrowserPasskeys()

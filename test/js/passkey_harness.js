@@ -65,16 +65,17 @@ sandbox.window = Object.assign(sandbox.window, { isSecureContext: true, PublicKe
 vm.runInContext(fs.readFileSync(__dirname + '/../../cryptoluggage/webui/passkey.js', 'utf8'), sandbox);
 const ui = sandbox.window.PasskeyUI;
 
+const steps = [];
 (async () => {
   let out;
   try {
     if (mode === 'available') out = ui.available();
-    else if (mode === 'enrol') out = await ui.enrol({ label: 'test' });
+    else if (mode === 'enrol') out = await ui.enrol({ label: 'test', onStep: (n, total, text) => steps.push(`${n}/${total} ${text}`) });
     else if (mode === 'unlock') out = await ui.getSecret(input.passkeys);
     else throw new Error('mode');
     // The page returns the secrets as byte arrays (the real transport is a framed binary body); `cl serve` takes base64 text.
     for (const name of ['prf', 'prf_check']) if (out && out[name] instanceof Uint8Array) out[name] = Buffer.from(out[name]).toString('base64');
-    process.stdout.write(JSON.stringify({ ok: true, result: out, calls }));
+    process.stdout.write(JSON.stringify({ ok: true, result: out, calls, steps }));
   } catch (err) {
     process.stdout.write(JSON.stringify({ ok: false, message: err.message, calls }));
   }

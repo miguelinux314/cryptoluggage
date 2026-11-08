@@ -54,6 +54,12 @@ class TestPasskeyPage(ts.Base):
         self.assertEqual(set(unlocked["result"]), {"credential_id", "prf"})
         self.assertEqual(c.ok("luggage.open", path=self.path, passkey=unlocked["result"])["unlocked_with"], "passkey")
 
+    def test_the_page_reports_each_step_before_its_browser_prompt(self):
+        enrolled = self.page("enrol")
+        self.assertEqual(enrolled["steps"], ["1/3 create the passkey", "2/3 read the secret", "3/3 confirm"])
+        enrolled = self.page("enrol", secretAtCreate=True)
+        self.assertEqual(enrolled["steps"], ["1/3 create the passkey", "2/2 confirm"])
+
     def test_secret_given_at_creation_saves_a_touch(self):
         enrolled = self.page("enrol", secretAtCreate=True)
         self.assertTrue(enrolled["ok"], enrolled)

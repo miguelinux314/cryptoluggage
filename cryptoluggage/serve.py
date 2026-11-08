@@ -1076,13 +1076,14 @@ class Server:
         public.pop("error", None)
         from cryptoluggage.__main__ import (_system_info_rows, _BOX_OK_STYLE, _BOX_WARN_STYLE, _BOX_ERROR_STYLE,
                                             _BOX_DEV_STYLE, _BOX_INFO_STYLE)
-        # the CLI's colour coding as a word the GUI colours: [label, value, level or None]
+        # Like `cl info`: the version rows compare with PyPI (one lookup a day, 2 s timeout) unless
+        # CRYPTOLUGGAGE_NO_UPDATE_CHECK is set. The CLI's colour coding as a word the GUI colours: [label, value, level or None]
         levels = {_BOX_OK_STYLE: "ok", _BOX_WARN_STYLE: "warn", _BOX_ERROR_STYLE: "error",
                   _BOX_DEV_STYLE: "dev", _BOX_INFO_STYLE: "info"}
         return {"slots": rows, "summary": _format_keyslot_counts(counts) if counts else "no keyslots",
                 "info": public, "rollback": self.rollback_check(),
                 "system": [[row[0], row[1], levels.get(row[2]) if len(row) > 2 else None]
-                           for row in _system_info_rows(check_updates=False)]}
+                           for row in _system_info_rows(check_updates=not os.environ.get("CRYPTOLUGGAGE_NO_UPDATE_CHECK"))]}
 
     _KEY_WARNINGS = {
         "fido2-nopin": ("Opening will need only this key and a touch (no PIN).\n"

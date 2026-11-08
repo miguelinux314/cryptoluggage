@@ -335,6 +335,33 @@ class TestPassphraseLuggage(Base):
         self.assertFalse(c.ok("sign.verify", disk_path=data, signature_path=sig)["valid"])
         self.assertEqual(c.err("sign.verify", disk_path=data, signature_path=data + ".nope")["code"], "io_error")
 
+    def test_signature_and_identity_files_are_not_written_through_a_symbolic_link(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        data = os.path.join(self.dir, "data.bin")
+        with open(data, "wb") as f:
+            f.write(b"sign me")
+        victim = os.path.join(self.dir, "victim")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        link = os.path.join(self.dir, "link.cls")
+        os.symlink(victim, link)
+        dangling = os.path.join(self.dir, "dangling.cls")
+        os.symlink(os.path.join(self.dir, "through-link"), dangling)
+        for overwrite in (False, True):
+            for target, real in ((link, victim), (dangling, os.path.join(self.dir, "through-link"))):
+                error = c.err("sign.sign", disk_path=data, signature_path=target, overwrite=overwrite)
+                self.assertEqual(error["code"], "symlink")
+                self.assertEqual(error["resolved"], os.path.realpath(real))
+        error = c.err("sign.export_identity", disk_path=link)
+        self.assertEqual(error["code"], "symlink")
+        self.assertEqual(open(victim).read(), "keep me")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "through-link")))
+        # at the resolved path the write works (and a signature there verifies)
+        resolved = os.path.join(self.dir, "through-link")
+        c.ok("sign.sign", disk_path=data, signature_path=resolved)
+        self.assertTrue(c.ok("sign.verify", disk_path=data, signature_path=resolved)["valid"])
+
     def test_sign_verify_export_and_rollback(self):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)

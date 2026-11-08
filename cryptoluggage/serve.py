@@ -30,7 +30,7 @@ import traceback
 import cryptoluggage
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
-    Luggage, PassphraseFactor, KeyslotError, BadPathException, OverwriteRefuseError,
+    Luggage, PassphraseFactor, KeyslotError, BadPathException, OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
     BadPasswordOrCorruptedException, PossibleRollbackDetected, LuggageInUseError,
     InvalidLuggageParamsError, LuggageClosedError, LuggageIntegrityError)
 from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction, Fido2NotAvailableError
@@ -73,6 +73,16 @@ class ServeError(Exception):
         self.code = code
         self.message = message
         self.data = data
+
+
+def _symlink_error(ex, retryable: bool = True) -> "ServeError":
+    """The reply for a plaintext write that met a symbolic link at its path: nothing was written. `resolved` is the real
+    absolute path; the page offers to write there (a second call, which again refuses to follow a link)."""
+    if not retryable:
+        return ServeError("io_error", f"{ex.path!r} is a symbolic link to {ex.resolved!r}; nothing was written through it. "
+                                       f"Remove the link or extract elsewhere.")
+    return ServeError("symlink", f"{ex.path!r} is a symbolic link to {ex.resolved!r}; nothing was written.",
+                      path=ex.path, resolved=ex.resolved)
 
 
 class Cancelled(ServeError):
@@ -914,8 +924,11 @@ class Server:
 
     def files_extract(self, virtual_path, disk_path, overwrite=False):
         disk_path = self._expand(disk_path)
-        self._lug().encrypted_fs.export(virtual_path=virtual_path, output_path=disk_path,
-                                        overwrite=bool(overwrite))
+        try:
+            self._lug().encrypted_fs.export(virtual_path=virtual_path, output_path=disk_path,
+                                            overwrite=bool(overwrite))
+        except SymlinkRefusedError as ex:
+            raise _symlink_error(ex, retryable=os.path.abspath(disk_path) == os.path.abspath(ex.path))
         return {"extracted": True}
 
     def files_mkdir(self, virtual_path):
@@ -1228,11 +1241,12 @@ class Server:
         record = lug.sign_identity(message)
         if signature_path is not None:
             path = os.path.expanduser(signature_path)
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
             try:
-                fd = os.open(path, flags, 0o644)
-            except FileExistsError:
+                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644)
+            except OverwriteRefuseError:
                 raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
+            except SymlinkRefusedError as ex:
+                raise _symlink_error(ex)
             except OSError as ex:
                 raise ServeError("io_error", f"Cannot write {signature_path!r}: {ex.strerror or ex}.")
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -1269,7 +1283,12 @@ class Server:
         if not lug.params.luggage_id_is_identity_key:
             raise ServeError("no_identity", "This Luggage has no ML-DSA-87 identity to export (not format_version 2).")
         target = os.path.expanduser(disk_path)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            fd = open_plaintext_for_write(target, overwrite=False, mode=0o644)
+        except SymlinkRefusedError as ex:
+            raise _symlink_error(ex)
+        except OverwriteRefuseError:
+            raise ServeError("exists", f"{disk_path!r} already exists; it is not overwritten.")
         with os.fdopen(fd, "w") as f:
             f.write(lug.params.luggage_id)
         return {"written": target}

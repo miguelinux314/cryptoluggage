@@ -627,6 +627,76 @@ class TestSessionAndRecents(Base):
         self.ok("/api/disk.write_text", {"path": target, "text": "new", "overwrite": True})
         self.assertEqual(self.ok("/api/disk.read_text", {"path": target})["text"], "new")
 
+    def test_a_write_to_a_client_path_never_goes_through_a_symbolic_link(self):
+        """disk.write_text, files.extract and sign.sign write where the user said. A symbolic link planted at that path
+        (another local user in a shared directory, say) must not redirect the plaintext, with or without overwrite: the
+        first call writes nothing and answers 'symlink' with the real path; a second call AT that real path works."""
+        victim = os.path.join(self.root, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        link = os.path.join(self.root, "link.txt")
+        os.symlink(victim, link)
+        missing = os.path.join(self.root, "created-through-link.txt")
+        dangling = os.path.join(self.root, "dangling.txt")
+        os.symlink(missing, dangling)
+        for overwrite in (False, True):
+            for target, real in ((link, victim), (dangling, missing)):
+                status, reply, _ = self.post("/api/disk.write_text", {"path": target, "text": "x", "overwrite": overwrite})
+                self.assertEqual((status, reply["error"]["code"]), (400, "symlink"), reply)
+                self.assertEqual(reply["error"]["resolved"], os.path.realpath(real))
+        self.assertEqual(open(victim).read(), "keep me")
+        self.assertFalse(os.path.exists(missing))
+        # the retry at the resolved path: an ordinary write (refused if it exists and overwrite is off)
+        self.ok("/api/disk.write_text", {"path": missing, "text": "fresh"})
+        self.assertEqual(open(missing).read(), "fresh")
+        self.assertEqual(self.post("/api/disk.write_text", {"path": victim, "text": "x"})[1]["error"]["code"], "exists")
+        self.ok("/api/disk.write_text", {"path": victim, "text": "now", "overwrite": True})
+        self.assertEqual(open(victim).read(), "now")
+        # the same for a file extracted from a luggage
+        with open(victim, "w") as f:
+            f.write("keep me")
+        os.remove(missing)
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        source = os.path.join(self.root, "in.txt")
+        with open(source, "w") as f:
+            f.write("secret text")
+        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/"})
+        for overwrite in (False, True):
+            for target, real in ((link, victim), (dangling, missing)):
+                status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": target,
+                                                                     "overwrite": overwrite})
+                self.assertEqual((status, reply["error"]["code"]), (400, "symlink"), reply)
+                self.assertEqual(reply["error"]["resolved"], os.path.realpath(real))
+        self.assertEqual(open(victim).read(), "keep me")
+        self.assertFalse(os.path.exists(missing))
+        self.ok("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": missing})
+        self.assertEqual(open(missing).read(), "secret text")
+        # a symbolic link INSIDE a folder being extracted cannot be offered as a retry (the folder was the destination)
+        self.ok("/api/files.mkdir", {"virtual_path": "/d"})
+        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/d/in.txt"})
+        out = os.path.join(self.root, "outdir")
+        os.makedirs(os.path.join(out, "d"))
+        os.symlink(victim, os.path.join(out, "d", "in.txt"))
+        status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/d", "disk_path": out, "overwrite": True})
+        self.assertEqual(reply["error"]["code"], "io_error", reply)
+        self.assertEqual(open(victim).read(), "keep me")
+
+    def test_a_link_planted_between_the_check_and_the_open_is_still_refused(self):
+        """The check and the open are not atomic by themselves: O_NOFOLLOW (and O_EXCL) close the window."""
+        from unittest import mock
+        from cryptoluggage.luggage import open_plaintext_for_write, SymlinkRefusedError
+        victim = os.path.join(self.root, "victim2.txt")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        for overwrite in (False, True):
+            target = os.path.join(self.root, f"swapped-{overwrite}.txt")
+            os.symlink(victim, target)
+            with mock.patch("cryptoluggage.luggage.os.path.islink", return_value=False):      # the "check" saw no link
+                with self.assertRaises(SymlinkRefusedError):
+                    open_plaintext_for_write(target, overwrite=overwrite)
+        self.assertEqual(open(victim).read(), "keep me")
+
     def test_an_old_manager_lug_is_renamed_to_webui_lug(self):
         config = os.path.join(self.dir, "oldcfg")
         os.makedirs(os.path.join(config, "cryptoluggage"))

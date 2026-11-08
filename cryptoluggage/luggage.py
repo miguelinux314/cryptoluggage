@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import io
 import json
+import errno
 import os
 import pickle
 import platform
@@ -72,15 +73,47 @@ class OverwriteRefuseError(Exception):
         self.name, self.path = name, path
 
 
+class SymlinkRefusedError(Exception):
+    """Raised when plaintext would be written at a path whose last component is a symbolic link. Nothing was written.
+    `path` is the path given, `resolved` the absolute real path the link leads to: the caller may offer to write there
+    (and then writes it with the same no-follow rule)."""
+
+    def __init__(self, path, resolved):
+        super().__init__(f"{path!r} is a symbolic link to {resolved!r}; nothing was written through it. "
+                         f"Give {resolved!r} as the destination if that is where it should go.")
+        self.path, self.resolved = path, resolved
+
+
+def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600) -> int:
+    """Open `path` for writing plaintext and return the file descriptor. The file lands exactly at `path`, never where a
+    symbolic link planted there points: a link as the LAST component is refused (SymlinkRefusedError), also when it
+    appears between our check and the open (O_NOFOLLOW). Without `overwrite` the open is O_EXCL, so the existence check and
+    the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual."""
+    if os.path.islink(path):
+        raise SymlinkRefusedError(path, os.path.realpath(path))
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | (os.O_TRUNC if overwrite else os.O_EXCL)
+    try:
+        return os.open(path, flags, mode)
+    except FileExistsError:
+        try:
+            planted = stat.S_ISLNK(os.lstat(path).st_mode)      # O_EXCL also fails on a link planted after the check
+        except OSError:
+            planted = False
+        if planted:
+            raise SymlinkRefusedError(path, os.path.realpath(path))
+        raise OverwriteRefuseError(os.path.basename(path), path)
+    except OSError as ex:
+        if ex.errno == errno.ELOOP:
+            raise SymlinkRefusedError(path, os.path.realpath(path))
+        raise
+
+
 def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
-    """Write data to path with 0o600 permissions.
+    """Write data to path with 0o600 permissions (see open_plaintext_for_write for the symbolic link rule).
     :param overwrite: if False (the default) and path already exists, raise
       OverwriteRefuseError instead of overwriting it.
     """
-    if not overwrite and os.path.exists(path):
-        raise OverwriteRefuseError(os.path.basename(path), path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(path, flags, 0o600)
+    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600)
     with os.fdopen(fd, "wb") as output_file:
         output_file.write(data)
 
@@ -2346,7 +2379,9 @@ class EncryptedFS(model.Dir):
         :param overwrite: if False (the default), refuse to overwrite any existing plaintext
           file this export would write to. Written files are created with mode 0o600.
         """
-        output_path = os.path.realpath(os.path.expanduser(output_path))
+        # abspath, not realpath: a symbolic link as the LAST component of the destination must stay visible, so that
+        # open_plaintext_for_write can refuse it (a link in a parent directory is still followed as usual).
+        output_path = os.path.abspath(os.path.expanduser(output_path))
         while virtual_path and virtual_path[0] == os.sep:
             virtual_path = virtual_path[1:]
         print(f"Exporting {virtual_path or '/'} into {output_path}...")

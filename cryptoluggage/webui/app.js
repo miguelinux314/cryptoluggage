@@ -118,6 +118,22 @@ function rightPanel({ title, text, label, note, input = false, initial = '', pas
     (field || panel.querySelector('button:not([disabled])'))?.focus();
   });
 }
+// A plaintext write that met a symbolic link at its path wrote NOTHING and answered 'symlink' with the real path the link
+// leads to. Say so and, if the user agrees, run the write again at that path (the server again refuses to follow a link
+// there). `attempt(path)` does one write (and may ask its own questions); it returns false when the user declined.
+// Resolves to the path finally written, or null when the user declined.
+async function writeFollowingLink(path, attempt) {
+  for (;;) {
+    try {
+      if ((await attempt(path)) === false) return null;
+      return path;
+    } catch (err) {
+      if (err.code !== 'symlink' || !err.resolved) throw err;
+      if (!(await confirmDialog(`${path} is a link to ${err.resolved}.\nWrite to ${err.resolved} instead?`, { yes: 'Write there' }))) return null;
+      path = err.resolved;
+    }
+  }
+}
 function confirmDialog(text, { yes = 'OK', danger = false, title = 'Please confirm' } = {}) {
   if (rightIsLive()) return rightPanel({ title, text, yes, danger, kind: 'confirm' });
   return modal((close) => el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box', text }),
@@ -293,12 +309,13 @@ const api = {
   saveTextFile: async (name, text) => {
     const path = await promptText('Save as (path)', (state.root || '.') + '/' + name, { title: 'Save' });
     if (!path) return null;
-    try { await http('POST', '/api/disk.write_text', { path, text }); } catch (err) {
-      if (err.code !== 'exists') throw err;
-      if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return null;
-      await http('POST', '/api/disk.write_text', { path, text, overwrite: true });
-    }
-    return path;
+    return writeFollowingLink(path, async (target) => {
+      try { await http('POST', '/api/disk.write_text', { path: target, text }); } catch (err) {
+        if (err.code !== 'exists') throw err;
+        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+        await http('POST', '/api/disk.write_text', { path: target, text, overwrite: true });
+      }
+    });
   },
   loadTextFile: async () => {
     const path = await promptText('Path of the file to load', (state.root || '') + '/', { title: 'Load' });
@@ -1413,12 +1430,15 @@ function filesTab(leftRoot, rightRoot) {
       if (!chosen.path) return;
       const dest = file ? chosen.path : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
       f.lastDir = file ? dirname(dest) : chosen.path;
-      try { await api.call('files.extract', { virtual_path: r.path, disk_path: dest, overwrite: file }); } catch (err) {
-        if (err.code !== 'exists') throw err;
-        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return;
-        await api.call('files.extract', { virtual_path: r.path, disk_path: dest, overwrite: true });
-      }
-      note(`Extracted to ${dest}.`);
+      const written = await writeFollowingLink(dest, async (target) => {
+        try { await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: file }); } catch (err) {
+          if (err.code !== 'exists') throw err;
+          if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+          await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: true });
+        }
+      });
+      if (written === null) return;
+      note(`Extracted to ${written}.`);
     }, { what: 'Extracting' });
   }
   async function mkdir() {
@@ -1635,13 +1655,16 @@ function signaturesTab(leftRoot, rightRoot) {
     const out = result();
     const sign = el('button', { text: 'Sign', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the file to sign and the signature file to write.');
-      const call = (overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: sig.value.trim(), overwrite });
-      try { await call(false); } catch (err) {
-        if (err.code !== 'exists') throw err;
-        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return;
-        await call(true);
-      }
-      out.className = 'sigresult okmsg'; out.textContent = `Signature written to ${sig.value.trim()}.`;
+      const call = (target, overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: target, overwrite });
+      const written = await writeFollowingLink(sig.value.trim(), async (target) => {
+        try { await call(target, false); } catch (err) {
+          if (err.code !== 'exists') throw err;
+          if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+          await call(target, true);
+        }
+      });
+      if (written === null) return;
+      out.className = 'sigresult okmsg'; out.textContent = `Signature written to ${written}.`;
     }, { what: 'Signing' }) });
     return [el('div', { class: 'fname', text: 'Sign a file' }),
       el('div', { class: 'muted', text: "With this luggage's identity." }),

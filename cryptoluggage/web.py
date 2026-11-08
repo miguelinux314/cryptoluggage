@@ -34,7 +34,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
-from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY_PARAM_KEYS
+from cryptoluggage.luggage import OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write
+from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY_PARAM_KEYS, _symlink_error
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
@@ -765,7 +766,7 @@ class App:
                     except Exception:
                         reply["result"]["empty_passphrase"] = False
         except ServeError as ex:
-            reply = _error(ex.code, ex.message)
+            reply = _error(ex.code, ex.message, **ex.data)
         self.debug(f"{method} {'ok' if reply['ok'] else reply['error']['code']}")
         if reply["ok"]:
             return 200, reply
@@ -783,11 +784,12 @@ def write_text(path: str, text, overwrite: bool = False) -> dict:
     if not isinstance(text, str):
         raise ServeError("bad_params", "text must be a string.")
     path = os.path.expanduser(path)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
     try:
-        fd = os.open(path, flags, 0o600)
-    except FileExistsError:
+        fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o600)
+    except OverwriteRefuseError:
         raise ServeError("exists", f"{path!r} already exists; it is not overwritten.")
+    except SymlinkRefusedError as ex:
+        raise _symlink_error(ex)
     except OSError as ex:
         raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:

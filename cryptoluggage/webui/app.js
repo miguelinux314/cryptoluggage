@@ -1678,7 +1678,9 @@ function signaturesTab(leftRoot, rightRoot) {
 // ---------------------------------------------------------------- start
 (async function start() {
   if (token) {
-    try { await enterSession(); return; } catch { setToken(null); }
+    // This tab was reloaded and has forgotten its luggage: tell the server to close it (it needs the session token, so
+    // a page or process that merely reaches the port cannot).
+    try { await http('POST', '/api/session.fresh', {}); await enterSession(); return; } catch { setToken(null); }
   }
   showGate();
 })();

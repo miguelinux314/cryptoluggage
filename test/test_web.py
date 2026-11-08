@@ -535,13 +535,41 @@ class TestSessionAndRecents(Base):
         self.assertNotIn(b.encode(), open(self.webui_path, "rb").read())      # encrypted at rest
 
     def test_reloading_the_page_closes_the_open_luggage(self):
+        """F5: the page, which kept its session token in sessionStorage, tells the server (session.fresh) that it forgot
+        its luggage. Loading / itself changes nothing."""
         path = self.make_luggage("a.lug")
         self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
         self.assertEqual(self.ok("/api/luggage.info", {"path": path})["name"], "a.lug")
-        self.assertEqual(self.get("/")[0], 200)          # F5: the page is loaded again
+        self.assertEqual(self.get("/")[0], 200)                       # the page is served ...
+        self.assertEqual(self.ok("/api/secrets.list", {}), [])        # ... and the luggage is still open
+        self.assertEqual(self.ok("/api/session.fresh", {}), {})       # the page announces itself
         self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
         # it can be opened again straight away, and the GUI session is still valid
         self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})["name"], "a.lug")
+
+    def test_nobody_without_the_token_can_close_the_open_luggage(self):
+        """GET / is public: any web page can make a browser send it (<img src=http://localhost:PORT/>, a link, an
+        iframe), with any Sec-Fetch headers. None of that, and no tokenless call, closes the user's luggage."""
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        for headers in ({}, {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"},
+                        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"},
+                        {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}):
+            self.assertEqual(self.get("/", headers=headers, token=None)[0], 200, headers)
+            self.assertEqual(self.ok("/api/secrets.list", {}), [], headers)        # still open
+        status, reply, _ = self.post("/api/session.fresh", {}, token=None)
+        self.assertEqual((status, reply["error"]["code"]), (401, "unauthorized"))
+        status, reply, _ = self.post("/api/session.fresh", {}, token="not-the-token")
+        self.assertEqual(status, 401)
+        self.assertEqual(self.ok("/api/secrets.list", {}), [])
+
+    def test_a_new_session_never_inherits_an_open_luggage(self):
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.ok("/api/session.lock")
+        self.clock.t += 10
+        self.assertEqual(self.unlock()[0], 200)
+        self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
 
     def test_general_settings_persist_in_the_webui_luggage(self):
         self.assertEqual(self.ok("/api/settings.get", {}), {})

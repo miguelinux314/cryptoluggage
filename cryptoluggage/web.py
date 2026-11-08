@@ -336,6 +336,12 @@ class App:
             self.token = _secrets.token_urlsafe(32)          # 256 bits
             self.last_activity = self.clock()
             self.session_hub.clear()
+            previous, self._session = self._session, None
+            if previous is not None:             # a new session never inherits an open luggage
+                try:
+                    previous.close()
+                except Exception:
+                    pass
             self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
             self.gate_hub.clear()
             return {"token": self.token, "idle_seconds": self.session_idle}
@@ -975,8 +981,9 @@ def make_handler(app: App):
 
             # Public: static files of the page, and the gate API.
             if verb == "GET" and route in STATIC_FILES:
-                if route == "/":
-                    app.close_luggage()          # loading the page itself (F5, a new tab): the page starts afresh
+                # Serving the page changes nothing: this GET is public, so any web page could make a browser send it (an
+                # <img src="http://localhost:PORT/">). The page that is reloaded closes its own luggage afterwards, with its
+                # session token (POST /api/session.fresh).
                 return self._static(route)
             if (verb, route) in PUBLIC_API:
                 return self._gate(verb, route, query, body)
@@ -998,6 +1005,11 @@ def make_handler(app: App):
                     return self._send_json(status, reply)
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
+            if name == "session.fresh":
+                # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
+                # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
+                app.close_luggage()
+                return self._send_json(200, {"ok": True, "result": {}})
             status, reply = app.session_call(name, body)
             for value in body.values():          # a passkey secret lives in a nested object: empty that too
                 if isinstance(value, dict):

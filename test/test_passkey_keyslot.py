@@ -449,6 +449,36 @@ class TestRoamingKeyFromTheCli(Base):
         self.lug = Luggage(self.path, passphrase=bytearray(PASS.encode()), try_fido2=False, try_tpm=False)
         self.assertEqual(self.lug._unlocked_slot_type, "passphrase")
 
+    def test_pin_protected_key_enrols_and_opens_a_passkey_slot_from_the_cli(self):
+        """A security key with a PIN: `key add --passkey` enrols with user verification (like a browser's "preferred"),
+        the label records it, and opening asks for the PIN once (python-fido2 pre-flights the allow list with the same
+        PIN token: the software authenticator must accept that, as real keys do)."""
+        from cryptoluggage.__main__ import CliFido2Interaction
+
+        class Pin(CliFido2Interaction):
+            def __init__(self):
+                super().__init__()
+                self.asked = 0
+
+            def request_pin(self, permissions, rp_id):
+                self.asked += 1
+                return "1234"
+
+        device = FakeCtap2Device(pin="1234")
+        enrol = Pin()
+        factor = PasskeyDeviceFactor(interaction=enrol, device=device).enrol_credential()
+        self.assertTrue(factor.uv)
+        slot_id = self.lug.enroll_keyslot(factor)
+        factor.clear()
+        self.assertEqual([s for s in self.lug.list_keyslots() if s["slot_id"] == slot_id][0]["uv"], "required")
+        self.assertEqual(Luggage.public_passkeys(self.path)[0]["uv"], True)
+        self.lug.close()
+        opening = Pin()
+        self.lug = Luggage(self.path, passphrase=None, try_fido2=True, try_tpm=False, fido2_interaction=opening,
+                           fido2_device=device)
+        self.assertEqual(self.lug._unlocked_slot_id, slot_id)
+        self.assertEqual(device.pin_retries, 8)                     # no wrong guess was recorded
+
     def test_key_without_prf_support_cannot_enrol_from_the_cli(self):
         from cryptoluggage.__main__ import CliFido2Interaction
         device = FakeCtap2Device()

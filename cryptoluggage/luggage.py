@@ -2962,7 +2962,8 @@ class Luggage:
           and never for format_version 1). If True, compact unconditionally, bypassing both
           checks; works for every format_version.
         :return: {"compacted": bool, "size_before": int, "size_after": int,
-          "reclaimable_before": int} - size_after equals size_before when nothing was done.
+          "reclaimable_before": int} - size_after equals size_before when nothing was done
+          (including when force=True and the rebuilt copy would not have been smaller: the file is kept).
 
         Atomicity (the whole point of doing it this way) uses this project's *other*
         established atomicity pattern - temp file + os.replace() - rather than a single sqlite
@@ -3014,6 +3015,13 @@ class Luggage:
                 raise LuggageIntegrityError(
                     f"The compacted copy of {self.path} failed PRAGMA integrity_check "
                     f"({integrity!r}). Nothing was replaced - the original file is untouched.")
+
+            # VACUUM rebuilds every b-tree and is not idempotent: on a file with nothing (or almost nothing) to
+            # reclaim, the rebuilt copy can come out a page or two LARGER (seen: 12.5 MiB -> 12.5 MiB, -8192 B).
+            # Swapping it in would make the file bigger, so keep the original when the copy is not smaller.
+            if os.path.getsize(tmp_path) >= size_before:
+                return {"compacted": False, "size_before": size_before, "size_after": size_before,
+                        "reclaimable_before": reclaimable_before}
 
             # Carry the original's permission bits over rather than whatever mkdtemp's 0700
             # parent plus sqlite's own umask handling happened to produce.

@@ -2,6 +2,20 @@
 
 ## v4.0.1 - Under development
 
+### Changed: secrets view, keyslots view, compaction
+- `cl gui` (Secrets): while a secret is shown read-only, "name:" in every "name: value" line is accented and clickable;
+  a click copies the value to the clipboard (cleared after the same delay as Copy user / Copy pass). The tree-view icon
+  looks like a tree. "+ New folder" is now "+ Folder".
+- `cl gui` (Keyslots): the Rollback row is coloured like the CLI (green "valid", red "invalid", amber "not present"); the
+  System table is coloured with the CLI's codes; the keyslot details no longer show "Difficulty" (it stays in the strength
+  bars and in `cl key list`) nor "Opened this session"; the Back button floats to the bottom of the right column. The
+  "Compacted" message is green.
+- PDFs in the Files tab are always drawn by the bundled pdf.js (Firefox set to "Save File" still offered a download
+  because `navigator.pdfViewerEnabled` does not reflect that setting).
+- Compaction never makes the file bigger: VACUUM is not idempotent and could rebuild an already compact file a page or two
+  larger ("12.5 MiB -> 12.5 MiB (-8192 B reclaimed)"); the original is now kept in that case and reported as nothing to
+  reclaim.
+
 ### Changed: PDF preview without the browser's viewer
 - `cl gui` (Files): when the browser's own PDF viewer is off (Firefox set to save PDFs, for example) the PDF is drawn page by
   page on a canvas with the bundled pdf.js 4.10.38 (Apache-2.0, served from the local server, nothing fetched from the

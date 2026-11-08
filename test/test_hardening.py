@@ -8218,6 +8218,29 @@ class TestCompaction(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_compacting_again_never_makes_the_file_bigger(self):
+        """VACUUM is not idempotent: re-compacting an already compact file can rebuild it a page larger. The
+        original is then kept, and the reported size never grows."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with self._no_auto_compaction():
+                l = self._make_churned_luggage(path, password, 2)
+            try:
+                self.assertTrue(l.compact(force=True)["compacted"])
+                for _ in range(6):
+                    before = os.path.getsize(path)
+                    result = l.compact(force=True)
+                    self.assertLessEqual(result["size_after"], result["size_before"])
+                    self.assertLessEqual(os.path.getsize(path), before)
+                    if not result["compacted"]:
+                        self.assertEqual(os.path.getsize(path), before)
+            finally:
+                l.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_luggage_stays_writable_after_a_compaction(self):
         """The connection held across os.replace() is silently write-broken unless it is
         closed and reopened - so exercise a write, not just a read, afterwards."""

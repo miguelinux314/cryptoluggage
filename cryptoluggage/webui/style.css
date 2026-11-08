@@ -365,3 +365,9 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .pdfpages::-webkit-scrollbar-track { background: var(--line); border-radius: 7px; }
 .pdfpages::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 7px; }
 .pdfpages canvas.pdfpage { flex: none; max-width: 100%; border: 1px solid var(--accent); background: #fff; }
+.secretview { text-align: left; background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; overflow: auto; user-select: text; }
+.secretview .svline { white-space: pre; min-height: 1.2em; }
+.secretview .svkey { color: var(--accent); cursor: pointer; }
+.secretview .svkey:hover { text-decoration: underline; }
+.lv-ok { color: var(--ok); } .lv-warn { color: var(--warn); } .lv-error { color: var(--bad); } .lv-dev { color: #cc66cc; } .lv-info { color: #3399ff; }
+.backslot { margin-top: auto; width: 100%; }

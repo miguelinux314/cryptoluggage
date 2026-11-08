@@ -6,7 +6,7 @@
 - `cl gui`: the maximize button now really widens and heightens the main box (it came out narrower than the normal size on wide windows).
 - `cl gui` (Secrets): while a secret is shown read-only, "name:" in every "name: value" line is accented and clickable;
   a click copies the value to the clipboard (cleared after the same delay as Copy user / Copy pass). The tree-view icon
-  looks like a tree. "+ New folder" is now "+ Folder".
+  looks like a tree. "+ New folder" is now "+ Folder" (creates an empty folder) and the import button "+ Folder..." is "+ Dir...".
 - `cl gui` (Keyslots): the Rollback row is coloured like the CLI (green "valid", red "invalid", amber "not present"); the
   System table is coloured with the CLI's codes; the keyslot details no longer show "Difficulty" (it stays in the strength
   bars and in `cl key list`) nor "Opened this session"; the Back button floats to the bottom of the right column. The

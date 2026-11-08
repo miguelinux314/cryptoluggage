@@ -371,3 +371,4 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .secretview .svkey:hover { text-decoration: underline; }
 .lv-ok { color: var(--ok); } .lv-warn { color: var(--warn); } .lv-error { color: var(--bad); } .lv-dev { color: #cc66cc; } .lv-info { color: #3399ff; }
 .backslot { margin-top: auto; width: 100%; }
+.front.maxed { margin: 0; width: 100%; }      /* margin:auto in the column flex shrink-wrapped it, so "maximized" came out narrower than normal */

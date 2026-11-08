@@ -1246,6 +1246,7 @@ function secretsTab(leftRoot, rightRoot) {
     // as secrets are selected, shown or hidden. While hidden it is empty and disabled.
     editor.disabled = !on || s.mode === 'hidden';
     editor.placeholder = !on ? 'No secret selected.' : s.mode === 'hidden' ? 'The secret is hidden. Press Show to display it.' : '';
+    editor.style.visibility = on && s.mode === 'hidden' ? 'hidden' : '';       // hidden secret: no box at all (its room stays reserved)
     editor.readOnly = s.mode !== 'edit';
     b.editBar.style.display = on && edit ? 'flex' : 'none';
     b.save.disabled = !dirty(); b.revert.disabled = !dirty();
@@ -1566,6 +1567,10 @@ function filesTab(leftRoot, rightRoot) {
       }
       if (/\.pdf$/i.test(r.path)) {
         // The browser's own PDF viewer, fed from memory: a blob: URL that lives until we leave this view.
+        if (navigator.pdfViewerEnabled === false) {         // the browser is set to download PDFs (or has no viewer): an empty frame would only offer a download
+          shown(el('div', { class: 'resultnote', text: "This browser is set to download PDFs instead of showing them. Use Extract..., or turn on its PDF viewer (Chrome: Settings > Privacy and security > Site settings > PDF documents)." }));
+          return;
+        }
         const pdf = await api.call('files.pdf', { virtual_path: r.path });
         const bytes = Uint8Array.from(atob(pdf.data), (c) => c.charCodeAt(0));
         const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
@@ -1633,10 +1638,10 @@ function filesTab(leftRoot, rightRoot) {
     }, { what: 'Deleting' });
   }
   const btn = {};
-  btn.files = el('button', { text: 'Import files...', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } });
-  btn.folder = el('button', { text: 'Import folder...', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
+  btn.files = el('button', { text: '+ Files...', title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } });
+  btn.folder = el('button', { text: '+ Folder...', title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
-  btn.mkdir = el('button', { text: 'New folder', onclick: mkdir });
+  btn.mkdir = el('button', { text: '+ New folder', title: 'Create an empty folder in the luggage', onclick: mkdir });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });
   btn.del = el('button', { class: 'danger', text: 'Delete', onclick: del });
   function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }

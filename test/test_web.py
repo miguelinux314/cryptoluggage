@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import os
+os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")        # no PyPI lookups from the tests
 import shutil
 import socket
 import stat

@@ -34,11 +34,19 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
-from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY_PARAM_KEYS
+from cryptoluggage.luggage import OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write
+from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY_PARAM_KEYS, _symlink_error
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
 MAX_BODY_BYTES = 4 * 1024 * 1024
+# A request that carries passkey secrets does not put them in the JSON text: the body is "4 bytes (big endian) = length of
+# the JSON part", the JSON part (no secret in it; "_bin" maps each secret's name to [offset, length] in the raw part), then
+# the raw secrets. The server reads the raw part straight into a bytearray and zeroes it as soon as the request is done.
+# This narrows where a secret can linger; it does not remove it: the kernel's socket buffers, the HTTP server's read buffer
+# and the browser's memory may still hold copies that this process cannot zero.
+FRAMED_MEDIA = "application/vnd.cryptoluggage.framed"
+FRAMED_SECRETS = {"passkey.prf": ("passkey", "prf"), "passkey.prf_check": ("passkey", "prf_check")}
 SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
@@ -336,6 +344,12 @@ class App:
             self.token = _secrets.token_urlsafe(32)          # 256 bits
             self.last_activity = self.clock()
             self.session_hub.clear()
+            previous, self._session = self._session, None
+            if previous is not None:             # a new session never inherits an open luggage
+                try:
+                    previous.close()
+                except Exception:
+                    pass
             self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
             self.gate_hub.clear()
             return {"token": self.token, "idle_seconds": self.session_idle}
@@ -380,7 +394,6 @@ class App:
                 out["webui"] = {k: info.get(k) for k in
                                   ("has_passphrase", "has_fido2", "has_tpm", "has_passkey", "passkeys", "passkey_rp_id", "pin_likely", "error")}
                 out["webui"]["empty_passphrase"] = self._empty_works
-                out["webui"]["path"] = self.webui_path
             except Exception as ex:
                 out["webui"] = {"error": f"{type(ex).__name__}: {ex}"}
         return out
@@ -759,7 +772,7 @@ class App:
                     except Exception:
                         reply["result"]["empty_passphrase"] = False
         except ServeError as ex:
-            reply = _error(ex.code, ex.message)
+            reply = _error(ex.code, ex.message, **ex.data)
         self.debug(f"{method} {'ok' if reply['ok'] else reply['error']['code']}")
         if reply["ok"]:
             return 200, reply
@@ -777,11 +790,12 @@ def write_text(path: str, text, overwrite: bool = False) -> dict:
     if not isinstance(text, str):
         raise ServeError("bad_params", "text must be a string.")
     path = os.path.expanduser(path)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
     try:
-        fd = os.open(path, flags, 0o600)
-    except FileExistsError:
+        fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o600)
+    except OverwriteRefuseError:
         raise ServeError("exists", f"{path!r} already exists; it is not overwritten.")
+    except SymlinkRefusedError as ex:
+        raise _symlink_error(ex)
     except OSError as ex:
         raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -929,6 +943,53 @@ def make_handler(app: App):
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other
 
+        _secret_buffers = ()
+
+        def _read_framed(self, length):
+            """(body, problem) for a framed request (see FRAMED_MEDIA). The raw part is read into one bytearray, each secret
+            is moved into its own bytearray inside the parameters, and the framing buffer is zeroed at once; the
+            secrets are zeroed when the request is done (_dispatch), whatever happened to it. A malformed frame is a
+            plain 400: it never reaches the unlock throttle."""
+            if length < 5:
+                return None, "Bad frame."
+            size = int.from_bytes(self.rfile.read(4), "big")
+            if size < 2 or size > length - 4:
+                return None, "Bad frame."
+            head = self.rfile.read(size)
+            tail = bytearray(length - 4 - size)
+            view, got = memoryview(tail), 0
+            try:
+                while got < len(tail):
+                    count = self.rfile.readinto(view[got:])
+                    if not count:
+                        return None, "Bad frame."
+                    got += count
+                try:
+                    body = json.loads(head.decode("utf-8"))
+                except ValueError:
+                    return None, "Not valid JSON."
+                if not isinstance(body, dict):
+                    return None, "A JSON object is required."
+                spec = body.pop("_bin", {})
+                if not isinstance(spec, dict) or not set(spec) <= set(FRAMED_SECRETS):
+                    return None, "Bad frame."
+                made = self._secret_buffers = []        # zeroed by _dispatch, also when this frame is refused half way
+                for name, place in spec.items():
+                    if not (isinstance(place, list) and len(place) == 2 and all(type(v) is int and v >= 0 for v in place)
+                            and place[0] + place[1] <= len(tail)):
+                        return None, "Bad frame."
+                    parent, field = FRAMED_SECRETS[name]
+                    target = body.get(parent)
+                    if not isinstance(target, dict) or field in target:
+                        return None, "Bad frame."
+                    secret = bytearray(tail[place[0]:place[0] + place[1]])
+                    made.append(secret)
+                    target[field] = secret
+                return body, None
+            finally:
+                view.release()
+                tail[:] = bytes(len(tail))
+
         def _dispatch(self, verb):
             try:
                 self._handle(verb)
@@ -942,6 +1003,10 @@ def make_handler(app: App):
                     self._deny(500, "internal", "Internal error.")
                 except Exception:
                     pass
+            finally:
+                for buf in self._secret_buffers:
+                    buf[:] = bytes(len(buf))
+                self._secret_buffers = ()
 
         def _handle(self, verb):
             host = self.headers.get("Host")
@@ -955,7 +1020,7 @@ def make_handler(app: App):
             body = {}
             if verb == "POST":
                 media = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                if media != "application/json":
+                if media not in ("application/json", FRAMED_MEDIA):
                     return self._deny(415, "bad_content_type", "JSON required.")
                 try:
                     length = int(self.headers.get("Content-Length", ""))
@@ -963,20 +1028,26 @@ def make_handler(app: App):
                     return self._deny(411, "length_required", "Content-Length required.")
                 if length < 0 or length > MAX_BODY_BYTES:
                     return self._deny(413, "too_large", "Request body too large.")
-                raw = self.rfile.read(length)
-                try:
-                    body = json.loads(raw.decode("utf-8")) if raw else {}
-                except ValueError:
-                    return self._deny(400, "bad_request", "Not valid JSON.")
-                if not isinstance(body, dict):
-                    return self._deny(400, "bad_request", "A JSON object is required.")
+                if media == FRAMED_MEDIA:
+                    body, problem = self._read_framed(length)
+                    if problem:
+                        return self._deny(400, "bad_request", problem)
+                else:
+                    raw = self.rfile.read(length)
+                    try:
+                        body = json.loads(raw.decode("utf-8")) if raw else {}
+                    except ValueError:
+                        return self._deny(400, "bad_request", "Not valid JSON.")
+                    if not isinstance(body, dict):
+                        return self._deny(400, "bad_request", "A JSON object is required.")
             if route != "/api/events" and route != "/api/gate/events":
                 app.last_request = app.clock()
 
             # Public: static files of the page, and the gate API.
             if verb == "GET" and route in STATIC_FILES:
-                if route == "/":
-                    app.close_luggage()          # loading the page itself (F5, a new tab): the page starts afresh
+                # Serving the page changes nothing: this GET is public, so any web page could make a browser send it (an
+                # <img src="http://localhost:PORT/">). The page that is reloaded closes its own luggage afterwards, with its
+                # session token (POST /api/session.fresh).
                 return self._static(route)
             if (verb, route) in PUBLIC_API:
                 return self._gate(verb, route, query, body)
@@ -998,6 +1069,11 @@ def make_handler(app: App):
                     return self._send_json(status, reply)
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
+            if name == "session.fresh":
+                # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
+                # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
+                app.close_luggage()
+                return self._send_json(200, {"ok": True, "result": {}})
             status, reply = app.session_call(name, body)
             for value in body.values():          # a passkey secret lives in a nested object: empty that too
                 if isinstance(value, dict):

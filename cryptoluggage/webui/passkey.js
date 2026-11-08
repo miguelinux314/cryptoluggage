@@ -3,16 +3,20 @@
 //
 // A passkey keyslot gets its secret from the WebAuthn `prf` extension: the authenticator (a security key, this device's
 // platform authenticator, or a synced passkey: whatever the browser offers) computes 32 bytes from a per-slot random
-// salt, the page sends them to the local server (loopback only, over the same API as everything else) and the server
-// derives the key-encryption key. The relying party id is "localhost", so the page must be open as
+// salt, the page sends them to the local server (loopback only, over the same API as everything else, as raw bytes after
+// the JSON part: see http() in app.js) and the server derives the key-encryption key. The secret is kept in Uint8Arrays
+// that the caller wipes with PasskeyUI.wipe(payload) when the request is done. That narrows where it lingers; it does not
+// remove it: the browser, the kernel's socket buffers and the server's read buffer may still hold copies. The relying party id is "localhost", so the page must be open as
 // http://localhost:<port>/ (not the IP address). No innerHTML, no inline script, nothing stored in the browser.
 //
 //   PasskeyUI.available()                 -> { ok, reason }  whether a ceremony can run here
 //   await PasskeyUI.enrol({ label })      -> payload for keys.add / luggage.create / gate first_run ("passkey" param):
 //                                            { credential_id, salt, prf, uv, prf_check, uv_check, attachment }
+//                                            (prf and prf_check are Uint8Arrays; the rest is text/booleans)
 //                                            Refuses (throws) when the authenticator has no PRF support: nothing to undo.
-//   await PasskeyUI.getSecret(passkeys)   -> { credential_id, prf } for luggage.open / gate unlock ("passkey" param);
+//   await PasskeyUI.getSecret(passkeys)   -> { credential_id, prf (Uint8Array) } for luggage.open / gate unlock ("passkey" param);
 //                                            `passkeys` is the public list from luggage.info or the gate state.
+//   PasskeyUI.wipe(payload)               -> zero the secret bytes of a payload from enrol/getSecret (call it when done)
 // Errors thrown here carry a ready-to-show sentence in .message.
 
 (function () {
@@ -104,7 +108,7 @@
     return guarded(async () => {
       const got = await assertion(ids, evals, userVerification);
       const used = passkeys.find((p) => toB64(fromB64(p.credential_id)) === toB64(got.id));
-      const result = { credential_id: toB64(got.id), prf: toB64(got.prf) };
+      const result = { credential_id: toB64(got.id), prf: new Uint8Array(asView(got.prf)) };      // a copy we can wipe
       wipe(got.prf);
       if (used && typeof used.uv === 'boolean' && used.uv !== got.uv) {
         throw fail('The authenticator verified you differently than when this passkey was added (a PIN or fingerprint was ' +
@@ -143,6 +147,7 @@
       const atCreate = ext.results && ext.results.first;
       if (atCreate && atCreate.byteLength === PRF_BYTES && typeof created.response.getAuthenticatorData === 'function') {
         secret = new Uint8Array(atCreate.slice(0));
+        wipe(atCreate);
         uv = userVerified(created.response.getAuthenticatorData());
       } else {
         const first = await assertion([id], evals, 'preferred');
@@ -153,15 +158,21 @@
       // The check: a second assertion must give the same secret and the same user-verification state (the server enforces it).
       const second = await assertion([id], evals, uv ? 'required' : 'discouraged');
       const payload = {
-        credential_id: toB64(id), salt: toB64(salt), prf: toB64(secret), uv,
-        prf_check: toB64(second.prf), uv_check: second.uv,
+        credential_id: toB64(id), salt: toB64(salt), prf: secret, uv,
+        prf_check: new Uint8Array(asView(second.prf)), uv_check: second.uv,
         attachment: created.authenticatorAttachment === 'platform' || created.authenticatorAttachment === 'cross-platform'
           ? created.authenticatorAttachment : null,
       };
-      wipe(secret); wipe(second.prf);
+      wipe(second.prf);
       return payload;
     });
   }
 
-  window.PasskeyUI = { RP_ID, available, enrol, getSecret, describe };
+  // Zero the secret bytes of a payload (after the request that carried them is done, or was abandoned).
+  function wipePayload(payload) {
+    if (!payload) return;
+    for (const name of ['prf', 'prf_check']) if (payload[name] instanceof Uint8Array) wipe(payload[name]);
+  }
+
+  window.PasskeyUI = { RP_ID, available, enrol, getSecret, describe, wipe: wipePayload };
 })();

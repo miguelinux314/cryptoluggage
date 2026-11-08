@@ -1782,6 +1782,7 @@ class CliFido2Interaction(Fido2Interaction):
         "check": "again, to check the new credential",
         "enrol": "to add it to this Luggage",
         "verify": "to check that it opens this Luggage on its own",
+        "compare": "once more, touch only, to check that the PIN really protects the slot",
     }
 
     def __init__(self):
@@ -2802,7 +2803,7 @@ class Main:
     def add_key(self, password: bool = False, fido2_nopin: bool = False,
                 fido2_pin: bool = False, tpm_machine: bool = False,
                 tpm_os: bool = False, tpm_session: bool = False,
-                no_auth: bool = False, passkey: bool = False) -> bool:
+                no_auth: bool = False, passkey: bool = False, touch_only: bool = False) -> bool:
         """Add a key: a password (a passphrase you type), a FIDO2 hardware security key (touch
         only, or touch + its PIN), this machine's TPM, or a passkey on a roaming security key.
 
@@ -2821,6 +2822,8 @@ class Main:
         :param passkey: add a passkey kept on a roaming security key (WebAuthn PRF, relying party
           localhost): it opens from the command line while the key is plugged in, and from the
           browser page of the web interface. A passkey held by a device or an account is added there.
+        :param touch_only: with --passkey, enrol without the key's PIN even though it has one (a touch opens it). Needed
+          for keys that cannot make the PIN count: those are refused otherwise.
         :param no_auth: TPM machine/os only: seal with PCR alone, no auth file. ("no extra
           key" opt-in): seals with PCR alone, no local auth-secret file at all - booting into the right PCR state is the
           only gate, nothing to lose/sync/leak. Refused for tpm_session (there is nothing that
@@ -2868,7 +2871,7 @@ class Main:
         if password:
             return self.add_keyslot()
         if passkey:
-            return self.add_passkey()
+            return self.add_passkey(touch_only=touch_only)
         if fido2_nopin or fido2_pin:
             return self.trust_hw_key(pin=fido2_pin)
         return self.add_tpm(machine=tpm_machine, os=tpm_os, session=tpm_session,
@@ -3209,7 +3212,7 @@ class Main:
         print(f"Enrolled keyslot {_short_slot_id(slot_id)}. It can now open this Luggage on its own.")
         return True
 
-    def add_passkey(self, confirm: bool = True, interaction=None, fido2_device=None) -> bool:
+    def add_passkey(self, confirm: bool = True, interaction=None, fido2_device=None, touch_only: bool = False) -> bool:
         """Enroll a passkey kept on a ROAMING FIDO2 security key as another way in (`key add --passkey`).
 
         The credential is a WebAuthn one for the relying party "localhost" and its secret is the WebAuthn PRF output
@@ -3261,7 +3264,7 @@ class Main:
                 return False
         interaction.announce = True
         try:
-            factor = device_factor.enrol_credential()
+            factor = device_factor.enrol_credential(touch_only=touch_only)
             interaction.acknowledge_touch()
             try:
                 slot_id = self.luggage.enroll_keyslot(factor)

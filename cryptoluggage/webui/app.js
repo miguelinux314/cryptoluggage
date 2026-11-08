@@ -80,17 +80,28 @@ function modal(build) {
 // element is put back afterwards) instead of in a pop-up. Pop-ups remain for the other pages and for the Keys dialog.
 let mainRight = null;
 let mainRightSuspended = false;
+// The way to accept an EMPTY passphrase: a checkbox, unchecked, that must be ticked before an empty field is accepted. Typing
+// a passphrase makes the box irrelevant. `onChange` runs when the box changes.
+function emptyBox(onChange) {
+  const box = el('input', { type: 'checkbox', class: 'emptycheck' });
+  box.addEventListener('change', onChange);
+  return { box, row: el('label', { class: 'emptybox', title: 'Anyone who has the file can then open it' }, box, el('span', { text: 'Accept empty passphrase' })) };
+}
 let rightPanelCancel = null;                 // closes the open question, if any (a click elsewhere in the view dismisses it)
 const dismissRightPanel = () => { if (rightPanelCancel) rightPanelCancel(); };
 const rightIsLive = () => mainRight !== null && document.body.contains(mainRight) && !mainRightSuspended && !mainRight.querySelector('.askpanel');
-function rightPanel({ title, text, label, note, input = false, initial = '', password = false, browse = null, yes = 'OK', no = 'Cancel', danger = false, kind, options = null, groups = null, word = null }) {
+function rightPanel({ title, text, label, note, input = false, initial = '', password = false, browse = null, yes = 'OK', no = 'Cancel', danger = false, kind, options = null, groups = null, word = null, acceptEmpty = false }) {
   return new Promise((resolve) => {
     const host = mainRight;
     const saved = [...host.childNodes];
     const field = input ? el('input', { class: 'mono', value: initial, type: password ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' }) : null;
     const done = (v) => { field && (field.value = ''); rightPanelCancel = null; host.replaceChildren(...saved); resolve(v); };
     const cancel = () => done(kind === 'prompt' || kind === 'choice' || kind === 'warning' ? null : false);
-    const accept = () => done(kind === 'prompt' ? field.value : kind === 'warning' ? word : true);
+    const empty = acceptEmpty ? emptyBox(() => sync()) : null;
+    let acceptButton = null;
+    const allowed = () => !empty || field.value !== '' || empty.box.checked;       // an empty field needs the box ticked
+    const sync = () => { if (acceptButton) acceptButton.disabled = !allowed(); };
+    const accept = () => { if (allowed()) done(kind === 'prompt' ? field.value : kind === 'warning' ? word : true); };
     const chooser = !browse ? null : el('button', { text: 'Browse...', title: browse === 'save' ? 'Choose the folder; the file name stays' : 'Choose with the system dialog',
       onclick: async () => {
         try {
@@ -102,21 +113,40 @@ function rightPanel({ title, text, label, note, input = false, initial = '', pas
       } });
     rightPanelCancel = cancel;
     if (field) field.addEventListener('keydown', (e) => { if (e.key === 'Enter') accept(); if (e.key === 'Escape') cancel(); });
+    if (field && empty) field.addEventListener('input', sync);
     const panel = el('div', { class: 'askpanel' },
       title ? el('div', { class: 'fname', text: title }) : null,
       text ? el('div', { class: 'asktext', text }) : null,
       label ? el('div', { class: 'siglabel', text: label }) : null,
       field ? el('div', { class: 'sigrow' }, field, chooser) : null,
       note ? el('div', { class: 'muted', text: note }) : null,
+      empty ? empty.row : null,
       ...(groups || []).flatMap(([gname, items]) => [el('div', { class: 'groupname', text: gname }),
         ...items.map(([value, name, hint]) => el('button', { class: 'block kind', title: hint, onclick: () => done(value) }, name))]),
       ...(options || []).map(([value, name, hint]) => el('button', { class: 'block', title: hint, onclick: () => done(value) }, name)),
       groups && no ? el('button', { class: 'block cancelfull', text: 'Back', onclick: cancel }) : null,
       el('div', { class: 'btngroup' }, no && !groups ? el('button', { text: no, onclick: cancel }) : null,
-        options || groups ? null : el('button', { class: danger ? 'danger' : '', text: yes, onclick: accept })));
+        options || groups ? null : (acceptButton = el('button', { class: danger ? 'danger' : '', text: yes, onclick: accept }))));
+    sync();
     host.replaceChildren(panel);
     (field || panel.querySelector('button:not([disabled])'))?.focus();
   });
+}
+// A plaintext write that met a symbolic link at its path wrote NOTHING and answered 'symlink' with the real path the link
+// leads to. Say so and, if the user agrees, run the write again at that path (the server again refuses to follow a link
+// there). `attempt(path)` does one write (and may ask its own questions); it returns false when the user declined.
+// Resolves to the path finally written, or null when the user declined.
+async function writeFollowingLink(path, attempt) {
+  for (;;) {
+    try {
+      if ((await attempt(path)) === false) return null;
+      return path;
+    } catch (err) {
+      if (err.code !== 'symlink' || !err.resolved) throw err;
+      if (!(await confirmDialog(`${path} is a link to ${err.resolved}.\nWrite to ${err.resolved} instead?`, { yes: 'Write there' }))) return null;
+      path = err.resolved;
+    }
+  }
 }
 function confirmDialog(text, { yes = 'OK', danger = false, title = 'Please confirm' } = {}) {
   if (rightIsLive()) return rightPanel({ title, text, yes, danger, kind: 'confirm' });
@@ -148,16 +178,21 @@ function warningDialog(warning, word, title = 'Warning') {
     el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }),
       el('button', { text: 'Confirm', onclick: () => close(word) }))));
 }
-function promptText(label, initial = '', { password = false, title = '', note = '', browse = null, yes = 'OK' } = {}) {
-  if (rightIsLive()) return rightPanel({ title, label, note, input: true, initial, password, browse, yes, kind: 'prompt' });
+function promptText(label, initial = '', { password = false, title = '', note = '', browse = null, yes = 'OK', acceptEmpty = false } = {}) {
+  if (rightIsLive()) return rightPanel({ title, label, note, input: true, initial, password, browse, yes, kind: 'prompt', acceptEmpty });
   return modal((close) => {
     const input = el('input', { class: 'mono', value: initial, type: password ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' });
-    const done = () => { const v = input.value; input.value = ''; close(v); };
+    const empty = acceptEmpty ? emptyBox(() => sync()) : null;
+    const ok = el('button', { class: 'primary', text: 'OK', onclick: () => done() });
+    const allowed = () => !empty || input.value !== '' || empty.box.checked;
+    const sync = () => { ok.disabled = !allowed(); };
+    const done = () => { if (!allowed()) return; const v = input.value; input.value = ''; close(v); };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(); if (e.key === 'Escape') close(null); });
+    if (empty) input.addEventListener('input', sync);
+    sync();
     return el('div', { class: 'panel' }, title ? el('h2', { text: title }) : null,
-      el('div', { class: 'row' }, el('label', { text: label }), input),
-      el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }),
-        el('button', { class: 'primary', text: 'OK', onclick: done })));
+      el('div', { class: 'row' }, el('label', { text: label }), input), empty ? empty.row : null,
+      el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }), ok));
   });
 }
 function choiceDialog(title, options) {
@@ -233,14 +268,41 @@ function setToken(value) {
   if (value) sessionStorage.setItem(TOKEN_KEY, value); else sessionStorage.removeItem(TOKEN_KEY);
 }
 let sessionLostShown = false;
+// Zero the passkey secret bytes a flow holds (passkey.js hands them over as Uint8Arrays) once the request is done.
+const wipePasskey = (payload) => { try { PasskeyUI.wipe(payload); } catch { /* nothing to wipe */ } };
+// A request that carries passkey secrets (Uint8Arrays) does not put them in the JSON text: the body is 4 bytes (the length
+// of the JSON part), the JSON part (its "_bin" says where each secret is) and the raw secrets. The server reads them
+// straight into bytearrays and zeroes them when the request is done. The buffer built here is zeroed when the request
+// ends; the Uint8Arrays of the payload belong to the caller (PasskeyUI.wipe). Narrower, not airtight: the browser, the
+// kernel and the server's read buffer may still hold copies.
+function framedBody(body) {
+  const passkey = body && body.passkey;
+  if (!passkey || typeof passkey !== 'object') return null;
+  const names = ['prf', 'prf_check'].filter((n) => passkey[n] instanceof Uint8Array);
+  if (!names.length) return null;
+  const json = { ...body, passkey: { ...passkey }, _bin: {} };
+  let size = 0;
+  for (const n of names) { delete json.passkey[n]; json._bin['passkey.' + n] = [size, passkey[n].length]; size += passkey[n].length; }
+  const head = new TextEncoder().encode(JSON.stringify(json));
+  const out = new Uint8Array(4 + head.length + size);
+  new DataView(out.buffer).setUint32(0, head.length);
+  out.set(head, 4);
+  let at = 4 + head.length;
+  for (const n of names) { out.set(passkey[n], at); at += passkey[n].length; }
+  return out;
+}
 async function http(method, path, body, signal) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
-  if (method === 'POST') headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, {
-    method, headers, body: method === 'POST' ? JSON.stringify(body || {}) : undefined,
-    cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
-  });
+  const framed = method === 'POST' ? framedBody(body) : null;
+  if (method === 'POST') headers['Content-Type'] = framed ? 'application/vnd.cryptoluggage.framed' : 'application/json';
+  let res;
+  try {
+    res = await fetch(path, {
+      method, headers, body: method === 'POST' ? (framed || JSON.stringify(body || {})) : undefined,
+      cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+    });
+  } finally { if (framed) framed.fill(0); }
   let data;
   try { data = await res.json(); } catch { data = { ok: false, error: { code: 'bad_reply', message: 'Bad reply from the server.' } }; }
   if (!data.ok) {
@@ -293,12 +355,13 @@ const api = {
   saveTextFile: async (name, text) => {
     const path = await promptText('Save as (path)', (state.root || '.') + '/' + name, { title: 'Save' });
     if (!path) return null;
-    try { await http('POST', '/api/disk.write_text', { path, text }); } catch (err) {
-      if (err.code !== 'exists') throw err;
-      if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return null;
-      await http('POST', '/api/disk.write_text', { path, text, overwrite: true });
-    }
-    return path;
+    return writeFollowingLink(path, async (target) => {
+      try { await http('POST', '/api/disk.write_text', { path: target, text }); } catch (err) {
+        if (err.code !== 'exists') throw err;
+        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+        await http('POST', '/api/disk.write_text', { path: target, text, overwrite: true });
+      }
+    });
   },
   loadTextFile: async () => {
     const path = await promptText('Path of the file to load', (state.root || '') + '/', { title: 'Load' });
@@ -537,7 +600,7 @@ function unlockMethodsView(cfg) {
       go.disabled = false;
       if (cfg.onError && await cfg.onError(err, () => attempt(params, pending))) return;
       errorLine.textContent = err.retry_after ? `${err.message} Wait ${err.retry_after} s.` : err.message;
-    }
+    } finally { wipePasskey(params.passkey); }
   }
   // Each way: its button text, a tooltip, the controls it needs (a secret input or not), and what Unlock does.
   const methods = [];
@@ -615,7 +678,7 @@ function unlockSetupView(cfg) {
   const create = el('button', { class: 'block', text: cfg.actionText, style: 'display:none' });
   const actions = el('div', { class: 'actionrow', style: 'display:none' }, create);
   const chooseHint = el('div', { class: cfg.pathField ? 'subtitle' : 'framehint', text: cfg.hint });
-  let pass1 = null, pass2 = null, pin1 = null, kinds = null;
+  let pass1 = null, pass2 = null, pin1 = null, kinds = null, acceptEmptyBox = null;
   const kindButtons = new Map();
   // Where the new luggage goes (only when making a luggage): a folder (typed or picked with the system chooser) and a name.
   // The server checks that the folder exists and the name is free: an existing luggage is never overwritten.
@@ -657,7 +720,7 @@ function unlockSetupView(cfg) {
     if (kind === null) return false;
     if (cfg.pathField && !pathOk) return false;
     if (kind === 'fido2-pin') return !!pin1.value;
-    if (kind === 'password') return pass1.value === pass2.value && (cfg.allowEmpty || !!pass1.value);
+    if (kind === 'password') return pass1.value === pass2.value && (!!pass1.value || (cfg.allowEmpty && !!acceptEmptyBox && acceptEmptyBox.checked));
     return true;
   }
   function refresh() {
@@ -676,7 +739,7 @@ function unlockSetupView(cfg) {
   }
 
   function drawKind() {
-    pass1 = pass2 = pin1 = null;
+    pass1 = pass2 = pin1 = acceptEmptyBox = null;
     for (const [value, button] of kindButtons) button.classList.toggle('sel', value === kind);
     if (kind === null) { detail.replaceChildren(); errorLine.textContent = ''; refresh(); return; }
     const nodes = [el('div', { class: 'framechosen', text: label(kind) }), el('ul', { class: 'framelist' }, ...cfg.texts[kind].map((line) => el('li', { text: line })))];
@@ -684,7 +747,7 @@ function unlockSetupView(cfg) {
       pass1 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Passphrase' });
       pass2 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Repeat the passphrase' });
       const meter = el('div', { class: 'meter' });
-      const emptyText = cfg.allowEmpty ? 'Empty: no passphrase.' : '';
+      const emptyText = cfg.allowEmpty ? 'Empty: no passphrase (tick the box to accept that).' : '';
       const meterText = el('div', { class: 'framehint', text: emptyText });
       let timer = null;
       pass1.addEventListener('input', () => {          // the meter follows every keystroke (a short pause first)
@@ -702,6 +765,7 @@ function unlockSetupView(cfg) {
       pass2.addEventListener('input', refresh);
       pass2.addEventListener('keydown', (e) => { if (e.key === 'Enter' && ready()) submit(); });
       nodes.push(pass1, meter, meterText, pass2);
+      if (cfg.allowEmpty) { const empty = emptyBox(refresh); acceptEmptyBox = empty.box; nodes.push(empty.row); }
     } else if (kind === 'fido2-pin') {
       pin1 = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: "The key's PIN" });
       pin1.addEventListener('input', refresh);
@@ -752,7 +816,7 @@ function unlockSetupView(cfg) {
     } catch (err) {
       status(''); setTouch('idle'); create.disabled = false;
       errorLine.textContent = `${err.message.replace(/\.?\s*$/, '.')} ${cfg.failText}`;      // a failed attempt leaves nothing behind
-    }
+    } finally { wipePasskey(params.passkey); }
   }
   create.addEventListener('click', submit);
   kinds = el('div', { class: 'blocks groups' }, ...cfg.groups.flatMap(([title, values]) => [
@@ -781,12 +845,13 @@ async function showFirstRun(started = false) {
   unlockSetupView({
     title: 'Setting up GUI', hint: 'Choose how to unlock the GUI.', actionText: 'Set up GUI', failText: 'Nothing was set up.',
     allowEmpty: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
+    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']], ['Remote', ['passkey']]],
     texts: {
       'password': ['Type a passphrase to open the GUI.'],
       'fido2-nopin': ['Plug in a FIDO2 key and touch it to open the GUI.'],
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the GUI.', 'The key must already have a PIN.'],
-      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI.', 'The browser asks for it; it works only in this page.'],
+      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI.', 'The browser asks for it; it works only in this page.',
+        'EXTRA COPY OF THE SECRET: it passes through your browser and this local web server\'s memory, and the OS network stack and the browser may also keep copies this program cannot erase.'],
       'tpm-machine': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a firmware/UEFI change.'],
       'tpm-os': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a bootloader or Secure Boot certificate update.'],
       'none': ['The GUI opens by itself; nothing to type.', 'Anyone who can use this account can see which luggages you have opened, but not their content.'],
@@ -809,7 +874,7 @@ async function enterSession() {
 // The front page, in the framed logo. First group: a button "Open <the most recently used luggage>", and below it a combo
 // box of the recent luggages (most recently used first, the first one selected) with a Browse button that picks any
 // luggage on this machine. Second group: Create luggage. The recent list is kept in the GUI's own luggage.
-async function showFront(message) {
+async function showFront(message, selectPath, asNote) {
   state.path = null; state.name = ''; state.unlockContext = null;
   if (tabCleanup) { tabCleanup('force'); tabCleanup = null; }
   let listing = { recents: [], root: state.root };
@@ -817,11 +882,12 @@ async function showFront(message) {
   state.root = listing.root; state.home = listing.home || '';
   const recents = [...listing.recents].sort((x, y) => y.last_used - x.last_used);      // the server leaves out vanished files
   const home = tilde;
-  const errorLine = el('div', { class: 'error' }, message || '');
+  const errorLine = el('div', { class: asNote ? 'okmsg' : 'error' }, message || '');
 
   const combo = el('select', { class: 'mono', title: 'Recent luggages, most recently used first', disabled: !recents.length },
     ...(recents.length ? recents.map((r) => el('option', { value: r.path, text: home(r.path) }))
       : [el('option', { value: '', text: 'No recent luggages' })]));
+  if (selectPath && recents.some((r) => r.path === selectPath)) combo.value = selectPath;      // e.g. the luggage just created
   // Always there; it can be pressed once a valid recent luggage is selected.
   const openButton = el('button', { class: 'block', onclick: () => { if (combo.value) showUnlock(combo.value); } });
   const syncOpen = () => {
@@ -926,7 +992,7 @@ function createFlow() {
   unlockSetupView({
     title: 'Creating new luggage', hint: 'Unlock method', note: '(More unlock methods can be added after creation)', actionText: 'Create luggage',
     failText: 'Nothing was created.', allowEmpty: true, pathField: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']]],
+    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']], ['Remote', ['passkey']]],
     texts: {
       'none': ['The luggage opens by itself; nothing to type.', 'Anyone who can read the file can open it and see everything in it.'],
       'password': ['Type a passphrase to open the luggage.', 'If you forget it, the data cannot be recovered. Leave it empty for no passphrase.'],
@@ -935,7 +1001,8 @@ function createFlow() {
       'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the luggage.', 'The key must already have a PIN.',
         'If the key is lost or reset, the data is gone for good. Add a passphrase afterwards as a way back in.'],
       'passkey': ['Use a passkey (security key, phone or password manager) to open the luggage.', 'Anyone who can use the passkey can open it. It works only in this page.',
-        'If the passkey is lost or deleted, the data is gone for good. Add a passphrase afterwards as a way back in.'],
+        'If the passkey is lost or deleted, the data is gone for good. Add a passphrase afterwards as a way back in.',
+        'EXTRA COPY OF THE SECRET: it passes through your browser and this local web server\'s memory, and the OS network stack and the browser may also keep copies this program cannot erase.'],
       'tpm-machine': ["Opens with this machine's TPM only; nothing to type.", 'Anyone who can run commands as you on this machine can open it.',
         'A TPM reset or a firmware change makes the data gone for good.'],
       'tpm-os': ["Opens with this machine's TPM only; nothing to type.", 'Anyone who can run commands as you on this machine can open it.',
@@ -943,7 +1010,15 @@ function createFlow() {
     },
     strength: (passphrase) => api.call('luggage.strength', { passphrase }),
     send: (params) => api.call('luggage.create', params),
-    done: async (summary, params) => { state.path = params.path; state.name = summary.name; showMain(); },
+    done: async (summary, params) => {
+      state.path = params.path; state.name = summary.name;
+      if (params.kind === 'none') return showMain();            // it opens by itself: nothing to confirm
+      // Do not stay in the new luggage: close it and have the user open it with the method just chosen, before any secret is
+      // stored in it. A way in that cannot be reproduced is discovered now, not after the secrets are in. (The server has
+      // already checked the new slot when it was created; this checks that the USER can use it.)
+      try { await api.call('luggage.close'); } catch { /* the GUI session stays either way */ }
+      showFront(`Created ${summary.name}. Open it now with the method you chose, to confirm it works - nothing is stored yet.`, params.path, true);
+    },
     cancel: () => showFront(),
   });
 }
@@ -1413,12 +1488,15 @@ function filesTab(leftRoot, rightRoot) {
       if (!chosen.path) return;
       const dest = file ? chosen.path : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
       f.lastDir = file ? dirname(dest) : chosen.path;
-      try { await api.call('files.extract', { virtual_path: r.path, disk_path: dest, overwrite: file }); } catch (err) {
-        if (err.code !== 'exists') throw err;
-        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return;
-        await api.call('files.extract', { virtual_path: r.path, disk_path: dest, overwrite: true });
-      }
-      note(`Extracted to ${dest}.`);
+      const written = await writeFollowingLink(dest, async (target) => {
+        try { await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: file }); } catch (err) {
+          if (err.code !== 'exists') throw err;
+          if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+          await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: true });
+        }
+      });
+      if (written === null) return;
+      note(`Extracted to ${written}.`);
     }, { what: 'Extracting' });
   }
   async function mkdir() {
@@ -1523,8 +1601,8 @@ function keysTab(leftRoot, rightRoot) {
 
   async function addKey() {
     const way = (value) => [value, WAYS.label[value], WAYS.tip[value]];
-    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin', 'passkey'].map(way)],
-      ['Automatic', ['tpm-machine', 'tpm-os', 'tpm-session'].map(way)]] });
+    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin'].map(way)],
+      ['Automatic', ['tpm-machine', 'tpm-os', 'tpm-session'].map(way)], ['Remote', ['passkey'].map(way)]] });
     if (!kind) return;
     await guarded(async () => {
       let r;
@@ -1534,9 +1612,9 @@ function keysTab(leftRoot, rightRoot) {
         if (typed !== warning.word) return;
         note('Create the passkey when the browser asks, then confirm it twice...', 0);
         const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name });
-        r = await api.call('keys.add', { kind, passkey, confirm: typed });
+        try { r = await api.call('keys.add', { kind, passkey, confirm: typed }); } finally { wipePasskey(passkey); }
       } else if (kind === 'password') {
-        const first = await promptText('Passphrase for the new keyslot', '', { password: true, title: 'New passphrase', yes: 'Next' });
+        const first = await promptText('Passphrase for the new keyslot', '', { password: true, title: 'New passphrase', yes: 'Next', acceptEmpty: true });
         if (first === null) return;
         const second = await promptText('Repeat it', '', { password: true, title: 'New passphrase', yes: 'Add' });
         if (second !== first) { await messageDialog('Passphrases do not match. No keyslot was enrolled.'); return; }
@@ -1578,7 +1656,7 @@ function keysTab(leftRoot, rightRoot) {
   async function changePass() {
     const old = await promptText('Current passphrase', '', { password: true, title: 'Change passphrase', yes: 'Next' });
     if (old === null) return;
-    const first = await promptText('New passphrase', '', { password: true, title: 'Change passphrase', yes: 'Next' });
+    const first = await promptText('New passphrase', '', { password: true, title: 'Change passphrase', yes: 'Next', acceptEmpty: true });
     if (first === null) return;
     const second = await promptText('Repeat the new passphrase', '', { password: true, title: 'Change passphrase', yes: 'Change' });
     if (second !== first) { await messageDialog('Passphrases do not match. Nothing was changed.'); return; }
@@ -1635,13 +1713,16 @@ function signaturesTab(leftRoot, rightRoot) {
     const out = result();
     const sign = el('button', { text: 'Sign', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the file to sign and the signature file to write.');
-      const call = (overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: sig.value.trim(), overwrite });
-      try { await call(false); } catch (err) {
-        if (err.code !== 'exists') throw err;
-        if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return;
-        await call(true);
-      }
-      out.className = 'sigresult okmsg'; out.textContent = `Signature written to ${sig.value.trim()}.`;
+      const call = (target, overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: target, overwrite });
+      const written = await writeFollowingLink(sig.value.trim(), async (target) => {
+        try { await call(target, false); } catch (err) {
+          if (err.code !== 'exists') throw err;
+          if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+          await call(target, true);
+        }
+      });
+      if (written === null) return;
+      out.className = 'sigresult okmsg'; out.textContent = `Signature written to ${written}.`;
     }, { what: 'Signing' }) });
     return [el('div', { class: 'fname', text: 'Sign a file' }),
       el('div', { class: 'muted', text: "With this luggage's identity." }),
@@ -1678,7 +1759,9 @@ function signaturesTab(leftRoot, rightRoot) {
 // ---------------------------------------------------------------- start
 (async function start() {
   if (token) {
-    try { await enterSession(); return; } catch { setToken(null); }
+    // This tab was reloaded and has forgotten its luggage: tell the server to close it (it needs the session token, so
+    // a page or process that merely reaches the port cannot).
+    try { await http('POST', '/api/session.fresh', {}); await enterSession(); return; } catch { setToken(null); }
   }
   showGate();
 })();

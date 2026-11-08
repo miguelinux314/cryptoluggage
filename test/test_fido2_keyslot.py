@@ -328,10 +328,13 @@ class TestFido2Keyslot(unittest.TestCase):
         _, path, luggage = self._create_luggage()
         with luggage:
             _enroll_fido2(luggage, FakeCtap2Device())
-        result = self._capture(
-            lambda: setattr(self, "_fido2_open_result",
-                            _try_fido2_open(path, legacy=False, no_fido2=False,
-                                            force_fido2=False)))
+        # An empty device list is injected: a real key plugged into the machine running the tests must not be asked.
+        with unittest.mock.patch("cryptoluggage.__main__._fido2_device_source_for_index",
+                                 return_value=lambda: []):
+            result = self._capture(
+                lambda: setattr(self, "_fido2_open_result",
+                                _try_fido2_open(path, legacy=False, no_fido2=False,
+                                                force_fido2=False)))
         self.assertIsNone(self._fido2_open_result)
         # Gate 2 (device enumeration) fails first, silently (force_fido2=False) - the
         # "Trying the FIDO2..." line is only reached once a single usable device is found.
@@ -606,6 +609,31 @@ class TestFido2KeyslotReview(unittest.TestCase):
             self.assertEqual(opened._unlocked_slot_type, "fido2")
         finally:
             opened.close()
+
+    def _enrol_pin_slot(self, device):
+        _, path, luggage = self._create_luggage()
+        with luggage:
+            factor = Fido2Factor(device=device, interaction=_AnswerPin("1234"), uv="required")
+            factor.enroll_or_reuse_credential(luggage.params.luggage_id, require_uv_match=True)
+            return luggage.enroll_keyslot(factor), luggage.list_keyslots()
+
+    def test_pin_slot_enrols_on_a_key_that_keeps_pin_and_touch_secrets_apart(self):
+        device = FakeCtap2Device(has_pin_capability=True, pin="1234")
+        _, slots = self._enrol_pin_slot(device)
+        self.assertEqual([s["uv"] for s in slots if s["type"] == "fido2"], ["required"])
+
+    def test_pin_slot_refused_on_a_key_with_one_secret_for_both_states(self):
+        """CTAP 2.0-era hmac-secret: a bare touch derives the same KEK, so the PIN would not protect the slot."""
+        device = FakeCtap2Device(has_pin_capability=True, pin="1234", single_cred_random=True)
+        with self.assertRaises(KeyslotError) as caught:
+            self._enrol_pin_slot(device)
+        self.assertIn("same secret with and without its PIN", str(caught.exception))
+        self.assertIn("--fido2-nopin", str(caught.exception))
+
+    def test_pin_slot_on_an_always_uv_key_is_not_wrongly_refused(self):
+        device = FakeCtap2Device(has_pin_capability=True, pin="1234", always_uv=True, single_cred_random=True)
+        _, slots = self._enrol_pin_slot(device)
+        self.assertEqual([s["uv"] for s in slots if s["type"] == "fido2"], ["required"])
 
     def test_wrong_pin_burns_a_retry_and_is_named_in_the_failure(self):
         device = FakeCtap2Device(has_pin_capability=True, pin="1234", always_uv=True)
@@ -1205,7 +1233,9 @@ class TestFido2NopinAndPinKinds(unittest.TestCase):
         post-check must refuse it with the clear message (when that mode is tried first)."""
         path, luggage = self._create_luggage()
         device = FakeCtap2Device(pin="1234", single_cred_random=True)
-        with luggage:
+        # Enrolment now refuses such a key as a PIN slot; the slot is forced in (as an older version could have) so
+        # that the open-time post-check stays covered.
+        with luggage, unittest.mock.patch.object(Fido2Factor, "_refuse_if_pin_is_not_a_factor"):
             self.assertTrue(self._trust(luggage, device, pin_kind=True)[0])
         # Only reachable with the touch-only mode tried first (a slot without the public hint, e.g. an older file).
         with unittest.mock.patch.object(Luggage, "public_fido2_uv_hints", return_value={None}), \

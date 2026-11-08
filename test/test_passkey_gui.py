@@ -251,6 +251,64 @@ class TestGateWithPasskey(tw.Base):
         self.assertEqual(self.get("/api/gate/state")[1]["result"]["retry_after"], 0)
         self.assertEqual(self.post("/api/gate/unlock", {"passkey": good}, token=None)[0], 200)
 
+    def post_framed(self, path, body, **tamper):
+        return self.request("POST", path, raw_body=tw.frame(body, **tamper), headers=tw.FRAMED, token=None)
+
+    def test_framed_requests_carry_the_secrets_as_raw_bytes_that_are_zeroed_afterwards(self):
+        """The page sends the PRF output as raw bytes after the JSON part: the request parameters never hold it as text,
+        the bytearray the server read is zeroed when the request is done, and the flows work as with JSON."""
+        from cryptoluggage import serve
+        authenticator = FakeBrowserPasskeys()
+        status, reply, _ = self.post_framed("/api/gate/first_run", {"kind": "passkey", "passkey": authenticator.enrol_payload()})
+        self.assertEqual((status, reply["error"]["code"]), (400, "confirmation_required"))
+        seen = []
+        real_enrol = serve.Server._passkey_enrol_factor
+        real_unlock = serve.Server._passkey_unlock_factor
+
+        def spy(real):
+            def wrapper(passkey):
+                seen.append((passkey.get("prf"), passkey.get("prf_check")))
+                self.assertIsInstance(passkey.get("prf"), bytearray)          # raw bytes, not base64 text
+                self.assertEqual(len(passkey["prf"]), 32)
+                return real(passkey)
+            return staticmethod(wrapper)
+        with unittest.mock.patch.object(serve.Server, "_passkey_enrol_factor", spy(real_enrol)), \
+                unittest.mock.patch.object(serve.Server, "_passkey_unlock_factor", spy(real_unlock)):
+            status, reply, _ = self.post_framed("/api/gate/first_run", {"kind": "passkey", "confirm": "PASSKEY",
+                                                "passkey": authenticator.enrol_payload()})
+            self.assertEqual(status, 200, reply)
+            self.token = reply["result"]["token"]
+            self.ok("/api/session.lock")
+            self.token = None
+            manager = self.get("/api/gate/state")[1]["result"]["webui"]
+            status, reply, _ = self.post_framed("/api/gate/unlock", {"passkey": authenticator.unlock_payload(manager["passkeys"])})
+            self.assertEqual(status, 200, reply)
+        self.assertEqual(len(seen), 2)
+        for prf, check in seen:
+            self.assertEqual(bytes(prf), bytes(32))                              # zeroed once the request was done
+            self.assertTrue(check is None or bytes(check) == bytes(32))
+
+    def test_malformed_frames_are_400_and_do_not_feed_the_throttle(self):
+        authenticator = FakeBrowserPasskeys()
+        self.token = self.passkey_first_run(authenticator)[1]["result"]["token"]
+        self.ok("/api/session.lock")
+        self.token = None
+        good = authenticator.unlock_payload(self.get("/api/gate/state")[1]["result"]["webui"]["passkeys"])
+        body = {"passkey": good}
+        for tamper in ({"size": 0}, {"size": 10 ** 6}, {"spec": {"passkey.prf": [0, 99]}}, {"spec": {"passkey.prf": [-1, 32]}},
+                       {"spec": {"passkey.prf": [0.5, 32]}}, {"spec": {"passkey.credential_id": [0, 32]}},
+                       {"spec": {"passkey.prf": "no"}}, {"spec": [1]}, {"raw": b"short", "spec": {"passkey.prf": [0, 32]}}):
+            status, reply, _ = self.post_framed("/api/gate/unlock", body, **tamper)
+            self.assertEqual(status, 400, tamper)
+        # a secret of the wrong length is bad_params, a malformed payload, not a wrong key
+        status, reply, _ = self.post_framed("/api/gate/unlock", body, spec={"passkey.prf": [0, 31]})
+        self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"))
+        # a frame cut short (the body ends before the JSON part does)
+        status, reply, _ = self.request("POST", "/api/gate/unlock", raw_body=b"\x00\x00", headers=tw.FRAMED, token=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(self.get("/api/gate/state")[1]["result"]["retry_after"], 0)
+        self.assertEqual(self.post_framed("/api/gate/unlock", body)[0], 200)
+
     def test_passkey_secret_is_never_logged_or_kept_in_the_request(self):
         authenticator = FakeBrowserPasskeys()
         status, reply, _ = self.passkey_first_run(authenticator)

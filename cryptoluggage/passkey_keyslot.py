@@ -265,6 +265,15 @@ def _device_factor_class():
         def _client(self):
             if self._client_obj is not None:
                 return self._client_obj
+            if self._race_devices:
+                # The FIDO2 touch race (Fido2Factor, race=True) hands over the LIST of connected keys; a passkey slot is
+                # never raced: its assertion may ask for a PIN, and a PIN offered to the wrong key is recorded there as
+                # a wrong guess. Silently taking the first key would also miss the one that holds the passkey.
+                self.last_error = (f"{len(self._race_devices)} FIDO2 security keys connected at once - a passkey slot "
+                                   f"needs exactly one")
+                raise KeyslotError(
+                    f"{len(self._race_devices)} FIDO2 security keys are connected at once: a passkey slot is opened "
+                    f"with exactly one. Unplug all but the one you mean, or pass --fido2-device.")
             _require_fido2()
             from fido2.client import Fido2Client, ClientError, DefaultClientDataCollector
             from fido2.ctap2.extensions import HmacSecretExtension
@@ -337,21 +346,25 @@ def _device_factor_class():
             self._luggage_id = luggage_id
             uv = "required" if parsed["uv"] else "discouraged"
             try:
-                prf, _verified = self._prf_for(parsed["credential_id"], parsed["salt"], uv)
+                prf, verified = self._prf_for(parsed["credential_id"], parsed["salt"], uv)
             except Fido2NoCredentialError:
                 self.no_credential = True
                 return None
             helper = PasskeyFactor(parsed["credential_id"], prf, used_salt=parsed["salt"])
             try:
-                return helper.unwrap(wrapped, luggage_id, slot_id, slot_params)
+                master_key = helper.unwrap(wrapped, luggage_id, slot_id, slot_params)
             finally:
                 helper.clear()
+            if master_key is not None:
+                self._last_unwrap_uv[slot_id] = verified         # checked against the label by verify_post_unlock
+            return master_key
 
         # -- enrol (key add --passkey) --
-        def enrol_credential(self, require_uv: bool = None):
+        def enrol_credential(self, require_uv: bool = None, touch_only: bool = False):
             """Create a credential for rpId localhost on this key, then take two PRF outputs (secret and check, one touch
             each) over a fresh salt. :return: a PasskeyFactor ready for Luggage.enroll_keyslot. Refuses (KeyslotError) when
-            the key has no PRF/hmac-secret support or the two outputs differ."""
+            the key has no PRF/hmac-secret support or the two outputs differ, or when a PIN would not protect the slot on this
+            key. :param touch_only: enrol without user verification even though the key has a PIN."""
             _require_fido2()
             from fido2.client import ClientError
             client = self._client()
@@ -363,7 +376,7 @@ def _device_factor_class():
             info = client.info
             configured = any(info.options.get(name) for name in ("uv", "clientPin", "bioEnroll")) \
                 or bool(info.options.get("alwaysUv"))
-            uv_request = "required" if configured else "discouraged"
+            uv_request = "required" if configured and not touch_only else "discouraged"
             options = {
                 "rp": {"id": PASSKEY_RP_ID, "name": "cryptoluggage"},
                 "user": {"id": secrets.token_bytes(16), "name": "cryptoluggage", "displayName": "cryptoluggage"},
@@ -395,11 +408,37 @@ def _device_factor_class():
                                    "No keyslot was enrolled.")
             if require_uv is not None and uv_secret != require_uv:
                 raise KeyslotError("User verification did not match what was asked for. No keyslot was enrolled.")
+            if uv_secret:
+                # A PIN is only a second factor if the key derives a DIFFERENT secret once the user is verified. Keys with
+                # one hmac-secret CredRandom for both states (some CTAP 2.0 era keys) return the same bytes for a bare
+                # touch, so anyone holding the key and the file could skip the PIN. Ask once more, touch only.
+                self._phase("compare")
+                bare, bare_uv = self._assert_prf(credential_id, salt, "discouraged")
+                if not bare_uv and hmac.compare_digest(secret, bare):
+                    raise KeyslotError(
+                        "This key returns the same secret with and without its PIN, so the PIN would not protect this "
+                        "slot (anyone with the key and the file could open it with a touch). No keyslot was enrolled. "
+                        "Add it without a PIN (`key add --passkey --touch-only`) if a touch alone is what you want.")
             self.product_name = self.product_name or getattr(self._device, "product_name", None)
             return PasskeyFactor(credential_id, secret, salt=salt, uv=uv_secret, attachment="cross-platform")
 
         def verify_post_unlock(self, slot_id: str, label: dict) -> None:
-            return None
+            """The user-verification post-check a FIDO2 slot has (Fido2Factor.verify_post_unlock), for a passkey slot:
+            the encrypted label records whether the passkey was enrolled with user verification (a PIN or biometric),
+            and the assertion that just opened the slot must agree. The public `uv` hint that chose the assertion's
+            userVerification is unauthenticated: on a key with ONE hmac-secret CredRandom for both states (CTAP 2.0
+            era) a touch-only assertion unwraps a slot enrolled with the PIN, so flipping the hint would turn a
+            PIN-protected slot into a touch-only one. Also drift: a key reset to no PIN."""
+            observed = self._last_unwrap_uv.get(slot_id)
+            if observed is None:
+                return
+            recorded = label.get("uv")
+            seen = "required" if observed else "discouraged"
+            if recorded not in (None, seen):
+                raise BadPasswordOrCorruptedException(
+                    f"This passkey keyslot was enrolled with user verification {recorded!r}, but the key verified "
+                    f"{seen!r} just now: refusing to open with it. Open this Luggage another way, `key remove` this "
+                    f"slot and add the passkey again (`key add --passkey`, or in `cl gui`).")
 
     PasskeyDeviceFactor.__module__ = __name__
     return PasskeyDeviceFactor

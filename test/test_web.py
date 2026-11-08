@@ -48,6 +48,25 @@ def free_port():
         return s.getsockname()[1]
 
 
+FRAMED = {"Content-Type": "application/vnd.cryptoluggage.framed"}
+
+
+def frame(body, **tamper):
+    """The body the page sends when it carries passkey secrets: 4 bytes = length of the JSON part, the JSON part (the
+    secrets taken out, "_bin" saying where each one is), then the raw secrets. `tamper` replaces parts for malformed-frame tests."""
+    import base64
+    body = json.loads(json.dumps(body))
+    passkey, raw, spec = body.get("passkey", {}), b"", {}
+    for name in ("prf", "prf_check"):
+        if name in passkey:
+            data = base64.b64decode(passkey.pop(name))
+            spec["passkey." + name] = [len(raw), len(data)]
+            raw += data
+    body["_bin"] = tamper.get("spec", spec)
+    head = json.dumps(body).encode()
+    return (tamper.get("size", len(head))).to_bytes(4, "big") + head + tamper.get("raw", raw)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="cl-web-")
@@ -233,6 +252,15 @@ class TestGate(Base):
         self.assertEqual(self.app.throttle.retry_after(), 0)                          # a TPM miss is not a wrong guess
         status, reply, _ = self.post("/api/gate/unlock", {"method": "passphrase", "passphrase": WEBUI_PASS}, token=None)
         self.assertEqual(status, 200, reply)
+
+    def test_gate_state_does_not_publish_the_configuration_path(self):
+        """The gate state is public (any local process can GET it): the GUI luggage's path (the home directory, the
+        user name) is nothing the page needs."""
+        self.first_run()
+        self.ok("/api/session.lock")
+        state = self.get("/api/gate/state", token=None)[1]["result"]
+        self.assertNotIn("path", state["webui"])
+        self.assertNotIn(self.webui_path, json.dumps(state))
 
     def test_gate_state_tells_the_version_before_unlock(self):
         import cryptoluggage
@@ -535,13 +563,41 @@ class TestSessionAndRecents(Base):
         self.assertNotIn(b.encode(), open(self.webui_path, "rb").read())      # encrypted at rest
 
     def test_reloading_the_page_closes_the_open_luggage(self):
+        """F5: the page, which kept its session token in sessionStorage, tells the server (session.fresh) that it forgot
+        its luggage. Loading / itself changes nothing."""
         path = self.make_luggage("a.lug")
         self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
         self.assertEqual(self.ok("/api/luggage.info", {"path": path})["name"], "a.lug")
-        self.assertEqual(self.get("/")[0], 200)          # F5: the page is loaded again
+        self.assertEqual(self.get("/")[0], 200)                       # the page is served ...
+        self.assertEqual(self.ok("/api/secrets.list", {}), [])        # ... and the luggage is still open
+        self.assertEqual(self.ok("/api/session.fresh", {}), {})       # the page announces itself
         self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
         # it can be opened again straight away, and the GUI session is still valid
         self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})["name"], "a.lug")
+
+    def test_nobody_without_the_token_can_close_the_open_luggage(self):
+        """GET / is public: any web page can make a browser send it (<img src=http://localhost:PORT/>, a link, an
+        iframe), with any Sec-Fetch headers. None of that, and no tokenless call, closes the user's luggage."""
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        for headers in ({}, {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"},
+                        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"},
+                        {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}):
+            self.assertEqual(self.get("/", headers=headers, token=None)[0], 200, headers)
+            self.assertEqual(self.ok("/api/secrets.list", {}), [], headers)        # still open
+        status, reply, _ = self.post("/api/session.fresh", {}, token=None)
+        self.assertEqual((status, reply["error"]["code"]), (401, "unauthorized"))
+        status, reply, _ = self.post("/api/session.fresh", {}, token="not-the-token")
+        self.assertEqual(status, 401)
+        self.assertEqual(self.ok("/api/secrets.list", {}), [])
+
+    def test_a_new_session_never_inherits_an_open_luggage(self):
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        self.ok("/api/session.lock")
+        self.clock.t += 10
+        self.assertEqual(self.unlock()[0], 200)
+        self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
 
     def test_general_settings_persist_in_the_webui_luggage(self):
         self.assertEqual(self.ok("/api/settings.get", {}), {})
@@ -598,6 +654,76 @@ class TestSessionAndRecents(Base):
         self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
         self.ok("/api/disk.write_text", {"path": target, "text": "new", "overwrite": True})
         self.assertEqual(self.ok("/api/disk.read_text", {"path": target})["text"], "new")
+
+    def test_a_write_to_a_client_path_never_goes_through_a_symbolic_link(self):
+        """disk.write_text, files.extract and sign.sign write where the user said. A symbolic link planted at that path
+        (another local user in a shared directory, say) must not redirect the plaintext, with or without overwrite: the
+        first call writes nothing and answers 'symlink' with the real path; a second call AT that real path works."""
+        victim = os.path.join(self.root, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        link = os.path.join(self.root, "link.txt")
+        os.symlink(victim, link)
+        missing = os.path.join(self.root, "created-through-link.txt")
+        dangling = os.path.join(self.root, "dangling.txt")
+        os.symlink(missing, dangling)
+        for overwrite in (False, True):
+            for target, real in ((link, victim), (dangling, missing)):
+                status, reply, _ = self.post("/api/disk.write_text", {"path": target, "text": "x", "overwrite": overwrite})
+                self.assertEqual((status, reply["error"]["code"]), (400, "symlink"), reply)
+                self.assertEqual(reply["error"]["resolved"], os.path.realpath(real))
+        self.assertEqual(open(victim).read(), "keep me")
+        self.assertFalse(os.path.exists(missing))
+        # the retry at the resolved path: an ordinary write (refused if it exists and overwrite is off)
+        self.ok("/api/disk.write_text", {"path": missing, "text": "fresh"})
+        self.assertEqual(open(missing).read(), "fresh")
+        self.assertEqual(self.post("/api/disk.write_text", {"path": victim, "text": "x"})[1]["error"]["code"], "exists")
+        self.ok("/api/disk.write_text", {"path": victim, "text": "now", "overwrite": True})
+        self.assertEqual(open(victim).read(), "now")
+        # the same for a file extracted from a luggage
+        with open(victim, "w") as f:
+            f.write("keep me")
+        os.remove(missing)
+        path = self.make_luggage("a.lug")
+        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        source = os.path.join(self.root, "in.txt")
+        with open(source, "w") as f:
+            f.write("secret text")
+        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/"})
+        for overwrite in (False, True):
+            for target, real in ((link, victim), (dangling, missing)):
+                status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": target,
+                                                                     "overwrite": overwrite})
+                self.assertEqual((status, reply["error"]["code"]), (400, "symlink"), reply)
+                self.assertEqual(reply["error"]["resolved"], os.path.realpath(real))
+        self.assertEqual(open(victim).read(), "keep me")
+        self.assertFalse(os.path.exists(missing))
+        self.ok("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": missing})
+        self.assertEqual(open(missing).read(), "secret text")
+        # a symbolic link INSIDE a folder being extracted cannot be offered as a retry (the folder was the destination)
+        self.ok("/api/files.mkdir", {"virtual_path": "/d"})
+        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/d/in.txt"})
+        out = os.path.join(self.root, "outdir")
+        os.makedirs(os.path.join(out, "d"))
+        os.symlink(victim, os.path.join(out, "d", "in.txt"))
+        status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/d", "disk_path": out, "overwrite": True})
+        self.assertEqual(reply["error"]["code"], "io_error", reply)
+        self.assertEqual(open(victim).read(), "keep me")
+
+    def test_a_link_planted_between_the_check_and_the_open_is_still_refused(self):
+        """The check and the open are not atomic by themselves: O_NOFOLLOW (and O_EXCL) close the window."""
+        from unittest import mock
+        from cryptoluggage.luggage import open_plaintext_for_write, SymlinkRefusedError
+        victim = os.path.join(self.root, "victim2.txt")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        for overwrite in (False, True):
+            target = os.path.join(self.root, f"swapped-{overwrite}.txt")
+            os.symlink(victim, target)
+            with mock.patch("cryptoluggage.luggage.os.path.islink", return_value=False):      # the "check" saw no link
+                with self.assertRaises(SymlinkRefusedError):
+                    open_plaintext_for_write(target, overwrite=overwrite)
+        self.assertEqual(open(victim).read(), "keep me")
 
     def test_an_old_manager_lug_is_renamed_to_webui_lug(self):
         config = os.path.join(self.dir, "oldcfg")

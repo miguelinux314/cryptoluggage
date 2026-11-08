@@ -293,3 +293,7 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 .logoframe.wide iframe.pdfview { min-height: 560px; }
 .logoframe.wide .imgbox { flex: none; }
 .logoframe .xicon { color: #ff4d4d; margin-right: 6px; }
+
+/* "Accept empty passphrase": the checkbox that must be ticked before an empty passphrase is accepted. */
+.emptybox { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
+.emptybox input { accent-color: var(--accent); cursor: pointer; }

@@ -266,9 +266,14 @@ class FakeCtap2Device(CtapDevice):
             raise _CtapFail(CtapError.ERR.PIN_AUTH_INVALID)
         if not (self._active_token.permissions & required_permission):
             raise _CtapFail(CtapError.ERR.PIN_AUTH_INVALID)
-        # CTAP 2.1: the mc/ga permission is cleared from the token once used, by design - a
-        # token cannot be replayed across two make_credential/get_assertion calls.
-        self._active_token.permissions &= ~required_permission
+        # CTAP 2.1 (6.5.5.7): the mc permission is cleared once a makeCredential used the token, so it
+        # cannot be replayed into a second credential. The ga permission is NOT cleared by a
+        # getAssertion: a platform makes a silent pre-flight getAssertion (up=false, to trim the
+        # allow list) and then the real one with the same token - python-fido2's client does exactly
+        # that whenever allowCredentials is given, and real keys accept it. Clearing ga here made every
+        # PIN-protected allow-list assertion (a passkey slot's) fail with PIN_AUTH_INVALID.
+        if required_permission == ClientPin.PERMISSION.MAKE_CREDENTIAL:
+            self._active_token.permissions &= ~required_permission
         return True
 
     # --- credential minting (shared by MAKE_CREDENTIAL and direct test seeding) ------------

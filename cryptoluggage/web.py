@@ -40,6 +40,13 @@ from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
 MAX_BODY_BYTES = 4 * 1024 * 1024
+# A request that carries passkey secrets does not put them in the JSON text: the body is "4 bytes (big endian) = length of
+# the JSON part", the JSON part (no secret in it; "_bin" maps each secret's name to [offset, length] in the raw part), then
+# the raw secrets. The server reads the raw part straight into a bytearray and zeroes it as soon as the request is done.
+# This narrows where a secret can linger; it does not remove it: the kernel's socket buffers, the HTTP server's read buffer
+# and the browser's memory may still hold copies that this process cannot zero.
+FRAMED_MEDIA = "application/vnd.cryptoluggage.framed"
+FRAMED_SECRETS = {"passkey.prf": ("passkey", "prf"), "passkey.prf_check": ("passkey", "prf_check")}
 SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
@@ -937,6 +944,53 @@ def make_handler(app: App):
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other
 
+        _secret_buffers = ()
+
+        def _read_framed(self, length):
+            """(body, problem) for a framed request (see FRAMED_MEDIA). The raw part is read into one bytearray, each secret
+            is moved into its own bytearray inside the parameters, and the framing buffer is zeroed at once; the
+            secrets are zeroed when the request is done (_dispatch), whatever happened to it. A malformed frame is a
+            plain 400: it never reaches the unlock throttle."""
+            if length < 5:
+                return None, "Bad frame."
+            size = int.from_bytes(self.rfile.read(4), "big")
+            if size < 2 or size > length - 4:
+                return None, "Bad frame."
+            head = self.rfile.read(size)
+            tail = bytearray(length - 4 - size)
+            view, got = memoryview(tail), 0
+            try:
+                while got < len(tail):
+                    count = self.rfile.readinto(view[got:])
+                    if not count:
+                        return None, "Bad frame."
+                    got += count
+                try:
+                    body = json.loads(head.decode("utf-8"))
+                except ValueError:
+                    return None, "Not valid JSON."
+                if not isinstance(body, dict):
+                    return None, "A JSON object is required."
+                spec = body.pop("_bin", {})
+                if not isinstance(spec, dict) or not set(spec) <= set(FRAMED_SECRETS):
+                    return None, "Bad frame."
+                made = self._secret_buffers = []        # zeroed by _dispatch, also when this frame is refused half way
+                for name, place in spec.items():
+                    if not (isinstance(place, list) and len(place) == 2 and all(type(v) is int and v >= 0 for v in place)
+                            and place[0] + place[1] <= len(tail)):
+                        return None, "Bad frame."
+                    parent, field = FRAMED_SECRETS[name]
+                    target = body.get(parent)
+                    if not isinstance(target, dict) or field in target:
+                        return None, "Bad frame."
+                    secret = bytearray(tail[place[0]:place[0] + place[1]])
+                    made.append(secret)
+                    target[field] = secret
+                return body, None
+            finally:
+                view.release()
+                tail[:] = bytes(len(tail))
+
         def _dispatch(self, verb):
             try:
                 self._handle(verb)
@@ -950,6 +1004,10 @@ def make_handler(app: App):
                     self._deny(500, "internal", "Internal error.")
                 except Exception:
                     pass
+            finally:
+                for buf in self._secret_buffers:
+                    buf[:] = bytes(len(buf))
+                self._secret_buffers = ()
 
         def _handle(self, verb):
             host = self.headers.get("Host")
@@ -963,7 +1021,7 @@ def make_handler(app: App):
             body = {}
             if verb == "POST":
                 media = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                if media != "application/json":
+                if media not in ("application/json", FRAMED_MEDIA):
                     return self._deny(415, "bad_content_type", "JSON required.")
                 try:
                     length = int(self.headers.get("Content-Length", ""))
@@ -971,13 +1029,18 @@ def make_handler(app: App):
                     return self._deny(411, "length_required", "Content-Length required.")
                 if length < 0 or length > MAX_BODY_BYTES:
                     return self._deny(413, "too_large", "Request body too large.")
-                raw = self.rfile.read(length)
-                try:
-                    body = json.loads(raw.decode("utf-8")) if raw else {}
-                except ValueError:
-                    return self._deny(400, "bad_request", "Not valid JSON.")
-                if not isinstance(body, dict):
-                    return self._deny(400, "bad_request", "A JSON object is required.")
+                if media == FRAMED_MEDIA:
+                    body, problem = self._read_framed(length)
+                    if problem:
+                        return self._deny(400, "bad_request", problem)
+                else:
+                    raw = self.rfile.read(length)
+                    try:
+                        body = json.loads(raw.decode("utf-8")) if raw else {}
+                    except ValueError:
+                        return self._deny(400, "bad_request", "Not valid JSON.")
+                    if not isinstance(body, dict):
+                        return self._deny(400, "bad_request", "A JSON object is required.")
             if route != "/api/events" and route != "/api/gate/events":
                 app.last_request = app.clock()
 

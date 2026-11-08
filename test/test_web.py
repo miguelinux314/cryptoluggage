@@ -48,6 +48,25 @@ def free_port():
         return s.getsockname()[1]
 
 
+FRAMED = {"Content-Type": "application/vnd.cryptoluggage.framed"}
+
+
+def frame(body, **tamper):
+    """The body the page sends when it carries passkey secrets: 4 bytes = length of the JSON part, the JSON part (the
+    secrets taken out, "_bin" saying where each one is), then the raw secrets. `tamper` replaces parts for malformed-frame tests."""
+    import base64
+    body = json.loads(json.dumps(body))
+    passkey, raw, spec = body.get("passkey", {}), b"", {}
+    for name in ("prf", "prf_check"):
+        if name in passkey:
+            data = base64.b64decode(passkey.pop(name))
+            spec["passkey." + name] = [len(raw), len(data)]
+            raw += data
+    body["_bin"] = tamper.get("spec", spec)
+    head = json.dumps(body).encode()
+    return (tamper.get("size", len(head))).to_bytes(4, "big") + head + tamper.get("raw", raw)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="cl-web-")

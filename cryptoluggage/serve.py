@@ -49,6 +49,10 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 CREATE_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "none", "passkey")
 ADD_KINDS = ("password", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os", "tpm-session", "passkey")
+# One bullet every passkey enrolment shows: how a passkey differs from a security key this program reads itself.
+PASSKEY_COPY_NOTE = ("• EXTRA COPY OF THE SECRET: it passes through your browser and this local web server's memory (as raw "
+                     "bytes, zeroed after use). Your operating system's network stack and the browser may also keep copies "
+                     "that this program cannot erase.")
 PASSKEY_PARAM_KEYS = ("credential_id", "prf", "salt", "prf_check", "uv", "uv_check", "attachment")
 GENERATE_KINDS = {
     "safe64": (64, "safe"), "alpha32": (32, "alpha"), "full32": (32, "full"), "alpha16": (16, "alpha"),
@@ -338,23 +342,38 @@ class Server:
                            device_source=self._fido2_device_source, **kwargs)
 
     @staticmethod
+    def _passkey_secret(value, what: str):
+        """A PRF output from the request as a bytearray (the caller zeroes it). The web layer reads it straight from the
+        socket into a bytearray (a framed binary request, see web.py), so it never exists as text in the request
+        parameters; a client that can only send JSON text (`cl serve` on stdin/stdout) gives base64. Neither is a
+        guarantee of no other copy: the kernel's socket buffers, the HTTP server's read buffer and the browser may hold
+        copies this process cannot reach."""
+        if isinstance(value, bytearray):
+            if len(value) != PRF_OUTPUT_BYTES:
+                _zero(value)
+                raise KeyslotError(f"{what} must be {PRF_OUTPUT_BYTES} bytes.")
+            return value
+        return bytearray(_passkey_b64decode(value, what, PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
+
+    @staticmethod
     def _passkey_unlock_factor(passkey) -> PasskeyFactor:
-        """The factor for opening with a browser-computed PRF output: {"credential_id", "prf"} (base64). Nothing else is
-        read. A malformed payload is `bad_params` (a page never sends one): it is not a wrong key, so it is not throttled."""
+        """The factor for opening with a browser-computed PRF output: {"credential_id", "prf"} (`prf` raw bytes from a
+        framed request, or base64 text). Nothing else is read. A malformed payload is `bad_params` (a page never sends
+        one): it is not a wrong key, so it is not throttled."""
         if not isinstance(passkey, dict):
             raise ServeError("bad_params", "passkey must be an object.")
+        raw = passkey.get("prf")
+        prf = None
         try:
             credential_id = _passkey_b64decode(passkey.get("credential_id"), "credential_id",
                                                MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES)
-            prf = bytearray(_passkey_b64decode(passkey.get("prf"), "prf", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
-        except KeyslotError as ex:
-            raise ServeError("bad_params", str(ex))
-        try:
+            prf = Server._passkey_secret(raw, "prf")
             return PasskeyFactor(credential_id, prf)
         except KeyslotError as ex:
             raise ServeError("bad_params", str(ex))
         finally:
             _zero(prf)
+            _zero(raw)
 
     @staticmethod
     def _passkey_enrol_factor(passkey) -> PasskeyFactor:
@@ -363,19 +382,21 @@ class Server:
         (a credential that does not reproduce its secret would lock the data away)."""
         if not isinstance(passkey, dict):
             raise ServeError("bad_params", "passkey must be an object.")
+        raw_prf, raw_check = passkey.get("prf"), passkey.get("prf_check")
+        prf = check = None
         try:
-            credential_id = _passkey_b64decode(passkey.get("credential_id"), "credential_id",
-                                               MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES)
-            salt = _passkey_b64decode(passkey.get("salt"), "salt", SALT_BYTES, SALT_BYTES)
-            prf = bytearray(_passkey_b64decode(passkey.get("prf"), "prf", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
-            check = bytearray(_passkey_b64decode(passkey.get("prf_check"), "prf_check", PRF_OUTPUT_BYTES, PRF_OUTPUT_BYTES))
-        except KeyslotError as ex:
-            raise ServeError("bad_params", str(ex))
-        try:
+            try:
+                credential_id = _passkey_b64decode(passkey.get("credential_id"), "credential_id",
+                                                   MIN_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_ID_BYTES)
+                salt = _passkey_b64decode(passkey.get("salt"), "salt", SALT_BYTES, SALT_BYTES)
+                prf = Server._passkey_secret(raw_prf, "prf")
+                check = Server._passkey_secret(raw_check, "prf_check")
+            except KeyslotError as ex:
+                raise ServeError("bad_params", str(ex))
             uv, uv_check = passkey.get("uv"), passkey.get("uv_check")
             if not isinstance(uv, bool) or not isinstance(uv_check, bool):
                 raise ServeError("bad_params", "uv and uv_check must be true or false.")
-            if not hmac.compare_digest(bytes(prf), bytes(check)) or uv != uv_check:
+            if not hmac.compare_digest(prf, check) or uv != uv_check:
                 raise ServeError("passkey_unstable", "The passkey did not give the same secret twice (or changed its "
                                  "user verification between the two touches). It cannot be used as a keyslot. "
                                  "Nothing was enrolled.")
@@ -388,8 +409,8 @@ class Server:
             except KeyslotError as ex:
                 raise ServeError("bad_params", str(ex))
         finally:
-            _zero(prf)
-            _zero(check)
+            for buf in (prf, check, raw_prf, raw_check):
+                _zero(buf)
 
     @staticmethod
     def _expand(path) -> str:
@@ -682,13 +703,13 @@ class Server:
                 return ("The GUI will be unlocked with a passkey, in the browser page of this machine.\n"
                         "• Anyone who can use the passkey (touch, PIN or fingerprint, as it asks) can open the GUI.\n"
                         "• If the passkey is lost or deleted, the GUI cannot be unlocked: set it up again (\"Reset GUI\" "
-                        "on the unlock page). Your luggages are not affected.")
+                        "on the unlock page). Your luggages are not affected.\n" + PASSKEY_COPY_NOTE)
             return ("NO passphrase: only this passkey will open this Luggage.\n"
                     "• Anyone who can use the passkey (touch, PIN or fingerprint, as it asks) can open it.\n"
                     "• If the passkey is lost or deleted (a security key lost or reset; an account or device whose "
                     "synced passkeys are gone) the data is gone for good.\n"
                     "• It opens only in the browser page, on this machine (localhost); a passkey in your device or "
-                    "account cannot be used from the command line.")
+                    "account cannot be used from the command line.\n" + PASSKEY_COPY_NOTE)
         if gui_config:
             # The GUI's own configuration holds only its list of recent luggages: losing the way in costs nothing but
             # setting it up again, so the wording is calm (the CLI's wording for a real luggage is not).
@@ -1065,7 +1086,7 @@ class Server:
                     "• It opens only in the page on localhost, never from the command line unless it is on a "
                     "roaming security key.\n"
                     "• A security key that is lost or reset, or a synced passkey whose account or device is gone, "
-                    "disables its slot, so keep another way in.", "TRUST"),
+                    "disables its slot, so keep another way in.\n" + PASSKEY_COPY_NOTE, "TRUST"),
         "tpm-machine": ("This enrols this machine's TPM as a way to open the Luggage.\n"
                         "• The master key is sealed in the TPM, together with a local secret kept outside the "
                         "Luggage (never copied with it).\n"

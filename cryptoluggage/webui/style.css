@@ -128,7 +128,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 @keyframes clspin { to { transform: rotate(360deg); } }
 .logoframe button.reset { margin-top: 10px; }
 .logoframe .frameprompt:empty { display: none; }
-.logoframe .frameprompt { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.logoframe .frameprompt { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 14px; }   /* boxed like the main frame (1px, same rounding), no divider line */
 .logoframe .frameprompt-text { text-align: center; white-space: pre-wrap; font-size: 13px; }
 .logoframe .frameprompt input { width: 100%; }
 .logoframe .frameprompt .actionrow { margin-top: 0; }
@@ -154,7 +154,8 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe .pathrow { display: flex; flex-direction: column; gap: 6px; }
 .logoframe .pathrow input { flex: 1; min-width: 0; }
 .logoframe .blocks.blocks:has(> .frontgroup) { gap: 23px; }
-.logoframe .blocks > .error:empty { display: none; }              /* an empty error line takes no room (nor a gap) */
+/* the message line keeps its row (one line high) whether it holds text or not, so a message appearing never moves what is above or below it */
+.logoframe .blocks > .error, .logoframe .blocks > .okmsg { min-height: 1.4em; line-height: 1.4em; text-align: center; }
 /* groups are told apart by space, not by lines */
 .logoframe .framefooter { display: flex; justify-content: flex-start; margin-top: 6px; }
 .logoframe .framefooter > button:not(.backbtn) { margin-left: auto; }          /* Back on the left edge, the other one on the right */
@@ -297,3 +298,6 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 /* "Accept empty passphrase": the checkbox that must be ticked before an empty passphrase is accepted. */
 .emptybox { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
 .emptybox input { accent-color: var(--accent); cursor: pointer; }
+
+/* "Reset GUI" on the GUI's unlock screen: left edge, like in the unlocked view (with its cross) */
+.logoframe .framefooter > button.leftbtn { margin-left: 0; margin-right: auto; width: auto; padding: 3px 12px; }

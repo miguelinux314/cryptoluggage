@@ -556,7 +556,7 @@ function showUnlockChoices(gate, mgr, message) {
     notice: gate.session_active ? 'A session is already active; it must be locked or expire first.' : '',
     send: (params) => http('POST', '/api/gate/unlock', params),
     done: async (result) => { setToken(result.token); await enterSession(); },
-    bottom: { text: 'Reset GUI', title: 'Set the GUI up again', onclick: () => resetGui() },
+    bottom: { text: 'Reset GUI', title: 'Set the GUI up again', onclick: () => resetGui(), left: true },
   });
 }
 
@@ -572,7 +572,8 @@ function unlockMethodsView(cfg) {
   const go = el('button', { class: 'block', text: 'Unlock' });
   const actions = el('div', { class: 'actionrow', style: 'display:none' }, go);
   const choices = el('div', { class: 'blocks groups' });
-  const bottom = el('button', { class: 'block kind reset' + (cfg.bottom.back ? ' backbtn' : ''), 'data-footer': '1', text: cfg.bottom.text, title: cfg.bottom.title, onclick: cfg.bottom.onclick });
+  const bottom = el('button', { class: 'block kind reset' + (cfg.bottom.back ? ' backbtn' : '') + (cfg.bottom.left ? ' leftbtn' : ''), 'data-footer': '1', title: cfg.bottom.title, onclick: cfg.bottom.onclick },
+    ...(cfg.bottom.left ? [el('span', { class: 'xicon', text: '\u2715' })] : []), cfg.bottom.text);
   // With several ways, a small Back (bottom left) returns from a chosen way to the list; the bottom button stays as it is.
   const backToWays = el('button', { class: 'block kind reset backbtn', 'data-footer': '1', text: 'Back', style: 'display:none', onclick: () => showChoices() });
   // The input (passphrase / PIN) and the Unlock button form one tight group; the rest sits further apart around it.
@@ -630,7 +631,7 @@ function unlockMethodsView(cfg) {
     choices.style.display = 'none'; errorLine.textContent = message && methods.length === 1 ? message : '';
     actions.style.display = 'flex';
     backToWays.style.display = methods.length > 1 ? '' : 'none';     // Back only if there is somewhere to go back to
-    bottom.style.display = methods.length > 1 && cfg.bottom.back ? 'none' : '';       // (two Backs would be confusing)
+    bottom.style.display = methods.length > 1 && (cfg.bottom.back || cfg.bottom.left) ? 'none' : '';       // (two buttons on the left edge would be confusing)
     go.textContent = method.action; go.disabled = false;
     go.onclick = () => { const value = input.value; input.value = ''; method.run(value); };
     input.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
@@ -910,7 +911,7 @@ async function showFront(message, selectPath, asNote) {
       if (!combo.value) return;
       const gone = combo.value;
       await http('POST', '/api/recents.delete', { path: gone });
-      showFront(`Forgot ${basename(gone)}.`);
+      showFront(`Forgot ${basename(gone)}.`, undefined, true);
     }, { what: 'Forgetting the luggage' }) });
   const lock = el('button', { class: 'block kind reset lockbtn', text: 'Lock GUI', title: 'Lock the GUI', onclick: () => lockGui() });
   const reset = el('button', { class: 'block kind reset', title: 'Set the GUI up again', onclick: () => resetGui() },

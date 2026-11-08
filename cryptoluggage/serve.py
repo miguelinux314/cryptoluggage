@@ -1074,8 +1074,10 @@ class Server:
                          "created": created, "opened_this_session": slot["slot_id"] == getattr(lug, "_unlocked_slot_id", None)})
         public = self.luggage_info(lug.path)
         public.pop("error", None)
+        from cryptoluggage.__main__ import _system_info_rows
         return {"slots": rows, "summary": _format_keyslot_counts(counts) if counts else "no keyslots",
-                "info": public, "rollback": self.rollback_check()}
+                "info": public, "rollback": self.rollback_check(),
+                "system": [[row[0], row[1]] for row in _system_info_rows(check_updates=False)]}
 
     _KEY_WARNINGS = {
         "fido2-nopin": ("Opening will need only this key and a touch (no PIN).\n"

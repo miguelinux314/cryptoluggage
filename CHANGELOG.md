@@ -6,6 +6,10 @@
 - `cl gui` (Keyslots tab, luggage information): a "Space efficiency" row under the file size shows how much of the file is in
   use as a bar (full = nothing to reclaim) with the Compact button in the same row; compacting brings the bar back to full.
   The separate Compact button is gone.
+- The Keyslots tab has a "Keyslots" title over its list. The luggage information no longer shows the Keyslots summary or
+  "Unlocked with", and shows the KDF only when it is not the default (argon2id, 2 GiB, 1 pass, 4 lanes): fixed parameters
+  belong in the manual, not in the information. The system information (host, versions, FIDO2 and TPM support) is a "System"
+  table under it. Unselected tabs have a lighter border, and the Sign and Verify buttons are centred in their column.
 - The format version is shown as just the number ("2") in the CLI (`cl info`) and in the GUI, without the release note.
 
 ### Changed: the open-luggage view, round 2 (`cl gui`)

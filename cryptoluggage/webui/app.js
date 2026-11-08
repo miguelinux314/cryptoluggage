@@ -1693,7 +1693,7 @@ function filesTab(leftRoot, rightRoot) {
   }
   const btn = {};
   btn.files = el('button', { text: '+ Files...', title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } });
-  btn.folder = el('button', { text: '+ Folder...', title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
+  btn.folder = el('button', { text: '+ Dir...', title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
   btn.mkdir = el('button', { text: '+ Folder', title: 'Create an empty folder in the luggage', onclick: mkdir });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });

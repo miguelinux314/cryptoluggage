@@ -183,7 +183,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe .pathrow .leftnote { margin: 4px 0 0; }
 
 /* main view: the framed block, twice as wide, two columns */
-.logoframe.wide { position: relative; width: 1058px; height: min(944px, calc(100vh - 28px)); min-height: 0; }
+.logoframe.wide { position: relative; width: 1058px; max-width: 100%; height: min(944px, calc(100vh - 28px)); min-height: 0; }
 .logoframe.wide .logo.pad { display: none; }
 .logoframe.wide > .blocks.fill { flex: 1 1 0; min-height: 0; justify-content: flex-start; }
 .logoframe.wide .mainbody { display: flex; gap: 24px; flex: 1; min-height: 0; width: 100%; }
@@ -191,7 +191,7 @@ pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px
 .logoframe.wide .maintitle { text-align: center; font-weight: 600; color: var(--pale); font-family: var(--mono); }
 .logoframe.wide .tabs { display: flex; gap: 8px; width: 100%; }
 .logoframe.wide .tabs button { flex: 1; width: auto; }
-.logoframe.wide .tabs button.active { background: var(--panel2); border-color: #8a7a68; }
+.logoframe.wide .tabs button.active { background: var(--panel2); border-color: var(--accent); }      /* the selected tab keeps the normal accent border; the others are dim */
 .logoframe.wide .maincolbody { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .logoframe.wide .maincolbody .head, .logoframe.wide .addbar { display: flex; gap: 6px; flex-wrap: wrap; }
 .logoframe.wide .maincolbody .head input { flex: 1; min-width: 0; }
@@ -333,10 +333,20 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .logoframe.wide .maxbtn { position: absolute; top: 6px; right: 8px; width: 26px; height: 26px; padding: 0; border: none; background: none; display: grid; place-items: center; z-index: 2; }
 .logoframe.wide .maxbtn:hover { background: var(--panel2); }
 .logoframe.wide .maxbtn svg.icon { width: 18px; height: 18px; stroke-width: 2; }
-.front.maxed { padding: 14px; }
-.logoframe.wide.maxed { width: calc(100vw - 28px); height: calc(100vh - 28px); max-width: none; }
+.front.maxed { box-sizing: border-box; padding: 14px; height: 100vh; min-height: 0; overflow: hidden; }
+.logoframe.wide.maxed { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; max-width: none; }   /* % not vw/vh: no scrollbars from the window's own scrollbar */
 
 .logoframe.wide .tabs > button { flex: 1 1 0; min-width: 0; }
 .logoframe.wide .previewbox textarea { box-sizing: border-box; min-height: 120px; }
 .logoframe.wide .addbar button { flex: 1 1 auto; padding: 5px 8px; white-space: nowrap; }
 .logoframe.wide .sigactions { padding-top: 6px; }
+
+/* ---- small windows: nothing is clipped ---- */
+/* the right column may shrink (it scrolls only as a last resort) and a PDF/image preview takes what is left, never a fixed height */
+.logoframe.wide .detailbody { flex: 1 1 0; min-height: 0; overflow: auto; }
+.logoframe.wide iframe.pdfview { min-height: 0; }
+.logoframe.wide .imgbox { flex: 1 1 0; min-height: 0; }
+.logoframe.wide .imgbox img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* the buttons under the left list wrap instead of running under the divider */
+.logoframe.wide .maincolbody .head.addbar { flex-wrap: wrap; }
+.front { box-sizing: border-box; max-width: 100%; }      /* shrink-wrapped by its flex parent: never wider than the window */

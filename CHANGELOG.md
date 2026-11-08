@@ -19,6 +19,28 @@
 - Older cryptoluggage versions read these luggages: a passkey slot is an unknown slot type that simply opens nothing for
   them, and the other keyslots keep working.
 
+### Changed: web interface (security review)
+- Loading the page (`GET /`) no longer closes the open luggage: that request is public, so any web page could send it. The
+  page that was reloaded (F5) tells the server with its session token (`session.fresh`), which closes the luggage and
+  keeps the GUI session. Nobody who merely reaches the port can close it; a new GUI session never inherits a luggage.
+- Plaintext written at a path you give (save text, extract a file, write a signature, export the identity) never goes
+  through a symbolic link: files are opened with `O_NOFOLLOW`/`O_EXCL`. A link at the path writes nothing and the reply
+  (`symlink`) carries the real path; the page asks "X is a link to Y. Write to Y instead?" and writes there (again
+  without following a link). The command line names the real path to use. Links in parent folders are followed as usual.
+- Passkey secrets no longer travel as base64 text inside the JSON of a request: the page sends them as raw bytes after the
+  JSON part (`application/vnd.cryptoluggage.framed`), the server reads them straight into bytearrays and zeroes them when
+  the request ends, and the page zeroes its own buffers. This narrows where a secret can linger; it does not remove
+  it (the kernel's socket buffers, the HTTP server's read buffer and the browser may keep copies). `cl serve` (JSON text
+  only) still takes base64.
+- Passkey is its own group, "Remote", in the unlock set-up, create and add-keyslot views, and its description (and the
+  typed-confirmation warning) says plainly that the secret makes an extra copy through the browser and this local server.
+- Creating a luggage no longer drops you into it: it is closed and you are back at the front page with the new file
+  selected, to open it with the method you chose before anything is stored in it ("Created ... nothing is stored yet").
+  A luggage that opens by itself (no passphrase) still opens straight away.
+- An empty passphrase is accepted only through a checkbox, "Accept empty passphrase", unchecked by default: when creating a
+  luggage or setting up the GUI, adding a passphrase keyslot and changing a passphrase, an empty field keeps the button
+  disabled until the box is ticked; typing a passphrase makes the box irrelevant. The existing warnings are unchanged.
+
 ### Fixed: passkey and PIN keyslots on the command line (security review)
 - With several FIDO2 keys connected, `cl open` of a passkey slot no longer silently asks the first key (and offers it
   the PIN): it refuses and says to unplug the others or pass `--fido2-device`.

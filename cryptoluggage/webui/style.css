@@ -359,3 +359,9 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 
 /* a title above a list in the left column (Keyslots) and above a table group on the right (System) */
 .logoframe.wide .paneltitle { text-align: center; font-weight: 700; color: var(--pale); margin: 2px 0; }
+.pdfpages { display: flex; flex-direction: column; gap: 8px; align-items: center; width: 100%; flex: 1 1 0; min-height: 0; overflow-y: auto;
+  box-sizing: border-box; padding-right: 4px; scrollbar-width: auto; scrollbar-color: var(--accent) var(--line); }
+.pdfpages::-webkit-scrollbar { width: 14px; }
+.pdfpages::-webkit-scrollbar-track { background: var(--line); border-radius: 7px; }
+.pdfpages::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 7px; }
+.pdfpages canvas.pdfpage { flex: none; max-width: 100%; border: 1px solid var(--accent); background: #fff; }

@@ -609,6 +609,29 @@ class TestSessionAndRecents(Base):
         self.assertEqual(self.unlock()[0], 200)
         self.assertEqual(self.ok("/api/settings.get", {}), {"idle_pause": True})
 
+    def test_layout_settings_are_checked_and_survive_a_lock_and_a_new_unlock(self):
+        """The divider position, the list modes of the Secrets and Files tabs, the maximized state and the lock timer's
+        on/off are all kept in the web UI luggage, so a new unlock (even on another browser) restores the same view."""
+        thirds = (1 / 3, 2 / 3)
+        self.assertEqual(self.ok("/api/settings.set", {"key": "column_split", "value": 0.5})["column_split"], 0.5)
+        # outside the drag limits is clamped to them, never stored as is
+        self.assertEqual(self.ok("/api/settings.set", {"key": "column_split", "value": 0.1})["column_split"], round(thirds[0], 4))
+        self.assertEqual(self.ok("/api/settings.set", {"key": "column_split", "value": 0.9})["column_split"], round(thirds[1], 4))
+        self.ok("/api/settings.set", {"key": "column_split", "value": 0.6})
+        self.ok("/api/settings.set", {"key": "secrets_view", "value": "flat"})
+        self.ok("/api/settings.set", {"key": "files_view", "value": "icons"})
+        self.ok("/api/settings.set", {"key": "maximized", "value": True})
+        self.ok("/api/settings.set", {"key": "idle_pause", "value": True})
+        for key, value in (("column_split", "wide"), ("column_split", True), ("column_split", None), ("secrets_view", "icons"),
+                           ("files_view", "flat"), ("files_view", 3), ("maximized", "yes"), ("idle_pause", 1)):
+            status, reply, _ = self.post("/api/settings.set", {"key": key, "value": value})
+            self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"), (key, value))
+        self.ok("/api/session.lock")
+        self.clock.t += 10
+        self.assertEqual(self.unlock()[0], 200)
+        self.assertEqual(self.ok("/api/settings.get", {}), {
+            "idle_pause": True, "column_split": 0.6, "secrets_view": "flat", "files_view": "icons", "maximized": True})
+
     def test_a_luggage_made_without_a_passphrase_is_remembered_as_such(self):
         path = os.path.join(self.root, "open.lug")
         status, reply, _ = self.post("/api/luggage.create", {"path": path, "kind": "none"})

@@ -52,7 +52,36 @@ SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
 RECENTS_SECRET = "recents"
 SETTINGS_SECRET = "settings"
-SETTINGS_KEYS = {"idle_pause": bool}          # general GUI settings kept in the web UI luggage
+COLUMN_SPLIT_MIN, COLUMN_SPLIT_MAX = 1 / 3, 2 / 3
+
+
+def _setting_bool(value) -> bool:
+    if not isinstance(value, bool):
+        raise ServeError("bad_params", "This setting is true or false.")
+    return value
+
+
+def _setting_fraction(value) -> float:
+    """The share of the main view's width taken by the left column: kept between 1/3 and 2/3 (the page's drag limits)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        raise ServeError("bad_params", "This setting is a number between 1/3 and 2/3.")
+    return round(min(COLUMN_SPLIT_MAX, max(COLUMN_SPLIT_MIN, float(value))), 4)
+
+
+def _setting_choice(*choices):
+    def check(value) -> str:
+        if value not in choices:
+            raise ServeError("bad_params", f"This setting is one of {list(choices)}.")
+        return value
+    return check
+
+
+# General GUI settings kept in the web UI luggage (the `settings` secret), each with the check its value must pass:
+# idle_pause: the automatic lock timer is off; column_split: left column share of the open-luggage view;
+# secrets_view / files_view: the list mode of the Secrets and Files tabs; maximized: the main box fills the window.
+SETTINGS_KEYS = {"idle_pause": _setting_bool, "column_split": _setting_fraction,
+                 "secrets_view": _setting_choice("tree", "flat"), "files_view": _setting_choice("tree", "icons"),
+                 "maximized": _setting_bool}
 RECENTS_MAX = 50
 FIND_MAX_DEPTH = 6
 FIND_MAX_RESULTS = 500
@@ -657,7 +686,14 @@ class App:
             data = json.loads(reply["result"]) if reply["ok"] else {}
         except ValueError:
             data = {}
-        return {k: kind(data[k]) for k, kind in SETTINGS_KEYS.items() if isinstance(data, dict) and k in data}
+        out = {}
+        for key, check in SETTINGS_KEYS.items():
+            if isinstance(data, dict) and key in data:
+                try:
+                    out[key] = check(data[key])
+                except ServeError:
+                    pass                      # a stored value that no longer passes its check is as if unset
+        return out
 
     def settings_set(self, key: str, value) -> dict:
         if key not in SETTINGS_KEYS:

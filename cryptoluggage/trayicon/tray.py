@@ -28,7 +28,9 @@ from gi.repository import Gio, GLib, GdkPixbuf
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICON_FILES = {"open": os.path.join(HERE, "icons", "padlock-open.svg"),
               "closed": os.path.join(HERE, "icons", "padlock-closed.svg")}
-ICON_SIZES = (22, 32, 48, 64)
+# Multiples of the 16-cell pixel grid of the artwork, so every edge falls on a whole pixel (22 or 24 px would blur it);
+# the tray picks the size closest to what it needs and HiDPI screens get the big ones.
+ICON_SIZES = (16, 32, 48, 64, 96, 128, 256)
 TITLE = "Cryptoluggage"
 TOOLTIP = {"open": "Cryptoluggage GUI: open", "closed": "Cryptoluggage GUI: closed"}
 PATH = "/StatusNotifierItem"

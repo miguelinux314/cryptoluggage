@@ -381,3 +381,5 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .importlabel { color: var(--muted); margin: 10px 0 4px; }
 select.importdest { width: 100%; box-sizing: border-box; }
 .importsub { padding-left: 14px; color: var(--muted); }
+a.doclink { color: var(--accent); text-decoration: underline; }
+a.doclink:hover { color: var(--head); }

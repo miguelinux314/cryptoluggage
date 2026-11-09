@@ -3,6 +3,11 @@
 ## v4.0.1 - Under development
 
 ### Changed: secrets view, keyslots view, compaction
+- `cl gui` (Files): "+ Dir" also uses the right column: a dropdown picks the parent folder (the root included) and an input
+  gives the name (a/b creates both); an existing name is refused. Importing several files and folders is now all or
+  nothing: the whole import is refused up front if anything would overwrite a name (or is missing, or two sources share a
+  name), and if it still fails half-way what it added is deleted again (the undo is node by node, not one database
+  transaction). New server method `files.import_many`.
 - `cl gui` (Files): "Files" opens the system dialog (kdialog, zenity or tkinter, on the machine running the server) with
   multiple selection, and "Dir" the system folder chooser. What was chosen is listed in the right column (a folder's contents
   fill the list; the list scrolls when long), with the number of files and the total size, and a dropdown picks the

@@ -436,6 +436,7 @@ class Server:
             "secrets.generate": self.secrets_generate,
             "files.tree": self.files_tree,
             "files.import": self.files_import,
+            "files.import_many": self.files_import_many,
             "files.extract": self.files_extract,
             "files.mkdir": self.files_mkdir,
             "files.move": self.files_move,
@@ -946,6 +947,47 @@ class Server:
             raise FileNotFoundError(f"{disk_path!r} does not exist.")
         self._lug().encrypted_fs[virtual_path] = disk_path
         return {"imported": True}
+
+    def files_import_many(self, disk_paths, virtual_path):
+        """Import several files and folders of this machine into the folder `virtual_path` of the luggage, all or nothing:
+        everything that could be refused is checked first (a missing source, two sources with the same name, a name that
+        already exists in the destination: nothing is ever overwritten), and if the import still fails half-way what it
+        already added is deleted again. (The undo deletes node by node; it is not one database transaction, so a crash in
+        the middle of an import can still leave part of it.)"""
+        if not isinstance(disk_paths, list) or not disk_paths or not all(isinstance(p, str) and p for p in disk_paths):
+            raise ServeError("bad_params", "disk_paths must be a non-empty list of paths.")
+        fs = self._lug().encrypted_fs
+        try:
+            target = fs.dir_from_path(virtual_path, create=False)
+        except KeyError:
+            raise ServeError("not_found", f"The folder {virtual_path!r} does not exist in the luggage.")
+        sources, names, clashes, missing = [], {}, [], []
+        for raw in disk_paths:
+            path = os.path.abspath(self._expand(raw))
+            if not os.path.exists(path):
+                missing.append(f"{path} does not exist.")
+                continue
+            name = os.path.basename(path)
+            if name in names:
+                clashes.append(f"{name!r} is in the list twice ({names[name]} and {path}).")
+            elif name in target.children:
+                clashes.append(f"{name!r} already exists in {virtual_path!r}.")
+            names[name] = path
+            sources.append(path)
+        if clashes or missing:
+            raise ServeError("exists" if clashes else "bad_path",
+                             "\n".join(clashes + missing) + "\nNothing was imported.")
+        before = {id(node) for node in fs.root.get_descendents(get_files=True, get_dirs=True)}
+        try:
+            for path in sources:
+                fs[virtual_path] = path
+        except BaseException:
+            try:
+                fs._undo_partial_import(before)
+            except Exception as undo_error:          # the original error is the one to show
+                print(f"Could not undo the partial import: {undo_error!r}", file=sys.stderr)
+            raise
+        return {"imported": len(sources)}
 
     def files_extract(self, virtual_path, disk_path, overwrite=False):
         disk_path = self._expand(disk_path)

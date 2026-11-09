@@ -1081,6 +1081,7 @@ function svgIcon(name, cls = '') {
     case 'pdf': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); { const t = add('text', { x: '12.5', y: '17', 'text-anchor': 'middle', class: 'icontext' }); t.textContent = 'PDF'; } break;
     case 'image': add('path', { d: FILE }); add('path', { d: 'M14 3v5h5' }); add('path', { d: 'M7.5 18l3-3.5 2 2 2-2.5 2.5 4' }); add('circle', { cx: '10', cy: '11.5', r: '1.2' }); break;
     case 'up': add('path', { d: 'M12 19V6 M6 11l6-6 6 6' }); break;
+    case 'download': add('path', { d: 'M12 4v11 M7 10.5l5 5 5-5 M5 20h14' }); break;
     case 'tree': add('path', { d: 'M3 3h8v4H3z M11 9h9v4h-9z M11 17h9v4h-9z M7 7v12 M7 11h4 M7 19h4' }); break;
     case 'rows': add('path', { d: 'M4 6h16 M4 12h16 M4 18h16' }); break;
     case 'grid': add('path', { d: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z' }); break;
@@ -1692,10 +1693,10 @@ function filesTab(leftRoot, rightRoot) {
     }, { what: 'Deleting' });
   }
   const btn = {};
-  btn.files = el('button', { text: '+ Files...', title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } });
-  btn.folder = el('button', { text: '+ Dir...', title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } });
+  btn.files = el('button', { title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } }, svgIcon('download'), 'Files');
+  btn.folder = el('button', { title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } }, svgIcon('download'), 'Dir');
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
-  btn.mkdir = el('button', { text: '+ Folder', title: 'Create an empty folder in the luggage', onclick: mkdir });
+  btn.mkdir = el('button', { text: '+ Dir', title: 'Create an empty folder in the luggage', onclick: mkdir });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });
   btn.del = el('button', { class: 'danger', text: 'Delete', onclick: del });
   function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }

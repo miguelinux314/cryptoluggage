@@ -249,6 +249,38 @@ class TestPassphraseLuggage(Base):
         self.assertEqual(c.err("files.view", virtual_path="/docs")["code"], "is_folder")
         self.assertEqual(c.err("files.view", virtual_path="/nope")["code"], "bad_path")
         self.assertEqual(c.err("files.import", disk_path=src, virtual_path="/docs")["code"], "exists")
+        # Several at once: all or nothing, and nothing is overwritten.
+        fresh = os.path.join(os.path.dirname(src), "fresh.txt")
+        with open(fresh, "w") as f:
+            f.write("fresh")
+        paths_before = {row["path"] for row in c.ok("files.tree")}
+        refused = c.err("files.import_many", disk_paths=[fresh, src], virtual_path="/docs")      # /docs/src exists
+        self.assertEqual(refused["code"], "exists")
+        self.assertIn("Nothing was imported", refused["message"])
+        self.assertEqual(c.err("files.import_many", disk_paths=[fresh, os.path.join(src, "nope")], virtual_path="/docs")["code"], "bad_path")
+        self.assertEqual(c.err("files.import_many", disk_paths=[os.path.join(src, "a.txt"), os.path.join(src, "sub", "..", "a.txt")],
+                               virtual_path="/docs")["code"], "exists")                          # the same name twice
+        self.assertEqual(c.err("files.import_many", disk_paths=[fresh], virtual_path="/no/such")["code"], "not_found")
+        self.assertEqual({row["path"] for row in c.ok("files.tree")}, paths_before)             # nothing changed
+        if os.geteuid() != 0:                    # a failure half-way undoes what was already imported
+            locked = os.path.join(os.path.dirname(src), "locked")
+            os.makedirs(locked)
+            with open(os.path.join(locked, "a.txt"), "w") as f:
+                f.write("readable")
+            secret = os.path.join(locked, "z.txt")
+            with open(secret, "w") as f:
+                f.write("not readable")
+            os.chmod(secret, 0)
+            try:
+                self.assertFalse(c.call("files.import_many", disk_paths=[fresh, locked], virtual_path="/docs")["ok"])
+            finally:
+                os.chmod(secret, 0o600)
+            self.assertEqual({row["path"] for row in c.ok("files.tree")}, paths_before)
+        c.ok("files.mkdir", virtual_path="/batch")
+        self.assertEqual(c.ok("files.import_many", disk_paths=[fresh, os.path.join(src, "a.txt"), os.path.join(src, "sub")],
+                              virtual_path="/batch")["imported"], 3)
+        paths_now = {row["path"] for row in c.ok("files.tree")}
+        self.assertTrue({"/batch/fresh.txt", "/batch/a.txt", "/batch/sub/b.bin"} <= paths_now)
         c.ok("files.mkdir", virtual_path="/empty/inner")
         self.assertIn("/empty/inner", {row["path"] for row in c.ok("files.tree")})
         c.ok("files.move", source_path="/docs/src/a.txt", target_path="/empty/a2.txt")

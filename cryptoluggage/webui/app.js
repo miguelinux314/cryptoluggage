@@ -1540,19 +1540,53 @@ function filesTab(leftRoot, rightRoot) {
 
   async function reload() { f.rows = await api.call('files.tree'); drawTree(); }
   async function importPaths(paths, dir) {
-    for (const disk of paths) {
-      note(`Importing ${basename(disk)}...`, 0);
-      try {
-        // A file keeps its name inside the target folder; a folder is imported inside it (the library's rule).
-        await api.call('files.import', { disk_path: disk, virtual_path: dir });
-      } catch (err) {
-        note('');
-        if (err.code === 'exists' || err.code === 'bad_path') await messageDialog(err.message, 'Import');
-        else await messageDialog(err.message, 'Import failed');
-      }
+    note(`Importing ${paths.length === 1 ? basename(paths[0]) : paths.length + ' items'}...`, 0);
+    try {
+      // All or nothing: the server refuses the whole import if any name would be overwritten, and undoes it if it fails half-way.
+      // A file keeps its name inside the destination folder; a folder is imported inside it (the library's rule).
+      await api.call('files.import_many', { disk_paths: paths, virtual_path: dir });
+      note('Import finished.');
+    } catch (err) {
+      note('');
+      await messageDialog(err.message, err.code === 'exists' || err.code === 'bad_path' ? 'Nothing was imported' : 'Import failed');
     }
-    note('Import finished.');
     await reload();
+  }
+  // A dropdown of the folders of the luggage (the root included), starting at the selected folder (or the folder of the
+  // selected file); clicking in the tree while a panel is open changes it.
+  function dirSelect(title) {
+    const dirs = ['/', ...f.rows.filter((r) => r.type === 'dir').map((r) => r.path).sort((a, b) => a.localeCompare(b))];
+    const select = el('select', { class: 'importdest', title }, ...dirs.map((d) => el('option', { value: d, text: d })));
+    const setDest = (d) => { if (dirs.includes(d)) select.value = d; };
+    setDest(targetDir());
+    return { select, setDest };
+  }
+  // + Dir: the parent folder (any, the root included) and the name of the new folder, in the right column.
+  function showNewDirPanel() {
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
+    preview.replaceChildren(); preview.style.display = 'none';
+    const { select, setDest } = dirSelect('Folder that will contain the new folder');
+    const name = el('input', { placeholder: 'Name of the new folder', spellcheck: 'false', title: 'Use a/b to create the folder b inside a new folder a' });
+    const leave = () => { importPanel = null; preview.style.display = ''; const r = rowOf(f.selected); if (r && f.selected !== '/') showFile(r); else clearPreview(); };
+    const create = async () => {
+      const n = name.value.trim();
+      if (!n) { name.focus(); return; }
+      const to = select.value;
+      importPanel = null; preview.style.display = '';
+      clearPreview();
+      await guarded(async () => { await api.call('files.mkdir', { virtual_path: joinVirtual(to, n) }); f.expanded.add(to); f.selected = joinVirtual(to, n); await reload(); note(`Created ${joinVirtual(to, n)}.`); },
+        { what: 'Creating the folder' });
+    };
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+    metaBox.replaceChildren(el('div', { class: 'meta' }, el('div', { class: 'fname', text: 'New folder' }),
+      el('div', { class: 'importlabel', text: 'Parent folder in the luggage' }), select,
+      el('div', { class: 'importlabel', text: 'Name' }), name));
+    detail.replaceChildren(el('div', { class: 'rgroup' },
+      el('button', { class: 'block', text: 'Create', onclick: create }),
+      el('button', { class: 'block', text: 'Cancel', onclick: leave })));
+    importPanel = { setDest };
+    name.focus();
   }
   // Import: what the system dialog chose is listed in the right column (with the total size) and the destination folder
   // is picked in a dropdown (the selected folder, or the folder of the selected file, to begin with); only then it is imported.
@@ -1576,11 +1610,7 @@ function filesTab(leftRoot, rightRoot) {
       }
     }
     const list = el('div', { class: 'importlist' }, ...lines);
-    const dirs = ['/', ...f.rows.filter((r) => r.type === 'dir').map((r) => r.path).sort((a, b) => a.localeCompare(b))];
-    const dest = el('select', { class: 'importdest', title: 'Folder of the luggage that receives the import' },
-      ...dirs.map((d) => el('option', { value: d, text: d })));
-    const setDest = (d) => { if (dirs.includes(d)) dest.value = d; };
-    setDest(targetDir());
+    const { select: dest, setDest } = dirSelect('Folder of the luggage that receives the import');
     const totals = stats
       ? [['Items', String(paths.length)], ['Files', `${stats.total_files}${stats.truncated ? '+' : ''}`],
          ['Total size', humanSize(stats.total_size) + (stats.truncated ? '+' : '')]]
@@ -1726,11 +1756,6 @@ function filesTab(leftRoot, rightRoot) {
       note(`Extracted to ${written}.`);
     }, { what: 'Extracting' });
   }
-  async function mkdir() {
-    const name = await promptText('Name of the new folder', '', { title: 'New folder', yes: 'Create', note: 'Use a/b to put the folder b in the folder a.' });
-    if (!name || !name.trim()) return;
-    await guarded(async () => { await api.call('files.mkdir', { virtual_path: joinVirtual(targetDir(), name.trim()) }); await reload(); }, { what: 'Creating the folder' });
-  }
   async function rename() {
     const r = rowOf(f.selected);
     if (!r) return;
@@ -1752,7 +1777,7 @@ function filesTab(leftRoot, rightRoot) {
   btn.files = el('button', { title: 'Import files from this machine into the luggage', onclick: () => chooseForImport(false) }, svgIcon('download'), 'Files');
   btn.folder = el('button', { title: 'Import a folder from this machine into the luggage', onclick: () => chooseForImport(true) }, svgIcon('download'), 'Dir');
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
-  btn.mkdir = el('button', { text: '+ Dir', title: 'Create an empty folder in the luggage', onclick: mkdir });
+  btn.mkdir = el('button', { text: '+ Dir', title: 'Create an empty folder in the luggage', onclick: showNewDirPanel });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });
   btn.del = el('button', { class: 'danger', text: 'Delete', onclick: del });
   function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }

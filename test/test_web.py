@@ -365,7 +365,7 @@ class TestGate(Base):
                      "/..%2f..%2fetc%2fpasswd", "/static/../app.js?x=1", "/app.js/"):
             status, body, _ = self.get(path)
             self.assertIn(status, (401, 404), path)
-        self.assertEqual(set(web.STATIC_FILES), {"/", "/app.js", "/logo.js", "/passkey.js", "/style.css", "/pdf.min.mjs",
+        self.assertEqual(set(web.STATIC_FILES), {"/", "/app.js", "/logo.js", "/passkey.js", "/style.css", "/favicon.svg", "/pdf.min.mjs",
                                                       "/pdf.worker.min.mjs"})
         self.first_run()
         for path in ("/../../../../etc/passwd", "/webui/app.js", "/index.html", "/web.py", "/app.js/"):

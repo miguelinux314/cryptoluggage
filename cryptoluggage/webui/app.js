@@ -1371,7 +1371,7 @@ function secretsTab(leftRoot, rightRoot) {
   async function save() {
     await guarded(async () => {
       await api.call('secrets.set', { name: s.current, text: editor.value });
-      s.original = editor.value; refreshDetail(); note('Saved.');
+      s.original = editor.value; s.mode = 'hidden'; editor.value = ''; refreshDetail(); note('Saved.');
     }, { what: 'Saving' });
   }
   async function newSecret() {

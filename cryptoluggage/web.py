@@ -1253,16 +1253,83 @@ def _reaper(httpd: WebServer) -> None:
             return
 
 
-USAGE = "Usage: cl gui [--no-browser] [<luggage_path>]"
+TRAY_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trayicon", "tray.py")
+SYSTEM_PYTHON = "/usr/bin/python3"        # the interpreter with the GTK/GLib bindings the tray script needs
+
+
+class TrayLink:
+    """The tray icon of `cl gui`, run as a small helper process (cryptoluggage/trayicon/tray.py, under the system
+    interpreter: python3-gi is not in a virtual environment) that this process feeds: a green padlock while the GUI is closed
+    (locked, no session), an orange one while it is open (unlocked). Clicking the icon opens `url` in the browser. A missing
+    helper, interpreter or tray never stops `cl gui`: the reason goes to stderr and there is just no icon.
+    `command` replaces the helper's command line (tests)."""
+    POLL_SECONDS = 1.0
+
+    def __init__(self, app, url, command=None):
+        self.app, self.url, self.command = app, url, command
+        self.process = None
+        self._thread = None
+
+    def state(self) -> str:
+        return "open" if self.app.session_active else "closed"
+
+    def start(self) -> bool:
+        if os.environ.get("CRYPTOLUGGAGE_NO_TRAY"):
+            return False
+        command = self.command
+        if command is None:
+            python = SYSTEM_PYTHON if os.path.exists(SYSTEM_PYTHON) else shutil.which("python3")
+            if not python or not os.path.exists(TRAY_SCRIPT):
+                return False
+            command = [python, TRAY_SCRIPT, "--url", self.url, "--state", self.state()]
+        try:
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        except OSError as ex:
+            print(f"cl gui: no tray icon ({ex})", file=sys.stderr)
+            return False
+        self._thread = threading.Thread(target=self._feed, name="tray-feed", daemon=True)
+        self._thread.start()
+        return True
+
+    def _feed(self) -> None:
+        last = None
+        while not self.app.stop_requested.wait(self.POLL_SECONDS):
+            if self.process.poll() is not None:
+                print("cl gui: the tray icon helper stopped (is python3-gi installed for /usr/bin/python3?)", file=sys.stderr)
+                return
+            current = self.state()
+            if current != last:
+                try:
+                    self.process.stdin.write(current + "\n")
+                    self.process.stdin.flush()
+                except (OSError, ValueError):
+                    return
+                last = current
+
+    def stop(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        try:
+            process.stdin.close()               # the helper quits when its input ends
+            process.wait(timeout=3)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            process.kill()
+
+
+USAGE = "Usage: cl gui [--no-browser] [--no-tray] [<luggage_path>]"
 
 
 def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     """Entry of `cl gui`."""
     open_browser = True
+    tray = True
     paths = []
     for arg in argv:
         if arg == "--no-browser":
             open_browser = False
+        elif arg == "--no-tray":
+            tray = False
         elif arg.startswith("-"):
             print(f"Unknown option {arg!r}. {USAGE}")
             return 2
@@ -1293,6 +1360,9 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         pass
     reaper = threading.Thread(target=_reaper, args=(httpd,), daemon=True)
     reaper.start()
+    tray_link = TrayLink(app, url) if tray else None
+    if tray_link is not None:
+        tray_link.start()
     if open_browser:
         import webbrowser
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
@@ -1302,6 +1372,8 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         pass
     finally:
         app.stop_requested.set()
+        if tray_link is not None:
+            tray_link.stop()
         httpd.server_close()
         app.shutdown()
         sys.stdout = real_stdout

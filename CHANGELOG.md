@@ -2,6 +2,14 @@
 
 ## v4.0.1 - Under development
 
+### Added: tray icon and user service for `cl gui`
+- `cl gui` shows a tray icon (the favicon padlock): green while the GUI is closed (locked), orange while it is open
+  (unlocked); a click opens a new tab on `http://localhost:10099/`. It is a small helper process (`cryptoluggage/trayicon/`,
+  run with `/usr/bin/python3`, needs python3-gi) started and fed by `cl gui`; no helper or no tray means no icon, nothing else
+  changes. `--no-tray` / `CRYPTOLUGGAGE_NO_TRAY` turn it off.
+- `systemd/install.sh` installs `cryptoluggage-gui.service`, a user unit that runs `cl gui --no-browser` from login on and
+  restarts it whenever it exits. Nothing is installed by the package itself.
+
 ### Changed: secrets view, keyslots view, compaction
 - `cl gui`: a luggage opens on its information (the Keyslots tab); the luggage name is over the padlock, in the accent orange and 25% bigger.
 - `cl gui` (Keyslots): the Format row reads "2 (see security model)", the last words linking (new tab) to the security model page of the project site.

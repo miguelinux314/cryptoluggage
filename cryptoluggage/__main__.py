@@ -5424,10 +5424,12 @@ def __main__():
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
             _print_command_help_box(
-                "cl gui [--no-browser] [<luggage_path>]",
+                "cl gui [--no-browser] [--no-tray] [<luggage_path>]",
                 "Open the web interface in your browser.",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
-                 ("--no-browser", "Only print the address; do not open the browser.")])
+                 ("--no-browser", "Only print the address; do not open the browser."),
+                 ("--no-tray", "No tray icon (green padlock: GUI closed, orange: open; a click opens the page). "
+                               "Also off when CRYPTOLUGGAGE_NO_TRAY is set.")])
             sys.exit(0)
         from cryptoluggage import web
         sys.exit(web.main(argv[1:]))

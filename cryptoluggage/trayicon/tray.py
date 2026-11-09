@@ -1,0 +1,153 @@
+#!/usr/bin/python3
+"""The tray icon of `cl gui`: a padlock, green while the GUI is closed (locked) and orange while it is open (unlocked).
+Clicking it opens a new browser tab on the GUI's address.
+
+Started and fed by `cl gui` itself (cryptoluggage/web.py): it reads one word per line on its standard input, `open` or
+`closed`, and quits when that input ends (so it never outlives `cl gui`). It must run under the system interpreter
+(/usr/bin/python3, python3-gi and librsvg: the bindings are not in a virtual environment), which is why it is a script of its own
+that imports nothing from cryptoluggage.
+
+It speaks the StatusNotifierItem D-Bus protocol directly (as KDE Plasma, GNOME with the AppIndicator extension and
+others do), not through libayatana-appindicator: that library turns a left click into a menu, and here a plain click must
+just open the page. The icon is sent as pixels (rendered from the SVG files next to this script), so there is no
+icon-name cache to go stale.
+
+    tray.py --url http://localhost:10099/ [--state open|closed]
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gio, GLib, GdkPixbuf
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ICON_FILES = {"open": os.path.join(HERE, "icons", "padlock-open.svg"),
+              "closed": os.path.join(HERE, "icons", "padlock-closed.svg")}
+ICON_SIZES = (22, 32, 48, 64)
+TITLE = "Cryptoluggage"
+TOOLTIP = {"open": "Cryptoluggage GUI: open", "closed": "Cryptoluggage GUI: closed"}
+PATH = "/StatusNotifierItem"
+IFACE = "org.kde.StatusNotifierItem"
+WATCHER = "org.kde.StatusNotifierWatcher"
+
+INTROSPECTION = """<node><interface name="org.kde.StatusNotifierItem">
+  <property name="Category" type="s" access="read"/>
+  <property name="Id" type="s" access="read"/>
+  <property name="Title" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="WindowId" type="u" access="read"/>
+  <property name="IconName" type="s" access="read"/>
+  <property name="IconPixmap" type="a(iiay)" access="read"/>
+  <property name="OverlayIconName" type="s" access="read"/>
+  <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+  <property name="AttentionIconName" type="s" access="read"/>
+  <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
+  <property name="AttentionMovieName" type="s" access="read"/>
+  <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+  <property name="ItemIsMenu" type="b" access="read"/>
+  <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+  <signal name="NewIcon"/><signal name="NewToolTip"/><signal name="NewStatus"><arg type="s"/></signal>
+</interface></node>"""
+
+
+def pixmaps(state):
+    """The icon of `state` as StatusNotifierItem pixmaps: (width, height, ARGB32 bytes in network order) per size."""
+    result = []
+    for size in ICON_SIZES:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(ICON_FILES[state], size, size)
+        width, height, stride, channels = pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_rowstride(), pixbuf.get_n_channels()
+        raw = pixbuf.get_pixels()
+        out = bytearray()
+        for y in range(height):
+            row = y * stride
+            for x in range(width):
+                r, g, b = raw[row + x * channels: row + x * channels + 3]
+                a = raw[row + x * channels + 3] if channels == 4 else 255
+                out += bytes((a, r, g, b))
+        result.append((width, height, bytes(out)))
+    return result
+
+
+class Tray:
+    def __init__(self, url, state):
+        self.url, self.state = url, state
+        self.pixmaps = {name: pixmaps(name) for name in ICON_FILES}
+        self.loop = GLib.MainLoop()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+        node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
+        self.bus.register_object(PATH, node.interfaces[0], self._method, self._get, None)
+        Gio.bus_own_name_on_connection(self.bus, self.name, Gio.BusNameOwnerFlags.NONE, None, None)
+        Gio.bus_watch_name_on_connection(self.bus, WATCHER, Gio.BusNameWatcherFlags.NONE, self._watcher_appeared, None)
+
+    def _watcher_appeared(self, connection, name, owner):
+        """Whenever a tray appears (also after it restarts), announce this item to it."""
+        try:
+            connection.call_sync(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem",
+                                 GLib.Variant("(s)", (self.name,)), None, Gio.DBusCallFlags.NONE, 3000, None)
+        except GLib.Error as error:
+            print(f"tray: could not register: {error.message}", file=sys.stderr)
+
+    def _get(self, connection, sender, path, interface, prop):
+        pix = GLib.Variant("a(iiay)", [(w, h, data) for w, h, data in self.pixmaps[self.state]])
+        empty = GLib.Variant("a(iiay)", [])
+        return {
+            "Category": GLib.Variant("s", "ApplicationStatus"), "Id": GLib.Variant("s", "cryptoluggage"),
+            "Title": GLib.Variant("s", TITLE), "Status": GLib.Variant("s", "Active"), "WindowId": GLib.Variant("u", 0),
+            "IconName": GLib.Variant("s", ""), "IconPixmap": pix, "OverlayIconName": GLib.Variant("s", ""),
+            "OverlayIconPixmap": empty, "AttentionIconName": GLib.Variant("s", ""), "AttentionIconPixmap": empty,
+            "AttentionMovieName": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], TITLE, TOOLTIP[self.state])),
+            "ItemIsMenu": GLib.Variant("b", False),
+        }.get(prop)
+
+    def _method(self, connection, sender, path, interface, method, parameters, invocation):
+        if method in ("Activate", "SecondaryActivate"):
+            self.open_page()
+        invocation.return_value(None)
+
+    def open_page(self):
+        try:
+            subprocess.Popen(["xdg-open", self.url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as error:
+            print(f"tray: cannot open the page: {error}", file=sys.stderr)
+
+    def set_state(self, state):
+        if state not in ICON_FILES or state == self.state:
+            return
+        self.state = state
+        for signal in ("NewIcon", "NewToolTip"):
+            self.bus.emit_signal(None, PATH, IFACE, signal, None)
+
+    def _stdin_ready(self, fd, condition):
+        if condition & GLib.IO_IN:
+            line = sys.stdin.readline()
+            if line:
+                self.set_state(line.strip())
+                return True
+        self.loop.quit()                      # `cl gui` closed its end (or died): so do we
+        return False
+
+    def run(self):
+        GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._stdin_ready)
+        self.loop.run()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="The tray icon of cl gui")
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--state", choices=sorted(ICON_FILES), default="closed")
+    args = parser.parse_args()
+    Tray(args.url, args.state).run()
+
+
+if __name__ == "__main__":
+    main()

@@ -42,4 +42,4 @@ cl = "cryptoluggage.__main__:__main__"
 packages = ["cryptoluggage", "cryptoluggage.tpmd"]
 
 [tool.setuptools.package-data]
-cryptoluggage = ["webui/*"]
+cryptoluggage = ["webui/*", "trayicon/*", "trayicon/icons/*"]

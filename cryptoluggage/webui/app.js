@@ -1554,6 +1554,61 @@ function filesTab(leftRoot, rightRoot) {
     note('Import finished.');
     await reload();
   }
+  // Import: what the system dialog chose is listed in the right column (with the total size) and the destination folder
+  // is picked in a dropdown (the selected folder, or the folder of the selected file, to begin with); only then it is imported.
+  let importPanel = null;
+  async function showImportPanel(paths) {
+    paths = (paths || []).filter(Boolean);
+    if (!paths.length) return;
+    let stats = null;
+    try { stats = await http('POST', '/api/disk.stat_paths', { paths }); } catch { /* the totals are a courtesy */ }
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
+    preview.replaceChildren(); preview.style.display = 'none';       // no empty display box while importing
+    const itemOf = (path) => (stats ? stats.items.find((i) => i.path === path || i.path === path.replace(/\/+$/, '')) : null);
+    const lines = [];
+    for (const path of paths) {
+      const it = itemOf(path);
+      lines.push(el('div', { class: 'importitem importtop', title: path, text: path + (it && it.kind === 'dir' ? '/' : '') + (it && it.kind === 'missing' ? '  (not found)' : '') }));
+      if (it && it.kind === 'dir') {         // a folder: what it holds fills the list (it is imported as a folder, inside the destination)
+        for (const e of it.entries || []) lines.push(el('div', { class: 'importitem importsub', title: e, text: e }));
+        if (it.more_entries > 0) lines.push(el('div', { class: 'importitem importsub', text: `... and ${it.more_entries} more files` }));
+      }
+    }
+    const list = el('div', { class: 'importlist' }, ...lines);
+    const dirs = ['/', ...f.rows.filter((r) => r.type === 'dir').map((r) => r.path).sort((a, b) => a.localeCompare(b))];
+    const dest = el('select', { class: 'importdest', title: 'Folder of the luggage that receives the import' },
+      ...dirs.map((d) => el('option', { value: d, text: d })));
+    const setDest = (d) => { if (dirs.includes(d)) dest.value = d; };
+    setDest(targetDir());
+    const totals = stats
+      ? [['Items', String(paths.length)], ['Files', `${stats.total_files}${stats.truncated ? '+' : ''}`],
+         ['Total size', humanSize(stats.total_size) + (stats.truncated ? '+' : '')]]
+      : [['Items', String(paths.length)]];
+    metaBox.replaceChildren(el('div', { class: 'meta' }, el('div', { class: 'fname', text: 'Import' }), list, kvTable(totals),
+      el('div', { class: 'importlabel', text: 'Destination folder in the luggage' }), dest));
+    const leave = () => { importPanel = null; preview.style.display = ''; const r = rowOf(f.selected); if (r && f.selected !== '/') showFile(r); else clearPreview(); };
+    detail.replaceChildren(el('div', { class: 'rgroup' },
+      el('button', { class: 'block', text: 'Import', onclick: () => { const to = dest.value; importPanel = null; preview.style.display = ''; clearPreview(); importPaths(paths, to); } }),
+      el('button', { class: 'block', text: 'Cancel', onclick: leave })));
+    importPanel = { setDest };
+  }
+  // The system's own file / folder chooser (on the machine running this server); without one, the typed path.
+  async function chooseForImport(folder) {
+    await guarded(async () => {
+      let paths;
+      try {
+        const r = await http('POST', folder ? '/api/disk.choose_folder' : '/api/disk.choose_files',
+          { start: state.root, title: folder ? 'Folder to import' : 'Files to import' });
+        paths = folder ? (r.path ? [r.path] : []) : r.paths;
+      } catch (err) {
+        if (err.code !== 'no_chooser') throw err;
+        const p = folder ? await api.chooseImportFolder() : await api.chooseImportFiles();
+        paths = folder ? (p ? [p] : []) : p;
+      }
+      await showImportPanel(paths);
+    }, { what: 'Choosing what to import' });
+  }
   async function dropOn(e, dir) {
     e.preventDefault(); e.stopPropagation();
     tree.classList.remove('dropping');
@@ -1576,6 +1631,7 @@ function filesTab(leftRoot, rightRoot) {
   // The selected file: its name and size, centred, and a button to try to display it (text and images are
   // shown here from memory; nothing is written to disk).
   function showFile(r) {
+    if (importPanel) { importPanel.setDest(targetDir()); return; }       // choosing the destination by clicking in the tree
     if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
     if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
     preview.replaceChildren();
@@ -1644,7 +1700,7 @@ function filesTab(leftRoot, rightRoot) {
       shown(box);
     }, { what: 'Displaying' });
   }
-  function clearPreview() { preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }
+  function clearPreview() { if (importPanel) { importPanel.setDest(targetDir()); return; } preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }
 
   // Extract with the system's own dialog (on the machine running this server): "save as" for a file, which asks by itself
   // before replacing one; a folder chooser for a folder (extracted inside the chosen one).
@@ -1693,8 +1749,8 @@ function filesTab(leftRoot, rightRoot) {
     }, { what: 'Deleting' });
   }
   const btn = {};
-  btn.files = el('button', { title: 'Import files from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFiles(); if (p) importPaths(p, targetDir()); } }, svgIcon('download'), 'Files');
-  btn.folder = el('button', { title: 'Import a folder from this machine into the luggage', onclick: async () => { const p = await api.chooseImportFolder(); if (p) importPaths([p], targetDir()); } }, svgIcon('download'), 'Dir');
+  btn.files = el('button', { title: 'Import files from this machine into the luggage', onclick: () => chooseForImport(false) }, svgIcon('download'), 'Files');
+  btn.folder = el('button', { title: 'Import a folder from this machine into the luggage', onclick: () => chooseForImport(true) }, svgIcon('download'), 'Dir');
   btn.extract = el('button', { text: 'Extract...', onclick: extract });
   btn.mkdir = el('button', { text: '+ Dir', title: 'Create an empty folder in the luggage', onclick: mkdir });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });

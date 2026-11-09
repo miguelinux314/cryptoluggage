@@ -25,6 +25,7 @@ import queue
 import secrets as _secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -791,6 +792,11 @@ class App:
             elif method == "disk.choose_file":
                 return 200, {"ok": True, "result": choose_file(params.get("start"), any_file=bool(params.get("any")),
                                                               save_name=params.get("save_name") or None, title=params.get("title") or None)}
+            elif method == "disk.choose_files":
+                return 200, {"ok": True, "result": choose_file(params.get("start"), any_file=True, multiple=True,
+                                                              title=params.get("title") or None)}
+            elif method == "disk.stat_paths":
+                return 200, {"ok": True, "result": stat_paths(params.get("paths"))}
             elif method == "disk.choose_folder":
                 return 200, {"ok": True, "result": choose_file(params.get("start"), folder=True, title=params.get("title") or None)}
             elif method == "disk.check_new":
@@ -850,17 +856,20 @@ _TK_CHOOSER = (
     "    print(filedialog.asksaveasfilename(title=sys.argv[4], initialdir=sys.argv[1], initialfile=sys.argv[3]))\n"
     "elif sys.argv[2] == 'folder':\n"
     "    print(filedialog.askdirectory(title=sys.argv[4] or 'Folder for the new luggage', initialdir=sys.argv[1]))\n"
+    "elif sys.argv[2] == 'openmulti':\n"
+    "    print('\\n'.join(filedialog.askopenfilenames(title=sys.argv[4] or 'Choose files', initialdir=sys.argv[1])))\n"
     "else:\n"
     "    print(filedialog.askopenfilename(title='Open a luggage', initialdir=sys.argv[1], filetypes=types))\n")
 CHOOSER_TIMEOUT_SECONDS = 600
 
 
-def choose_file(start=None, folder=False, any_file=False, save_name=None, title=None) -> dict:
+def choose_file(start=None, folder=False, any_file=False, save_name=None, title=None, multiple=False) -> dict:
     """The system's chooser, shown on the machine running this server (a page in the browser cannot learn the path of
     what it picks): kdialog on KDE, else zenity, else kdialog, else tkinter. A luggage file (`*.lug` and everything
     filters), or with `folder` a folder (the place of a new luggage: its name is typed separately, and no dialog asks
     "overwrite?"). With `save_name` a "save as" dialog proposing that name, which itself asks before replacing a file.
-    `title` replaces the dialog's title. Returns {"path": the chosen path or None when cancelled}."""
+    `title` replaces the dialog's title. With `multiple` an "open" dialog that selects several files at once. Returns
+    {"path": the chosen path or None when cancelled}, or with `multiple` {"paths": [...]} (empty when cancelled)."""
     start = os.path.expanduser(start) if isinstance(start, str) and start else os.getcwd()
     if not os.path.isdir(start):
         start = os.path.dirname(start) or os.getcwd()
@@ -871,6 +880,9 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
             commands.append(["kdialog", "--title", title or "Save as", "--getsavefilename", start + "/" + save_name, "*|All files (*)"])
         elif folder:
             commands.append(["kdialog", "--title", title or "Folder for the new luggage", "--getexistingdirectory", start + "/"])
+        elif multiple:
+            commands.append(["kdialog", "--title", title or "Choose files", "--multiple", "--separate-output", "--getopenfilename",
+                             start + "/", "*|All files (*)"])
         else:
             commands.append(["kdialog", "--title", "Choose a file" if any_file else "Open a luggage", "--getopenfilename",
                              start + "/", "*|All files (*)" if any_file else "*.lug|Luggages (*.lug)\n*|All files (*)"])
@@ -879,11 +891,14 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
                    "--filename=" + start + "/" + (save_name or "")]
         if save_name:
             command += ["--save", "--confirm-overwrite"]
+        if multiple:
+            command += ["--multiple", "--separator=\n"]
         command += [] if save_name else ["--directory"] if folder else ["--file-filter=All files | *"] if any_file else ["--file-filter=Luggages | *.lug", "--file-filter=All files | *"]
         commands.append(command)
     if not kde:
         commands.reverse()
-    commands.append([sys.executable, "-c", _TK_CHOOSER, start, "save" if save_name else "folder" if folder else "open",
+    commands.append([sys.executable, "-c", _TK_CHOOSER, start,
+                     "save" if save_name else "folder" if folder else "openmulti" if multiple else "open",
                      save_name or "", title or ""])
     for command in commands:
         try:
@@ -891,13 +906,66 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
         except (OSError, subprocess.TimeoutExpired):
             continue
         chosen = done.stdout.strip()
+        none = {"paths": []} if multiple else {"path": None}
         if done.returncode == 0 and chosen:
-            return {"path": chosen}
+            return {"paths": [line for line in chosen.split("\n") if line]} if multiple else {"path": chosen}
         if done.returncode == 1 and command[0] != sys.executable:      # cancelled in kdialog / zenity
-            return {"path": None}
+            return none
         if command[0] == sys.executable and done.returncode == 0:      # tkinter answers "" when cancelled
-            return {"path": None}
+            return none
     raise ServeError("no_chooser", "No file chooser is available here (install zenity or kdialog); type the path instead.")
+
+
+STAT_MAX_ENTRIES = 200000
+STAT_MAX_LISTED = 500
+
+
+def stat_paths(paths) -> dict:
+    """What is about to be imported: for each path of this machine {"path", "kind": "file"|"dir"|"missing", "size" (a folder:
+    the sum of its files), "files"}, and the totals. Links are not followed (a link counts as itself); the walk stops after
+    STAT_MAX_ENTRIES entries and says so with "truncated"."""
+    if not isinstance(paths, list) or not all(isinstance(item, str) for item in paths):
+        raise ServeError("bad_params", "paths must be a list of strings.")
+    items, seen, truncated = [], 0, False
+    for raw in paths:
+        path = os.path.abspath(os.path.expanduser(raw))
+        try:
+            info = os.lstat(path)
+        except OSError:
+            items.append({"path": path, "kind": "missing", "size": 0, "files": 0})
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            seen += 1
+            items.append({"path": path, "kind": "file", "size": info.st_size, "files": 1})
+            continue
+        size = count = 0
+        entries = []                                   # what the folder holds, relative to it (folders end with "/")
+        for here, dirs, names in os.walk(path):
+            dirs.sort()
+            rel = os.path.relpath(here, path)
+            for name in sorted(dirs):
+                if len(entries) < STAT_MAX_LISTED:
+                    entries.append(os.path.normpath(os.path.join(rel, name)) + "/")
+            for name in sorted(names):
+                if len(entries) < STAT_MAX_LISTED:
+                    entries.append(os.path.normpath(os.path.join(rel, name)))
+                seen += 1
+                if seen > STAT_MAX_ENTRIES:
+                    truncated = True
+                    break
+                try:
+                    size += os.lstat(os.path.join(here, name)).st_size
+                    count += 1
+                except OSError:
+                    pass
+            if truncated:
+                break
+        items.append({"path": path, "kind": "dir", "size": size, "files": count, "entries": entries,
+                      "more_entries": max(0, count - sum(1 for e in entries if not e.endswith("/")))})
+        if truncated:
+            break
+    return {"items": items, "total_size": sum(item["size"] for item in items),
+            "total_files": sum(item["files"] for item in items), "truncated": truncated}
 
 
 def check_new_luggage(folder, name) -> dict:

@@ -3,6 +3,11 @@
 ## v4.0.1 - Under development
 
 ### Changed: secrets view, keyslots view, compaction
+- `cl gui` (Files): "Files" opens the system dialog (kdialog, zenity or tkinter, on the machine running the server) with
+  multiple selection, and "Dir" the system folder chooser. What was chosen is listed in the right column (a folder's contents
+  fill the list; the list scrolls when long), with the number of files and the total size, and a dropdown picks the
+  destination folder in the luggage (the selected folder, or the folder of the selected file, to begin with; clicking in the
+  tree changes it). Then Import or Cancel. Without a system chooser the typed path is used as before.
 - `cl gui`: a favicon, a bright orange blocky padlock.
 - `cl gui`: the maximize button now really widens and heightens the main box (it came out narrower than the normal size on wide windows).
 - `cl gui` (Secrets): while a secret is shown read-only, "name:" in every "name: value" line is accented and clickable;

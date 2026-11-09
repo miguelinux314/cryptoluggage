@@ -376,3 +376,8 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .addbar button svg.icon { width: 15px; height: 15px; flex: none; }
 .logoframe.wide .meta .paneltitle { margin: 18px 0 0; }      /* the title belongs to the table under it, not to the one above */
 .logoframe.wide .meta .paneltitle + table.kv { margin-top: 0; }
+.importlist { max-height: clamp(80px, calc(100vh - 560px), 360px); overflow: auto; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; text-align: left; font-family: var(--mono); font-size: 12px; margin: 8px 0; }
+.importitem { white-space: nowrap; }
+.importlabel { color: var(--muted); margin: 10px 0 4px; }
+select.importdest { width: 100%; box-sizing: border-box; }
+.importsub { padding-left: 14px; color: var(--muted); }

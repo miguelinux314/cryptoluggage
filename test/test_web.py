@@ -1035,5 +1035,28 @@ class TestHardwareWebui(Base):
         return status, reply
 
 
+class TestStatPaths(unittest.TestCase):
+    def test_files_folders_missing_and_links(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "dir", "sub"))
+            for name, size in (("a.txt", 3), ("dir/b.bin", 10), ("dir/sub/c", 5)):
+                with open(os.path.join(d, name), "wb") as handle:
+                    handle.write(b"x" * size)
+            os.symlink(os.path.join(d, "dir"), os.path.join(d, "link"))
+            r = web.stat_paths([os.path.join(d, "a.txt"), os.path.join(d, "dir"), os.path.join(d, "nope"),
+                                os.path.join(d, "link")])
+            kinds = [item["kind"] for item in r["items"]]
+            self.assertEqual(kinds, ["file", "dir", "missing", "file"])           # a link counts as itself
+            folder = r["items"][1]
+            self.assertEqual((folder["size"], folder["files"]), (15, 2))
+            self.assertEqual(folder["entries"], ["sub/", "b.bin", "sub/c"])
+            self.assertEqual(r["total_files"], 4)
+            self.assertFalse(r["truncated"])
+        with self.assertRaises(web.ServeError):
+            web.stat_paths("not a list")
+
+
 if __name__ == "__main__":
     unittest.main()
+

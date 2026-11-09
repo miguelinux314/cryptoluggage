@@ -1,0 +1,19 @@
+# User unit: `cl gui` in the background, with its tray icon, from login on (installed by systemd/install.sh, which fills in
+# the path of `cl`). Restart=always: it comes back when it exits, whatever the reason (a closed port, a crash, `kill`).
+# The browser is not opened at start (--no-browser): the tray icon opens a new tab on http://localhost:10099/ when clicked.
+[Unit]
+Description=Cryptoluggage web GUI and its tray icon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@CL@ gui --no-browser
+Restart=always
+RestartSec=2s
+# a user's own session service, nothing to read outside the home directory
+NoNewPrivileges=yes
+PrivateTmp=no
+
+[Install]
+WantedBy=graphical-session.target

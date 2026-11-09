@@ -11,7 +11,8 @@ import http.client
 import io
 import json
 import os
-os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")        # no PyPI lookups from the tests
+os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")
+os.environ.setdefault("CRYPTOLUGGAGE_NO_TRAY", "1")        # no PyPI lookups from the tests
 import shutil
 import socket
 import stat
@@ -1055,6 +1056,53 @@ class TestStatPaths(unittest.TestCase):
             self.assertFalse(r["truncated"])
         with self.assertRaises(web.ServeError):
             web.stat_paths("not a list")
+
+
+class TestTrayLink(unittest.TestCase):
+    """`cl gui` feeds its tray helper one word per line: open / closed, as the session starts and ends."""
+
+    def test_the_helper_is_told_when_the_gui_opens_and_closes(self):
+        import sys
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log")
+            fake = ("import sys\nwith open(sys.argv[1], 'w') as out:\n    for line in sys.stdin:\n"
+                    "        out.write(line); out.flush()\n")
+            app = web.App(port=0, webui_path=os.path.join(d, "webui.lug"), root=d, log=open(os.devnull, "w"))
+            link = web.TrayLink(app, "http://localhost:1/", command=[sys.executable, "-c", fake, log])
+            link.POLL_SECONDS = 0.05
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}):
+                self.assertTrue(link.start())
+            try:
+                def lines():
+                    if not os.path.exists(log):
+                        return []
+                    with open(log) as handle:
+                        return handle.read().split()
+                deadline = time.time() + 5
+                while lines() != ["closed"] and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(lines(), ["closed"])
+                app.token = "x"                                  # a session: the GUI is open
+                while lines() != ["closed", "open"] and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(lines(), ["closed", "open"])
+                app.token = None
+                while lines() != ["closed", "open", "closed"] and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(lines(), ["closed", "open", "closed"])
+            finally:
+                app.stop_requested.set()
+                link.stop()
+
+    def test_it_can_be_turned_off_and_a_missing_helper_is_not_fatal(self):
+        app = web.App(port=0, webui_path="/nonexistent/webui.lug", root="/tmp", log=open(os.devnull, "w"))
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": "1"}):
+            self.assertFalse(web.TrayLink(app, "http://localhost:1/").start())
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}):
+            link = web.TrayLink(app, "http://localhost:1/", command=["/nonexistent/helper"])
+            self.assertFalse(link.start())
 
 
 if __name__ == "__main__":

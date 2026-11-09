@@ -40,6 +40,23 @@ rename never overwrites, extraction never overwrites unless you confirm, files a
 written to temporary files for previews). Disk paths are typed, because a browser cannot name a file on the machine.
 Copying a password clears the clipboard after 20 s when the browser allows it.
 
+## Tray icon and background service
+
+`cl gui` shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
+green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on
+`http://localhost:10099/`. The icon is drawn by a small helper process that `cl gui` starts and feeds; it needs `python3-gi`
+and `librsvg` for `/usr/bin/python3` and quits when `cl gui` does. Without them (or without a tray) there is just no icon, and
+`cl gui` runs as before. `--no-tray`, or the environment variable `CRYPTOLUGGAGE_NO_TRAY`, turns it off.
+
+To have `cl gui` always running, started at login and again whenever it exits, install the user service (no `sudo`):
+
+```
+$ sh systemd/install.sh
+```
+
+It writes `~/.config/systemd/user/cryptoluggage-gui.service` (running `cl gui --no-browser`, `Restart=always`) and enables it.
+Remove it with `systemctl --user disable --now cryptoluggage-gui.service`.
+
 ```cl-example
 $ cl gui -h
 ```

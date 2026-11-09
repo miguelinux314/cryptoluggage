@@ -10,7 +10,8 @@ import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/crypt
 import base64
 import json
 import os
-os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")        # no PyPI lookups from the tests
+os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")
+os.environ.setdefault("CRYPTOLUGGAGE_NO_TRAY", "1")        # no PyPI lookups from the tests
 import shutil
 import subprocess
 import sys

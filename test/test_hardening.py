@@ -76,6 +76,7 @@ _MODULE_CACHE_DIR = tempfile.mkdtemp(prefix="cryptoluggage-test-cache-")
 os.environ["CRYPTOLUGGAGE_CACHE_DIR"] = _MODULE_CACHE_DIR
 # The startup banner every `cl` command prints would otherwise query PyPI from tests.
 os.environ["CRYPTOLUGGAGE_NO_UPDATE_CHECK"] = "1"
+os.environ["CRYPTOLUGGAGE_NO_TRAY"] = "1"
 atexit.register(shutil.rmtree, _MODULE_CACHE_DIR, True)
 
 import cryptoluggage

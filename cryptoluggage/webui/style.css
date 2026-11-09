@@ -65,9 +65,7 @@ h2 { color: var(--head); margin: 0 0 12px; font-weight: 600; }
 .tree .row { white-space: pre; padding: 2px 8px; cursor: pointer; display: flex; gap: 8px; }
 .tree .row:hover { background: var(--panel2); }
 .tree .row.sel { background: #3a1e0e; }
-.tree .row.drop { outline: 1px dashed var(--accent); }
 .tree .size { margin-left: auto; color: var(--muted); }
-.tree.dropping { outline: 2px dashed var(--accent); }
 .page { flex: 1; overflow: auto; padding: 16px 22px; }
 .page section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin-bottom: 16px; max-width: 980px; }
 table { border-collapse: collapse; width: 100%; }

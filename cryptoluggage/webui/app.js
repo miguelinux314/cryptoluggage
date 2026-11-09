@@ -1499,7 +1499,7 @@ function filesTab(leftRoot, rightRoot) {
     const bar = el('div', { class: 'iconbar' }, up, el('span', { class: 'iconpath', title: f.cwd, text: f.filter ? `Search results (${entries.length})` : f.cwd }));
     const tiles = entries.map((r) => {
       const tile = el('div', {
-        class: 'tile' + (r.path === f.selected ? ' sel' : ''), draggable: 'true', title: r.path,
+        class: 'tile' + (r.path === f.selected ? ' sel' : ''), title: r.path,
         onclick: () => {
           dismissRightPanel();
           f.selected = r.path;
@@ -1508,9 +1508,7 @@ function filesTab(leftRoot, rightRoot) {
           drawTree();
         },
         ondblclick: () => { if (r.type === 'file') display(r); },
-        ondragstart: (e) => { e.dataTransfer.setData('text/x-luggage-path', r.path); e.dataTransfer.effectAllowed = 'move'; },
       }, svgIcon(iconFor(r), 'big'), el('span', { class: 'tilename', text: basename(r.path) }));
-      if (r.type === 'dir') { tile.addEventListener('dragover', allowDrop); tile.addEventListener('drop', (e) => dropOn(e, r.path)); }
       return tile;
     });
     tree.replaceChildren(bar, el('div', { class: 'tilegrid' }, ...tiles));
@@ -1524,7 +1522,7 @@ function filesTab(leftRoot, rightRoot) {
       ...rows.map(([r, depth]) => {
         const open = r.type === 'dir' && (f.filter || f.expanded.has(r.path));
         const row = el('div', {
-          class: 'item row' + (r.path === f.selected ? ' sel' : ''), draggable: 'true',
+          class: 'item row' + (r.path === f.selected ? ' sel' : ''),
           onclick: () => {
             dismissRightPanel();
             f.selected = r.path;
@@ -1533,16 +1531,13 @@ function filesTab(leftRoot, rightRoot) {
             drawTree();
           },
           ondblclick: () => { if (r.type === 'file') display(r); },
-          ondragstart: (e) => { e.dataTransfer.setData('text/x-luggage-path', r.path); e.dataTransfer.effectAllowed = 'move'; },
         }, '  '.repeat(depth) + (r.type === 'dir' ? (open ? '▾ ' : '▸ ') : '  ') + basename(r.path),
         el('span', { class: 'size', text: r.type === 'file' ? humanSize(r.size) : '' }));
-        if (r.type === 'dir') { row.addEventListener('dragover', allowDrop); row.addEventListener('drop', (e) => dropOn(e, r.path)); }
         return row;
       }));
     if (!rows.length) tree.append(el('div', { class: 'item muted', text: f.filter ? 'No files match.' : 'No files stored.' }));
     refreshButtons();
   }
-  function allowDrop(e) { e.preventDefault(); }
   function targetDir() { const r = rowOf(f.selected); return !r || r.type === 'dir' ? f.selected : parentOf(r.path); }
 
   async function reload() { f.rows = await api.call('files.tree'); drawTree(); }
@@ -1646,20 +1641,10 @@ function filesTab(leftRoot, rightRoot) {
       await showImportPanel(paths);
     }, { what: 'Choosing what to import' });
   }
-  async function dropOn(e, dir) {
-    e.preventDefault(); e.stopPropagation();
-    tree.classList.remove('dropping');
-    const moved = e.dataTransfer.getData('text/x-luggage-path');
-    if (moved) {
-      if (moved === dir || dir.startsWith(moved + '/') || parentOf(moved) === dir) return;
-      return guarded(async () => { await api.call('files.move', { source_path: moved, target_path: dir }); await reload(); }, { what: 'Moving' });
-    }
-    if (e.dataTransfer.files.length) note('A browser cannot tell the server where a dropped file lives: use Import and type its path.', 6000);
-  }
   tree.addEventListener('click', (e) => { if (e.target === tree || e.target.classList.contains('tilegrid')) { f.selected = f.view === 'icons' ? f.cwd : '/'; if (f.view === 'icons' && rowOf(f.cwd)) showFile(rowOf(f.cwd)); else clearPreview(); drawTree(); } });   // empty space: the top
-  tree.addEventListener('dragover', (e) => { e.preventDefault(); tree.classList.add('dropping'); });
-  tree.addEventListener('dragleave', () => tree.classList.remove('dropping'));
-  tree.addEventListener('drop', (e) => dropOn(e, targetDir()));
+  // No drag and drop here (no moving by dragging, no highlight); only stop the browser from opening a file dropped on the page.
+  tree.addEventListener('dragover', (e) => e.preventDefault());
+  tree.addEventListener('drop', (e) => e.preventDefault());
 
   const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i;
   const TEXT_EXT = /\.(txt|md|csv|tsv|json|ya?ml|toml|ini|cfg|conf|log|xml|html?|css|js|py|sh|c|h|cpp|java|rs|go|tex|rst|sql)$/i;

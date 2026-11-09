@@ -1179,7 +1179,7 @@ function mainBody(left, right) {
 async function showMain() {
   try { uiSettings = await api.call('settings.get'); } catch { uiSettings = {}; }
   idlePaused = !!uiSettings.idle_pause;
-  state.tab = 'secrets';
+  state.tab = 'keys';                 // a luggage opens on its information (the Keyslots tab, nothing selected)
   const left = el('div', { class: 'maincol' });
   const right = el('div', { class: 'maincol detail' });
   mainRight = right; mainRightSuspended = false;
@@ -1220,7 +1220,7 @@ async function showMain() {
   frame.append(maxBtn);
   page.append(frame);
   render(page);
-  go('secrets');
+  go('keys');
   bumpIdle();
 }
 async function guardedLockGui() {
@@ -1849,8 +1849,9 @@ function keysTab(leftRoot, rightRoot) {
     const group = (...buttons) => buttons.some(Boolean) ? el('div', { class: 'rgroup' }, ...buttons.filter(Boolean)) : null;
     if (!sl) {
       const i = k.data ? k.data.info : null;
-      metaBox.replaceChildren(el('div', { class: 'meta' }, el('pre', { class: 'logo openlock' }, tidyArt(window.LOGO_PADLOCK_OPEN)),
-        el('div', { class: 'fname', text: i ? i.name : '' }),
+      metaBox.replaceChildren(el('div', { class: 'meta' },
+        el('div', { class: 'fname infoname', text: i ? i.name : '' }),
+        el('pre', { class: 'logo openlock' }, tidyArt(window.LOGO_PADLOCK_OPEN)),
         ...(i ? [kvTable([['Format', formatValue(i)],
           ['KDF', nonDefaultKdf(i)],
           ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)],

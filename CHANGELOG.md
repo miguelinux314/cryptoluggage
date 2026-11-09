@@ -3,6 +3,7 @@
 ## v4.0.1 - Under development
 
 ### Changed: secrets view, keyslots view, compaction
+- `cl gui`: a luggage opens on its information (the Keyslots tab); the luggage name is over the padlock, in the accent orange and 25% bigger.
 - `cl gui` (Keyslots): the Format row reads "2 (see security model)", the last words linking (new tab) to the security model page of the project site.
 - `cl gui` (Files): "+ Dir" also uses the right column: a dropdown picks the parent folder (the root included) and an input
   gives the name (a/b creates both); an existing name is refused. Importing several files and folders is now all or

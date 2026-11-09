@@ -97,6 +97,7 @@ STATIC_FILES = {
     "/logo.js": ("logo.js", "text/javascript; charset=utf-8"),
     "/passkey.js": ("passkey.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     # pdf.js 4.10.38 (Apache-2.0, see pdfjs-LICENSE.txt), used to draw PDFs when the browser's own viewer is off.
     "/pdf.min.mjs": ("pdf.min.mjs", "text/javascript; charset=utf-8"),
     "/pdf.worker.min.mjs": ("pdf.worker.min.mjs", "text/javascript; charset=utf-8"),

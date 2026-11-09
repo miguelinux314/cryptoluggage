@@ -374,3 +374,5 @@ svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; fo
 .front.maxed { margin: 0; width: 100%; }      /* margin:auto in the column flex shrink-wrapped it, so "maximized" came out narrower than normal */
 .addbar button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
 .addbar button svg.icon { width: 15px; height: 15px; flex: none; }
+.logoframe.wide .meta .paneltitle { margin: 18px 0 0; }      /* the title belongs to the table under it, not to the one above */
+.logoframe.wide .meta .paneltitle + table.kv { margin-top: 0; }

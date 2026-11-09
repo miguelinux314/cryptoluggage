@@ -4817,7 +4817,8 @@ _MAIN_GROUPS_ORDER = ("secret", "file", "sign", "verify")
 
 def _main_rows() -> list:
     """The everyday commands and groups: what the bare `cl` screen and `cl help` list, in three
-    blocks separated by a blank row: create/open/info, the groups, then tpm and help."""
+    blocks separated by a blank row: create/open/info, the groups, then tpm and help, and the web
+    interface (`cl gui`) in a block of its own."""
     groups = {group.name: group for group in cli_groups.GROUPS}
     first = [(name, _CLI_HANDWRITTEN_TOPLEVEL[name]) for name in _MAIN_COMMANDS_ORDER if name != "help"]
     middle = [(name, groups[name].purpose[0].upper() + groups[name].purpose[1:])
@@ -4825,7 +4826,8 @@ def _main_rows() -> list:
     last = [("tpm", groups["tpm"].purpose[0].upper() + groups["tpm"].purpose[1:]),
             ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
     return ([_box_header_row("Luggages")] + first + [_BOX_BLANK_ROW, _box_header_row("Secrets and files")]
-            + middle + [_BOX_BLANK_ROW, _box_header_row("System")] + last)
+            + middle + [_BOX_BLANK_ROW, _box_header_row("System")] + last
+            + [_BOX_BLANK_ROW, _box_header_row("Interface"), ("gui", "Open the web interface in your browser")])
 
 
 def _logo_above_box(width: int) -> None:

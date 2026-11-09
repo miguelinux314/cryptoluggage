@@ -2,6 +2,9 @@
 
 ## v4.0.1 - Under development
 
+### Changed: main screen
+- The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.
+
 ### Added: tray icon and user service for `cl gui`
 - `cl gui` shows a tray icon (the favicon padlock): green while the GUI is closed (locked), orange while it is open
   (unlocked); a click opens a new tab on `http://localhost:10099/`. It is a small helper process (`cryptoluggage/trayicon/`,

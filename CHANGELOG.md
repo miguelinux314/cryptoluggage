@@ -3,6 +3,7 @@
 ## v4.0.1 - Under development
 
 ### Changed: secrets view, keyslots view, compaction
+- `cl gui` (Keyslots): the Format row reads "2 (see security model)", the last words linking (new tab) to the security model page of the project site.
 - `cl gui` (Files): "+ Dir" also uses the right column: a dropdown picks the parent folder (the root included) and an input
   gives the name (a/b creates both); an existing name is refused. Importing several files and folders is now all or
   nothing: the whole import is refused up front if anything would overwrite a name (or is missing, or two sources share a

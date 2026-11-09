@@ -220,6 +220,13 @@ function joinVirtual(dir, name) { return (dir === '/' ? '' : dir) + '/' + name; 
 function parentOf(p) { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); }
 // key: value lines as a two-column table: the names right-aligned, the values left-aligned. Rows are [name, value, bold];
 // those without a value are left out.
+// "2 (see security model)": the format version, then a link to the security model page of the project's site.
+const SECURITY_MODEL_URL = 'https://miguelinux314.github.io/cryptoluggage/security/';
+function formatValue(info) {
+  return el('span', {}, `${info.format_label || String(info.format_version)} `, '(see ',
+    el('a', { class: 'doclink', href: SECURITY_MODEL_URL, target: '_blank', rel: 'noopener noreferrer', title: 'The security model, on the project site' },
+      el('em', { text: 'security model' })), ')');
+}
 // The rollback verdict as the CLI shows it: green "valid", red "invalid", yellow when there is nothing to compare with.
 function rollbackValue(rb, info) {
   let text, cls;
@@ -1844,7 +1851,7 @@ function keysTab(leftRoot, rightRoot) {
       const i = k.data ? k.data.info : null;
       metaBox.replaceChildren(el('div', { class: 'meta' }, el('pre', { class: 'logo openlock' }, tidyArt(window.LOGO_PADLOCK_OPEN)),
         el('div', { class: 'fname', text: i ? i.name : '' }),
-        ...(i ? [kvTable([['Format', i.format_label || String(i.format_version)],
+        ...(i ? [kvTable([['Format', formatValue(i)],
           ['KDF', nonDefaultKdf(i)],
           ['File size', humanSize(i.file_size_bytes)], ['Space efficiency', efficiencyRow(i)],
           ['Rollback', rollbackValue(k.data.rollback, i)]])] : []),

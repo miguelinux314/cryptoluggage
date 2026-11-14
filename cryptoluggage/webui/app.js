@@ -1416,7 +1416,13 @@ function secretsTab(leftRoot, rightRoot) {
           editor.focus(); refreshDetail();
         }, { what: 'Generating' });
       } }, `${i + 1}  ${label}`)));
+    // Fixed to the viewport and clamped inside it, so it never widens or lengthens the column (no extra scrollbar).
+    pop.style.position = 'fixed'; pop.style.visibility = 'hidden';
     b.gen.parentNode.append(pop);
+    const r = b.gen.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, m = 8;
+    const left = Math.max(m, Math.min(r.left, window.innerWidth - w - m));
+    const top = r.top - h - 2 >= m ? r.top - h - 2 : Math.min(r.bottom + 2, Math.max(m, window.innerHeight - h - m));
+    pop.style.left = `${left}px`; pop.style.top = `${top}px`; pop.style.bottom = 'auto'; pop.style.visibility = '';
     const away = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', away, true); } };
     setTimeout(() => document.addEventListener('mousedown', away, true), 0);
   }

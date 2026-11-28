@@ -14,6 +14,17 @@ dictionary-attack lockout of unrelated objects. Instead cryptoluggage installs a
 its own sealed format; it cannot clear, persist, import, export, sign or quote. Your user joins a separate
 `cryptoluggage-tpm` group that only reaches the daemon's socket. Nothing is stored on the chip between requests.
 
+!!! warning "Discrete TPM chips: the key can be read off the board"
+    cryptoluggage does not use TPM parameter encryption. What a TPM keyslot seals is the Luggage's **master key**, and it
+    passes between the processor and the TPM **unencrypted**, when the slot is created and at every unlock. With a
+    **discrete** TPM (a separate chip, reached over an LPC, SPI or I2C bus), somebody with physical access who taps that
+    bus while this happens can record the key; the PCR binding and the local secret do not prevent it. Reading secrets off
+    this bus is a published attack (against disk encryption that relies on a TPM alone). A **firmware** TPM (Intel PTT,
+    AMD fTPM) has no external bus to tap. The master key never changes: whoever recorded it can open every copy of that
+    Luggage, and removing the keyslot does not undo that (only a new Luggage, for example from `cl luggage backup`, has a
+    new key). If somebody getting at the hardware is a threat to you and your TPM is a discrete chip, or you do not know
+    which kind it is, do not add a TPM keyslot.
+
 ## Command group `tpm`
 
 ```cl-example

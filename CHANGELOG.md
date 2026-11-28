@@ -46,6 +46,8 @@
   the old daemon and units in place). Not yet run on a real system.
 - `cl tpm info` says when the installed broker differs from the one in this version of cryptoluggage (`run cl tpm install
   again`): the install records a hash of its code. Every broker installed before this version is reported as different.
+- Manual: the TPM page now warns that, without TPM parameter encryption (not implemented), a **discrete** TPM receives and
+  returns the master key unencrypted on a bus that somebody with physical access can tap. A firmware TPM has no such bus.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

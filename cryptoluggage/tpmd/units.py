@@ -284,6 +284,7 @@ _STOP_BEFORE_INSTALL = """\
 # The broker is stopped before its files change. If anything fails from here on, this script says so, starts the socket
 # again if it was running, and says whether it is running now.
 SOCKET_WAS_ACTIVE=no
+FILES_MAY_BE_MIXED=no
 if systemctl is-active --quiet cryptoluggage-tpmd.socket; then SOCKET_WAS_ACTIVE=yes; fi
 report_failure() {
     status=$?
@@ -295,11 +296,17 @@ report_failure() {
             systemctl daemon-reload || true
             systemctl start cryptoluggage-tpmd.socket || true
         fi
-        if systemctl is-active --quiet cryptoluggage-tpmd.socket; then
-            echo "The broker socket is running, but the installation is incomplete and its files may be partly old and partly new: fix the error above and run 'cl tpm install' again." >&2
+        if [ "$FILES_MAY_BE_MIXED" = yes ]; then
+            echo "The installation is incomplete: the broker's files may be partly old and partly new." >&2
         else
-            echo "WARNING: the broker socket is NOT running, so TPM keyslots cannot be opened through it: fix the error above and run 'cl tpm install' again." >&2
+            echo "None of the broker's files were changed." >&2
         fi
+        if systemctl is-active --quiet cryptoluggage-tpmd.socket; then
+            echo "The broker socket is running." >&2
+        else
+            echo "WARNING: the broker socket is NOT running, so TPM keyslots cannot be opened through it." >&2
+        fi
+        echo "Fix the error above and run 'cl tpm install' again." >&2
     fi
     exit "$status"
 }
@@ -311,9 +318,10 @@ trap 'exit 143' TERM
 # nothing to stop and this command fails, which is fine: what matters is that neither unit is active afterwards.
 systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service 2>/dev/null || true
 if systemctl is-active --quiet cryptoluggage-tpmd.socket cryptoluggage-tpmd.service; then
-    echo "Could not stop the running broker: none of its files were changed." >&2
+    echo "Could not stop the running broker." >&2
     exit 1
 fi
+FILES_MAY_BE_MIXED=yes    # the next lines replace them
 """
 
 

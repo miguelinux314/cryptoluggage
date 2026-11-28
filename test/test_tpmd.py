@@ -1850,6 +1850,28 @@ class TestUnitsHardening(unittest.TestCase):
         self.assertEqual(script[stop + 3].strip(), "exit 1")
         self.assertEqual(script[stop + 4], "fi")
 
+    def test_the_failure_report_says_one_thing_about_the_files(self):
+        """Second review F4: never both that no file was changed and that they may be partly old and partly new."""
+        script = units.build_install_script("testuser", "tss")
+        lines = script.splitlines()
+        # The flag goes up only once the broker is known to be stopped, right before the first file is replaced.
+        up = [i for i, l in enumerate(lines) if l.startswith("FILES_MAY_BE_MIXED=yes")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lines[up[0] - 1], "fi")
+        self.assertLess(lines.index(self._STOP), up[0])
+        self.assertLess(up[0], min(i for i, l in enumerate(lines) if l.startswith("install -m ")))
+        self.assertLess(lines.index("FILES_MAY_BE_MIXED=no"), lines.index("trap report_failure EXIT"))
+        # The two statements are the two branches of one test of that flag, and nothing else says either.
+        handler = [l.strip() for l in lines[lines.index("report_failure() {"):lines.index("trap report_failure EXIT")]]
+        test = handler.index('if [ "$FILES_MAY_BE_MIXED" = yes ]; then')
+        self.assertIn("partly old and partly new", handler[test + 1])
+        self.assertEqual(handler[test + 2], "else")
+        self.assertIn("None of the broker's files were changed.", handler[test + 3])
+        self.assertEqual(handler[test + 4], "fi")
+        own_text = "\n".join(l for l in lines if l.strip().startswith("echo \""))
+        self.assertEqual(own_text.lower().count("were changed"), 1)
+        self.assertEqual(own_text.count("partly old and partly new"), 1)
+
     def test_a_failure_after_the_stop_does_not_leave_the_socket_down_silently(self):
         """Re-review R2. The script is never run here: this pins where the handler is armed and what it does."""
         script = units.build_install_script("testuser", "tss", ["apt-get", "install", "-y", "tpm2-tools"])

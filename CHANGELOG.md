@@ -41,6 +41,11 @@
   version 4.0.0 and earlier wrote as your backup.
 - Luggages with `#`, `?` or `%` in their path: the looks at a file that need no passphrase now open the right file, read
   only. For such a name `cl open` did not try the TPM keyslot, and stray empty files were created next to it.
+- TPM broker installer: the generated root scripts and the sudo bootstrap set `PATH` to the system directories first, and
+  a reinstall now replaces a running broker (it stops socket and service and starts the socket again; `enable --now` left
+  the old daemon and units in place). Not yet run on a real system.
+- `cl tpm info` says when the installed broker differs from the one in this version of cryptoluggage (`run cl tpm install
+  again`): the install records a hash of its code. Every broker installed before this version is reported as different.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

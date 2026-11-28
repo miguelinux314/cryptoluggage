@@ -3924,6 +3924,10 @@ def _tpm_status_report() -> str:
         lines.append(f"  tpm2-tools version: {version}")
     if "daemon_version" in hello:
         lines.append(f"  Daemon version: {hello.get('daemon_version')}")
+    # The broker runs its own root-owned copy of the code, from whenever `cl tpm install` was last run. An empty or
+    # missing hash is an install from before the units carried one.
+    if isinstance(backend, DaemonBackend) and hello.get("payload_sha256") != units.payload_sha256():
+        lines.append("  Installed broker differs from this cryptoluggage version: run `cl tpm install` again.")
     return "\n".join(lines)
 
 

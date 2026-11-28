@@ -24,7 +24,9 @@ $ cl help tpm
 
 Debian/systemd for now; elsewhere the script is printed for manual review. Machine-level: no Luggage, no passphrase.
 `cl tpm install --print-only` prints the script and does nothing else; without it, only its size and SHA-256 are shown (the same hash as
-`--print-only | sha256sum`), `INSTALL` is asked, then it runs via sudo.
+`--print-only | sha256sum`), `INSTALL` is asked, then it runs via sudo. The service runs its own root-owned copy of the
+code: after updating cryptoluggage, run `cl tpm install` again (it replaces a running service). `cl tpm info` says when
+the installed copy differs.
 
 ```cl-example
 $ cl tpm install -h

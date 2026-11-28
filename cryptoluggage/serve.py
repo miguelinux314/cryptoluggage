@@ -992,25 +992,19 @@ class Server:
 
     # ---- files -----------------------------------------------------------------------------------
     def files_tree(self):
-        from cryptoluggage.luggage import CentralIndex, _walk_node_chain
         lug = self._lug()
         cursor = lug.db_conn.cursor()
-        index = CentralIndex.read(cursor, lug.master_aead, format_version=2) \
-            if lug.params.format_version == 2 else None
+        sizes = None
+        if lug.params.format_version == 2:
+            sizes = lug._v2_stored_sizes(
+                [node.token_id for node in lug.encrypted_fs.root.get_descendents(get_files=True, get_dirs=False)])
 
         def stored(file_node) -> int:
-            if index is None:
+            if sizes is None:
                 row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
                                      (file_node.token_id,)).fetchone()
                 return int(row[0]) if row and row[0] is not None else 0
-            item = index.items.get(file_node.token_id)
-            if item is None:
-                return 0
-            total = 0
-            for node_id, _ in _walk_node_chain(cursor, lug.master_aead, item["node_id"], format_version=2):
-                row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?", (node_id,)).fetchone()
-                total += int(row[0]) if row and row[0] is not None else 0
-            return total
+            return sizes[file_node.token_id]
 
         rows = []
 
@@ -1036,8 +1030,8 @@ class Server:
         """Import several files and folders of this machine into the folder `virtual_path` of the luggage, all or nothing:
         everything that could be refused is checked first (a missing source, two sources with the same name, a name that
         already exists in the destination: nothing is ever overwritten), and if the import still fails half-way what it
-        already added is deleted again. (The undo deletes node by node; it is not one database transaction, so a crash in
-        the middle of an import can still leave part of it.)"""
+        already added is deleted again. (A big import is committed in several transactions, so a crash in the middle of
+        one can still leave part of it.)"""
         if not isinstance(disk_paths, list) or not disk_paths or not all(isinstance(p, str) and p for p in disk_paths):
             raise ServeError("bad_params", "disk_paths must be a non-empty list of paths.")
         fs = self._lug().encrypted_fs
@@ -1063,8 +1057,9 @@ class Server:
                              "\n".join(clashes + missing) + "\nNothing was imported.")
         before = {id(node) for node in fs.root.get_descendents(get_files=True, get_dirs=True)}
         try:
-            for path in sources:
-                fs[virtual_path] = path
+            with fs._import_batch():
+                for path in sources:
+                    fs[virtual_path] = path
         except BaseException:
             try:
                 fs._undo_partial_import(before)

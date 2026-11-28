@@ -9636,20 +9636,27 @@ class TestCommandGroups(unittest.TestCase):
     # --- cancelling an import (Ctrl+C) and the notice printed before it starts ------------------
 
     @staticmethod
+    @contextlib.contextmanager
     def _interrupt_nth_content_write(luggage, n):
-        """Patch luggage._v2_write_file_content so its n-th call (1-based) raises
-        KeyboardInterrupt AFTER writing the content nodes (uncommitted), like a Ctrl+C in the
-        middle of a big write; the other calls behave normally."""
-        original = luggage._v2_write_file_content
+        """Make the n-th file content write (1-based; one file, or one file of a folder import)
+        raise KeyboardInterrupt AFTER writing the content nodes (uncommitted), like a Ctrl+C
+        in the middle of a big write; the other calls behave normally."""
         calls = {"n": 0}
 
-        def wrapper(payload, cursor=None):
-            calls["n"] += 1
-            item_id = original(payload, cursor=cursor)
-            if calls["n"] == n:
-                raise KeyboardInterrupt
-            return item_id
-        return unittest.mock.patch.object(luggage, "_v2_write_file_content", side_effect=wrapper)
+        def interrupting(original):
+            def wrapper(*args, **kwargs):
+                calls["n"] += 1
+                item_id = original(*args, **kwargs)
+                if calls["n"] == n:
+                    raise KeyboardInterrupt
+                return item_id
+            return wrapper
+        with unittest.mock.patch.object(luggage, "_v2_write_file_content",
+                                        side_effect=interrupting(luggage._v2_write_file_content)), \
+                unittest.mock.patch.object(luggage, "_v2_add_file_item",
+                                           side_effect=interrupting(luggage._v2_add_file_item)):
+            yield
+        assert calls["n"] >= n, "the interrupt was never reached"
 
     @staticmethod
     def _row_count(luggage):
@@ -9712,7 +9719,7 @@ class TestCommandGroups(unittest.TestCase):
                 names_after = sorted(n.path for n in l.encrypted_fs.root.get_descendents(
                     get_files=True, get_dirs=True))
                 self.assertEqual(names_after, names_before)       # files AND created dirs gone
-                # (Deleted files' nodes stay as decoy candidates, exactly as after `rm`, so the
+                # (Removed rows may leave decoys in their place, exactly as after `rm`, so the
                 # raw row count is not compared here - the tree and the check are.)
                 l.check()
                 # A normal import afterwards imports all three.

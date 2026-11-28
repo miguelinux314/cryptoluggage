@@ -10,6 +10,7 @@ __date__ = "08/02/2020"
 import base64
 import binascii
 import collections
+import contextlib
 import datetime
 import fnmatch
 import hashlib
@@ -2068,6 +2069,8 @@ class SecretsDict(sortedcontainers.SortedDict):
 
     def __setitem__(self, key, value):
         if self.luggage.params.format_version == 2:
+            # Refused here, before anything that would roll back: a rollback would take the import's rows with it.
+            self.luggage._v2_refuse_during_import()
             had_key = key in self
             old_value = self.get(key)
             super().__setitem__(key, value)
@@ -2100,6 +2103,7 @@ class SecretsDict(sortedcontainers.SortedDict):
 
     def __delitem__(self, key):
         if self.luggage.params.format_version == 2:
+            self.luggage._v2_refuse_during_import()
             old_value = self.get(key)
             super().__delitem__(key)
             self.luggage._v2_written_generation = None
@@ -2115,8 +2119,36 @@ class SecretsDict(sortedcontainers.SortedDict):
         super().__delitem__(key)
         self.write_to_db(commit=True)
 
+    def set_many(self, new_values: dict) -> None:
+        """Set several secrets with ONE write, all or nothing. Setting them one at a time rewrites all the secrets and
+        the central index once per secret, which for many secrets, or in a big Luggage, takes minutes or worse."""
+        if not new_values:
+            return
+        self.luggage._v2_refuse_during_import()
+        previous = {name: self[name] for name in new_values if name in self}
+        for name, value in new_values.items():
+            super().__setitem__(name, value)
+        version_2 = self.luggage.params.format_version == 2
+        if version_2:
+            self.luggage._v2_written_generation = None
+        try:
+            self.write_to_db(commit=True)
+        except BaseException:
+            if not version_2:
+                self.luggage.db_conn.rollback()
+            if not version_2 or self.luggage._v2_discard_failed_write():
+                for name in new_values:
+                    if name in previous:
+                        super().__setitem__(name, previous[name])
+                    else:
+                        super().__delitem__(name)
+            raise
+        if version_2:
+            self.luggage._maybe_auto_compact()
+
     def write_to_db(self, commit=True):
         if self.luggage.params.format_version == 2:
+            self.luggage._v2_refuse_during_import()
             try:
                 self.luggage._v2_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps())
                 if commit:
@@ -2199,6 +2231,20 @@ class SecretsDict(sortedcontainers.SortedDict):
         else:
             raise ValueError(f"Could not find parameter entry "
                              f"id#{luggage.secrets_id}. Corrupted Luggage?")
+
+
+class _ImportBatchState:
+    """The pending part of an EncryptedFS._import_batch: files whose rows are in the open transaction."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.index = None           # the CentralIndex while rows are pending, not yet written
+        self.rows = []              # the ids of the pending rows
+        self.added = []             # (parent Dir, name) of each tree node added since the last commit
+        self.bytes = 0
+        self.tree_changed = False   # the tree changed in memory without a file (an empty folder)
 
 
 class EncryptedFS(model.Dir):
@@ -2310,6 +2356,10 @@ class EncryptedFS(model.Dir):
             raise BadPathException(f"The target path {file_or_path!r} cannot be read due to permission errors.")
         assert contents is not None
 
+        if self.luggage._v2_batch is not None and cursor is None:
+            self._add_to_import_batch(target_dir, target_name, contents)
+            return
+
         file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
         owns_transaction = cursor is None
         self.luggage._v2_written_generation = None
@@ -2409,25 +2459,121 @@ class EncryptedFS(model.Dir):
     def insert_disk_dir(self, virtual_path, dir_path):
         """Recursively insert an external directory into the luggage.
         """
+        if self.luggage._v2_batch is not None:      # whoever opened the batch handles an interrupt
+            self._insert_disk_dir(virtual_path, dir_path)
+            return
         before = {id(node) for node in self.root.get_descendents(get_files=True, get_dirs=True)}
         try:
-            self._insert_disk_dir(virtual_path, dir_path)
+            with self._import_batch():
+                self._insert_disk_dir(virtual_path, dir_path)
         except KeyboardInterrupt:
-            # Ctrl+C: the files already imported were committed one by one, so undo them -
-            # a cancelled import leaves the luggage exactly as it was.
+            # Ctrl+C: what was already committed is removed again - a cancelled import leaves
+            # the luggage exactly as it was.
             self._undo_partial_import(before)
             raise
 
     def _undo_partial_import(self, before_ids: set) -> None:
         """Delete every node that is not in before_ids (the ids of the nodes that existed
         before an import started): only the highest new ones, deleting a directory removes
-        its content. Used when an import is interrupted."""
+        its content. One transaction. Used when an import is interrupted."""
         new_nodes = [node for node in self.root.get_descendents(get_files=True, get_dirs=True)
                      if id(node) not in before_ids]
         roots = [node for node in new_nodes
                  if node.parent is self.root or id(node.parent) in before_ids]
-        for node in roots:
-            del self[node.path]
+        if roots:
+            self._delete_nodes(roots)
+
+    # --- importing many files ----------------------------------------------------------
+
+    @contextlib.contextmanager
+    def _import_batch(self):
+        """format_version 2: group the file imports made inside into few transactions. Each carries up to
+        Luggage.v2_import_batch_files files or v2_import_batch_bytes of content, with ONE write of the central index
+        and of the file tree, instead of two and one per file: otherwise the cost of importing a folder grows with
+        (files imported) x (files stored).
+
+        If the block raises an Exception, the files imported before it stay (committed), as when each was committed on
+        its own; if it is interrupted (Ctrl+C), the pending batch is rolled back; if the database itself fails, the
+        pending batch is rolled back too. A killed process loses at most the pending batch. Only file imports may happen
+        inside: other writes are refused while a batch is pending. Does nothing for format_version 1, or inside another
+        batch."""
+        luggage = self.luggage
+        if luggage.params.format_version != 2 or luggage._v2_batch is not None:
+            yield
+            return
+        luggage._v2_batch = _ImportBatchState()
+        try:
+            try:
+                yield
+            except Exception:
+                self._flush_import_batch()
+                raise
+            self._flush_import_batch()
+        except BaseException:
+            self._drop_import_batch()
+            raise
+        finally:
+            luggage._v2_batch = None
+        luggage._maybe_auto_compact()
+
+    def _add_to_import_batch(self, target_dir, target_name: str, contents: bytes) -> None:
+        luggage = self.luggage
+        batch = luggage._v2_batch
+        luggage._v2_written_generation = None
+        try:
+            cursor = luggage.db_conn.cursor()
+            if batch.index is None:
+                batch.index = CentralIndex.read(cursor, luggage.master_aead, format_version=2)
+            listed = len(batch.index.all_node_ids)
+            item_id = luggage._v2_add_file_item(cursor, batch.index, contents)
+            batch.rows += batch.index.all_node_ids[listed:]
+            target_dir.children[target_name] = model.File(name=target_name, parent=target_dir, token_id=item_id)
+            batch.added.append((target_dir, target_name))
+            batch.bytes += len(contents)
+        except BaseException:
+            # Rows of this file may be pending without the index listing them: nothing of this batch may be committed.
+            self._drop_import_batch()
+            raise
+        if (len(batch.added) >= luggage.v2_import_batch_files
+                or batch.bytes >= luggage.v2_import_batch_bytes):
+            self._flush_import_batch()
+
+    def _flush_import_batch(self) -> None:
+        """Commit what is pending: the tree and the central index, in the transaction that holds the files."""
+        luggage = self.luggage
+        batch = luggage._v2_batch
+        if batch.index is None and not batch.tree_changed:
+            return
+        luggage._v2_written_generation = None
+        try:
+            cursor = luggage.db_conn.cursor()
+            index = batch.index
+            if index is None:
+                index = CentralIndex.read(cursor, luggage.master_aead, format_version=2)
+            # An index must never be committed listing rows that are not there (a rollback under the batch would do
+            # that, and the Luggage would no longer open). Nothing should be able to cause one: look anyway.
+            for node_id in batch.rows:
+                if cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (node_id,)).fetchone() is None:
+                    raise LuggageIntegrityError("Rows of a pending import are gone: nothing of it is committed.")
+            Luggage._v2_write_item_with_decoys(
+                cursor, luggage.master_aead, index, "tree", BLOCK_CONTENT_TYPE_TREE,
+                luggage.encrypted_fs.dumps(), decoy_count=luggage.v2_decoy_count)
+            luggage._v2_written_generation = index.generation
+            luggage.db_conn.commit()
+        except BaseException:
+            self._drop_import_batch()
+            raise
+        batch.reset()
+
+    def _drop_import_batch(self) -> None:
+        """Roll back what is pending and take its files out of the tree in memory (unless it did reach the file)."""
+        batch = self.luggage._v2_batch
+        if batch is None or self.luggage.db_conn is None:     # closed meanwhile: sqlite has discarded it
+            return
+        if self.luggage._v2_discard_failed_write():
+            for parent, name in batch.added:
+                parent.children.pop(name, None)
+        batch.reset()
 
     def _insert_disk_dir(self, virtual_path, dir_path):
         dir_path = os.path.abspath(dir_path)
@@ -2460,7 +2606,10 @@ class EncryptedFS(model.Dir):
             if not filenames:
                 # Make sure that dirs without files are also created
                 _ = self.dir_from_path(virtual_path=target_dir_path, create=True)
-        self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
+                if self.luggage._v2_batch is not None:
+                    self.luggage._v2_batch.tree_changed = True
+        if self.luggage._v2_batch is None:      # a batch writes the tree itself
+            self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
 
     def export(self, virtual_path, output_path, overwrite=False):
         """Export virtual_path (a file or directory) into output_path on disk.
@@ -2488,6 +2637,8 @@ class EncryptedFS(model.Dir):
                     os.makedirs(output_path, exist_ok=True)
 
                 os.makedirs(output_path, exist_ok=True)
+                # One read of the central index for all the files (format_version 2).
+                read = self.luggage._v2_item_reader() if self.luggage.params.format_version == 2 else None
                 remaining_elements = list(contents.children.values())
                 while remaining_elements:
                     current_element = remaining_elements.pop()
@@ -2503,7 +2654,8 @@ class EncryptedFS(model.Dir):
                     except AttributeError:
                         target = os.path.join(output_path, current_path)
                         os.makedirs(os.path.dirname(target), exist_ok=True)
-                        _write_new_plaintext_file(target, self[current_element.path], overwrite=overwrite)
+                        data = read(current_element.token_id) if read else self[current_element.path]
+                        _write_new_plaintext_file(target, data, overwrite=overwrite)
             else:
                 # Export a file
                 if os.path.isdir(output_path):
@@ -2521,6 +2673,7 @@ class EncryptedFS(model.Dir):
         source_path must exist prior to this call. Target path will be overwritten if both source and target
         are files. If target_path is an existing dir, source is simply moved into it.
         """
+        self.luggage._v2_refuse_during_import()
         source_node = self.get_node(virtual_path=source_path)
         original_parent, original_name = source_node.parent, source_node.name
         self.luggage._v2_written_generation = None
@@ -2741,6 +2894,7 @@ class EncryptedFS(model.Dir):
 
     def _replace_root_dumps(self, cursor, commit=False):
         if self.luggage.params.format_version == 2:
+            self.luggage._v2_refuse_during_import()
             try:
                 self.luggage._v2_write_item(
                     "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
@@ -2811,28 +2965,32 @@ class EncryptedFS(model.Dir):
             target = target_dir
         else:
             target = target_dir.children[name]
+        self._delete_nodes([target])
+
+    def _delete_nodes(self, targets: list) -> None:
+        """Delete these files and folders (none inside another), with everything below them, in one transaction."""
+        self.luggage._v2_refuse_during_import()
         cursor = self.luggage.db_conn.cursor()
-        parent, name = target.parent, target.name
+        places = [(target, target.parent, target.name) for target in targets]
+        files = []
+        for target in targets:
+            files += (list(target.get_descendents(get_files=True, get_dirs=False))
+                      if hasattr(target, "children") else [target])
         self.luggage._v2_written_generation = None
         try:
             if self.luggage.params.format_version == 2:
-                files = (list(target.get_descendents(get_files=True, get_dirs=False))
-                         if hasattr(target, "children") else [target])
-                del parent.children[name]
+                for _target, parent, name in places:
+                    del parent.children[name]
                 # No writer lets two entries of the tree name one file; were it so, the other one keeps it.
                 still_named = {node.token_id for node in
                                self.luggage.encrypted_fs.root.get_descendents(get_files=True, get_dirs=False)}
                 self.luggage._v2_delete_items(
                     [node.token_id for node in files if node.token_id not in still_named], cursor=cursor)
             else:
-                try:
-                    # Assume it is a file
-                    cursor.execute(f"DELETE FROM token_store WHERE id={target.token_id:d}")
-                except AttributeError:
-                    # It must be a directory
-                    for file in target.get_descendents(get_files=True, get_dirs=False):
-                        cursor.execute(f"DELETE FROM token_store WHERE id={file.token_id:d}")
-                del parent.children[name]
+                for node in files:
+                    cursor.execute(f"DELETE FROM token_store WHERE id={node.token_id:d}")
+                for _target, parent, name in places:
+                    del parent.children[name]
 
             self._replace_root_dumps(cursor, commit=True)
         except BaseException:
@@ -2848,8 +3006,9 @@ class EncryptedFS(model.Dir):
             else:
                 unchanged = self.luggage._v2_discard_failed_write()
             if unchanged:
-                parent.children[name] = target
-                target.parent = parent
+                for target, parent, name in places:
+                    parent.children[name] = target
+                    target.parent = parent
             raise
         # Right AFTER (never inside) the try/except above - see insert_disk_file's identical
         # fix and _maybe_auto_compact's own docstring (2026-10-11, found by a security review).
@@ -2933,6 +3092,10 @@ class Luggage:
     # decoys take stays small and fixed (about one 4 KiB page each) and so does the work of reading them. A larger pool
     # would not hide a single write better: that is v2_decoy_count's job. Never smaller than v2_initial_decoy_count.
     v2_max_decoy_count = 32
+    # format_version 2 only: how much one transaction of a many-file import carries (see EncryptedFS._import_batch).
+    v2_import_batch_files = 1000
+    v2_import_batch_bytes = 64 * 1024 * 1024
+    _v2_batch = None            # the _ImportBatchState while such an import runs
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -3024,9 +3187,9 @@ class Luggage:
 
         If the cooldown has elapsed but there is still little to reclaim, nothing happens and
         last_compacted_generation is deliberately NOT moved forward - so the cheap check runs
-        again on the very next operation rather than waiting another full cooldown. Checking
-        costs two PRAGMA reads, so only the expensive compaction it might trigger needs
-        throttling, not the check itself.
+        again on the very next operation rather than waiting another full cooldown. The cheap
+        condition (two PRAGMA reads) is looked at first: the generations are in the central
+        index, whose size grows with what is stored, and this runs after every write.
 
         Always False for format_version 1, which has no manifest and therefore no generation
         counter to measure a cooldown against - it never auto-compacts. compact(force=True)
@@ -3034,14 +3197,14 @@ class Luggage:
         """
         if self.params.format_version == 1:
             return False
-        index = CentralIndex.read(self.db_conn.cursor(), self.master_aead, format_version=2)
-        generation, last_compacted = index.generation, index.last_compacted_generation
-        if generation - last_compacted < self.compaction_cooldown_generations:
-            return False
         file_size = os.path.getsize(self.path)
         if file_size <= 0:
             return False
-        return self.reclaimable_bytes() >= self.compaction_min_reclaimable_fraction * file_size
+        if self.reclaimable_bytes() < self.compaction_min_reclaimable_fraction * file_size:
+            return False
+        index = CentralIndex.read(self.db_conn.cursor(), self.master_aead, format_version=2)
+        generation, last_compacted = index.generation, index.last_compacted_generation
+        return generation - last_compacted >= self.compaction_cooldown_generations
 
     def _maybe_auto_compact(self) -> None:
         """Automatic-compaction hook. Call right AFTER (never inside) the commit of a mutating
@@ -3106,6 +3269,7 @@ class Luggage:
         """
         if getattr(self, "db_conn", None) is None:
             raise LuggageClosedError("Cannot compact a closed Luggage.")
+        self._v2_refuse_during_import()        # compaction starts by committing whatever is pending
 
         size_before = os.path.getsize(self.path)
         reclaimable_before = self.reclaimable_bytes()
@@ -3843,6 +4007,7 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
+        self._v2_refuse_during_import()
         read_keyslots = self._v2_read_keyslots
         # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
         # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
@@ -3904,6 +4069,7 @@ class Luggage:
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to revoke.")
+        self._v2_refuse_during_import()
         slots = self._v2_read_keyslots()
         remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
         if len(remaining) == len(slots):
@@ -4054,6 +4220,7 @@ class Luggage:
         treated as "not a passphrase slot": it is left strictly alone rather than being
         rewrapped on a guess.
         """
+        self._v2_refuse_during_import()
         slots = self._v2_read_keyslots()
         passphrase_slot_indices = []
         for i, slot in enumerate(slots):
@@ -5017,29 +5184,72 @@ class Luggage:
         return self._v2_read_item_payload(cursor, self.master_aead, index, item_name,
                                           expected_content_type)
 
+    def _v2_item_reader(self):
+        """format_version 2 only: a read(item_id) function for reading many files with ONE read of the central index,
+        which in a big Luggage takes a noticeable fraction of a second each time. Valid until the next write."""
+        cursor = self.db_conn.cursor()
+        index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+
+        def read(item_id: str) -> bytes:
+            return self._v2_read_item_payload(cursor, self.master_aead, index, item_id, BLOCK_CONTENT_TYPE_FILE)
+        return read
+
+    def _v2_stored_sizes(self, item_ids: list) -> dict:
+        """format_version 2 only: {item id: bytes its rows take in the file, encrypted and padded} (0 for an unknown
+        id). Counting a file's rows means decrypting its chain, but a file's content never changes under its id, so
+        this open Luggage follows each chain only once."""
+        sizes = self.__dict__.setdefault("_v2_size_cache", {})
+        unknown = [item_id for item_id in item_ids if item_id not in sizes]
+        if unknown:
+            cursor = self.db_conn.cursor()
+            index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+            row_size = LuggageAEAD.nonce_length_bytes + MAX_BLOCK_SIZE + 16         # nonce, block, AES-GCM tag
+            for item_id in unknown:
+                item = index.items.get(item_id)
+                if item is not None:
+                    sizes[item_id] = row_size * len(
+                        _walk_node_chain(cursor, self.master_aead, item["node_id"], format_version=2))
+        return {item_id: sizes.get(item_id, 0) for item_id in item_ids}
+
+    def _v2_refuse_during_import(self) -> None:
+        """While an import batch has rows pending, another write would be committed together with them, without the
+        index that lists them."""
+        if self._v2_batch is not None and self._v2_batch.index is not None:
+            raise RuntimeError("An import is in progress on this Luggage: nothing else can be written until it ends.")
+
     def _v2_write_item(self, item_name: str, content_type: int, payload: bytes,
                        cursor: sqlite3.Cursor = None) -> None:
         """format_version 2 only: instance-level convenience wrapper around
         _v2_write_item_with_decoys, for an already-open Luggage. Does not commit - same
         convention as encrypt_row's own cursor parameter."""
+        self._v2_refuse_during_import()
         cursor = self.db_conn.cursor() if cursor is None else cursor
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
         self._v2_write_item_with_decoys(cursor, self.master_aead, index, item_name, content_type,
                                         payload, decoy_count=self.v2_decoy_count)
         self._v2_written_generation = index.generation
 
-    def _v2_draw_item_id(self, cursor: sqlite3.Cursor) -> str:
+    @staticmethod
+    def _v2_new_item_id(index: "CentralIndex") -> str:
         """format_version 2 only: a stable, randomly-generated logical item id (C.4) for a
         file - resolved through the central index's items map, never
         a raw node/block coordinate, so relocating the underlying node on a future
         decoy-shuffle only ever needs the index updated. Collision-checked against the
         index's own items map (vanishingly unlikely to ever collide at 128 bits of
         randomness, checked anyway for defense in depth)."""
-        index = CentralIndex.read(cursor, self.master_aead, format_version=2)
         while True:
             item_id = secrets.token_hex(16)
             if item_id not in index.items:
                 return item_id
+
+    def _v2_add_file_item(self, cursor: sqlite3.Cursor, index: "CentralIndex", payload: bytes) -> str:
+        """format_version 2 only, for an import batch: write payload's rows as a new file item and enter it in index,
+        which the caller writes (with the tree) in the same transaction."""
+        node_ids = _write_node_or_chain(cursor, self.master_aead, BLOCK_CONTENT_TYPE_FILE, payload, format_version=2)
+        item_id = self._v2_new_item_id(index)
+        index.items[item_id] = {"node_id": node_ids[0], "block_index": 0}
+        index.all_node_ids.extend(node_ids)
+        return item_id
 
     def _v2_write_file_content(self, payload: bytes, cursor: sqlite3.Cursor = None) -> str:
         """format_version 2 only: write payload as a new file-content item, returning its
@@ -5047,9 +5257,13 @@ class Luggage:
         _write_node_or_chain) if payload does not fit in one MAX_BLOCK_SIZE block - the
         caller never needs to know which case applies. Chaining the central index itself
         or the keyslots row is a separate, still-unaddressed gap - see ROADMAP.md."""
+        self._v2_refuse_during_import()
         cursor = self.db_conn.cursor() if cursor is None else cursor
-        item_id = self._v2_draw_item_id(cursor)
-        self._v2_write_item(item_id, BLOCK_CONTENT_TYPE_FILE, payload, cursor=cursor)
+        index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+        item_id = self._v2_new_item_id(index)
+        self._v2_write_item_with_decoys(cursor, self.master_aead, index, item_id, BLOCK_CONTENT_TYPE_FILE,
+                                        payload, decoy_count=self.v2_decoy_count)
+        self._v2_written_generation = index.generation
         return item_id
 
     def _v2_read_file_content(self, item_id: str) -> bytes:
@@ -5071,6 +5285,7 @@ class Luggage:
         remaining chain and removes only what none of them reaches. So a damaged file can still be deleted. Without a
         decoy list to begin with, all of it is left to that pass.
         """
+        self._v2_refuse_during_import()
         cursor = self.db_conn.cursor() if cursor is None else cursor
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
         names = [name for name in dict.fromkeys(item_ids)
@@ -5134,6 +5349,7 @@ class Luggage:
         shrunk keyslot array would otherwise be left dangling, outside the central index's
         own accounting (keyslot-chain links are never part of all_node_ids - see
         _v2_verify_index_matches_disk)."""
+        self._v2_refuse_during_import()
         raw = json.dumps(slots).encode("utf-8")
         if len(raw) > self.max_keyslots_row_bytes:
             raise KeyslotError(
@@ -5702,19 +5918,23 @@ class Luggage:
             copy_format_version = 2 if self.params.format_version == 1 else self.params.format_version
             with Luggage.create_new(path=temp_path, passphrase=new_passphrase,
                                     format_version=copy_format_version) as copy:
-                for name in self.secrets:
-                    value = self.secrets[name]
-                    copy.secrets[name] = value
+                # Written in bulk: one item at a time, the time to copy a big Luggage grows with the square of
+                # what it holds.
+                copy.secrets.set_many({name: self.secrets[name] for name in self.secrets})
                 nodes = list(self.encrypted_fs.root.get_descendents(get_files=True,
                                                                     get_dirs=True))
-                for node in sorted(nodes, key=lambda n: n.path):
-                    if hasattr(node, "children"):
-                        # Folders are recreated even when empty (deleting a folder's last file
-                        # leaves it behind); files below create their parents anyway.
-                        copy.encrypted_fs.dir_from_path(node.path, create=True)
-                    else:
-                        copy.encrypted_fs.insert_disk_file(
-                            node.path, io.BytesIO(self.encrypted_fs[node.path]))
+                read = self._v2_item_reader() if self.params.format_version == 2 else None
+                with copy.encrypted_fs._import_batch():
+                    for node in sorted(nodes, key=lambda n: n.path):
+                        if node is self.encrypted_fs.root:     # "/" taken as a path would make a folder named ""
+                            continue
+                        if hasattr(node, "children"):
+                            # Folders are recreated even when empty (deleting a folder's last file
+                            # leaves it behind); files below create their parents anyway.
+                            copy.encrypted_fs.dir_from_path(node.path, create=True)
+                        else:
+                            content = read(node.token_id) if read else self.encrypted_fs[node.path]
+                            copy.encrypted_fs.insert_disk_file(node.path, io.BytesIO(content))
                 copy.encrypted_fs._replace_root_dumps(
                     cursor=copy.db_conn.cursor(), commit=True)
             os.replace(temp_path, dest_path)
@@ -5972,11 +6192,12 @@ class Luggage:
                 f"Could not parse the tree item during check: {ex}") from ex
         checked += 1
 
+        read = self._v2_item_reader()
         for item_id in index.items:
             if item_id in ("secrets", "tree"):
                 continue
             try:
-                self._v2_read_file_content(item_id)
+                read(item_id)
             except Exception as ex:
                 raise BadPasswordOrCorruptedException(
                     f"Failed to decrypt file item {item_id!r} during check: {ex}") from ex

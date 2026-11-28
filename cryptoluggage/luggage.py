@@ -31,6 +31,7 @@ import struct
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 import warnings
 import weakref
@@ -55,6 +56,13 @@ from . import model
 # bytearray) obtained without ever forming an immutable str, so the caller can zero it after
 # use - see README's memory-hygiene notes and cryptoluggage.__main__.getpass_bytes.
 Passphrase = Union[str, bytes, bytearray]
+
+
+def _readonly_sqlite_uri(path) -> str:
+    """A `file:` URI that opens the sqlite database at path read-only. The path must be percent-encoded: in a URI '?'
+    starts the query, '#' a fragment and '%' an escape, so a raw one lost its mode=ro and made sqlite open (and create)
+    a different, shorter path read-write."""
+    return "file:" + urllib.parse.quote(os.fsencode(os.path.abspath(path))) + "?mode=ro"
 
 
 class BadPathException(Exception):
@@ -3119,9 +3127,8 @@ class Luggage:
         authenticated; a tampered file can only make an unlock fail. [] when there are none or the file cannot be read.
         Never raises."""
         try:
-            import urllib.parse
             from .passkey_keyslot import public_passkeys_of
-            conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 slots = json.loads(raw) if raw is not None else []
@@ -3139,7 +3146,7 @@ class Luggage:
         before the hint existed) of the file's FIDO2-shaped keyslots. Only a hint for the order in which an open
         tries the two modes; an empty set when there are none or the file cannot be read. Never raises."""
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 slots = json.loads(raw) if raw is not None else []
@@ -3177,7 +3184,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3215,7 +3222,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3260,7 +3267,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3355,13 +3362,8 @@ class Luggage:
         never raises: this is a hint deciding whether to try, not a trusted fact - the
         cryptographic trial itself is what actually decides.
         """
-        # A sqlite URI filename is percent-encoded: a raw path containing '?', '#' or '%'
-        # would otherwise be cut at the '?' / '#' (or fail to decode), making this gate
-        # silently answer False for a perfectly good Luggage with a FIDO2 slot.
-        import urllib.parse
-        uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
         try:
-            conn = sqlite3.connect(uri, uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
         except sqlite3.Error:
             return False
         try:

@@ -39,6 +39,8 @@
   luggage is not created in a configuration directory that belongs to another user (`unsafe_directory`).
 - A failed `cl create --fido2-*/--tpm-*` (or its GUI equivalent) no longer deletes an existing `<path>.bak`, which
   version 4.0.0 and earlier wrote as your backup.
+- Luggages with `#`, `?` or `%` in their path: the looks at a file that need no passphrase now open the right file, read
+  only. For such a name `cl open` did not try the TPM keyslot, and stray empty files were created next to it.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

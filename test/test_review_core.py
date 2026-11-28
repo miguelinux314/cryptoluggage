@@ -1,7 +1,9 @@
 """Regression tests for the core findings of the 2026-11-28 security review: the pre-3.1.0 unpickler, and (further
 below) the smaller core fixes. Everything runs on throw-away files; nothing privileged and no hardware."""
+import base64
 import contextlib
 import io
+import json
 import os
 import pickle
 import shutil
@@ -16,6 +18,7 @@ import isolated_env  # noqa: F401
 from cryptoluggage import Luggage
 from cryptoluggage import model
 import cryptoluggage.__main__ as cm
+from cryptoluggage.passkey_keyslot import PasskeyFactor
 from cryptoluggage import luggage as luggage_module
 from cryptoluggage.luggage import InvalidLuggageParamsError, LuggageParams, SecretsDict, restricted_loads
 
@@ -156,6 +159,54 @@ class TestFailedCreationKeepsAnOldBackup(ScratchDirectory):
         self.assertEqual(sorted(os.listdir(self.dir)), ["vault.lug.bak"])
         with open(path + ".bak", "rb") as handle:
             self.assertEqual(handle.read(), b"the only backup of an earlier Luggage")
+
+
+class TestPublicProbesWithSpecialPaths(ScratchDirectory):
+    """Core F6: '#', '?' and '%' in a path have a meaning in a sqlite `file:` URI."""
+
+    NAMES = ("plain.lug", "notes #1.lug", "what?.lug", "100%.lug", "a%41.lug", "q?mode=rw.lug", "sp ace é.lug")
+    PASSPHRASE = "a passphrase for this test only"
+
+    def test_every_probe_reads_the_file_it_was_given_and_creates_nothing(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                directory = tempfile.mkdtemp(dir=self.dir)
+                path = os.path.join(directory, name)
+                with Luggage._create_new_for_tests(path=path, passphrase=self.PASSPHRASE, kdf="pbkdf2",
+                                                   allow_pbkdf2=True) as luggage:
+                    # A passkey slot and a FIDO2-shaped one (nothing has to open them here).
+                    luggage.enroll_keyslot(PasskeyFactor(b"c" * 32, os.urandom(32), salt=b"s" * 32, uv=True))
+                self.assertEqual(Luggage.public_keyslot_counts(path), {"passphrase": 1, "passkey": 1})
+                self.assertEqual([slot["kind"] for slot in Luggage.public_keyslots(path)], ["passphrase", "passkey"])
+                self.assertEqual(len(Luggage.public_passkeys(path)), 1)
+                self.assertFalse(Luggage.tpm_keyslots_present(path))
+                self.assertFalse(Luggage.fido2_keyslots_present(path))
+                self.assertEqual(Luggage.public_fido2_uv_hints(path), set())
+                self.assertEqual(os.listdir(directory), [name])
+
+    def test_probes_of_a_missing_file_create_nothing(self):
+        for name in self.NAMES:
+            path = os.path.join(self.dir, name)
+            self.assertIsNone(Luggage.public_keyslot_counts(path))
+            self.assertIsNone(Luggage.public_keyslots(path))
+            self.assertFalse(Luggage.tpm_keyslots_present(path))
+            self.assertEqual(Luggage.public_fido2_uv_hints(path), set())
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_tpm_and_a_fido2_shaped_slot_are_found_whatever_the_name(self):
+        """The two gates `cl open` consults before it tries the TPM or a key at all, on a hand-built slot list."""
+        raw = json.dumps([
+            {"params": {}, "uv": "required", "wrapped_key": base64.b64encode(b"opaque").decode(), "slot_id": "a"},
+            {"params": {}, "wrapped_key": base64.b64encode(b'{"t": "tpm2-sealed"}').decode(), "slot_id": "b"},
+        ]).encode()
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                path = os.path.join(self.dir, name)
+                shutil.copyfile(os.path.join(FIXTURES_DIR, "published_3.1.4.lug"), path)
+                with mock.patch.object(Luggage, "_public_keyslots_raw_from", return_value=raw):
+                    self.assertTrue(Luggage.tpm_keyslots_present(path))
+                    self.assertTrue(Luggage.fido2_keyslots_present(path))
+                    self.assertEqual(Luggage.public_fido2_uv_hints(path), {"required"})
 
 
 if __name__ == "__main__":

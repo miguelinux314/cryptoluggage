@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """`cl gui [luggage]`: the browser interface (see doc/gui-design.md).
 
-A small HTTP server (stdlib only) in this very process, bound to 127.0.0.1 and one fixed port. It reuses the
+A small HTTP server (stdlib only) in this very process, bound to the loopback addresses and one fixed port. It reuses the
 method layer of `cl serve` (cryptoluggage/serve.py): each request becomes one `Server` method call.
 
 Layers, outermost first:
@@ -16,6 +16,9 @@ Layers, outermost first:
 The two Luggage objects (the web UI's and the one being edited) each live in their own worker thread (sqlite
 connections are thread-bound), see `Backend`.
 """
+import collections
+import contextlib
+import errno
 import hmac
 import io
 import json
@@ -40,6 +43,9 @@ from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
+HOST6 = "::1"
+# bind() / socket() errors that mean "this machine has no IPv6 loopback", so nobody else can listen there either.
+NO_IPV6_ERRNOS = (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT)
 MAX_BODY_BYTES = 4 * 1024 * 1024
 # A request that carries passkey secrets does not put them in the JSON text: the body is "4 bytes (big endian) = length of
 # the JSON part", the JSON part (no secret in it; "_bin" maps each secret's name to [offset, length] in the raw part), then
@@ -51,6 +57,11 @@ FRAMED_SECRETS = {"passkey.prf": ("passkey", "prf"), "passkey.prf_check": ("pass
 SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
+BACKEND_CLOSE_SECONDS = 60      # how long locking waits for a worker that is still busy
+# Each connection has its own thread, so what a client can hold is bounded:
+REQUEST_DEADLINE_SECONDS = 30    # for all of a request's line, headers and body, however slowly it trickles in
+MAX_CONNECTIONS = 64             # at a time, on both loopback addresses together; more are answered 503 and closed
+MAX_GATE_WAITERS = 16            # unauthenticated long polls that may wait at once (they must not use up the above)
 RECENTS_SECRET = "recents"
 SETTINGS_SECRET = "settings"
 COLUMN_SPLIT_MIN, COLUMN_SPLIT_MAX = 1 / 3, 2 / 3
@@ -66,7 +77,7 @@ def _setting_fraction(value) -> float:
     """The share of the main view's width taken by the left column: kept between 1/3 and 2/3 (the page's drag limits)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
         raise ServeError("bad_params", "This setting is a number between 1/3 and 2/3.")
-    return round(min(COLUMN_SPLIT_MAX, max(COLUMN_SPLIT_MIN, float(value))), 4)
+    return round(float(min(COLUMN_SPLIT_MAX, max(COLUMN_SPLIT_MIN, value))), 4)     # clamp first: any size of int
 
 
 def _setting_choice(*choices):
@@ -103,8 +114,9 @@ STATIC_FILES = {
     "/pdf.min.mjs": ("pdf.min.mjs", "text/javascript; charset=utf-8"),
     "/pdf.worker.min.mjs": ("pdf.worker.min.mjs", "text/javascript; charset=utf-8"),
 }
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-       "font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP = ("default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'")
 
 # Endpoints answered before the web UI luggage is unlocked: the unlock/first-run page and its API.
 PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST", "/api/gate/first_run"),
@@ -114,6 +126,15 @@ PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST",
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
                   "throttled": 429, "locked_out": 429, "unknown_method": 404}
+
+
+LOG_LINE_MAX = 200
+
+
+def _loggable(text) -> str:
+    """Printable ASCII only and a bounded length: parts of a log line are the client's own strings (request path,
+    method name), and the log is a terminal or the journal."""
+    return "".join(c if " " <= c <= "~" else "?" for c in str(text)[:LOG_LINE_MAX])
 
 
 class Throttle:
@@ -217,33 +238,61 @@ class Backend:
         self.server = _WebServer(hub, log, **server_kwargs)
         self._next = 0
         self._id_lock = threading.Lock()
-        self._thread = threading.Thread(target=self.server._worker, name="web-worker", daemon=True)
+        self._closed = False                      # guarded by server.pending_lock
+        self._thread = threading.Thread(target=self._run, name="web-worker", daemon=True)
         self._thread.start()
 
+    def _run(self) -> None:
+        try:
+            self.server._worker()
+        finally:
+            self._answer_pending()
+
+    @staticmethod
+    def _closed_reply(rid) -> dict:
+        return {"id": rid, **_error("unauthorized", "The session was locked.")}
+
+    def _answer_pending(self) -> None:
+        """The worker is gone: nothing else will ever answer a caller that is still waiting."""
+        with self.server.pending_lock:
+            self._closed = True
+            waiting, self.server.pending = self.server.pending, {}
+        for rid, waiter in waiting.items():
+            waiter.put(self._closed_reply(rid))
+
     def _register(self):
+        """(request id, the queue its reply arrives on, whether to send the request at all: a closed backend answers
+        right away)."""
         with self._id_lock:
             self._next += 1
             rid = self._next
         waiter = queue.Queue()
         with self.server.pending_lock:
+            if self._closed:
+                waiter.put(self._closed_reply(rid))
+                return rid, waiter, False
             self.server.pending[rid] = waiter
-        return rid, waiter
+        return rid, waiter, True
 
     def call(self, method: str, params: dict = None) -> dict:
-        rid, waiter = self._register()
-        self.server._requests.put({"id": rid, "method": method, "params": params or {}})
+        rid, waiter, send = self._register()
+        if send:      # one that lands behind the stop marker is answered by _answer_pending when the worker ends
+            self.server._requests.put({"id": rid, "method": method, "params": params or {}})
         return waiter.get()
 
     def provide(self, params: dict) -> dict:
-        rid, waiter = self._register()
-        self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
+        rid, waiter, send = self._register()
+        if send:
+            self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
         return waiter.get()
 
     def close(self) -> None:
-        if self.server._waiting_for is not None:
-            self.server._answers.put(("cancel", None))
+        with self.server.pending_lock:
+            self._closed = True                  # from here on, calls are answered at once
+        self.server.closing = True               # a prompt that has not started yet is cancelled as it starts ...
+        self.server._answers.put(("cancel", None))     # ... and one that is waiting, now
         self.server._requests.put(None)
-        self._thread.join(timeout=60)
+        self._thread.join(timeout=BACKEND_CLOSE_SECONDS)
 
 
 def _error(code: str, message: str, **data) -> dict:
@@ -270,7 +319,7 @@ def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int =
             path = os.path.join(current, name)
             try:
                 real = os.path.realpath(path)
-                if real != root_real and not real.startswith(root_real + os.sep):
+                if os.path.commonpath([root_real, real]) != root_real:      # also right when the root is "/"
                     continue
                 st = os.stat(real)
             except OSError:
@@ -328,7 +377,10 @@ class App:
         self.last_request = clock()
         self.gate_hub = EventHub()
         self.session_hub = EventHub()
+        self.gate_waiters = threading.BoundedSemaphore(MAX_GATE_WAITERS)
         self._webui = None
+        self._webui_closing = None                   # an Event while a detached web UI luggage is being closed
+        self._running = collections.Counter()        # token -> its session requests that have not answered yet
         self._empty_tried = False
         self._empty_works = False     # the empty passphrase opened the web UI luggage once in this run
         self._session = None
@@ -338,7 +390,7 @@ class App:
     # ---- logging (method names and codes only) ---------------------------------------------------
     def debug(self, text: str) -> None:
         try:
-            self._log.write(f"gui: {text}\n")
+            self._log.write(f"gui: {_loggable(text)}\n")
             self._log.flush()
         except Exception:
             pass
@@ -362,45 +414,82 @@ class App:
         with self._state_lock:
             self.last_activity = self.clock()
 
+    @contextlib.contextmanager
+    def running_request(self):
+        """Around one request of the session: while it runs the session is in use (a large import or an open file
+        chooser can outlast the idle time), and the idle time starts again when it ends."""
+        with self._state_lock:
+            token = self.token
+            self._running[token] += 1
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._running[token] -= 1
+                if not self._running[token]:
+                    del self._running[token]
+                if token is not None and token == self.token:
+                    self.last_activity = self.clock()
+
+    def _session_busy(self) -> bool:
+        with self._state_lock:
+            return self.token is not None and self._running[self.token] > 0
+
     def expire_if_idle(self) -> bool:
         with self._state_lock:
-            if self.token is not None and self.clock() - self.last_activity > self.session_idle:
-                self.debug("session expired")
-                self.lock()
-                return True
-        return False
+            if self.token is None or self._session_busy() or self.clock() - self.last_activity <= self.session_idle:
+                return False
+            self.debug("session expired")
+            detached = self._detach()
+        self._close_detached(*detached)           # waits for the workers, so never under the state lock
+        return True
 
     def should_stop(self) -> bool:
-        return self.clock() - self.last_request > self.server_idle
+        return self.clock() - self.last_request > self.server_idle and not self._session_busy()
+
+    @staticmethod
+    def _close_quietly(backend) -> None:
+        if backend is not None:
+            try:
+                backend.close()
+            except Exception:
+                pass
 
     def _start_session(self) -> dict:
         with self._state_lock:
             self.token = _secrets.token_urlsafe(32)          # 256 bits
             self.last_activity = self.clock()
             self.session_hub.clear()
-            previous, self._session = self._session, None
-            if previous is not None:             # a new session never inherits an open luggage
-                try:
-                    previous.close()
-                except Exception:
-                    pass
+            previous = self._session              # a new session never inherits an open luggage
             self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
             self.gate_hub.clear()
-            return {"token": self.token, "idle_seconds": self.session_idle}
+            result = {"token": self.token, "idle_seconds": self.session_idle}
+        self._close_quietly(previous)
+        return result
+
+    def _detach(self) -> tuple:
+        """Forget the token and take both backends out of the state (the caller holds _state_lock); the result goes to
+        _close_detached, outside the lock."""
+        self.token = None
+        session, webui = self._session, self._webui
+        self._session = self._webui = None
+        self.session_hub.clear()
+        closed = None
+        if webui is not None:
+            closed = self._webui_closing = threading.Event()
+        return session, webui, closed
+
+    def _close_detached(self, session, webui, closed) -> None:
+        self._close_quietly(webui)               # first: the next unlock opens the same file again
+        if closed is not None:
+            closed.set()
+        self._close_quietly(session)
 
     def lock(self) -> None:
         """Close the open luggage and the web UI luggage, forget the token."""
         with self._state_lock:
-            self.token = None
-            session, webui = self._session, self._webui
-            self._session = self._webui = None
-            self.session_hub.clear()
-        for backend in (session, webui):
-            if backend is not None:
-                try:
-                    backend.close()
-                except Exception:
-                    pass
+            detached = self._detach()
+        self._close_detached(*detached)
 
     def close_luggage(self) -> None:
         """Close the open luggage only; the GUI session stays. The page forgets its luggage when it is reloaded, so the
@@ -434,6 +523,10 @@ class App:
 
     def _webui_backend(self) -> Backend:
         with self._state_lock:
+            closing = self._webui_closing
+        if closing is not None:                  # an expiry in another thread may still be closing the same file
+            closing.wait(BACKEND_CLOSE_SECONDS)
+        with self._state_lock:
             if self._webui is None:
                 self._webui = Backend(self.gate_hub, self._log, **self._server_kwargs)
             return self._webui
@@ -451,12 +544,10 @@ class App:
         if not self._acquire_gate():
             return 409, _error("busy", "Another unlock attempt is still in progress. Try again in a moment.")
         try:
-            with self._state_lock:
-                if self.session_active:
-                    self.expire_if_idle()
-                if self.session_active:
-                    return 409, _error("session_active", "A session is already active. Lock it first, or wait "
-                                       "until it expires.")
+            self.expire_if_idle()
+            if self.session_active:
+                return 409, _error("session_active", "A session is already active. Lock it first, or wait "
+                                   "until it expires.")
             wait = self.throttle.retry_after()
             if wait:
                 code = "locked_out" if self.throttle.locked_out else "throttled"
@@ -467,22 +558,28 @@ class App:
             passkey = params.get("passkey")
             if passkey is not None and (passphrase is not None or not isinstance(passkey, dict)):
                 return 400, _error("bad_params", "Give either a passphrase or a passkey (an object).")
-            info = self.gate_state().get("webui") or {}
             method = params.get("method")
             if method not in (None, "tpm", "fido2", "passphrase", "passkey"):
                 return 400, _error("bad_params", "method must be tpm, fido2, passphrase or passkey.")
-            if method == "passphrase" and passphrase is None:
-                return 400, _error("bad_params", "A passphrase is required.")
-            if passphrase is None and passkey is None and method is None and info.get("has_passphrase") \
-                    and not (info.get("has_fido2") or info.get("has_tpm") or info.get("has_passkey")):
-                return 400, _error("bad_params", "A passphrase is required.")
+            # What is tried is decided by what is SENT: one secret, or else one named way that needs none. `method` may
+            # only agree with it: no client value decides whether a failure counts, and a request that names no way is
+            # refused (the general open would ask for passphrases, one guess after another, outside this throttle).
+            if passphrase is not None or passkey is not None:
+                if method not in (None, "passphrase" if passphrase is not None else "passkey"):
+                    return 400, _error("bad_params", f"method {method!r} does not go with what was sent.")
+                way = "secret"
+            elif method in ("tpm", "fido2"):
+                way = method
+            else:
+                return 400, _error("bad_params", "A passphrase is required." if method == "passphrase" else
+                                   "Send a passphrase or a passkey, or method \"tpm\" or \"fido2\".")
             backend = self._webui_backend()
-            call = {"path": self.webui_path}
+            call = {"path": self.webui_path, "allow_prompt": False}
             if passphrase is not None:
                 call["passphrase"] = passphrase
-            elif method in ("tpm", "fido2"):
-                call["only"] = method
-                if method == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
+            elif way in ("tpm", "fido2"):
+                call["only"] = way
+                if way == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
                     call["pin"] = params["pin"]
             if passkey is not None:
                 call["passkey"] = {key: passkey.get(key) for key in ("credential_id", "prf")}
@@ -492,7 +589,7 @@ class App:
             if not reply["ok"]:
                 code = reply["error"]["code"]
                 if code in ("wrong_passphrase", "unlock_failed"):
-                    if method != "tpm":                 # a TPM that does not answer is not a wrong guess
+                    if way != "tpm":                    # a TPM that does not answer is not a wrong guess
                         self.throttle.failure()
                     wait = self.throttle.retry_after()
                     return 401, _error(code, "Wrong passphrase or key.", retry_after=wait)
@@ -561,7 +658,8 @@ class App:
                 with self._state_lock:
                     busy = self.session_active
                 if not busy:
-                    reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "only": "tpm"})
+                    reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "only": "tpm",
+                                                                      "allow_prompt": False})
                     if reply["ok"]:
                         self.throttle.success()
                         return 200, {"ok": True, "result": {"opened": True, **self._start_session()}}
@@ -594,7 +692,8 @@ class App:
             if not info.get("has_passphrase"):
                 return 200, {"ok": True, "result": {"opened": False}}
             self._empty_tried = True
-            reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "passphrase": ""})
+            reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "passphrase": "",
+                                                                  "allow_prompt": False})
             if not reply["ok"]:
                 if reply["error"]["code"] not in ("wrong_passphrase", "unlock_failed"):
                     self._drop_webui()
@@ -615,7 +714,12 @@ class App:
                 return 409, _error("session_active", "A session is already active.")
             directory = os.path.dirname(self.webui_path)
             os.makedirs(directory, mode=0o700, exist_ok=True)
-            if os.stat(directory).st_uid == os.getuid() and os.stat(directory).st_mode & 0o077:
+            info = os.stat(directory)
+            if info.st_uid != os.getuid():       # its owner could replace the file; no path in this public reply
+                self.debug("not creating the web UI luggage: its directory belongs to another user")
+                return 400, _error("unsafe_directory", "The configuration directory of the GUI luggage belongs to "
+                                   "another user, so nothing is created there. Check XDG_CONFIG_HOME.")
+            if info.st_mode & 0o077:
                 os.chmod(directory, 0o700)
             kind = params.get("kind")
             call = {"path": self.webui_path, "kind": kind, "gui_config": True}
@@ -668,13 +772,22 @@ class App:
         reply = self._webui_call("secrets.get", {"name": RECENTS_SECRET})
         if not reply["ok"]:
             return []
+        # Only this server writes the value, but a damaged one must not break the list for good: whatever is not a
+        # list counts as empty, and an entry that does not make sense is left out.
         try:
             items = json.loads(reply["result"])
-        except ValueError:
+        except (ValueError, RecursionError):
             return []
-        clean = [{"path": str(i["path"]), "pinned": bool(i.get("pinned")), "last_used": int(i.get("last_used", 0)),
-                  "empty": bool(i.get("empty"))}
-                 for i in items if isinstance(i, dict) and isinstance(i.get("path"), str)]
+        clean = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                continue
+            try:
+                last_used = int(item.get("last_used", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            clean.append({"path": item["path"], "pinned": bool(item.get("pinned")), "last_used": last_used,
+                          "empty": bool(item.get("empty"))})
         clean.sort(key=lambda i: (not i["pinned"], -i["last_used"]))
         return clean
 
@@ -689,7 +802,7 @@ class App:
         reply = self._webui_call("secrets.get", {"name": SETTINGS_SECRET})
         try:
             data = json.loads(reply["result"]) if reply["ok"] else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             data = {}
         out = {}
         for key, check in SETTINGS_KEYS.items():
@@ -870,7 +983,10 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
     "overwrite?"). With `save_name` a "save as" dialog proposing that name, which itself asks before replacing a file.
     `title` replaces the dialog's title. With `multiple` an "open" dialog that selects several files at once. Returns
     {"path": the chosen path or None when cancelled}, or with `multiple` {"paths": [...]} (empty when cancelled)."""
-    start = os.path.expanduser(start) if isinstance(start, str) and start else os.getcwd()
+    for name, value in (("start", start), ("save_name", save_name), ("title", title)):
+        if value is not None and (not isinstance(value, str) or "\0" in value):
+            raise ServeError("bad_params", f"{name} must be a string (without NUL characters).")
+    start = os.path.expanduser(start) if start else os.getcwd()
     if not os.path.isdir(start):
         start = os.path.dirname(start) or os.getcwd()
     kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
@@ -989,36 +1105,75 @@ def check_new_luggage(folder, name) -> dict:
 
 
 def read_text(path: str) -> dict:
+    """A regular file's UTF-8 text. Links are followed. Anything else is refused: reading a FIFO would hold the request
+    (and its thread) until somebody wrote to it, so it is opened without blocking and looked at before reading."""
     path = os.path.expanduser(path)
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(DISK_TEXT_MAX_BYTES + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ServeError("io_error", "That is not a regular file.")
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                data = handle.read(DISK_TEXT_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
         if len(data) > DISK_TEXT_MAX_BYTES:
             raise ServeError("io_error", "The file is too large to load as text.")
         return {"text": data.decode("utf-8")}
     except ServeError:
         raise
-    except (OSError, UnicodeDecodeError) as ex:
+    except (OSError, ValueError) as ex:          # ValueError: not UTF-8, or a NUL in the path
         raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
 
 
 # ---------------------------------------------------------------------------------------------------
 # HTTP
 
+class _DeadlineReader(io.RawIOBase):
+    """Reads from a socket with ONE deadline for everything read. A socket timeout alone applies to each read, so a
+    client that sends a line now and then would hold its thread for as long as it likes."""
+
+    def __init__(self, sock, deadline: float):
+        super().__init__()
+        self._sock = sock
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the request took too long to arrive")
+        self._sock.settimeout(remaining)
+        return self._sock.recv_into(buffer)
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "cryptoluggage"
         sys_version = ""
         protocol_version = "HTTP/1.0"
-        timeout = 30                          # a stalled client cannot hold a thread forever
+        timeout = 30                          # per write of the reply; reading has one deadline (see setup)
+
+        def setup(self):
+            super().setup()
+            self.rfile.close()
+            self.rfile = io.BufferedReader(_DeadlineReader(self.connection,
+                                                           time.monotonic() + REQUEST_DEADLINE_SECONDS))
+
+        def send_response(self, code, message=None):
+            self.connection.settimeout(self.timeout)     # reading may have left only the rest of its deadline
+            super().send_response(code, message)
 
         # -- plumbing --
         def log_message(self, fmt, *args):         # never the request line's query or any body
             pass
 
         def log_request(self, code="-", size="-"):
-            path = urllib.parse.urlsplit(self.path).path
-            app.debug(f"{self.command} {path[:80]} {code}")
+            # self.path is missing when the request line itself was refused, and may not even parse.
+            path = getattr(self, "path", "").split("?", 1)[0].split("#", 1)[0]
+            app.debug(f"{str(self.command)[:16]} {path[:80]} {int(code) if isinstance(code, int) else code}")
 
         def _headers(self, status, content_type, length):
             self.send_response(status)
@@ -1101,8 +1256,8 @@ def make_handler(app: App):
         def _dispatch(self, verb):
             try:
                 self._handle(verb)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
             except Exception:
                 app.debug("internal error")
                 if os.environ.get("CRYPTOLUGGAGE_DEBUG") == "1":
@@ -1173,16 +1328,19 @@ def make_handler(app: App):
                     return self._events(app.session_hub, query)
                 if name in ("session.state", "browser.list"):
                     app.touch()
-                    status, reply = app.session_call(name, {})
+                    with app.running_request():
+                        status, reply = app.session_call(name, {})
                     return self._send_json(status, reply)
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
             if name == "session.fresh":
                 # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
                 # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
-                app.close_luggage()
+                with app.running_request():
+                    app.close_luggage()
                 return self._send_json(200, {"ok": True, "result": {}})
-            status, reply = app.session_call(name, body)
+            with app.running_request():
+                status, reply = app.session_call(name, body)
             for value in body.values():          # a passkey secret lives in a nested object: empty that too
                 if isinstance(value, dict):
                     value.clear()
@@ -1197,19 +1355,32 @@ def make_handler(app: App):
             self._headers(200, content_type, len(data))
             self.wfile.write(data)
 
-        def _events(self, hub, query):
+        def _events(self, hub, query, waiters=None):
+            """A long poll. `waiters`, for the public one, bounds how many may wait at once: beyond that, events that
+            are already there are still delivered at once, and with none the answer is 503 (the page tries again)."""
             try:
                 after = int(query.get("after", ["0"])[0])
                 wait = min(float(query.get("wait", ["0"])[0]), EVENT_WAIT_MAX_SECONDS)
             except ValueError:
                 return self._deny(400, "bad_request", "Bad query.")
-            self._send_json(200, {"ok": True, "result": hub.get(after, wait)})
+            if waiters is None or not wait > 0:
+                result = hub.get(after, wait)
+            elif waiters.acquire(blocking=False):
+                try:
+                    result = hub.get(after, wait)
+                finally:
+                    waiters.release()
+            else:
+                result = hub.get(after, 0)
+                if not result["events"]:
+                    return self._deny(503, "busy", "Too many requests are waiting. Try again in a moment.")
+            self._send_json(200, {"ok": True, "result": result})
 
         def _gate(self, verb, route, query, body):
             if route == "/api/gate/state":
                 return self._send_json(200, {"ok": True, "result": app.gate_state()})
             if route == "/api/gate/events":
-                return self._events(app.gate_hub, query)
+                return self._events(app.gate_hub, query, waiters=app.gate_waiters)
             if route == "/api/gate/provide":
                 reply = app.gate_provide(body)
                 return self._send_json(200 if reply["ok"] else 400, reply)
@@ -1231,16 +1402,102 @@ def make_handler(app: App):
     return Handler
 
 
-class WebServer(ThreadingHTTPServer):
+class LoopbackHeldError(OSError):
+    """127.0.0.1 is ours but [::1] on the same port cannot be had: `localhost` could lead a browser elsewhere."""
+
+
+class _LoopbackServer(ThreadingHTTPServer):
     daemon_threads = True
     # SO_REUSEADDR on POSIX only lets a restart bind while the previous run's connections sit in TIME_WAIT (about a
     # minute); it never allows a second listener on a port that is still being listened on, so a running `cl gui`
     # (or another program) on the port is still refused. On Windows the option WOULD allow that, so it stays off there.
     allow_reuse_address = os.name == "posix"
+    slots = None            # a semaphore of MAX_CONNECTIONS, shared by both listeners
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                b"Connection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)       # starts the thread
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class _IPv6Server(_LoopbackServer):
+    address_family = getattr(socket, "AF_INET6", None)
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+class WebServer(_LoopbackServer):
+    """The server on 127.0.0.1, with a second listener on [::1] for the same port, handler and lifetime. The browser
+    is sent to the name `localhost`, which may resolve to ::1 first: were that address left free, any local program
+    could listen there and be shown to the user as this page, under its very origin (the one the passkeys belong to).
+    Both are held or the server does not start; only a machine without an IPv6 loopback runs on 127.0.0.1 alone.
+    serve_forever / shutdown / server_close drive both."""
 
     def __init__(self, app: App):
         self.app = app
-        super().__init__((HOST, app.port), make_handler(app))
+        self.ipv6 = None
+        self._ipv6_thread = None
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        handler = make_handler(app)
+        super().__init__((HOST, app.port), handler)
+        try:
+            self.ipv6 = self._listen_on_ipv6(app.port, handler)
+            if self.ipv6 is not None:
+                self.ipv6.slots = self.slots
+        except OSError as ex:
+            self.server_close()
+            raise LoopbackHeldError(ex.errno, ex.strerror or str(ex)) from ex
+
+    @staticmethod
+    def _listen_on_ipv6(port, handler) -> "_IPv6Server | None":
+        if not socket.has_ipv6:
+            return None
+        try:
+            return _IPv6Server((HOST6, port), handler)
+        except OSError as ex:
+            if ex.errno in NO_IPV6_ERRNOS:
+                return None
+            raise
+
+    def serve_forever(self, poll_interval=0.5):
+        if self.ipv6 is not None:
+            self._ipv6_thread = threading.Thread(target=self.ipv6.serve_forever, args=(poll_interval,),
+                                                 name="web-ipv6", daemon=True)
+            self._ipv6_thread.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            if self._ipv6_thread is not None:
+                self.ipv6.shutdown()
+
+    def shutdown(self):
+        super().shutdown()
+        if self._ipv6_thread is not None:
+            self._ipv6_thread.join(timeout=10)
+
+    def server_close(self):
+        super().server_close()
+        if self.ipv6 is not None:
+            self.ipv6.server_close()
 
 
 def _reaper(httpd: WebServer) -> None:
@@ -1341,6 +1598,12 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None)
     try:
         httpd = WebServer(app)
+    except LoopbackHeldError as ex:
+        held = ("another program holds that port there" if ex.errno == errno.EADDRINUSE
+                else ex.strerror or str(ex))
+        print(f"Port {port} on [{HOST6}] is not available: {held}. A browser opening http://localhost:{port}/ may "
+              "reach that program instead of cl gui, so cl gui does not start. Stop that program first.")
+        return 1
     except OSError as ex:
         print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
               "Close it first.")

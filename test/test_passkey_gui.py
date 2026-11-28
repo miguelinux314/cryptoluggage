@@ -214,7 +214,7 @@ class TestGateWithPasskey(tw.Base):
         self.assertEqual(len(manager["passkeys"]), 1)
         # nothing without the passkey: no passphrase, no payload
         status, reply, _ = self.post("/api/gate/unlock", {}, token=None)
-        self.assertEqual((status, reply["error"]["code"]), (400, "passkey_required"))
+        self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"))
         self.assertNotIn("token", json.dumps(reply))
         payload = authenticator.unlock_payload(manager["passkeys"])
         status, reply, _ = self.post("/api/gate/unlock", {"passkey": payload}, token=None)

@@ -31,6 +31,7 @@ import struct
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 import warnings
 import weakref
@@ -55,6 +56,13 @@ from . import model
 # bytearray) obtained without ever forming an immutable str, so the caller can zero it after
 # use - see README's memory-hygiene notes and cryptoluggage.__main__.getpass_bytes.
 Passphrase = Union[str, bytes, bytearray]
+
+
+def _readonly_sqlite_uri(path) -> str:
+    """A `file:` URI that opens the sqlite database at path read-only. The path must be percent-encoded: in a URI '?'
+    starts the query, '#' a fragment and '%' an escape, so a raw one lost its mode=ro and made sqlite open (and create)
+    a different, shorter path read-write."""
+    return "file:" + urllib.parse.quote(os.fsencode(os.path.abspath(path))) + "?mode=ro"
 
 
 class BadPathException(Exception):
@@ -997,24 +1005,17 @@ class LuggageParams:
                 ) from ex
         else:
             try:
-                legacy_obj = restricted_loads(s)
-            except (pickle.UnpicklingError, EOFError, AttributeError, ValueError) as ex:
+                legacy_values = _load_pickled_params(s)
+            except (pickle.UnpicklingError, EOFError, AttributeError) as ex:
                 raise InvalidLuggageParamsError(
                     "Could not restricted-unpickle the legacy Luggage parameters.") from ex
-            if not isinstance(legacy_obj, LuggageParams):
-                raise InvalidLuggageParamsError(
-                    f"Legacy params blob did not contain a LuggageParams object "
-                    f"(got {type(legacy_obj).__name__}).")
-            # Re-run through the constructor (rather than trusting the unpickled __dict__
-            # as-is) so the same salt/iteration validation as the JSON path applies here too.
+            # Run through the constructor (rather than trusting the pickled values as-is)
+            # so the same salt/iteration validation as the JSON path applies here too.
             # format_version/kdf explicit (not None) for the same reason as the JSON path
             # above: a pre-3.1.0 pickled params blob predates both fields entirely, and
             # always means format_version 1 / kdf "pbkdf2" - never "whatever's currently
             # strongest".
-            params = LuggageParams(
-                master_key_salt=legacy_obj.master_key_salt,
-                master_key_iterations=legacy_obj.master_key_iterations,
-                format_version=1, kdf="pbkdf2")
+            params = LuggageParams(format_version=1, kdf="pbkdf2", **legacy_values)
 
         return params
 
@@ -3126,9 +3127,8 @@ class Luggage:
         authenticated; a tampered file can only make an unlock fail. [] when there are none or the file cannot be read.
         Never raises."""
         try:
-            import urllib.parse
             from .passkey_keyslot import public_passkeys_of
-            conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 slots = json.loads(raw) if raw is not None else []
@@ -3146,7 +3146,7 @@ class Luggage:
         before the hint existed) of the file's FIDO2-shaped keyslots. Only a hint for the order in which an open
         tries the two modes; an empty set when there are none or the file cannot be read. Never raises."""
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 slots = json.loads(raw) if raw is not None else []
@@ -3184,7 +3184,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3222,7 +3222,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3267,7 +3267,7 @@ class Luggage:
         """
         try:
             from cryptoluggage.tpmd import protocol as _tpm_protocol
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
             try:
                 raw = cls._public_keyslots_raw_from(conn)
                 if raw is None:
@@ -3362,13 +3362,8 @@ class Luggage:
         never raises: this is a hint deciding whether to try, not a trusted fact - the
         cryptographic trial itself is what actually decides.
         """
-        # A sqlite URI filename is percent-encoded: a raw path containing '?', '#' or '%'
-        # would otherwise be cut at the '?' / '#' (or fail to decode), making this gate
-        # silently answer False for a perfectly good Luggage with a FIDO2 slot.
-        import urllib.parse
-        uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
         try:
-            conn = sqlite3.connect(uri, uri=True)
+            conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True)
         except sqlite3.Error:
             return False
         try:
@@ -5105,8 +5100,9 @@ class Luggage:
           upgrade, not minting new pbkdf2 key material from scratch. Must be True for
           kdf="pbkdf2" to be accepted at all. Emits a DeprecationWarning when used.
         :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1,
-          new_format_version is not a supported upgrade target, or kdf="pbkdf2" is requested
-          without allow_pbkdf2=True.
+          new_format_version is not a supported upgrade target, kdf="pbkdf2" is requested
+          without allow_pbkdf2=True, or a secret's name or value is not a str (possible only
+          through the library; nothing is written, see _refuse_non_text_secrets).
         :raises BadPasswordOrCorruptedException: if passphrase does not match this Luggage.
         """
         if self.params.format_version != 1:
@@ -5136,6 +5132,41 @@ class Luggage:
         self._upgrade_to_v2(
             passphrase=passphrase, kdf=kdf, argon2_memory_cost_kib=argon2_memory_cost_kib,
             argon2_time_cost=argon2_time_cost, argon2_parallelism=argon2_parallelism)
+
+    def _refuse_non_text_secrets(self, cursor, old_master_fernet) -> None:
+        """format_version 2 stores secret names and values as text, and its reader refuses anything else. A
+        format_version 1 Luggage can hold other types (written through the 3.x library; the CLI only ever stored text),
+        and converting such a Luggage would leave a file that no longer opens (or silently rename a secret whose name is
+        not text). Nothing is converted: the upgrade is refused, naming the secrets. A missing secrets row is left to the
+        upgrade itself to report. Reads only.
+
+        :raises BadPasswordOrCorruptedException: if the secrets row does not decrypt (wrong passphrase).
+        :raises InvalidLuggageParamsError: if a secret's name or value is not a str.
+        """
+        row = cursor.execute("SELECT token FROM token_store WHERE id=?", (self.secrets_id,)).fetchone()
+        if row is None:
+            return
+        try:
+            decrypted = self._crypto_decrypt(1, old_master_fernet, None, self.secrets_id, row[0])
+        except Exception as ex:
+            raise BadPasswordOrCorruptedException(
+                f"Failed to decrypt token id {self.secrets_id} - is the passphrase correct? ({ex})")
+        secrets_dict = restricted_loads(decrypted)
+        if not isinstance(secrets_dict, dict):
+            raise BadPasswordOrCorruptedException(f"Loaded secrets (id {self.secrets_id}) is not a dict")
+        # Names and type names only: never a value.
+        offending = []
+        for name, value in secrets_dict.items():
+            if not isinstance(name, str):
+                offending.append(f"{name!r} (its name is of type {type(name).__name__})")
+            elif not isinstance(value, str):
+                offending.append(f"{name!r} (its value is of type {type(value).__name__})")
+        if offending:
+            shown = ", ".join(offending[:20]) + (f" and {len(offending) - 20} more" if len(offending) > 20 else "")
+            raise InvalidLuggageParamsError(
+                f"This Luggage cannot be upgraded: format_version 2 stores secret names and values as text only, and "
+                f"these are not text: {shown}. The Python library still reads and writes this format_version 1 "
+                f"Luggage: store them as text (or delete them), then upgrade")
 
     def _upgrade_to_v2(self, passphrase: "Passphrase", kdf: str = None,
                        argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
@@ -5172,6 +5203,8 @@ class Luggage:
             luggage_id=new_luggage_id, generation=0)
 
         cursor = self.db_conn.cursor()
+        # Everything that could make the result unreadable is refused here, before the first write.
+        self._refuse_non_text_secrets(cursor, old_master_fernet)
         self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
 
         try:
@@ -5880,7 +5913,9 @@ class Luggage:
             # regardless of what the interaction object would have returned.
             if (try_fido2 and fido2_interaction is not None
                     and not os.environ.get("CRYPTOLUGGAGE_NO_FIDO2")):
-                from .fido2_keyslot import Fido2Factor
+                from .fido2_keyslot import Fido2Factor, start_pin_attempts
+                # A rejected PIN stops every factor of THIS open (they share the interaction).
+                start_pin_attempts(fido2_interaction)
                 # Unlock cannot know a slot's mode (labels are encrypted): touch-only first,
                 # then - only if no slot opened - the PIN mode (PIN prompt + another touch).
                 # The public `uv` hints can reorder this: when every FIDO2 slot says "required", the PIN mode goes
@@ -6061,12 +6096,87 @@ class Luggage:
             raise BadPasswordOrCorruptedException()
 
 
-class RestrictedUnpickler(pickle.Unpickler):
-    """Only allow loading of specific safe classes. This should prevent code execution even if the 
-    passphrase or key are compromised."""
+class _GuardedUnpickler(pickle._Unpickler):
+    """The pure-Python unpickler (only it lets single opcodes be wrapped), refusing every opcode that would change a class.
+
+    Limiting find_class is not enough: it has to hand out real classes so that instances can be built, and the BUILD
+    opcode calls setattr on whatever is on the stack, a class fetched with GLOBAL included (the APPEND / SETITEM
+    family likewise calls methods of its target). Such a pickle would change class attributes for the whole process.
+    Calling a class to build an instance (REDUCE, NEWOBJ) stays allowed: ordinary pickles need it."""
+    dispatch = dict(pickle._Unpickler.dispatch)
+
+
+def _guard_opcode(opcode: bytes, target_of) -> None:
+    original = pickle._Unpickler.dispatch[opcode[0]]
+
+    def guarded(unpickler):
+        if isinstance(target_of(unpickler), type):
+            raise pickle.UnpicklingError(
+                "WARNING! This pickle tries to change a class while being loaded. The file may have been tampered with.")
+        original(unpickler)
+
+    _GuardedUnpickler.dispatch[opcode[0]] = guarded
+
+
+# Where each opcode that changes an object finds it, before the opcode runs.
+for _opcode, _target_of in (
+        (pickle.BUILD, lambda u: u.stack[-2]),
+        (pickle.APPEND, lambda u: u.stack[-2]),
+        (pickle.SETITEM, lambda u: u.stack[-3]),
+        (pickle.APPENDS, lambda u: u.metastack[-1][-1]),
+        (pickle.SETITEMS, lambda u: u.metastack[-1][-1]),
+        (pickle.ADDITEMS, lambda u: u.metastack[-1][-1])):
+    _guard_opcode(_opcode, _target_of)
+del _opcode, _target_of
+
+
+def _guarded_load(unpickler):
+    """unpickler.load(), with every failure of a malformed stream reported as UnpicklingError (the pure-Python
+    unpickler raises whatever it runs into: IndexError, KeyError, ...). EOFError and AttributeError stay."""
+    try:
+        return unpickler.load()
+    except (pickle.UnpicklingError, EOFError, AttributeError):
+        raise
+    except Exception as ex:
+        raise pickle.UnpicklingError(f"Malformed pickle ({type(ex).__name__}).") from ex
+
+
+def _load_pickled_params(data) -> dict:
+    """The two values a pre-3.1.0 pickled parameters blob carries. This blob is read BEFORE anything is authenticated,
+    so it never sees a real class: "LuggageParams" resolves to an empty stand-in made for this one load, nothing else
+    resolves at all, and only master_key_salt (bytes) and master_key_iterations (int) are taken from the result.
+
+    :raises pickle.UnpicklingError, EOFError, AttributeError: on a malformed or hostile blob.
+    :raises InvalidLuggageParamsError: if it loads but is not a parameters object with those two values.
+    """
+    class PickledParams:
+        pass
+
+    class ParamsUnpickler(_GuardedUnpickler):
+        def find_class(self, module, name):
+            if (module, name) == ("cryptoluggage.luggage", "LuggageParams"):
+                return PickledParams
+            raise pickle.UnpicklingError(
+                f"WARNING! Found '{module}.{name}' in the pickled parameters. The file may have been tampered with.")
+
+    loaded = _guarded_load(ParamsUnpickler(io.BytesIO(data)))
+    if type(loaded) is not PickledParams:
+        raise InvalidLuggageParamsError(
+            f"Legacy params blob did not contain a LuggageParams object (got {type(loaded).__name__}).")
+    values = {}
+    for name, kinds in (("master_key_salt", (bytes, bytearray)), ("master_key_iterations", (int,))):
+        value = vars(loaded).get(name)
+        if type(value) not in kinds:
+            raise InvalidLuggageParamsError(f"Legacy params blob has no valid {name}.")
+        values[name] = value
+    return values
+
+
+class RestrictedUnpickler(_GuardedUnpickler):
+    """Only allow loading of specific safe classes, and never let the pickle change one of them. This should prevent
+    code execution even if the passphrase or key are compromised."""
     allowed_classes = {
         "SecretsDict": "cryptoluggage.luggage",
-        "LuggageParams": "cryptoluggage.luggage",
         "Dir": "cryptoluggage.model",
         "File": "cryptoluggage.model",
         "dict": "builtins",
@@ -6084,8 +6194,6 @@ class RestrictedUnpickler(pickle.Unpickler):
             # Only allow explicitly whitelisted classes
             if module == 'cryptoluggage.luggage' and name == 'SecretsDict':
                 return SecretsDict
-            if module == 'cryptoluggage.luggage' and name == 'LuggageParams':
-                return LuggageParams
             if module == 'cryptoluggage.model' and name == 'Dir':
                 return model.Dir
             if module == 'cryptoluggage.model' and name == 'File':
@@ -6099,4 +6207,4 @@ class RestrictedUnpickler(pickle.Unpickler):
 
 def restricted_loads(data):
     """Helper to load pickles with restricted classes."""
-    return RestrictedUnpickler(io.BytesIO(data)).load()
+    return _guarded_load(RestrictedUnpickler(io.BytesIO(data)))

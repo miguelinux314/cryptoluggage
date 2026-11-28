@@ -1727,7 +1727,8 @@ class TestUnitsHardening(unittest.TestCase):
              "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_BURST=60",
              "Environment=CRYPTOLUGGAGE_TPMD_TOKEN_BUCKET_REFILL_PER_S=5.0",
              "Environment=CRYPTOLUGGAGE_TPMD_IN_FLIGHT_CAP_PER_UID=4",
-             f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}"])
+             f"Environment=CRYPTOLUGGAGE_RUNTIME_DIR={units.RUNTIME_DIR}",
+             f"Environment=CRYPTOLUGGAGE_TPMD_PAYLOAD_SHA256={units.payload_sha256()}"])
 
     def test_private_tmp_is_a_boolean_every_systemd_parses(self):
         """systemd 255 (Ubuntu 24.04) logs 'Failed to parse boolean value' for
@@ -1814,6 +1815,64 @@ class TestUnitsHardening(unittest.TestCase):
             script = units.build_install_script("testuser", "tss")
         self.assertNotIn(f"<<'{colliding}'", script)
         self.assertIn(colliding, script)  # still embedded as payload content, harmlessly
+
+    def test_every_root_run_text_pins_the_path_before_running_anything(self):
+        """Core F8: not every sudo configuration resets PATH, and the scripts call programs by name."""
+        line = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH"
+        install = units.build_install_script("testuser", "tss", ["apt-get", "install", "-y", "tpm2-tools"])
+        for script in (install, units.build_uninstall_script()):
+            self.assertEqual(script.splitlines()[:3], ["#!/bin/sh", "set -eu", line])
+            self.assertEqual(script.splitlines().count(line), 1)
+        self.assertTrue(units.build_root_bootstrap(install)[3].startswith(f"set -eu; {line}; "))
+
+    def test_a_reinstall_replaces_a_running_daemon(self):
+        """Core F8: both units are stopped (together, so the socket cannot revive the old daemon) before the socket
+        is started again, after the new files and units are in place."""
+        script = units.build_install_script("testuser", "tss").splitlines()
+        expected = ["systemctl daemon-reload", "systemctl enable cryptoluggage-tpmd.socket",
+                    "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service",
+                    "systemctl start cryptoluggage-tpmd.socket"]
+        self.assertEqual([l for l in script if l.startswith("systemctl ")], expected)
+        last_install = max(i for i, l in enumerate(script) if l.startswith("install -m "))
+        self.assertGreater(script.index(expected[0]), last_install)
+
+    def test_the_unit_carries_the_hash_of_the_embedded_payload(self):
+        """Core F9."""
+        base = units.payload_sha256()
+        self.assertRegex(base, r"^[0-9a-f]{64}$")
+        self.assertIn(f"Environment=CRYPTOLUGGAGE_TPMD_PAYLOAD_SHA256={base}\n",
+                      units.build_install_script("testuser", "tss"))
+        for name in units._read_payload_files():
+            changed = dict(units._read_payload_files())
+            changed[name] += b"# a fix\n"
+            with unittest.mock.patch.object(units, "_read_payload_files", return_value=changed):
+                self.assertNotEqual(units.payload_sha256(), base, name)
+                self.assertIn(units.payload_sha256(), units.build_install_script("testuser", "tss"))
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_PAYLOAD_SHA256": base}), \
+                unittest.mock.patch.object(tpm_ops, "probe", return_value={"tpm_reachable": True}):
+            self.assertEqual(server._handle_hello()["payload_sha256"], base)
+
+    def test_tpm_info_says_when_the_installed_broker_differs(self):
+        """Core F9: matching, different, empty (installed before the units carried a hash) and missing."""
+        from cryptoluggage.__main__ import _tpm_status_report
+        notice = "Installed broker differs from this cryptoluggage version: run `cl tpm install` again."
+        for reported, differs in ((units.payload_sha256(), False), ("0" * 64, True), ("", True), (None, True)):
+            class _Broker(_tpm_keyslot_mod.DaemonBackend):
+                def __init__(self):
+                    pass
+
+                def hello(self):
+                    reply = {"ok": True, "tpm_reachable": True, "param_encryption": False, "daemon_version": "1"}
+                    if reported is not None:
+                        reply["payload_sha256"] = reported
+                    return reply
+            with self.subTest(reported=reported), \
+                    unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=_Broker()):
+                (self.assertIn if differs else self.assertNotIn)(notice, _tpm_status_report())
+        direct = unittest.mock.Mock(spec=_tpm_keyslot_mod.DirectBackend)       # no broker, nothing to compare
+        direct.hello.return_value = {"ok": True, "tpm_reachable": True, "param_encryption": False}
+        with unittest.mock.patch("cryptoluggage.tpm_keyslot.select_backend", return_value=direct):
+            self.assertNotIn(notice, _tpm_status_report())
 
     def test_root_bootstrap_shape(self):
         script = units.build_install_script("testuser", "tss")

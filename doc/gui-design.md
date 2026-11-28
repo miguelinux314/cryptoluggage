@@ -4,8 +4,8 @@ Goal: open a Luggage, edit its secrets and browse its files from the browser, wi
 cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptoluggage/webui/), over the method layer
 `cl serve` (cryptoluggage/serve.py, hidden). The Electron prototype (branch `gui`) and the Tauri plan are dropped.
 
-> **`cl gui [luggage]`** starts an HTTP server in the Python process, bound to **127.0.0.1:10099** (fixed; if busy it
-> prints one line and exits, no fallback port), and opens the default browser at `http://localhost:10099/` (the host name a passkey needs). **`cl serve`** is the same method layer over
+> **`cl gui [luggage]`** starts an HTTP server in the Python process, bound to the loopback addresses **127.0.0.1 and
+> [::1], port 10099** (fixed; if either is busy it prints one line and exits, no fallback port), and opens the default browser at `http://localhost:10099/` (the host name a passkey needs). **`cl serve`** is the same method layer over
 > JSON lines on stdin/stdout, kept hidden; the web server calls the same `Server` methods, so there is one implementation.
 
 ## 1. Decisions
@@ -21,22 +21,30 @@ cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptol
 ## 2. Architecture
 
 ```
-browser tab  <-- HTTP, 127.0.0.1:10099 -->  ThreadingHTTPServer  -->  App (gate, throttle, session)
-                                                                        |-- manager Backend (worker thread, manager.lug)
+browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate, throttle, session)
+                                                                        |-- web UI Backend (worker thread, webui.lug)
                                                                         `-- session Backend (worker thread, the open Luggage)
 ```
 
 - Each `Backend` is a `serve.Server` with its own worker thread (sqlite connections are thread-bound); a request becomes one
   method call and its reply. Prompts (touch, PIN, passphrase) are events in a numbered ring (`GET /api/events?after=N&wait=S`,
   `GET /api/gate/events` before unlock) and are answered with `luggage.provide` (`/api/gate/provide` before unlock).
-- **Manager luggage**: `~/.config/cryptoluggage/manager.lug` (`$XDG_CONFIG_HOME` honoured), file `0600` in a `0700` directory,
-  never overwritten. It holds one secret, `recents`, a JSON list of `{path, pinned, last_used}`; no secrets, no passphrases.
-  First run: the page offers password, fido2-nopin, fido2-pin, tpm-machine, tpm-os (the `luggage.create` kinds).
-- **Endpoints**: public (before unlock): the four static files, `GET /api/gate/state`, `POST /api/gate/unlock`,
-  `POST /api/gate/first_run`, `GET /api/gate/events`, `POST /api/gate/provide`. Everything else needs the session token
-  (`Authorization: Bearer ...`) and is 401 without it: `POST /api/<method>` for every method below, plus `session.lock`,
-  `session.state`, `browser.list` (recents and the `*.lug` found under the working directory, bounded, no symlink escapes),
-  `recents.pin`, `recents.delete`, `disk.read_text`, `disk.write_text` (0600, no overwrite unless asked).
+- **Web UI luggage**: `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` honoured; an older `manager.lug` is
+  renamed to it), file `0600` in a `0700` directory, never overwritten, and not created in a directory that belongs to
+  another user. It holds the page's own data only: `recents`, a JSON list of `{path, pinned, last_used, empty}`, and
+  `settings`. First run: the page offers password, fido2-nopin, fido2-pin, tpm-machine, tpm-os, none (an empty
+  passphrase) and passkey (the `luggage.create` kinds).
+- **Endpoints**: public (before unlock): the eight static files of `STATIC_FILES` (page, four scripts and style sheet,
+  favicon, the two pdf.js files), `GET /api/gate/state` and `GET /api/gate/events`, and `POST /api/gate/unlock`,
+  `first_run`, `strength`, `try_empty`, `auto`, `reset` and `provide` (all under `/api/gate/`). Everything else needs the
+  session token (`Authorization: Bearer ...`) and is 401 without it: `POST /api/<method>` for every method below, plus
+  `session.lock`, `session.state`, `session.fresh`, `browser.list` (recents and the `*.lug` found under the working
+  directory, bounded, no symlink escapes), `recents.add`, `recents.pin`, `recents.delete`, `settings.get`,
+  `settings.set`, `disk.read_text` (regular files only), `disk.write_text` (0600, no overwrite unless asked),
+  `disk.choose_file`, `disk.choose_files`, `disk.choose_folder`, `disk.stat_paths` and `disk.check_new`.
+- **`gate/unlock`** takes exactly one of: a `passphrase`; a `passkey` `{credential_id, prf}`; `"method": "fido2"` (with
+  an optional `pin`); or `"method": "tpm"`. A `method` that does not match what is sent, and a request naming none of
+  these, are `bad_params`. The gate opens with `allow_prompt: false`: it never asks for a passphrase through events.
 
 ### Protocol
 
@@ -45,8 +53,8 @@ Over JSON lines (`cl serve`) a request is `{"id": 7, "method": "secrets.list", "
 | Method | Params | Result / notes |
 |---|---|---|
 | `luggage.info` | `path` | public info only (no passphrase): format, keyslot kinds, **uv hints** (to pick PIN vs touch UI) |
-| `luggage.create` | `path`, `kind`: `password` \| `fido2-nopin` \| `fido2-pin` \| `tpm-machine` \| `tpm-os`, `passphrase?` | reuses the hardware-only create flow; emits `touch` / `pin_required` events; refuses an existing path |
-| `luggage.open` | `path`, `passphrase?` | tries the keyslots in the library's usual order; emits `touch`, `pin_required`, `tpm_busy`; result `{secrets: n, files: n}` |
+| `luggage.create` | `path`, `kind`: `password` \| `fido2-nopin` \| `fido2-pin` \| `tpm-machine` \| `tpm-os` \| `none` \| `passkey`, `passphrase?`, `confirm?`, `pin?`, `passkey?` | reuses the hardware-only create flow; emits `touch` / `pin_required` events; refuses an existing path |
+| `luggage.open` | `path`, `passphrase?`, `passkey?`, `only?` (`tpm` \| `fido2`), `pin?`, `accept_rollback?`, `allow_prompt?` | tries the keyslots in the library's usual order (or only what was given); emits `touch`, `pin_required`, `passphrase_required` (not with `allow_prompt: false`); result `{secrets: n, files: n}` |
 | `luggage.provide` | `kind`: `pin` \| `passphrase`, `value` | answers a `*_required` event (below) |
 | `luggage.close` | | zeroes keys, closes the file; the process stays up |
 | `secrets.list` | | `[{index, name}]` sorted, names only |
@@ -115,15 +123,19 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 
 ## 4. Security rules
 
-1. **Binding**: `127.0.0.1` only, port 10099 only. `Host` must be exactly `127.0.0.1:10099` or `localhost:10099` (against DNS rebinding); a POST must carry `Origin` equal to the server's own origin; JSON content type on POSTs; body at most 4 MiB. No CORS headers, ever.
-2. **Headers**: `Content-Security-Policy: default-src 'self'; ...` (no inline script, no remote content, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
-3. **Static files**: a fixed allowlist of five paths (page, `app.js`, `logo.js`, `passkey.js`, `style.css`); no directory listing, no path joined from the request.
-4. **Gate**: until the web UI luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. The clock is injectable for tests.
-5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
-6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens.
+1. **Binding**: the two loopback addresses only (`127.0.0.1` and `[::1]`), port 10099 only. Both are held while the
+   server runs: the browser is sent to the name `localhost`, which can mean either, so a free `[::1]` would let another
+   local program be shown as this page. If either is taken the server does not start; only a machine without an IPv6
+   loopback runs on `127.0.0.1` alone. Nothing here protects the port while `cl gui` is not running. `Host` must be exactly `127.0.0.1:10099` or `localhost:10099` (against DNS rebinding); a POST must carry `Origin` equal to the server's own origin; JSON content type on POSTs; body at most 4 MiB. No CORS headers, ever.
+2. **Headers**: `Content-Security-Policy: default-src 'self'; ...` (no inline script, no remote content, no frames: `frame-src 'none'`, `frame-ancestors 'none'`; `worker-src 'self'` for pdf.js), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
+3. **Static files**: a fixed allowlist (`STATIC_FILES` in `web.py`, eight paths); no directory listing, no path joined from the request.
+4. **Gate**: until the web UI luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. What is sent decides what is tried, and every wrong passphrase, passkey or security-key attempt counts; only the TPM button and attempts that tested nothing (no key, no touch in time, PIN withheld) do not. The clock is injectable for tests.
+5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count; a request that is still running does, and the time starts again when it ends) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
+6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens. What the client chose (path, method name) is logged as bounded printable ASCII.
 7. Secrets and file content are never written to disk by the page (no temp files for preview; extraction only to the typed path, mode 0600, never overwriting unless confirmed). The editor buffer is cleared on lock and after 5 min idle in the page; clipboard copies are cleared after 20 s (best effort: the browser may refuse).
-8. Hardware events show what the touch is for; a PIN is requested only when needed and never remembered.
+8. Hardware events show what the touch is for; a PIN is requested only when needed and never remembered. A rejected PIN is not offered again within the operation, and with two or fewer PIN attempts left (or a key that wants to be replugged) no PIN is sent at all (`pin_retries_low`); the page has no way to override that.
 9. The server is the **same library**: its rollback record, locking and `check()` behave as in the CLI; the same luggage opened from the CLI at once is refused by the library's lock.
+10. **Bounds on clients**: a request has 30 s in all to arrive; at most 64 connections at a time (503 beyond that), of which at most 16 may be public event polls that wait. This bounds threads and memory; it does not stop a local program from keeping the server busy.
 
 Known limits: any local program running as the same user can read the user's files anyway, and a program that races the first run can choose the web UI luggage's password (it only protects the recents list); the page's JavaScript memory cannot be zeroed like a `bytearray`.
 
@@ -143,6 +155,22 @@ Known limits: any local program running as the same user can read the user's fil
 - **Slot layout**: the credential id, salt and `uv` hint are in the slot's `wrapped_key` as a small JSON container (`"t": "passkey"`), the type and
   attachment in the encrypted label; `params` stays `{}`.
 
-## 5. Review checklist (pending: independent security review before release)
+## 5. Security review (2026-11-28)
 
-Host/Origin/content-type handling and the order of checks; every route's auth; token generation, comparison, storage and expiry; throttle arithmetic and that nothing client-supplied selects a budget; first-run race and file/dir permissions (umask window); recents JSON parsing; `find_luggages` bounds and symlink handling; `disk.*` paths; log contents; behaviour when a prompt is pending during lock; thread safety of the two backends and `os.umask`; request-body and header size limits; CSP completeness in the browser (no inline styles beyond CSSOM).
+An independent review of the web interface and the passkey keyslot covered the points this section used to list. What
+needed no design decision is fixed (CHANGELOG, v4.0.1, "Security review fixes"; the rules above describe the result):
+both loopback addresses, one PIN retry per wrong PIN and the retry gate, the unlock throttle, session expiry and locking,
+bounds on stalled clients, the recents value, the log, the CSP and smaller defects.
+
+**This does not clear the interface for release.** These findings need a decision and are unchanged:
+
+- what a local client that is not the user's browser may do through the public gate endpoints (set-up and reset, the
+  automatic ways to unlock, answering a pending prompt), and how the set-up warnings and "Known limits" above describe it;
+- the port while `cl gui` is not running;
+- the passkey relying party `localhost` being shared by every local port, and what the public gate state lists;
+- the throttle's state not surviving a restart;
+- the "pause the idle timer" setting;
+- no check at browser enrolment that a PIN or biometric changes the passkey's secret;
+- whether the page should ever offer to send a PIN to a key that is almost out of attempts.
+
+Not verified: any real security key or TPM through these paths, and browsers other than headless Chromium.

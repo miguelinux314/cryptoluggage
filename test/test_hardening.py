@@ -10597,19 +10597,39 @@ class TestCommandGroups(unittest.TestCase):
         password = _random_password()
         path = _tmp_lug_path()
         try:
-            with Luggage.create_new(path=path, passphrase=password, format_version=2):
-                pass
-            code, out = self._cl_run(["luggage", "compact", path, "--lazy"], [password])
-            self.assertEqual(code, 0)
-            self.assertIn("Nothing to compact", out)
-            code, out = self._cl_run(["compact", path], [password])
-            self.assertEqual(code, 0)
-            self.assertIn("Compacted", out)
+            # Real free pages, and no automatic compaction (which would also make --lazy find something due).
+            with unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9):
+                TestCompaction._make_churned_luggage(path, password, 2).close()
+                code, out = self._cl_run(["luggage", "compact", path, "--lazy"], [password])
+                self.assertEqual(code, 0)
+                self.assertIn("Nothing to compact", out)
+                self.assertIn("drop --lazy", out)
+                code, out = self._cl_run(["compact", path], [password])
+                self.assertEqual(code, 0)
+                self.assertIn("Compacted", out)
         finally:
             if os.path.exists(path):
                 os.remove(path)
 
     # --- review additions ------------------------------------------------------------------------
+
+    def test_forced_compact_with_nothing_to_gain_does_not_suggest_forcing(self):
+        """The library keeps the file when the rebuilt copy is not smaller (always so for a new one)."""
+        password = _random_password()
+        path = _tmp_lug_path()
+        try:
+            with Luggage.create_new(path=path, passphrase=password, format_version=2):
+                pass
+            size = os.path.getsize(path)
+            code, out = self._cl_run(["compact", path], [password])
+            self.assertEqual(code, 0)
+            self.assertIn("Nothing to compact", out)
+            self.assertIn("cannot be made smaller", out)
+            self.assertNotIn("--lazy", out)
+            self.assertEqual(os.path.getsize(path), size)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
     def test_cli_sign_writes_the_record_to_the_signature_file(self):
         """`cl sign <path> <file> <signature>` writes a loadable record to the signature file."""

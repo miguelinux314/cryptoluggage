@@ -2,6 +2,58 @@
 
 ## v4.0.1 - Under development
 
+### Security review fixes
+- Upgrading a format_version 1 Luggage that holds secrets which are not text (an int, a list, bytes, ... or a name that is
+  not a string; only the 3.x library could store them) is now refused before anything is written, naming the secrets. It used
+  to "succeed" and leave a file that no longer opened (a non-string name was silently turned into text). New test: luggages
+  written by the published 3.x releases upgrade intact.
+- `cl open --legacy`: a tampered pre-3.1.0 file could change settings of the library while its pickled parameters were
+  being read, before any passphrase was checked (for example the Argon2id cost of the upgraded file's new keyslot, down to
+  the minimum, without a word). That blob now only ever sees an empty stand-in class, from which two type-checked values
+  are taken; and neither it nor the pickled secrets and file tree of format_version 1 can change a class any more.
+- One wrong security-key PIN now costs the key exactly one retry, in `cl` and in `cl gui`. It was offered again for further
+  keyslots and by further kinds of slot (two keys enrolled with a PIN lost two retries per typo, passkeys added more), and a
+  key blocks after three wrong PINs in a row, for good after eight. A failed or cancelled request to the key is also no
+  longer repeated for every keyslot. Library: `Fido2Interaction.pin_rejected` records a rejection for all factors sharing
+  the object, until the next open or enrolment.
+- `cl gui` (and `cl serve`) now has the CLI's PIN-retry gate: with two or fewer PIN attempts left, or a key that wants to be
+  replugged, no PIN is sent to it (unlocking, set-up, adding and identifying keys); the error `pin_retries_low` says why.
+  Touch-only slots still work. The page has no "try anyway"; `cl open --fido2` remains the explicit way.
+- `cl gui`: the unlock throttle could be bypassed. A wrong passphrase or passkey sent with `"method": "tpm"` was not
+  counted, and a request naming no way of unlocking could end in a passphrase prompt that took one guess after another
+  outside the throttle. What is sent now decides what is tried and counted; a `method` that does not match it, and a
+  request that names no way, are refused (`bad_params`; `{}` used to answer `passkey_required` or prompt).
+- `cl gui` now listens on `[::1]:10099` as well as `127.0.0.1:10099`, and does not start if the IPv6 one is taken. The
+  browser is sent to `localhost`, which may mean `::1`: another local program listening there was shown to the user under
+  the page's own origin. (While `cl gui` is not running the port is still anyone's.)
+- `cl gui`: a session no longer expires under its own running request (a long import, an open file chooser); the idle time
+  starts again when it ends. Expiring no longer holds up every other request while it waits for a busy worker, and a
+  request that arrived just as the session was locked is answered (401) instead of waiting for ever.
+- `cl gui`: what clients can hold is bounded. A request has 30 s in all to arrive (it was 30 s per read, so a trickle held
+  a thread for ever), at most 64 connections are served at a time (503 beyond that), and at most 16 unauthenticated event
+  polls wait at once.
+- `cl gui`, smaller fixes: a damaged list of recent luggages no longer makes the page answer 500 for good (what makes no
+  sense is left out); control characters sent by a client no longer reach the log; the Content-Security-Policy allows no
+  frames at all and names the PDF worker's source; reading a text file refuses FIFOs and other non-regular files instead of
+  hanging; the file chooser's parameters are type-checked; searching for luggages works with `/` as the root; the GUI
+  luggage is not created in a configuration directory that belongs to another user (`unsafe_directory`).
+- A failed `cl create --fido2-*/--tpm-*` (or its GUI equivalent) no longer deletes an existing `<path>.bak`, which
+  version 4.0.0 and earlier wrote as your backup.
+- Luggages with `#`, `?` or `%` in their path: the looks at a file that need no passphrase now open the right file, read
+  only. For such a name `cl open` did not try the TPM keyslot, and stray empty files were created next to it.
+- TPM broker installer: the generated root scripts and the sudo bootstrap set `PATH` to the system directories first, and
+  a reinstall now replaces a running broker (it stops socket and service and starts the socket again; `enable --now` left
+  the old daemon and units in place). Not yet run on a real system.
+- `cl tpm info` says when the installed broker differs from the one in this version of cryptoluggage (`run cl tpm install
+  again`): the install records a hash of its code. Every broker installed before this version is reported as different.
+- Manual: the TPM page now warns that, without TPM parameter encryption (not implemented), a **discrete** TPM receives and
+  returns the master key unencrypted on a bus that somebody with physical access can tap. A firmware TPM has no such bus.
+
+### Fixed: message of a forced compaction
+- `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was
+  forced: it says the file cannot be made smaller. (A test still expected "Compacted" there since compaction stopped making
+  files bigger.)
+
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.
 

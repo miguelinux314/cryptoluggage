@@ -181,7 +181,13 @@ class Fido2Interaction:
     ROADMAP.md's UV/PIN policy). The default here - used whenever nothing is injected -
     never prompts and never blocks: a library/API caller must never be silently blocked on
     an invisible PIN prompt. Only the CLI/TUI ever injects a real one.
+
+    One object is shared by every factor of one open (or of one enrolment), which is how `pin_rejected` stops all of them.
     """
+
+    # Set by any factor when the key rejects a PIN: from then on no factor sharing this object does anything that would
+    # offer a PIN again (each offer costs one of the key's few retries). Cleared when a new open or enrolment starts.
+    pin_rejected = False
 
     def prompt_up(self) -> None:
         """Called when the authenticator is awaiting a touch. No-op by default."""
@@ -197,6 +203,14 @@ class Fido2Interaction:
 
 
 _Candidate = namedtuple("_Candidate", ["output1", "output2", "uv"])
+
+_PIN_REJECTION_CODES = ("PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED")
+
+
+def start_pin_attempts(interaction) -> None:
+    """A new open or enrolment begins with this interaction: forget a PIN rejection recorded by an earlier one."""
+    if interaction is not None:
+        interaction.pin_rejected = False
 
 
 class _Cancellation:
@@ -318,6 +332,7 @@ class Fido2Factor(AEADKeyslotFactor):
           costs one of the key's few PIN retries).
         """
         super().__init__()
+        self._assertion_failures = {}    # (luggage_id, uv) -> (exception class, message): never asked twice
         self.after = after               # the earlier-mode factor of the same open (see below)
         self.pin_rejected = False        # the key rejected a PIN offered by this factor
         if uv not in ("discouraged", "required"):
@@ -435,15 +450,54 @@ class Fido2Factor(AEADKeyslotFactor):
 
     # --- assertion cache -----------------------------------------------------------------
 
+    def _pin_may_be_offered(self, uv: str) -> bool:
+        """Whether an assertion asking for `uv` can offer the key a PIN: anything but touch-only, and touch-only too on a
+        key that always verifies the user (alwaysUv)."""
+        return uv != "discouraged" or bool(self.info().options.get("alwaysUv"))
+
+    def _refuse_after_rejected_pin(self, uv: str) -> None:
+        """Raise KeyslotError instead of offering a PIN to a key that has just rejected one, whichever factor of the same
+        open (they share `interaction`) offered it. A touch-only assertion may still go on."""
+        rejected = self.pin_rejected or getattr(self.interaction, "pin_rejected", False)
+        if (self.after is not None and self.after.pin_rejected) or (rejected and self._pin_may_be_offered(uv)):
+            raise KeyslotError("The key rejected the PIN; not trying again.")
+
+    def _note_pin_rejection(self, detail) -> None:
+        """If `detail` (the text of a ClientError, see _describe_client_error) says the key rejected the PIN, record it
+        for every factor sharing the interaction and drop the interaction's remembered PIN."""
+        if not any(name in str(detail) for name in _PIN_REJECTION_CODES):
+            return
+        self.pin_rejected = True
+        self.interaction.pin_rejected = True
+        forget_pin = getattr(self.interaction, "reject_pin", None)
+        if forget_pin is not None:
+            forget_pin()
+
     def _assert_cached(self, luggage_id):
+        """The key's answer for luggage_id, asked for at most once: a failure is remembered like an answer, and raised
+        again without touching the key. The caller tries every keyslot in turn, so asking again would offer the same
+        wrong PIN once per slot (or wait for the same missing touch once per slot)."""
         if luggage_id in self._assertion_cache:
             return self._assertion_cache[luggage_id]
+        key = (luggage_id, self.uv)
+        if key in self._assertion_failures:
+            kind, message = self._assertion_failures[key]
+            raise kind(message)
+        try:
+            return self._assert_uncached(luggage_id)
+        except Exception as ex:
+            self._assertion_failures[key] = (type(ex) if isinstance(ex, KeyslotError) else KeyslotError, str(ex))
+            raise
+
+    def _assert_uncached(self, luggage_id):
         _require_fido2()
         from fido2.client import ClientError
         from fido2.ctap import CtapError
-        if self.after is not None and self.after.pin_rejected:
+        try:
+            self._refuse_after_rejected_pin(self.uv)
+        except KeyslotError:
             self.last_error = "the key rejected the PIN just now - not offering it again"
-            raise KeyslotError("The key rejected the PIN; not trying again.")
+            raise
         options = {
             "rpId": FIDO2_RP_ID,
             "challenge": secrets.token_bytes(32),
@@ -511,8 +565,7 @@ class Fido2Factor(AEADKeyslotFactor):
                 "This device holds no cryptoluggage credential.") from ex
         detail = _describe_client_error(ex, cancellation)
         self.last_error = f"{type(ex).__name__}: {detail}"
-        self.pin_rejected = any(name in str(detail) for name in (
-            "PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED"))
+        self._note_pin_rejection(detail)
         raise KeyslotError(f"FIDO2 assertion failed: {detail}") from ex
 
     def _race_assert(self, options):
@@ -717,6 +770,7 @@ class Fido2Factor(AEADKeyslotFactor):
         normally just construct a new Fido2Factor instead (see this class's docstring) -
         kept for symmetry with the design sketch and for a caller that already holds one."""
         self._assertion_cache.clear()
+        self._assertion_failures.clear()
         self._client_obj = None
         self._info_obj = None
         self._luggage_id = None
@@ -739,6 +793,7 @@ class Fido2Factor(AEADKeyslotFactor):
           user verification exactly when this factor's `uv` asks for it - a "discouraged" factor
           escalated by the key (alwaysUv) or a "required" one that was not verified would
           otherwise record a uv state that is not the one the user chose."""
+        start_pin_attempts(self.interaction)
         try:
             self._assert_cached(luggage_id)
             result = {"created": False}
@@ -746,6 +801,7 @@ class Fido2Factor(AEADKeyslotFactor):
             self.creating = True
             self._phase("create")
             self._create_credential()
+            self._assertion_failures.pop((luggage_id, self.uv), None)     # "no credential" no longer holds
             # The verification assertion: proves this exact unlock path reproduces a KEK,
             # rather than trusting the makeCredential response alone.
             self._phase("check")
@@ -811,5 +867,6 @@ class Fido2Factor(AEADKeyslotFactor):
         except ClientError as ex:
             detail = _describe_client_error(ex, cancellation)
             self.last_error = f"{type(ex).__name__}: {detail}"
+            self._note_pin_rejection(detail)
             raise KeyslotError(
                 f"Could not create a FIDO2 credential on this device: {detail}") from ex

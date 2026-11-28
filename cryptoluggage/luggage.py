@@ -2062,9 +2062,10 @@ class SecretsDict(sortedcontainers.SortedDict):
             had_key = key in self
             old_value = self.get(key)
             super().__setitem__(key, value)
+            self.luggage._v2_written_generation = None
             try:
                 self.write_to_db(commit=True)
-            except Exception:
+            except BaseException:
                 # Found live (a real bulk-import incident): without this, a failed write
                 # leaves (a) this dict already updated in memory with the new value even
                 # though disk never got it, AND (b) the shared sqlite connection holding
@@ -2077,11 +2078,11 @@ class SecretsDict(sortedcontainers.SortedDict):
                 # NOTHING changed, on disk or in memory - matching what a failed `secrets[x]
                 # = y` already looks like for format_version 1 (no partial writes possible
                 # there, since each row is one atomic REPLACE).
-                self.luggage.db_conn.rollback()
-                if had_key:
-                    super().__setitem__(key, old_value)
-                else:
-                    super().__delitem__(key)
+                if self.luggage._v2_discard_failed_write():
+                    if had_key:
+                        super().__setitem__(key, old_value)
+                    else:
+                        super().__delitem__(key)
                 raise
             self.luggage._maybe_auto_compact()
             return
@@ -2092,12 +2093,13 @@ class SecretsDict(sortedcontainers.SortedDict):
         if self.luggage.params.format_version == 2:
             old_value = self.get(key)
             super().__delitem__(key)
+            self.luggage._v2_written_generation = None
             try:
                 self.write_to_db(commit=True)
-            except Exception:
+            except BaseException:
                 # Same reasoning as __setitem__ above.
-                self.luggage.db_conn.rollback()
-                super().__setitem__(key, old_value)
+                if self.luggage._v2_discard_failed_write():
+                    super().__setitem__(key, old_value)
                 raise
             self.luggage._maybe_auto_compact()
             return
@@ -2106,9 +2108,16 @@ class SecretsDict(sortedcontainers.SortedDict):
 
     def write_to_db(self, commit=True):
         if self.luggage.params.format_version == 2:
-            self.luggage._v2_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps())
-            if commit:
-                self.luggage.db_conn.commit()
+            try:
+                self.luggage._v2_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps())
+                if commit:
+                    self.luggage.db_conn.commit()
+            except BaseException:
+                # A write deletes rows before it has written the index that stops listing them: none of it may stay
+                # pending for a later commit. With commit=False the transaction is the caller's.
+                if commit:
+                    self.luggage.db_conn.rollback()
+                raise
             return
         cursor = self.luggage.db_conn.cursor()
         cursor.execute(
@@ -2294,6 +2303,7 @@ class EncryptedFS(model.Dir):
 
         file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
         owns_transaction = cursor is None
+        self.luggage._v2_written_generation = None
         try:
             if self.luggage.params.format_version == 2:
                 # token_id is a logical item id (C.4), resolved through the central index -
@@ -2324,9 +2334,14 @@ class EncryptedFS(model.Dir):
             # (e.g. a future batch import) owns that decision instead, and rolling back here
             # would also discard whatever that caller already committed-by-intent earlier in
             # the same transaction. Always undo the in-memory tree mutation, regardless.
+            unchanged = True
             if owns_transaction:
-                self.luggage.db_conn.rollback()
-            target_dir.children.pop(target_name, None)
+                if self.luggage.params.format_version == 2:
+                    unchanged = self.luggage._v2_discard_failed_write()
+                else:
+                    self.luggage.db_conn.rollback()
+            if unchanged:
+                target_dir.children.pop(target_name, None)
             raise
         # Right AFTER (never inside) the try/except above - see _maybe_auto_compact's own
         # docstring: a failure here must never be mistaken for a failure of the write itself,
@@ -2499,10 +2514,11 @@ class EncryptedFS(model.Dir):
         """
         source_node = self.get_node(virtual_path=source_path)
         original_parent, original_name = source_node.parent, source_node.name
+        self.luggage._v2_written_generation = None
         try:
             self._move_impl(source_node, source_path, target_path)
             self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
-        except Exception:
+        except BaseException:
             # Found live, same category as insert_disk_file/__delitem__'s own fix: a failed
             # write (format_version 2's own index/tree possibly outgrowing one block) can
             # leave partial, uncommitted statements on the shared connection - roll back so
@@ -2511,7 +2527,10 @@ class EncryptedFS(model.Dir):
             # "moved into an existing file" sub-case already deletes that file via
             # EncryptedFS.__delitem__, which commits on its own and is NOT undone by this
             # rollback - a known, narrower gap than the main bug this fixes, left as such).
-            self.luggage.db_conn.rollback()
+            if self.luggage.params.format_version != 2:
+                self.luggage.db_conn.rollback()
+            elif not self.luggage._v2_discard_failed_write():
+                raise
             if source_node.parent is not original_parent or source_node.name != original_name:
                 current_siblings = getattr(source_node.parent, "children", {})
                 current_siblings.pop(source_node.name, None)
@@ -2713,10 +2732,16 @@ class EncryptedFS(model.Dir):
 
     def _replace_root_dumps(self, cursor, commit=False):
         if self.luggage.params.format_version == 2:
-            self.luggage._v2_write_item(
-                "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
-            if commit:
-                self.luggage.db_conn.commit()
+            try:
+                self.luggage._v2_write_item(
+                    "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
+                if commit:
+                    self.luggage.db_conn.commit()
+            except BaseException:
+                # See SecretsDict.write_to_db.
+                if commit:
+                    self.luggage.db_conn.rollback()
+                raise
             return
         cursor.execute(r"REPLACE INTO token_store (id, token) VALUES (?, ?)",
                        (self.luggage.root_folder_id,
@@ -2779,12 +2804,12 @@ class EncryptedFS(model.Dir):
             target = target_dir.children[name]
         cursor = self.luggage.db_conn.cursor()
         parent, name = target.parent, target.name
+        self.luggage._v2_written_generation = None
         try:
             if self.luggage.params.format_version == 2:
                 try:
-                    # Assume it is a file - removes its item from the central index; the old
-                    # node becomes eligible as a decoy candidate on a future write (see
-                    # _v2_write_item_with_decoys), not immediately relabeled - see ROADMAP.md.
+                    # Assume it is a file - removes its item from the central index; the tree
+                    # write below deletes its rows, in this same transaction.
                     self.luggage._v2_delete_item(target.token_id, cursor=cursor)
                 except AttributeError:
                     # It must be a directory
@@ -2801,16 +2826,21 @@ class EncryptedFS(model.Dir):
 
             del parent.children[name]
             self._replace_root_dumps(cursor, commit=True)
-        except Exception:
+        except BaseException:
             # Same reasoning as insert_disk_file's own try/except: a failed format_version 2
             # delete/write can leave partial, uncommitted statements on the shared
             # connection - always roll back here (this call always owns its own transaction,
             # unlike insert_disk_file's cursor-passed-in case), and restore the in-memory
             # tree entry this call already removed, so a caught exception leaves nothing
             # changed, on disk or in memory.
-            self.luggage.db_conn.rollback()
-            parent.children[name] = target
-            target.parent = parent
+            if self.luggage.params.format_version != 2:
+                self.luggage.db_conn.rollback()
+                unchanged = True
+            else:
+                unchanged = self.luggage._v2_discard_failed_write()
+            if unchanged:
+                parent.children[name] = target
+                target.parent = parent
             raise
         # Right AFTER (never inside) the try/except above - see insert_disk_file's identical
         # fix and _maybe_auto_compact's own docstring (2026-10-11, found by a security review).
@@ -2888,6 +2918,14 @@ class Luggage:
     # is a separate, deliberately deferred future workstream (see ROADMAP.md's own note on a
     # background decoy-write service) - this constant only governs the INITIAL pool size.
     v2_initial_decoy_count = 8
+    # format_version 2 only: the most decoys a Luggage keeps (the "pool" the v2_decoy_count relocations of every write
+    # are drawn from). Deleted content is removed from the file at once; up to this cap, one fresh decoy takes the place
+    # of each row removed that way, so that small deletes do not change the number of rows, and beyond it the row count
+    # drops. A pool larger than this (e.g. left by an earlier cryptoluggage, which never removed anything) is trimmed
+    # to it. 32 is four times the seeded pool, so there is room for deletes to leave cover behind, while the space the
+    # decoys take stays small and fixed (about one 4 KiB page each) and so does the work of reading them. A larger pool
+    # would not hide a single write better: that is v2_decoy_count's job. Never smaller than v2_initial_decoy_count.
+    v2_max_decoy_count = 32
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -3024,6 +3062,10 @@ class Luggage:
         """Reclaim unused space in this Luggage's file (sqlite pages freed by deletes/updates
         and never returned to the filesystem), atomically.
 
+        For format_version 2, when it goes ahead, it first removes whatever no content needs
+        any more (_v2_prune_unreferenced: content deleted by an earlier cryptoluggage that is
+        still in the file, and decoys over the cap), in a transaction of its own.
+
         :param force: if False (the default), compact only if it is actually due - see
           _compaction_is_due (both the operation cooldown and the reclaimable-space threshold,
           and never for format_version 1). If True, compact unconditionally, bypassing both
@@ -3066,6 +3108,9 @@ class Luggage:
 
         # VACUUM refuses to run inside a transaction; make sure nothing is pending first.
         self.db_conn.commit()
+
+        if self.params.format_version == 2:
+            self._v2_remove_unreferenced()
 
         parent_dir = os.path.dirname(os.path.abspath(self.path))
         tmp_dir = tempfile.mkdtemp(prefix=".cryptoluggage-compact-", dir=parent_dir)
@@ -3830,7 +3875,7 @@ class Luggage:
                 luggage_id=self.params.luggage_id, format_version=self.params.format_version,
                 label_nonce=None)
             self._v2_write_keyslots(slots + [slot], cursor)
-        except Exception:
+        except BaseException:
             self.db_conn.rollback()
             raise
         self.db_conn.commit()
@@ -3871,7 +3916,7 @@ class Luggage:
         cursor = self.db_conn.cursor()
         try:
             self._v2_write_keyslots(remaining, cursor)
-        except Exception:
+        except BaseException:
             self.db_conn.rollback()
             raise
         self.db_conn.commit()
@@ -4042,7 +4087,7 @@ class Luggage:
 
             self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
             self._v2_write_keyslots(new_slots, cursor)
-        except Exception:
+        except BaseException:
             self.db_conn.rollback()
             self.params, self._keyslots_digest = old_params, old_keyslots_digest
             raise
@@ -4710,144 +4755,189 @@ class Luggage:
         return result
 
     @classmethod
+    def _v2_referenced_node_ids(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
+                                index: "CentralIndex", skip_item: str = None) -> set:
+        """format_version 2 only: the id of every token_store row that something refers to. A row not in this set is
+        part of no content; a row in it must never be deleted by a cleanup.
+
+        There are exactly four ways to a row, and each is followed here with the same function its reader uses, so
+        "referenced" and "read" cannot differ:
+
+        - the three fixed anchors (params -1, keyslots 0, central index 1);
+        - the keyslots chain from id 0 (_read_keyslots_row_chain), whose links the index does not list;
+        - the central index's own chain from id 1 (CentralIndex._walk_chain), not listed in it either;
+        - for every entry of index.items, the chain from its node_id (_walk_node_chain, which is what
+          _v2_read_item_payload concatenates). The file tree refers to files by item id, never by row id, so every
+          item counts, whether or not the tree still names it.
+
+        :param skip_item: leave this item's chain out (it is about to be replaced).
+        :raises Exception: (LuggageIntegrityError, InvalidTag, ValueError, struct.error, ...) if any of these chains
+          cannot be followed to its end. What it refers to is then unknown, so the caller must delete nothing.
+        """
+        format_version = 2
+        referenced = {cls.params_id, cls.v2_keyslots_id, CentralIndex.index_id}
+        referenced.update(_read_keyslots_row_chain_ids(cursor, cls.v2_keyslots_id))
+        referenced.update(node_id for node_id, _spec in
+                          CentralIndex._walk_chain(cursor, master_aead, format_version))
+        for name, item in index.items.items():
+            if name == skip_item:
+                continue
+            referenced.update(node_id for node_id, _spec in
+                              _walk_node_chain(cursor, master_aead, item["node_id"], format_version))
+        return referenced
+
+    @staticmethod
+    def _v2_insert_decoy(cursor: sqlite3.Cursor, master_aead: "LuggageAEAD") -> int:
+        """format_version 2 only: add one fresh decoy row at a random id and return the id. The caller lists it in the
+        index's all_node_ids."""
+        node_id = _draw_random_node_id(cursor)
+        plaintext = _pack_node_blocks(
+            [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, secrets.token_bytes(secrets.randbelow(200)))])
+        aad = LuggageAEAD.make_aad(node_id, "node", 2)
+        cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
+                       (node_id, master_aead.encrypt_binary(plaintext, aad=aad)))
+        return node_id
+
+    @classmethod
+    def _v2_prune_unreferenced(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
+                               index: "CentralIndex", referenced: set) -> "tuple[list, bool]":
+        """format_version 2 only: delete what no content needs any more, within the caller's transaction (which must
+        also write index, whose all_node_ids this updates, before committing).
+
+        Only rows listed in index.all_node_ids and absent from referenced (see _v2_referenced_node_ids) are even
+        looked at, and of those only two kinds are deleted, both recognised by decrypting the row:
+
+        - what is left of deleted file content (a File or JumboFile block): all of it, at once. It comes from the
+          delete in progress, or from a delete made by an earlier cryptoluggage, which only dropped the index entry.
+        - decoys beyond v2_max_decoy_count, chosen at random.
+
+        A row that does not decrypt or parse, or that holds anything else, is left exactly as it is: not
+        understanding a row is no reason to destroy it.
+
+        For each row of deleted content removed, one fresh decoy is added while the pool is below the cap.
+        secure_delete (set on every connection) makes sqlite overwrite what a DELETE frees with zeros.
+
+        :return: (decoys, changed) - the ids of the decoys that were there before and remain (the ones a write may
+          relocate), and whether anything was deleted.
+        """
+        format_version = 2
+        stale, decoys = [], []
+        for node_id in index.all_node_ids:
+            if node_id in referenced:
+                continue
+            row = cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,)).fetchone()
+            if row is None:
+                continue
+            try:
+                plaintext = master_aead.decrypt_binary(
+                    bytes(row[0]), aad=LuggageAEAD.make_aad(node_id, "node", format_version))
+                blocks = _unpack_node_blocks(plaintext)
+            except Exception:
+                continue
+            if len(blocks) != 1:
+                continue
+            if blocks[0].content_type in (BLOCK_CONTENT_TYPE_FILE, BLOCK_CONTENT_TYPE_JUMBO_FILE):
+                stale.append(node_id)
+            elif blocks[0].content_type == BLOCK_CONTENT_TYPE_DECOY and not blocks[0].chained:
+                decoys.append(node_id)
+
+        cap = cls.v2_max_decoy_count
+        trimmed = set(secrets.SystemRandom().sample(decoys, max(0, len(decoys) - cap)))
+        kept = [node_id for node_id in decoys if node_id not in trimmed]
+        doomed = set(stale) | trimmed
+        if not doomed:
+            return kept, False
+        cursor.executemany("DELETE FROM token_store WHERE id = ?", [(node_id,) for node_id in doomed])
+        added = [cls._v2_insert_decoy(cursor, master_aead)
+                 for _ in range(min(len(stale), max(0, cap - len(kept))))]
+        index.all_node_ids = [node_id for node_id in index.all_node_ids if node_id not in doomed] + added
+        return kept, True
+
+    def _v2_remove_unreferenced(self) -> None:
+        """format_version 2 only: _v2_prune_unreferenced as a transaction of its own, for compact(). Writes nothing
+        at all if there is nothing to remove."""
+        cursor = self.db_conn.cursor()
+        index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+        referenced = self._v2_referenced_node_ids(cursor, self.master_aead, index)
+        try:
+            _decoys, changed = self._v2_prune_unreferenced(cursor, self.master_aead, index, referenced)
+            if changed:
+                index.generation += 1
+                index.write(cursor, self.master_aead, format_version=2)
+                self.db_conn.commit()
+        except BaseException:
+            self.db_conn.rollback()
+            raise
+
+    def _v2_discard_failed_write(self) -> bool:
+        """format_version 2 only: roll back after a write raised, and say whether the file is still as it was. It may
+        not be: a Ctrl+C that arrives while sqlite is committing is raised once the commit is done. Callers undo their
+        in-memory change only if this returns True, so memory and file keep saying the same. Requires
+        self._v2_written_generation to have been set to None before the write began."""
+        self.db_conn.rollback()
+        written = self._v2_written_generation
+        if written is None:
+            return True
+        try:
+            return self._v2_current_generation() != written
+        except Exception:
+            return True
+
+    @classmethod
     def _v2_write_item_with_decoys(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
                                    index: "CentralIndex", item_name: str, content_type: int,
                                    payload: bytes, decoy_count: int) -> None:
         """format_version 2 only: write (or overwrite) the node(s) backing logical item
         item_name with payload, relocating it to freshly drawn random node id(s) - never
-        patched in place - plus decoy_count additional decoy UNITS, each either a lone
-        EXISTING PURE-DECOY node or a whole orphaned chain (see below), relocated/dissolved
-        into fresh, non-chained, random-id nodes with fresh (meaningless) content. A write
-        therefore touches at least decoy_count + 1 total real nodes (more if item_name's own
-        payload needs a JumboFile chain, or if any chosen decoy unit is itself a multi-node
-        orphaned chain), real and decoy alike indistinguishable from outside (same AAD role
-        "node", same padded size, same relocate-on-every-write treatment - see ROADMAP.md's
-        structural privacy redesign).
+        patched in place - plus decoy_count existing decoys, each deleted and replaced by a
+        fresh one at a new random id. A write therefore touches at least decoy_count + 1
+        total nodes (more if item_name's own payload needs a chain), real and decoy alike
+        indistinguishable from outside (same AAD role "node", same padded size, same
+        relocate-on-write treatment - see ROADMAP.md's structural privacy redesign).
 
-        Critical correctness rule, found by an end-to-end smoke test, not by design review:
-        a decoy candidate must NEVER be a node backing some OTHER real item, including any
-        non-head link of another item's JumboFile chain (e.g. relocating "secrets" must
-        never pick a node backing "tree" - or one of some file's chain links - as a decoy
-        and overwrite it with meaningless content) - only genuinely-decoy nodes (not
-        reachable by walking the chain of ANY item in index.items) are eligible. A second,
-        related rule (also found live, not by design review): an orphaned CHAIN must always
-        be picked and relocated as a WHOLE UNIT, never one link in isolation - its links
-        still point at each other, so tearing just one out would leave the others pointing
-        at a now-deleted node, reported as corruption by a later chain walk. Picking a whole
-        orphaned chain as a unit and dissolving every one of its links into independent
-        fresh decoys is what actually reclaims a deleted large/chained file's space (it would
-        otherwise be stranded forever - never decoy-cycled, never compactable).
+        In the same transaction, the rows of item_name's previous content are deleted, and so
+        is everything else no content needs any more (_v2_prune_unreferenced): this is how a
+        deleted file leaves the file, since a delete is _v2_delete_item (the index entry)
+        followed by the write of the tree.
+
+        Critical correctness rule: a row that backs some OTHER real item, including any
+        non-head link of its chain, must never be deleted or turned into a decoy. That is what
+        _v2_referenced_node_ids is for; it raises, before anything is written, if it cannot
+        follow every chain.
 
         Mutates and re-writes index (caller still owns committing the transaction). Wired
-        into every real format_version 2 write path (SecretsDict/EncryptedFS/keyslot
-        management all go through this).
+        into every real format_version 2 write path (SecretsDict and EncryptedFS go through
+        this).
 
-        :param decoy_count: how many existing decoy-eligible UNITS (see above - a lone
-          pure-decoy node, or a whole orphaned chain) to also relocate this write - capped to
-          however many units actually exist. A brand-new Luggage is seeded with
-          v2_initial_decoy_count genuinely-decoy nodes at create_new time (see its own
-          docstring) specifically so this has something to draw from from the very first
-          write - before that seeding existed, decoy_count had no effect at all until some
-          real item was deleted (the only other way a decoy-eligible node came into being).
-          Ongoing replenishment beyond that one-time seed (so the pool keeps growing/rotating
-          over a Luggage's whole lifetime, not just at creation) is a separate, deliberately
-          deferred future workstream - see ROADMAP.md's note on a background decoy-write
-          service.
+        :param decoy_count: how many existing decoys to also relocate in this write, capped to
+          how many there are. A new Luggage is seeded with v2_initial_decoy_count of them, and
+          deletes add more up to v2_max_decoy_count. Replenishment beyond that is a separate,
+          deliberately deferred workstream - see ROADMAP.md's note on a background
+          decoy-write service.
         """
         format_version = 2
+        referenced_by_others = cls._v2_referenced_node_ids(cursor, master_aead, index, skip_item=item_name)
         old_node_id = index.items.get(item_name, {}).get("node_id")
-        old_chain_ids = ([node_id for node_id, _spec in
-                          _walk_node_chain(cursor, master_aead, old_node_id, format_version)]
-                         if old_node_id is not None else [])
+        old_chain_ids = ({node_id for node_id, _spec in
+                          _walk_node_chain(cursor, master_aead, old_node_id, format_version)}
+                         if old_node_id is not None else set())
 
-        real_node_ids = set()
-        for other_item in index.items.values():
-            real_node_ids.update(
-                node_id for node_id, _spec in
-                _walk_node_chain(cursor, master_aead, other_item["node_id"], format_version))
-        # Real bug, found live by an end-to-end test exercising deletion of several large
-        # (JumboFile-chained) files at scale, not by design review (2026-10-10): an orphaned
-        # node left behind by _v2_delete_item's deferred cleanup can be a MID-CHAIN link of a
-        # deleted item's old chain, not just a genuinely independent decoy - its own
-        # next_block_id/prev_block_id still point at (and are pointed at by) the chain's OTHER
-        # orphaned links, which remain in all_node_ids. Picking just one such link as a decoy
-        # and relocating it in isolation leaves those other links pointing at a now-deleted
-        # node, which _v2_check()/a future chain walk then reports as integrity-broken
-        # ("Node ... (part of a chain) is missing") - real, reachable corruption, not a
-        # cosmetic issue.
-        #
-        # The safe fix is to never treat one link of an orphaned chain as an independently
-        # pickable decoy - but a chain must still be reclaimable AS A WHOLE UNIT, or a
-        # deleted large/chained file's space would be stranded forever (never decoy-cycled,
-        # never compactable - worse than the already-documented "deleted space isn't
-        # reclaimed immediately" gap in ROADMAP.md, since "immediately" implies "eventually").
-        # So: group every orphan candidate into its decoy-eligible UNIT first - a lone
-        # non-chained orphan is its own 1-node unit, a chained orphan belongs to the ENTIRE
-        # orphaned chain it's part of (walked via next_block_id, starting from whichever
-        # orphan has no orphaned predecessor - i.e. the chain's head) - then pick decoy_count
-        # whole UNITS, never individual links. Each node in a chosen unit is independently
-        # deleted and replaced by a freshly-drawn, non-chained decoy node, so a reclaimed
-        # chain is fully dissolved (and its old oversized content actually freed) rather than
-        # re-chained as a smaller decoy chain.
-        orphan_blocks = {}
-        for nid in index.all_node_ids:
-            if nid in real_node_ids:
-                continue
-            row = cursor.execute("SELECT token FROM token_store WHERE id = ?", (nid,)).fetchone()
-            if row is None:
-                continue
-            try:
-                plaintext = master_aead.decrypt_binary(
-                    bytes(row[0]), aad=LuggageAEAD.make_aad(nid, "node", format_version))
-                candidate_blocks = _unpack_node_blocks(plaintext)
-            except Exception:
-                continue
-            if len(candidate_blocks) != 1:
-                continue
-            orphan_blocks[nid] = candidate_blocks[0]
+        decoys, _changed = cls._v2_prune_unreferenced(
+            cursor, master_aead, index, referenced_by_others | old_chain_ids)
+        decoy_ids = secrets.SystemRandom().sample(decoys, min(decoy_count, len(decoys)))
 
-        visited = set()
-        decoy_units = []
-        for nid, spec in orphan_blocks.items():
-            if nid in visited:
-                continue
-            if not spec.chained:
-                decoy_units.append([nid])
-                visited.add(nid)
-                continue
-            if spec.prev_block_id != 0 and spec.prev_block_id in orphan_blocks:
-                continue  # not this chain's head - reached when the head is processed below
-            unit = []
-            current = nid
-            while current is not None and current in orphan_blocks and current not in visited:
-                unit.append(current)
-                visited.add(current)
-                next_id = orphan_blocks[current].next_block_id
-                current = next_id if next_id != 0 else None
-            if unit:
-                decoy_units.append(unit)
-
-        chosen_units = secrets.SystemRandom().sample(
-            decoy_units, min(decoy_count, len(decoy_units)))
-        decoy_ids = [nid for unit in chosen_units for nid in unit]
-
-        remaining_ids = set(index.all_node_ids) - set(old_chain_ids) - set(decoy_ids)
+        replaced_ids = old_chain_ids - referenced_by_others
+        remaining_ids = set(index.all_node_ids) - replaced_ids - set(decoy_ids)
 
         new_real_ids = _write_node_or_chain(cursor, master_aead, content_type, payload,
                                             format_version)
         remaining_ids.update(new_real_ids)
-        for old_id in old_chain_ids:
+        for old_id in replaced_ids:
             cursor.execute("DELETE FROM token_store WHERE id = ?", (old_id,))
 
         for old_decoy_id in decoy_ids:
             cursor.execute("DELETE FROM token_store WHERE id = ?", (old_decoy_id,))
-            new_decoy_id = _draw_random_node_id(cursor)
-            decoy_plaintext = _pack_node_blocks(
-                [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, secrets.token_bytes(secrets.randbelow(200)))])
-            decoy_aad = LuggageAEAD.make_aad(new_decoy_id, "node", format_version)
-            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
-                           (new_decoy_id, master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
-            remaining_ids.add(new_decoy_id)
+            remaining_ids.add(cls._v2_insert_decoy(cursor, master_aead))
 
         index.items[item_name] = {"node_id": new_real_ids[0], "block_index": 0}
         index.all_node_ids = list(remaining_ids)
@@ -4871,6 +4961,7 @@ class Luggage:
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
         self._v2_write_item_with_decoys(cursor, self.master_aead, index, item_name, content_type,
                                         payload, decoy_count=self.v2_decoy_count)
+        self._v2_written_generation = index.generation
 
     def _v2_draw_item_id(self, cursor: sqlite3.Cursor) -> str:
         """format_version 2 only: a stable, randomly-generated logical item id (C.4) for a
@@ -4901,23 +4992,19 @@ class Luggage:
         return self._v2_read_item(item_id, BLOCK_CONTENT_TYPE_FILE)
 
     def _v2_delete_item(self, item_id: str, cursor: sqlite3.Cursor = None) -> None:
-        """format_version 2 only: remove item_id from the central index (file content). Does not commit, matching encrypt_row's own cursor convention.
+        """format_version 2 only: remove item_id (file content) from the central index. Does not commit, matching
+        encrypt_row's own cursor convention.
 
-        The old node is NOT immediately relabeled as a decoy - it simply becomes eligible
-        as a decoy candidate the next time some other write draws one (see
-        _v2_write_item_with_decoys's real_node_ids check, which only consults index.items).
-        A deliberate simplification versus the plan's stated ideal ("deleting = converting
-        to a decoy in place" immediately) - accepted because the privacy property this is
-        for (hiding real vs. decoy from someone WITHOUT the master key) holds regardless:
-        the stale content_type is only visible to whoever already has the key, and the
-        plan's own design already accepts that holder can tell real from decoy trivially
-        anyway. See ROADMAP.md.
+        This only drops the reference. The item's rows are deleted by the next content write, which the caller must
+        make in the same transaction (EncryptedFS.__delitem__ writes the tree and commits): see
+        _v2_prune_unreferenced. Doing it there walks every chain once per delete, not once per deleted file.
         """
         cursor = self.db_conn.cursor() if cursor is None else cursor
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
         index.items.pop(item_id, None)
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=2)
+        self._v2_written_generation = index.generation
 
     def _v2_read_keyslots(self) -> list:
         """format_version 2 only: read and parse the padded keyslots row (id=0) - the v2
@@ -5748,8 +5835,8 @@ class Luggage:
           fresh from disk (via `_v2_read_item`, chain-aware) and parsed - a corrupted item
           raises `BadPasswordOrCorruptedException`, matching v1's own error for a row that
           fails to decrypt or parse.
-        - Every node NOT referenced by any item (a decoy, or an orphaned not-yet-reclaimed
-          one - see `_v2_delete_item`) is still decrypted to confirm it is valid ciphertext
+        - Every node NOT referenced by any item (a decoy, or deleted content that an earlier
+          cryptoluggage left behind and nothing has removed yet) is still decrypted to confirm it is valid ciphertext
           under this master key, exactly like v1's own `check()` decrypts every row
           regardless of its role.
         - Every enrolled keyslot's label must still decrypt, same check v1's `check()` does.
@@ -5797,8 +5884,8 @@ class Luggage:
                     f"Failed to decrypt file item {item_id!r} during check: {ex}") from ex
             checked += 1
 
-        # Every node not claimed by any item (decoys, or an orphan left behind by
-        # _v2_delete_item's deferred cleanup) still needs to decrypt successfully under this
+        # Every node not claimed by any item (decoys, or deleted content an earlier
+        # cryptoluggage left behind) still needs to decrypt successfully under this
         # master key - same "decrypt every row regardless of its role" guarantee v1 give.
         claimed_node_ids = set()
         for item in index.items.values():

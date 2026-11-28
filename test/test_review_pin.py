@@ -4,6 +4,7 @@ A Luggage is opened by trying every factor on every keyslot, and several factors
 passkey one) reach the same key, so a rejected PIN used to be offered again once per slot and factor. A real key stops
 after three wrong PINs in a row and blocks for good after eight. Software authenticator only (it models the retry
 counter, not the block after three)."""
+import dataclasses
 import io
 import os
 import shutil
@@ -260,6 +261,153 @@ class TestOneWrongPinOneRetry(PinRetryBase):
             factor = Fido2Factor(interaction=Sealed(), device=self.key, uv="required")
             self.assertIsNone(luggage.find_keyslot_for_factor(factor))
         self.assertTrue(factor.pin_rejected)
+
+
+# --- interaction objects that are not the library's (second review, F1) --------------------------------
+
+class _DuckTyped:
+    """The three methods the library asks of an interaction, and nothing else (no reject_pin)."""
+    __slots__ = ()
+
+    def prompt_up(self):
+        pass
+
+    def request_pin(self, permissions, rp_id):
+        self.asked += 1
+        return self.answer
+
+    def request_uv(self, permissions, rp_id):
+        return True
+
+
+class Slotted(_DuckTyped):
+    """Cannot take pin_rejected: it has no __dict__."""
+    __slots__ = ("asked", "answer")
+
+    def __init__(self, answer):
+        self.asked, self.answer = 0, answer
+
+
+class Frozen:
+    """Cannot take pin_rejected either: it refuses every assignment, as a frozen dataclass does."""
+
+    def __init__(self, answer):
+        object.__setattr__(self, "answer", answer)
+        object.__setattr__(self, "asked_log", [])
+
+    def __setattr__(self, name, value):
+        raise dataclasses.FrozenInstanceError(f"cannot assign to field {name!r}")
+
+    asked = property(lambda self: len(self.asked_log))
+    prompt_up = _DuckTyped.prompt_up
+    request_uv = _DuckTyped.request_uv
+
+    def request_pin(self, permissions, rp_id):
+        self.asked_log.append(rp_id)
+        return self.answer
+
+
+class Plain(_DuckTyped):
+    """An ordinary object: it takes the attribute."""
+
+    def __init__(self, answer):
+        self.asked, self.answer = 0, answer
+
+
+INTERACTIONS = (Slotted, Frozen, Plain, TypedPin)
+FACTOR_ORDERS = {"touch only first": {"discouraged", "required"}, "PIN first": {"required"}}
+
+
+class TestOneRetryForEveryLayoutAndOrder(PinRetryBase):
+    """The factors of one open share what they know about the PIN, whatever the interaction object can hold. The order
+    they are tried in follows the public `uv` hints of the file, which nothing authenticates: both orders are forced."""
+
+    def layouts(self):
+        key = self.key
+        other = FakeCtap2Device(product_name="Other", pin=None, aaguid=b"\x02" * 16)
+        second = FakeCtap2Device(product_name="Key B", pin=PIN, aaguid=b"\x03" * 16)
+
+        def fido2(luggage, device=key, uv="required"):
+            self.add_fido2(luggage, device, uv=uv)
+
+        def passkeys(luggage, count):
+            for _ in range(count):
+                self.add_device_passkey(luggage, key)
+
+        return {
+            "fido2 pin": lambda l: fido2(l),
+            "other key touch + fido2 pin + passkey": lambda l: (fido2(l, other, "discouraged"), fido2(l), passkeys(l, 1)),
+            "other key touch + fido2 pin + 3 passkeys": lambda l: (fido2(l, other, "discouraged"), fido2(l),
+                                                                   passkeys(l, 3)),
+            "fido2 pin + 2 passkeys": lambda l: (fido2(l), passkeys(l, 2)),
+            "3 passkeys only": lambda l: passkeys(l, 3),
+            "two keys with a pin": lambda l: (fido2(l), fido2(l, second)),
+            "same key touch + pin + passkey": lambda l: (fido2(l, uv="discouraged"), fido2(l), passkeys(l, 1)),
+        }
+
+    def build_all(self):
+        """Each layout in turn, as the Luggage at self.path (opening it with a key does not change the file)."""
+        for label, build in self.layouts().items():
+            self.key.pin_retries = 8
+            with self.create() as luggage:
+                build(luggage)
+            yield label
+            os.remove(self.path)
+
+    def opens(self, interaction, hints) -> bool:
+        self.key.pin_retries = 8
+        with mock.patch.object(Luggage, "public_fido2_uv_hints", return_value=hints):
+            try:
+                self.open_with(interaction).close()
+            except BadPasswordOrCorruptedException:
+                return False
+        return True
+
+    def test_one_wrong_pin_costs_at_most_one_retry(self):
+        for label in self.build_all():
+            for order, hints in FACTOR_ORDERS.items():
+                for kind in INTERACTIONS:
+                    with self.subTest(layout=label, order=order, interaction=kind.__name__):
+                        interaction = kind(WRONG)
+                        opened = self.opens(interaction, hints)
+                        lost = 8 - self.key.pin_retries
+                        if label == "same key touch + pin + passkey" and order == "touch only first":
+                            self.assertEqual((opened, lost, interaction.asked), (True, 0, 0))   # a touch is enough
+                        else:
+                            self.assertEqual((opened, lost, interaction.asked), (False, 1, 1))
+
+    def test_the_right_pin_still_opens(self):
+        for label in self.build_all():
+            for order, hints in FACTOR_ORDERS.items():
+                with self.subTest(layout=label, order=order):
+                    self.assertTrue(self.opens(Slotted(PIN), hints))
+                    self.assertEqual(self.key.pin_retries, 8)
+
+    def test_a_touch_only_passkey_still_opens_after_a_pin_rejected_in_the_same_open(self):
+        """What a rejection forbids is offering a PIN again, not asking a key that needs none for a touch."""
+        with self.create() as luggage:
+            self.add_fido2(luggage, self.key)
+            self.add_device_passkey(luggage, self.key, touch_only=True)
+        for kind in INTERACTIONS:
+            with self.subTest(kind.__name__):
+                interaction = kind(WRONG)
+                self.assertTrue(self.opens(interaction, FACTOR_ORDERS["touch only first"]))
+                self.assertEqual((8 - self.key.pin_retries, interaction.asked), (1, 1))
+
+    def test_a_look_up_with_such_an_object_offers_a_wrong_pin_once(self):
+        with self.create() as luggage:
+            self.add_fido2(luggage, self.key)
+        self.key.always_uv = True                    # both modes of the look-up would offer the PIN
+        for kind in (Slotted, Frozen):
+            for prefer_pin in (False, True):
+                with self.subTest(interaction=kind.__name__, prefer_pin=prefer_pin):
+                    self.key.pin_retries = 8
+                    interaction = kind(WRONG)
+                    with Luggage(self.path, "a passphrase for this test only") as luggage, \
+                            mock.patch("cryptoluggage.__main__.Fido2Factor",
+                                       side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
+                        self.assertIsNone(_find_fido2_slot(luggage, interaction, prefer_pin=prefer_pin))
+                    self.assertEqual((8 - self.key.pin_retries, interaction.asked), (1, 1))
 
 
 if __name__ == "__main__":

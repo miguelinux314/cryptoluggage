@@ -5938,9 +5938,10 @@ class Luggage:
             # regardless of what the interaction object would have returned.
             if (try_fido2 and fido2_interaction is not None
                     and not os.environ.get("CRYPTOLUGGAGE_NO_FIDO2")):
-                from .fido2_keyslot import Fido2Factor, start_pin_attempts
-                # A rejected PIN stops every factor of THIS open (they share the interaction).
+                from .fido2_keyslot import Fido2Factor, PinAttempts, start_pin_attempts
+                # A rejected PIN stops every factor of THIS open: they all hold this one record of it.
                 start_pin_attempts(fido2_interaction)
+                pin_attempts = PinAttempts()
                 # Unlock cannot know a slot's mode (labels are encrypted): touch-only first,
                 # then - only if no slot opened - the PIN mode (PIN prompt + another touch).
                 # The public `uv` hints can reorder this: when every FIDO2 slot says "required", the PIN mode goes
@@ -5953,17 +5954,17 @@ class Luggage:
                 if not passkey_slots or self.fido2_keyslots_present(self.path):
                     first = Fido2Factor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv=first_uv)
+                        device_source=fido2_device_source, uv=first_uv, pin_attempts=pin_attempts)
                     factors.append(first)
                     factors.append(Fido2Factor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv=second_uv, after=first))
+                        device_source=fido2_device_source, uv=second_uv, after=first, pin_attempts=pin_attempts))
                 # Passkey slots held on a roaming security key (the CLI path): the same key, the same touch rules.
                 if passkey_slots:
                     from .passkey_keyslot import PasskeyDeviceFactor
                     factors.append(PasskeyDeviceFactor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv="discouraged", after=first))
+                        device_source=fido2_device_source, uv="discouraged", after=first, pin_attempts=pin_attempts))
             if extra_factors:
                 factors.extend(extra_factors)
             if not factors:

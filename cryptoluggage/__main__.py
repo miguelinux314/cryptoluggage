@@ -4035,8 +4035,9 @@ class _HardwareCreateFailed(Exception):
 
 
 def _remove_failed_creation(path: str) -> None:
-    """Delete a half-made Luggage file (and its .bak / sqlite side files), best effort."""
-    for suffix in ("", ".bak", "-journal", "-wal", "-shm"):
+    """Delete a half-made Luggage file and its sqlite side files, best effort. Only what this creation can have made:
+    never a "<path>.bak", which this version does not write and versions up to 4.0.0 wrote as the user's backup."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
         try:
             os.remove(path + suffix)
         except FileNotFoundError:

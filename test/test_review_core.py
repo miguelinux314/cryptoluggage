@@ -15,6 +15,7 @@ import isolated_env  # noqa: F401
 
 from cryptoluggage import Luggage
 from cryptoluggage import model
+import cryptoluggage.__main__ as cm
 from cryptoluggage import luggage as luggage_module
 from cryptoluggage.luggage import InvalidLuggageParamsError, LuggageParams, SecretsDict, restricted_loads
 
@@ -125,6 +126,36 @@ class TestUnpicklerCannotChangeClasses(unittest.TestCase):
                 self.assertIs(loaded.children["folder"].parent, loaded)
                 self.assertEqual(restricted_loads(pickle.dumps({"a": "b" * 100000}, protocol=protocol)),
                                  {"a": "b" * 100000})
+
+
+CHEAP_ARGON2 = {"default_argon2_memory_cost_kib": 8 * 1024, "default_argon2_parallelism": 1}
+
+
+class ScratchDirectory(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cl-review-core-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        cheap = mock.patch.multiple(LuggageParams, **CHEAP_ARGON2)
+        cheap.start()
+        self.addCleanup(cheap.stop)
+
+
+class TestFailedCreationKeepsAnOldBackup(ScratchDirectory):
+    """Core F4: "<path>.bak" is what cryptoluggage 4.0.0 and earlier called the user's backup."""
+
+    def test_a_failed_hardware_only_creation_keeps_an_existing_bak(self):
+        path = os.path.join(self.dir, "vault.lug")
+        with open(path + ".bak", "wb") as handle:
+            handle.write(b"the only backup of an earlier Luggage")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "none"}), \
+                mock.patch.object(cm.prompt_toolkit, "prompt", return_value="HARDWARE"), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cm._create_hardware_only_luggage(path, keyslot="tpm", mode="machine", no_auth=False)
+        self.assertIn("NOT created", out.getvalue())
+        self.assertEqual(sorted(os.listdir(self.dir)), ["vault.lug.bak"])
+        with open(path + ".bak", "rb") as handle:
+            self.assertEqual(handle.read(), b"the only backup of an earlier Luggage")
 
 
 if __name__ == "__main__":

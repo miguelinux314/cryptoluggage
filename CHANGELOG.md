@@ -37,6 +37,8 @@
   frames at all and names the PDF worker's source; reading a text file refuses FIFOs and other non-regular files instead of
   hanging; the file chooser's parameters are type-checked; searching for luggages works with `/` as the root; the GUI
   luggage is not created in a configuration directory that belongs to another user (`unsafe_directory`).
+- A failed `cl create --fido2-*/--tpm-*` (or its GUI equivalent) no longer deletes an existing `<path>.bak`, which
+  version 4.0.0 and earlier wrote as your backup.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

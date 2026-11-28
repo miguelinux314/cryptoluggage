@@ -7,6 +7,10 @@
   not a string; only the 3.x library could store them) is now refused before anything is written, naming the secrets. It used
   to "succeed" and leave a file that no longer opened (a non-string name was silently turned into text). New test: luggages
   written by the published 3.x releases upgrade intact.
+- `cl open --legacy`: a tampered pre-3.1.0 file could change settings of the library while its pickled parameters were
+  being read, before any passphrase was checked (for example the Argon2id cost of the upgraded file's new keyslot, down to
+  the minimum, without a word). That blob now only ever sees an empty stand-in class, from which two type-checked values
+  are taken; and neither it nor the pickled secrets and file tree of format_version 1 can change a class any more.
 
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.

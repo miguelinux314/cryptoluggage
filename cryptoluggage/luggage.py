@@ -997,24 +997,17 @@ class LuggageParams:
                 ) from ex
         else:
             try:
-                legacy_obj = restricted_loads(s)
-            except (pickle.UnpicklingError, EOFError, AttributeError, ValueError) as ex:
+                legacy_values = _load_pickled_params(s)
+            except (pickle.UnpicklingError, EOFError, AttributeError) as ex:
                 raise InvalidLuggageParamsError(
                     "Could not restricted-unpickle the legacy Luggage parameters.") from ex
-            if not isinstance(legacy_obj, LuggageParams):
-                raise InvalidLuggageParamsError(
-                    f"Legacy params blob did not contain a LuggageParams object "
-                    f"(got {type(legacy_obj).__name__}).")
-            # Re-run through the constructor (rather than trusting the unpickled __dict__
-            # as-is) so the same salt/iteration validation as the JSON path applies here too.
+            # Run through the constructor (rather than trusting the pickled values as-is)
+            # so the same salt/iteration validation as the JSON path applies here too.
             # format_version/kdf explicit (not None) for the same reason as the JSON path
             # above: a pre-3.1.0 pickled params blob predates both fields entirely, and
             # always means format_version 1 / kdf "pbkdf2" - never "whatever's currently
             # strongest".
-            params = LuggageParams(
-                master_key_salt=legacy_obj.master_key_salt,
-                master_key_iterations=legacy_obj.master_key_iterations,
-                format_version=1, kdf="pbkdf2")
+            params = LuggageParams(format_version=1, kdf="pbkdf2", **legacy_values)
 
         return params
 
@@ -6099,12 +6092,87 @@ class Luggage:
             raise BadPasswordOrCorruptedException()
 
 
-class RestrictedUnpickler(pickle.Unpickler):
-    """Only allow loading of specific safe classes. This should prevent code execution even if the 
-    passphrase or key are compromised."""
+class _GuardedUnpickler(pickle._Unpickler):
+    """The pure-Python unpickler (only it lets single opcodes be wrapped), refusing every opcode that would change a class.
+
+    Limiting find_class is not enough: it has to hand out real classes so that instances can be built, and the BUILD
+    opcode calls setattr on whatever is on the stack, a class fetched with GLOBAL included (the APPEND / SETITEM
+    family likewise calls methods of its target). Such a pickle would change class attributes for the whole process.
+    Calling a class to build an instance (REDUCE, NEWOBJ) stays allowed: ordinary pickles need it."""
+    dispatch = dict(pickle._Unpickler.dispatch)
+
+
+def _guard_opcode(opcode: bytes, target_of) -> None:
+    original = pickle._Unpickler.dispatch[opcode[0]]
+
+    def guarded(unpickler):
+        if isinstance(target_of(unpickler), type):
+            raise pickle.UnpicklingError(
+                "WARNING! This pickle tries to change a class while being loaded. The file may have been tampered with.")
+        original(unpickler)
+
+    _GuardedUnpickler.dispatch[opcode[0]] = guarded
+
+
+# Where each opcode that changes an object finds it, before the opcode runs.
+for _opcode, _target_of in (
+        (pickle.BUILD, lambda u: u.stack[-2]),
+        (pickle.APPEND, lambda u: u.stack[-2]),
+        (pickle.SETITEM, lambda u: u.stack[-3]),
+        (pickle.APPENDS, lambda u: u.metastack[-1][-1]),
+        (pickle.SETITEMS, lambda u: u.metastack[-1][-1]),
+        (pickle.ADDITEMS, lambda u: u.metastack[-1][-1])):
+    _guard_opcode(_opcode, _target_of)
+del _opcode, _target_of
+
+
+def _guarded_load(unpickler):
+    """unpickler.load(), with every failure of a malformed stream reported as UnpicklingError (the pure-Python
+    unpickler raises whatever it runs into: IndexError, KeyError, ...). EOFError and AttributeError stay."""
+    try:
+        return unpickler.load()
+    except (pickle.UnpicklingError, EOFError, AttributeError):
+        raise
+    except Exception as ex:
+        raise pickle.UnpicklingError(f"Malformed pickle ({type(ex).__name__}).") from ex
+
+
+def _load_pickled_params(data) -> dict:
+    """The two values a pre-3.1.0 pickled parameters blob carries. This blob is read BEFORE anything is authenticated,
+    so it never sees a real class: "LuggageParams" resolves to an empty stand-in made for this one load, nothing else
+    resolves at all, and only master_key_salt (bytes) and master_key_iterations (int) are taken from the result.
+
+    :raises pickle.UnpicklingError, EOFError, AttributeError: on a malformed or hostile blob.
+    :raises InvalidLuggageParamsError: if it loads but is not a parameters object with those two values.
+    """
+    class PickledParams:
+        pass
+
+    class ParamsUnpickler(_GuardedUnpickler):
+        def find_class(self, module, name):
+            if (module, name) == ("cryptoluggage.luggage", "LuggageParams"):
+                return PickledParams
+            raise pickle.UnpicklingError(
+                f"WARNING! Found '{module}.{name}' in the pickled parameters. The file may have been tampered with.")
+
+    loaded = _guarded_load(ParamsUnpickler(io.BytesIO(data)))
+    if type(loaded) is not PickledParams:
+        raise InvalidLuggageParamsError(
+            f"Legacy params blob did not contain a LuggageParams object (got {type(loaded).__name__}).")
+    values = {}
+    for name, kinds in (("master_key_salt", (bytes, bytearray)), ("master_key_iterations", (int,))):
+        value = vars(loaded).get(name)
+        if type(value) not in kinds:
+            raise InvalidLuggageParamsError(f"Legacy params blob has no valid {name}.")
+        values[name] = value
+    return values
+
+
+class RestrictedUnpickler(_GuardedUnpickler):
+    """Only allow loading of specific safe classes, and never let the pickle change one of them. This should prevent
+    code execution even if the passphrase or key are compromised."""
     allowed_classes = {
         "SecretsDict": "cryptoluggage.luggage",
-        "LuggageParams": "cryptoluggage.luggage",
         "Dir": "cryptoluggage.model",
         "File": "cryptoluggage.model",
         "dict": "builtins",
@@ -6122,8 +6190,6 @@ class RestrictedUnpickler(pickle.Unpickler):
             # Only allow explicitly whitelisted classes
             if module == 'cryptoluggage.luggage' and name == 'SecretsDict':
                 return SecretsDict
-            if module == 'cryptoluggage.luggage' and name == 'LuggageParams':
-                return LuggageParams
             if module == 'cryptoluggage.model' and name == 'Dir':
                 return model.Dir
             if module == 'cryptoluggage.model' and name == 'File':
@@ -6137,4 +6203,4 @@ class RestrictedUnpickler(pickle.Unpickler):
 
 def restricted_loads(data):
     """Helper to load pickles with restricted classes."""
-    return RestrictedUnpickler(io.BytesIO(data)).load()
+    return _guarded_load(RestrictedUnpickler(io.BytesIO(data)))

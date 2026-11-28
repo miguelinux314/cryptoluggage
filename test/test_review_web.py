@@ -146,5 +146,74 @@ class TestPinRetryGate(GuiKeyBase):
         self.assertEqual(self.device.pin_retries, 2)
 
 
+class TestUnlockThrottleCannotBeBypassed(tw.Base):
+    """Web F4 / triage B2: what is sent decides what is tried and counted, never a field of the client's choosing."""
+
+    WRONG = "wrong wrong wrong 1"
+
+    def setUp(self):
+        super().setUp()
+        self.first_run()
+        self.ok("/api/session.lock")
+        self.token = None
+
+    def guess(self, body):
+        status, reply, _ = self.post("/api/gate/unlock", body, token=None)
+        return status, reply
+
+    def streak(self):
+        return self.app.throttle.streak
+
+    def test_a_method_that_contradicts_what_is_sent_is_refused_and_tests_nothing(self):
+        passkey = {"credential_id": "A" * 44, "prf": "A" * 43 + "="}
+        for secret in ({"passphrase": self.WRONG}, {"passphrase": tw.WEBUI_PASS}, {"passkey": passkey}):
+            for method in ("tpm", "fido2", "passkey" if "passphrase" in secret else "passphrase"):
+                with self.subTest(sent=sorted(secret), method=method):
+                    status, reply = self.guess(dict(secret, method=method))
+                    self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"), reply)
+                    self.assertNotIn("result", reply)
+        self.assertEqual((self.streak(), self.app.session_active), (0, False))
+
+    def test_every_accepted_way_of_sending_a_wrong_secret_is_counted(self):
+        passkey = {"credential_id": "A" * 44, "prf": "A" * 43 + "="}
+        bodies = ({"passphrase": self.WRONG}, {"passphrase": self.WRONG, "method": "passphrase"},
+                  {"passkey": passkey}, {"passkey": passkey, "method": "passkey"})
+        for number, body in enumerate(bodies, 1):
+            with self.subTest(body=sorted(body)):
+                self.clock.t += 60
+                status, reply = self.guess(dict(body))
+                self.assertEqual(status, 401, reply)
+                self.assertEqual(self.streak(), number)
+                self.assertEqual(self.guess({"passphrase": tw.WEBUI_PASS})[0], 429)
+
+    def test_a_request_that_names_no_way_never_reaches_the_passphrase_prompt(self):
+        bodies = ({}, {"method": None}, {"method": "passkey"}, {"method": "passphrase"}, {"pin": "1234"},
+                  {"passphrase": None, "passkey": None})
+        for body in bodies:
+            with self.subTest(body=body):
+                status, reply = self.guess(dict(body))
+                self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"), reply)
+        events = self.get("/api/gate/events?after=0&wait=0")[1]["result"]["events"]
+        self.assertEqual(events, [])
+        status, reply, _ = self.post("/api/gate/provide", {"kind": "passphrase", "value": self.WRONG}, token=None)
+        self.assertEqual((status, reply["error"]["code"]), (400, "nothing_pending"))
+
+    def test_the_tpm_button_is_not_a_guess(self):
+        for _ in range(3):
+            self.assertEqual(self.guess({"method": "tpm"})[0], 401)
+        self.assertEqual(self.streak(), 0)
+
+    def test_the_method_layer_can_forbid_its_prompt(self):
+        path = self.make_luggage("p.lug")
+        events = []
+        server = serve.Server(None, None, log=io.StringIO())
+        server.emit = events.append
+        server.wait_for = lambda kind, event: self.fail("prompted")
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_FIDO2": "1"}):
+            with self.assertRaises(serve.ServeError) as caught:
+                server.luggage_open(path, allow_prompt=False)
+        self.assertEqual(caught.exception.code, "bad_params")
+
+
 if __name__ == "__main__":
     unittest.main()

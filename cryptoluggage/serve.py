@@ -551,11 +551,13 @@ class Server:
                 "unlocked_with": getattr(lug, "_unlocked_slot_type", None),
                 "name": os.path.basename(lug.path)}
 
-    def luggage_open(self, path, passphrase=None, accept_rollback=None, only=None, pin=None, passkey=None):
+    def luggage_open(self, path, passphrase=None, accept_rollback=None, only=None, pin=None, passkey=None,
+                     allow_prompt=True):
         """Tries the keyslots in the CLI's order: TPM, then a FIDO2 key, then the passphrase. With a
         `passphrase` param only the passphrase is tried (one shot: a wrong one is error
         `wrong_passphrase`, for an inline retry). Without one and nothing hardware worked, a
-        `passphrase_required` event asks for it (answer with luggage.provide)."""
+        `passphrase_required` event asks for it (answer with luggage.provide), unless `allow_prompt` is
+        False (the GUI's gate: the prompt takes one guess after another, which its throttle cannot count)."""
         if self._luggage is not None:
             raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
         path = self._expand(path)
@@ -648,6 +650,8 @@ class Server:
                 raise ServeError("hardware_only_failed",
                                  f"This Luggage has no passphrase: it opens only with {kinds}, and that did not "
                                  "work. Check that the key is plugged in (or the TPM reachable).")
+            if not allow_prompt:
+                raise ServeError("bad_params", "No passphrase was given, and nothing else opened this Luggage.")
             retry = False
             while self._luggage is None:
                 event = {"event": "passphrase_required", "text": "Passphrase:", "retry": retry}

@@ -467,22 +467,28 @@ class App:
             passkey = params.get("passkey")
             if passkey is not None and (passphrase is not None or not isinstance(passkey, dict)):
                 return 400, _error("bad_params", "Give either a passphrase or a passkey (an object).")
-            info = self.gate_state().get("webui") or {}
             method = params.get("method")
             if method not in (None, "tpm", "fido2", "passphrase", "passkey"):
                 return 400, _error("bad_params", "method must be tpm, fido2, passphrase or passkey.")
-            if method == "passphrase" and passphrase is None:
-                return 400, _error("bad_params", "A passphrase is required.")
-            if passphrase is None and passkey is None and method is None and info.get("has_passphrase") \
-                    and not (info.get("has_fido2") or info.get("has_tpm") or info.get("has_passkey")):
-                return 400, _error("bad_params", "A passphrase is required.")
+            # What is tried is decided by what is SENT: one secret, or else one named way that needs none. `method` may
+            # only agree with it: no client value decides whether a failure counts, and a request that names no way is
+            # refused (the general open would ask for passphrases, one guess after another, outside this throttle).
+            if passphrase is not None or passkey is not None:
+                if method not in (None, "passphrase" if passphrase is not None else "passkey"):
+                    return 400, _error("bad_params", f"method {method!r} does not go with what was sent.")
+                way = "secret"
+            elif method in ("tpm", "fido2"):
+                way = method
+            else:
+                return 400, _error("bad_params", "A passphrase is required." if method == "passphrase" else
+                                   "Send a passphrase or a passkey, or method \"tpm\" or \"fido2\".")
             backend = self._webui_backend()
-            call = {"path": self.webui_path}
+            call = {"path": self.webui_path, "allow_prompt": False}
             if passphrase is not None:
                 call["passphrase"] = passphrase
-            elif method in ("tpm", "fido2"):
-                call["only"] = method
-                if method == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
+            elif way in ("tpm", "fido2"):
+                call["only"] = way
+                if way == "fido2" and isinstance(params.get("pin"), str) and params["pin"]:
                     call["pin"] = params["pin"]
             if passkey is not None:
                 call["passkey"] = {key: passkey.get(key) for key in ("credential_id", "prf")}
@@ -492,7 +498,7 @@ class App:
             if not reply["ok"]:
                 code = reply["error"]["code"]
                 if code in ("wrong_passphrase", "unlock_failed"):
-                    if method != "tpm":                 # a TPM that does not answer is not a wrong guess
+                    if way != "tpm":                    # a TPM that does not answer is not a wrong guess
                         self.throttle.failure()
                     wait = self.throttle.retry_after()
                     return 401, _error(code, "Wrong passphrase or key.", retry_after=wait)
@@ -561,7 +567,8 @@ class App:
                 with self._state_lock:
                     busy = self.session_active
                 if not busy:
-                    reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "only": "tpm"})
+                    reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "only": "tpm",
+                                                                      "allow_prompt": False})
                     if reply["ok"]:
                         self.throttle.success()
                         return 200, {"ok": True, "result": {"opened": True, **self._start_session()}}
@@ -594,7 +601,8 @@ class App:
             if not info.get("has_passphrase"):
                 return 200, {"ok": True, "result": {"opened": False}}
             self._empty_tried = True
-            reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "passphrase": ""})
+            reply = self._webui_backend().call("luggage.open", {"path": self.webui_path, "passphrase": "",
+                                                                  "allow_prompt": False})
             if not reply["ok"]:
                 if reply["error"]["code"] not in ("wrong_passphrase", "unlock_failed"):
                     self._drop_webui()

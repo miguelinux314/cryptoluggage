@@ -969,7 +969,7 @@ class TestHardwareWebui(Base):
         self.assertEqual(self.get("/api/gate/state")[1]["result"]["webui"]["pin_likely"], True)
         self.ok("/api/session.lock")
         self.token = None
-        thread = threading.Thread(target=run, args=("/api/gate/unlock", {}, "unlock"))
+        thread = threading.Thread(target=run, args=("/api/gate/unlock", {"method": "fido2"}, "unlock"))
         thread.start()
         self.wait_event("pin_required")
         self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)

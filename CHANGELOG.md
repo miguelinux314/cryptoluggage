@@ -19,6 +19,10 @@
 - `cl gui` (and `cl serve`) now has the CLI's PIN-retry gate: with two or fewer PIN attempts left, or a key that wants to be
   replugged, no PIN is sent to it (unlocking, set-up, adding and identifying keys); the error `pin_retries_low` says why.
   Touch-only slots still work. The page has no "try anyway"; `cl open --fido2` remains the explicit way.
+- `cl gui`: the unlock throttle could be bypassed. A wrong passphrase or passkey sent with `"method": "tpm"` was not
+  counted, and a request naming no way of unlocking could end in a passphrase prompt that took one guess after another
+  outside the throttle. What is sent now decides what is tried and counted; a `method` that does not match it, and a
+  request that names no way, are refused (`bad_params`; `{}` used to answer `passkey_required` or prompt).
 
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.

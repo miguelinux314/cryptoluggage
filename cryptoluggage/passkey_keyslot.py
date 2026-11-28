@@ -245,7 +245,7 @@ def new_salt() -> bytes:
 def _device_factor_class():
     """PasskeyDeviceFactor, built lazily so that this module never imports `fido2` at import time."""
     from .fido2_keyslot import (Fido2Factor, Fido2NoCredentialError, DEFAULT_ENROLL_TIMEOUT_MS, cancellable,
-                                _describe_client_error, _require_fido2)
+                                start_pin_attempts, _describe_client_error, _require_fido2)
 
     class PasskeyDeviceFactor(Fido2Factor):
         """Unlocks (and enrols) passkey slots through a CTAP2 security key plugged into THIS machine, with python-fido2's
@@ -257,6 +257,7 @@ def _device_factor_class():
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self._prf_cache = {}                 # (credential_id, salt, uv) -> prf output bytes
+            self._prf_failures = {}              # (credential_id, salt, uv) -> (exception class, message)
             self._enrol = None                   # (credential_id, salt, uv) while enrolling
             self.attachment = "cross-platform"
             self.no_credential = False           # the key answered: it does not hold the credential
@@ -297,8 +298,7 @@ def _device_factor_class():
             _require_fido2()
             from fido2.client import ClientError
             from fido2.ctap import CtapError
-            if self.after is not None and self.after.pin_rejected:
-                raise KeyslotError("The key rejected the PIN; not trying again.")
+            self._refuse_after_rejected_pin(uv)
             client = self._client()
             options = {
                 "rpId": PASSKEY_RP_ID, "challenge": secrets.token_bytes(32), "userVerification": uv,
@@ -317,8 +317,7 @@ def _device_factor_class():
                     raise Fido2NoCredentialError("This device does not hold that passkey.") from ex
                 detail = _describe_client_error(ex, cancellation)
                 self.last_error = f"{type(ex).__name__}: {detail}"
-                self.pin_rejected = any(name in str(detail) for name in (
-                    "PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED"))
+                self._note_pin_rejection(detail)
                 raise KeyslotError(f"Passkey assertion failed: {detail}") from ex
             response = selection.get_response(0)
             prf = response.client_extension_results.prf
@@ -331,8 +330,15 @@ def _device_factor_class():
 
         def _prf_for(self, credential_id: bytes, salt: bytes, uv: str):
             key = (credential_id, salt, uv)
+            if key in self._prf_failures:
+                kind, message = self._prf_failures[key]
+                raise kind(message)
             if key not in self._prf_cache:
-                self._prf_cache[key] = self._assert_prf(credential_id, salt, uv)
+                try:
+                    self._prf_cache[key] = self._assert_prf(credential_id, salt, uv)
+                except Exception as ex:
+                    self._prf_failures[key] = (type(ex) if isinstance(ex, KeyslotError) else KeyslotError, str(ex))
+                    raise
             return self._prf_cache[key]
 
         # -- unlock --
@@ -367,6 +373,7 @@ def _device_factor_class():
             key. :param touch_only: enrol without user verification even though the key has a PIN."""
             _require_fido2()
             from fido2.client import ClientError
+            start_pin_attempts(self.interaction)
             client = self._client()
             if "hmac-secret" not in client.info.extensions:
                 raise KeyslotError("This security key does not support the hmac-secret extension (WebAuthn PRF): it cannot "
@@ -391,7 +398,9 @@ def _device_factor_class():
                 with cancellable(DEFAULT_ENROLL_TIMEOUT_MS) as cancellation:
                     created = client.make_credential(options, event=cancellation.event)
             except ClientError as ex:
-                raise KeyslotError(f"Could not create the passkey: {_describe_client_error(ex, cancellation)}") from ex
+                detail = _describe_client_error(ex, cancellation)
+                self._note_pin_rejection(detail)
+                raise KeyslotError(f"Could not create the passkey: {detail}") from ex
             enabled = getattr(created.client_extension_results.prf, "enabled", None) \
                 if created.client_extension_results.prf is not None else None
             if not enabled:

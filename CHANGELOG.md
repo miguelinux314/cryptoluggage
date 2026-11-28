@@ -11,6 +11,11 @@
   being read, before any passphrase was checked (for example the Argon2id cost of the upgraded file's new keyslot, down to
   the minimum, without a word). That blob now only ever sees an empty stand-in class, from which two type-checked values
   are taken; and neither it nor the pickled secrets and file tree of format_version 1 can change a class any more.
+- One wrong security-key PIN now costs the key exactly one retry, in `cl` and in `cl gui`. It was offered again for further
+  keyslots and by further kinds of slot (two keys enrolled with a PIN lost two retries per typo, passkeys added more), and a
+  key blocks after three wrong PINs in a row, for good after eight. A failed or cancelled request to the key is also no
+  longer repeated for every keyslot. Library: `Fido2Interaction.pin_rejected` records a rejection for all factors sharing
+  the object, until the next open or enrolment.
 
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.

@@ -783,7 +783,8 @@ class Server:
                 return ("The GUI will be unlocked with a passkey, in the browser page of this machine.\n"
                         "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open the GUI.\n"
                         "• If the passkey is lost or deleted, the GUI cannot be unlocked: set it up again (\"Reset GUI\" "
-                        "on the unlock page). Your luggages are not affected.\n" + PASSKEY_COPY_NOTE)
+                        "on the unlock page copies the command that removes its setup). Your luggages are not "
+                        "affected.\n" + PASSKEY_COPY_NOTE)
             return ("NO passphrase: only this passkey will open this Luggage.\n"
                     "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open this Luggage.\n"
                     "• If the passkey is lost or deleted (a security key lost or reset; an account or device whose "
@@ -808,8 +809,8 @@ class Server:
                          else "If the TPM is reset or the boot chain (bootloader, Secure Boot) changes")
             return (f"The GUI will be unlocked with {'this security key' if fido else chr(0x74) + 'his machine' + chr(0x27) + 's TPM'}.\n"
                     f"• {who}\n"
-                    f"• {lapse}, the GUI cannot be unlocked: set it up again (\"Reset GUI\" on the unlock page). "
-                    "Your luggages are not affected.")
+                    f"• {lapse}, the GUI cannot be unlocked: set it up again (\"Reset GUI\" on the unlock page "
+                    "copies the command that removes its setup). Your luggages are not affected.")
         if kind == "none":
             return ("NO passphrase: this Luggage opens by itself, for anyone who can read the file.\n"
                     "• It protects nothing against another person using this account or copying the file.\n"

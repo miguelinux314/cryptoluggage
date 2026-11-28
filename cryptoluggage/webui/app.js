@@ -522,7 +522,8 @@ function endSession(message) {
   showGate(message);
 }
 
-// Reset GUI: what it costs, and one confirmation that does it (the GUI's own setup is deleted, then set up again).
+// Reset GUI, from the unlocked view: what it costs, and one confirmation that does it (the GUI's own setup is deleted,
+// then set up again). The server does this only for the session's own token, and ends the session.
 async function resetGui() {
   const text = "Reset GUI\n• Deletes the GUI's setup: your list of recent luggages, pins and settings are lost.\n" +
     "• Your luggages and their keys are not affected.\n• You set the GUI up again afterwards.";
@@ -530,13 +531,28 @@ async function resetGui() {
   const ok = inFrame === undefined ? await confirmDialog(text, { yes: 'Confirm', danger: true, title: 'Reset GUI' }) : await inFrame;
   if (!ok) return;
   await guarded(async () => {
-    if (token) {                                  // from the main view the GUI is unlocked: lock it first
-      try { await http('POST', '/api/session.lock', {}); } catch { /* already gone */ }
-      setToken(null);
-    }
     await http('POST', '/api/gate/reset', { confirm: true });
+    setToken(null);
     showGate();
   }, { what: 'Resetting the GUI' });
+}
+
+// "Reset GUI" on the locked screen. The server resets only for an unlocked GUI, so from here the way is the disk: who
+// can remove the file is the owner. This copies the command that does it (`command` comes from the server, which knows
+// which file it uses); if the browser refuses the clipboard, the command is shown to be selected.
+function resetByCommand(command) {
+  const note = el('div', { class: 'resetnote', role: 'status' });
+  const copy = async () => {
+    let copied = false;
+    if (command) { try { await navigator.clipboard.writeText(command); copied = true; } catch { /* shown below */ } }
+    const next = 'Run it in a terminal on this machine, then reload this page to set the GUI up anew.';
+    note.replaceChildren(
+      el('div', { text: !command ? 'To set the GUI up anew, remove its file (webui.lug, in the cryptoluggage configuration directory) in a terminal on this machine, then reload this page.'
+        : copied ? `Command copied. ${next}` : `The command could not be copied: select it below. ${next}` }),
+      ...(command && !copied ? [el('code', { class: 'resetcmd', text: command })] : []),
+      el('div', { text: "It removes the GUI's setup only (recent luggages, pins, settings): your luggages and their keys are not affected." }));
+  };
+  return { copy, note };
 }
 
 // The gate: first-run protection choice, or unlocking the web UI luggage (the server's own config).
@@ -566,14 +582,16 @@ async function showGate(message) {
   showUnlockChoices(gate, mgr, message || autoMessage);
 }
 
-// The GUI's unlock screen (see unlockMethodsView): its ways come from the GUI luggage, "Reset GUI" sits at the bottom.
+// The GUI's unlock screen (see unlockMethodsView): its ways come from the GUI luggage, "Reset GUI" (a link: see
+// resetByCommand) sits at the bottom, whatever those ways are, none included.
 function showUnlockChoices(gate, mgr, message) {
+  const reset = resetByCommand(gate.reset_command);
   unlockMethodsView({
     title: 'Unlock GUI', info: mgr, message,
     notice: gate.session_active ? 'A session is already active; it must be locked or expire first.' : '',
     send: (params) => http('POST', '/api/gate/unlock', params),
     done: async (result) => { setToken(result.token); await enterSession(); },
-    bottom: { text: 'Reset GUI', title: 'Set the GUI up again', onclick: () => resetGui(), left: true },
+    bottom: { text: 'Reset GUI', title: 'Copy the command that removes the GUI setup', onclick: reset.copy, link: true, note: reset.note },
   });
 }
 
@@ -589,13 +607,13 @@ function unlockMethodsView(cfg) {
   const go = el('button', { class: 'block', text: 'Unlock' });
   const actions = el('div', { class: 'actionrow', style: 'display:none' }, go);
   const choices = el('div', { class: 'blocks groups' });
-  const bottom = el('button', { class: 'block kind reset' + (cfg.bottom.back ? ' backbtn' : '') + (cfg.bottom.left ? ' leftbtn' : ''), 'data-footer': '1', title: cfg.bottom.title, onclick: cfg.bottom.onclick },
-    ...(cfg.bottom.left ? [el('span', { class: 'xicon', text: '\u2715' })] : []), cfg.bottom.text);
+  const bottom = el('button', { class: cfg.bottom.link ? 'linkbtn resetlink' : 'block kind reset' + (cfg.bottom.back ? ' backbtn' : ''), 'data-footer': '1', title: cfg.bottom.title, onclick: cfg.bottom.onclick }, cfg.bottom.text);
+  const bottomNote = cfg.bottom.note || null;          // what the bottom link has to say, above the status row
   // With several ways, a small Back (bottom left) returns from a chosen way to the list; the bottom button stays as it is.
   const backToWays = el('button', { class: 'block kind reset backbtn', 'data-footer': '1', text: 'Back', style: 'display:none', onclick: () => showChoices() });
   // The input (passphrase / PIN) and the Unlock button form one tight group; the rest sits further apart around it.
   const group = el('div', { class: 'inputgroup' }, detail, actions);
-  const box = logoBlock(el('div', { class: 'frametitle', text: cfg.title }), choices, group, errorLine, backToWays, bottom);
+  const box = logoBlock(el('div', { class: 'frametitle', text: cfg.title }), choices, group, errorLine, bottomNote, backToWays, bottom);
 
   async function attempt(params, pending) {
     errorLine.textContent = '';
@@ -648,7 +666,8 @@ function unlockMethodsView(cfg) {
     choices.style.display = 'none'; errorLine.textContent = message && methods.length === 1 ? message : '';
     actions.style.display = 'flex';
     backToWays.style.display = methods.length > 1 ? '' : 'none';     // Back only if there is somewhere to go back to
-    bottom.style.display = methods.length > 1 && (cfg.bottom.back || cfg.bottom.left) ? 'none' : '';       // (two buttons on the left edge would be confusing)
+    bottom.style.display = methods.length > 1 && (cfg.bottom.back || cfg.bottom.link) ? 'none' : '';       // (two buttons on the left edge would be confusing)
+    if (bottomNote) bottomNote.replaceChildren();
     go.textContent = method.action; go.disabled = false;
     go.onclick = () => { const value = input.value; input.value = ''; method.run(value); };
     input.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };

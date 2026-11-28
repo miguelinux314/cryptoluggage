@@ -26,6 +26,7 @@ import math
 import os
 import queue
 import secrets as _secrets
+import shlex
 import shutil
 import socket
 import stat
@@ -119,9 +120,9 @@ CSP = ("default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'sel
        "frame-ancestors 'none'")
 
 # Endpoints answered before the web UI luggage is unlocked: the unlock/first-run page and its API.
+# /api/gate/reset is NOT one of them: it deletes the web UI luggage, so it takes the session token like everything else.
 PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST", "/api/gate/first_run"),
-              ("POST", "/api/gate/strength"), ("POST", "/api/gate/try_empty"), ("POST", "/api/gate/reset"),
-              ("POST", "/api/gate/auto"),
+              ("POST", "/api/gate/strength"), ("POST", "/api/gate/try_empty"), ("POST", "/api/gate/auto"),
               ("GET", "/api/gate/events"), ("POST", "/api/gate/provide")}
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
@@ -337,6 +338,25 @@ def default_webui_path() -> str:
     return os.path.join(base, "cryptoluggage", "webui.lug")
 
 
+def removal_command(path: str) -> "str | None":
+    """The one-line shell command that removes the web UI luggage at `path`: the locked page offers to copy it, since
+    only who can write to the disk may reset a GUI that is not unlocked. A path under the home directory is written
+    `~/...`, so the command (public, as the whole gate state) does not carry the user name. None for a path that is
+    not text (it cannot be put in a reply)."""
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)          # not normalised: ".." after a link must keep its meaning
+    home = os.path.expanduser("~").rstrip(os.sep)
+    if home and os.path.isabs(home) and path.startswith(home + os.sep):
+        word = "~/" + shlex.quote(path[len(home) + 1:].lstrip(os.sep))
+    else:
+        word = shlex.quote(path)
+    try:
+        word.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return "rm -- " + word
+
+
 def _migrate_old_name(path: str) -> None:
     """The luggage behind the page used to be called manager.lug: move an existing one to its new name (only when
     the new name does not exist yet, so nothing is ever overwritten)."""
@@ -360,6 +380,7 @@ class App:
         self.webui_path = webui_path or default_webui_path()
         if webui_path is None:
             _migrate_old_name(self.webui_path)
+        self.reset_command = removal_command(self.webui_path)    # fixed here: nothing a client sends goes into it
         self.root = os.path.abspath(root or os.getcwd())
         self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
         self.clock = clock
@@ -436,10 +457,16 @@ class App:
             return self.token is not None and self._running[self.token] > 0
 
     def expire_if_idle(self) -> bool:
+        """Ends the session that was idle too long, or whose web UI luggage has been removed from the disk."""
         with self._state_lock:
-            if self.token is None or self._session_busy() or self.clock() - self.last_activity <= self.session_idle:
+            if self.token is None:
                 return False
-            self.debug("session expired")
+            if not os.path.exists(self.webui_path):
+                self.debug("the web UI luggage is gone: session ended")
+            elif self._session_busy() or self.clock() - self.last_activity <= self.session_idle:
+                return False
+            else:
+                self.debug("session expired")
             detached = self._detach()
         self._close_detached(*detached)           # waits for the workers, so never under the state lock
         return True
@@ -506,12 +533,29 @@ class App:
         self.lock()
 
     # ---- gate ------------------------------------------------------------------------------------
+    def _forget_removed_webui(self) -> None:
+        """There is no web UI luggage file (any more: reset, or removed on disk while this server runs): nothing that
+        belonged to it may stand in the way of setting up a new one, nor carry over to it. Ends a session, closes the
+        old luggage, and clears the throttle and what is remembered about the empty passphrase. Only with _gate_busy
+        held (a first run, which has no file yet while it creates one, holds it)."""
+        self.lock()
+        self.throttle.success()
+        self._empty_tried = self._empty_works = False
+
     def gate_state(self) -> dict:
         exists = os.path.exists(self.webui_path)
+        if not exists and self._gate_busy.acquire(blocking=False):
+            try:
+                exists = os.path.exists(self.webui_path)
+                if not exists:
+                    self._forget_removed_webui()
+            finally:
+                self._gate_busy.release()
         out = {"state": "locked" if exists else "first_run", "version": cryptoluggage.__version__,
                "session_active": self.session_active,
                "retry_after": self.throttle.retry_after(), "locked_out": self.throttle.locked_out}
         if exists:
+            out["reset_command"] = self.reset_command
             try:
                 info = self._helper.luggage_info(self.webui_path)
                 out["webui"] = {k: info.get(k) for k in
@@ -620,26 +664,30 @@ class App:
             return 400, _error("bad_params", "passphrase must be a string.")
         return 200, {"ok": True, "result": passphrase_strength(passphrase)}
 
-    def gate_reset(self, params: dict) -> tuple:
-        """"Can't unlock?": delete the web UI luggage so the set-up can be done again. It holds only the GUI's own
-        list of recent luggages and pins, so nothing else is lost; luggages and their keys are untouched. Needs an
-        explicit confirm, and is refused while a session is open."""
+    def gate_reset(self, token, params: dict) -> tuple:
+        """"Reset GUI" of the unlocked page: delete the web UI luggage so the set-up can be done again, which ends the
+        session. It holds only the GUI's own list of recent luggages, pins and settings; luggages and their keys are
+        untouched. Only for who holds the CURRENT session token (401 otherwise, and nothing changes): while the GUI is
+        locked this server resets for nobody, and its owner removes the file instead (see removal_command). Needs an
+        explicit confirm."""
+        denied = 401, _error("unauthorized", "Unlock first.")
+        if not self.authenticate(token):
+            return denied
         if params.get("confirm") is not True:
             return 400, _error("bad_params", "confirm must be true.")
         if not self._acquire_gate():
             return 409, _error("busy", "Another attempt is still in progress. Try again in a moment.")
         try:
-            with self._state_lock:
-                if self.session_active:
-                    return 409, _error("session_active", "A session is active; lock it first.")
-            if not os.path.exists(self.webui_path):
-                return 409, _error("first_run", "There is no GUI luggage.")
-            self._drop_webui()
+            if not self.authenticate(token):      # again: while the gate is held no other session can start
+                return denied
+            self.lock()                           # closes the luggages before the file goes
             try:
                 os.remove(self.webui_path)
+            except FileNotFoundError:
+                pass
             except OSError as ex:
                 return 500, _error("io_error", f"Could not delete {self.webui_path}: {ex.strerror or ex}")
-            self._empty_tried = self._empty_works = False
+            self._forget_removed_webui()
             self.debug("web UI luggage deleted by the user (reset)")
             return 200, {"ok": True, "result": {"deleted": True}}
         finally:
@@ -710,8 +758,7 @@ class App:
         try:
             if os.path.exists(self.webui_path):
                 return 409, _error("exists", "The GUI luggage already exists; it is never overwritten.")
-            if self.session_active:
-                return 409, _error("session_active", "A session is already active.")
+            self._forget_removed_webui()      # it may have been removed on disk since this server last looked
             directory = os.path.dirname(self.webui_path)
             os.makedirs(directory, mode=0o700, exist_ok=True)
             info = os.stat(directory)
@@ -1333,6 +1380,9 @@ def make_handler(app: App):
                     return self._send_json(status, reply)
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
+            if name == "gate/reset":
+                status, reply = app.gate_reset(token, body)
+                return self._send_json(status, reply)
             if name == "session.fresh":
                 # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
                 # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
@@ -1390,8 +1440,6 @@ def make_handler(app: App):
                 status, reply = app.gate_try_empty()
             elif route == "/api/gate/auto":
                 status, reply = app.gate_auto()
-            elif route == "/api/gate/reset":
-                status, reply = app.gate_reset(body)
             elif route == "/api/gate/unlock":
                 status, reply = app.gate_unlock(body)
             else:

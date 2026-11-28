@@ -7294,6 +7294,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                     # reachable only through their group
                     "secret-info", "file-info", "key-list", "key-pass", "key-add", "key-remove",
                     "tpm-install", "tpm-uninstall", "tpm-info",
+                    "tray-install", "tray-uninstall",
                     "sign-verify",
                                     })
         finally:
@@ -7497,7 +7498,7 @@ class TestAutoFireIntegration(unittest.TestCase):
                 os.remove(path)
         cli_names = {n for cmd in cli_fire.commands(surface="cli") for n in cmd.names}
         handwritten = {"open", "create", "info", "tpm-install", "tpm-uninstall",
-                       "tpm-info", "help", "sign-verify"}
+                       "tpm-info", "tray-install", "tray-uninstall", "help", "sign-verify"}
         for group in cli_groups.GROUPS:
             for sub in group.subs:
                 if sub.shell:

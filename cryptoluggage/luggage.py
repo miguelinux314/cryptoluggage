@@ -169,7 +169,7 @@ def publish_new_file(draft: str, path: str) -> tuple:
         made = os.lstat(draft)
         return made.st_dev, made.st_ino
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError:
         raise FileExistsError(f"{path} already exists; it is never overwritten.") from None
     made = os.fstat(descriptor)

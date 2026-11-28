@@ -3541,7 +3541,8 @@ class Main:
             return False
         try:
             # without force, created exclusively (see secret export)
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL)
+            flags = (os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+                     | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL))
             with os.fdopen(os.open(signature_path, flags, 0o666), "w") as f:
                 json.dump(record, f, indent=2)
                 f.write("\n")

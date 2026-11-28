@@ -886,13 +886,15 @@ class TestFindLuggages(unittest.TestCase):
 
 class TestPortAndLifecycle(unittest.TestCase):
     def test_port_busy_prints_one_clear_line_and_exits(self):
-        with socket.socket() as busy:
+        with socket.socket() as busy, tempfile.TemporaryDirectory() as directory:
             busy.bind(("127.0.0.1", 0))
             busy.listen(1)
             port = busy.getsockname()[1]
+            path = os.path.join(directory, "m.lug")             # a GUI that is set up: else the set-up comes first
+            _fast_create_new(path, bytearray(b"x")).close()
             out = io.StringIO()
             with unittest.mock.patch("sys.stdout", out):
-                code = web.main(["--no-browser"], port=port)
+                code = web.main(["--no-browser"], port=port, webui_path=path)
         self.assertEqual(code, 1)
         text = out.getvalue().strip()
         self.assertEqual(len(text.splitlines()), 1)

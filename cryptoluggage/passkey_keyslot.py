@@ -73,8 +73,8 @@ def b64encode(data: bytes) -> str:
 
 
 def b64decode(text, what: str, min_len: int = 0, max_len: int = 4096) -> bytes:
-    """Strict base64 (standard alphabet, padding required, no whitespace) of a bounded length. The standard or
-    the url-safe alphabet are both accepted, since a page may hold either."""
+    """Base64 of a bounded length. The standard and the url-safe alphabet are both accepted, since a page may hold
+    either, and missing padding is added. Whitespace and any other character are refused."""
     if not isinstance(text, str):
         raise KeyslotError(f"{what} must be a base64 string.")
     if len(text) > ((max_len + 2) // 3) * 4:

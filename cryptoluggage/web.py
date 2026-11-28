@@ -77,7 +77,7 @@ def _setting_fraction(value) -> float:
     """The share of the main view's width taken by the left column: kept between 1/3 and 2/3 (the page's drag limits)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
         raise ServeError("bad_params", "This setting is a number between 1/3 and 2/3.")
-    return round(min(COLUMN_SPLIT_MAX, max(COLUMN_SPLIT_MIN, float(value))), 4)
+    return round(float(min(COLUMN_SPLIT_MAX, max(COLUMN_SPLIT_MIN, value))), 4)     # clamp first: any size of int
 
 
 def _setting_choice(*choices):
@@ -114,8 +114,9 @@ STATIC_FILES = {
     "/pdf.min.mjs": ("pdf.min.mjs", "text/javascript; charset=utf-8"),
     "/pdf.worker.min.mjs": ("pdf.worker.min.mjs", "text/javascript; charset=utf-8"),
 }
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-       "font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP = ("default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'")
 
 # Endpoints answered before the web UI luggage is unlocked: the unlock/first-run page and its API.
 PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST", "/api/gate/first_run"),
@@ -125,6 +126,15 @@ PUBLIC_API = {("GET", "/api/gate/state"), ("POST", "/api/gate/unlock"), ("POST",
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
                   "throttled": 429, "locked_out": 429, "unknown_method": 404}
+
+
+LOG_LINE_MAX = 200
+
+
+def _loggable(text) -> str:
+    """Printable ASCII only and a bounded length: parts of a log line are the client's own strings (request path,
+    method name), and the log is a terminal or the journal."""
+    return "".join(c if " " <= c <= "~" else "?" for c in str(text)[:LOG_LINE_MAX])
 
 
 class Throttle:
@@ -309,7 +319,7 @@ def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int =
             path = os.path.join(current, name)
             try:
                 real = os.path.realpath(path)
-                if real != root_real and not real.startswith(root_real + os.sep):
+                if os.path.commonpath([root_real, real]) != root_real:      # also right when the root is "/"
                     continue
                 st = os.stat(real)
             except OSError:
@@ -380,7 +390,7 @@ class App:
     # ---- logging (method names and codes only) ---------------------------------------------------
     def debug(self, text: str) -> None:
         try:
-            self._log.write(f"gui: {text}\n")
+            self._log.write(f"gui: {_loggable(text)}\n")
             self._log.flush()
         except Exception:
             pass
@@ -704,7 +714,12 @@ class App:
                 return 409, _error("session_active", "A session is already active.")
             directory = os.path.dirname(self.webui_path)
             os.makedirs(directory, mode=0o700, exist_ok=True)
-            if os.stat(directory).st_uid == os.getuid() and os.stat(directory).st_mode & 0o077:
+            info = os.stat(directory)
+            if info.st_uid != os.getuid():       # its owner could replace the file; no path in this public reply
+                self.debug("not creating the web UI luggage: its directory belongs to another user")
+                return 400, _error("unsafe_directory", "The configuration directory of the GUI luggage belongs to "
+                                   "another user, so nothing is created there. Check XDG_CONFIG_HOME.")
+            if info.st_mode & 0o077:
                 os.chmod(directory, 0o700)
             kind = params.get("kind")
             call = {"path": self.webui_path, "kind": kind, "gui_config": True}
@@ -757,13 +772,22 @@ class App:
         reply = self._webui_call("secrets.get", {"name": RECENTS_SECRET})
         if not reply["ok"]:
             return []
+        # Only this server writes the value, but a damaged one must not break the list for good: whatever is not a
+        # list counts as empty, and an entry that does not make sense is left out.
         try:
             items = json.loads(reply["result"])
-        except ValueError:
+        except (ValueError, RecursionError):
             return []
-        clean = [{"path": str(i["path"]), "pinned": bool(i.get("pinned")), "last_used": int(i.get("last_used", 0)),
-                  "empty": bool(i.get("empty"))}
-                 for i in items if isinstance(i, dict) and isinstance(i.get("path"), str)]
+        clean = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                continue
+            try:
+                last_used = int(item.get("last_used", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            clean.append({"path": item["path"], "pinned": bool(item.get("pinned")), "last_used": last_used,
+                          "empty": bool(item.get("empty"))})
         clean.sort(key=lambda i: (not i["pinned"], -i["last_used"]))
         return clean
 
@@ -778,7 +802,7 @@ class App:
         reply = self._webui_call("secrets.get", {"name": SETTINGS_SECRET})
         try:
             data = json.loads(reply["result"]) if reply["ok"] else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             data = {}
         out = {}
         for key, check in SETTINGS_KEYS.items():
@@ -959,7 +983,10 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
     "overwrite?"). With `save_name` a "save as" dialog proposing that name, which itself asks before replacing a file.
     `title` replaces the dialog's title. With `multiple` an "open" dialog that selects several files at once. Returns
     {"path": the chosen path or None when cancelled}, or with `multiple` {"paths": [...]} (empty when cancelled)."""
-    start = os.path.expanduser(start) if isinstance(start, str) and start else os.getcwd()
+    for name, value in (("start", start), ("save_name", save_name), ("title", title)):
+        if value is not None and (not isinstance(value, str) or "\0" in value):
+            raise ServeError("bad_params", f"{name} must be a string (without NUL characters).")
+    start = os.path.expanduser(start) if start else os.getcwd()
     if not os.path.isdir(start):
         start = os.path.dirname(start) or os.getcwd()
     kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
@@ -1078,16 +1105,24 @@ def check_new_luggage(folder, name) -> dict:
 
 
 def read_text(path: str) -> dict:
+    """A regular file's UTF-8 text. Links are followed. Anything else is refused: reading a FIFO would hold the request
+    (and its thread) until somebody wrote to it, so it is opened without blocking and looked at before reading."""
     path = os.path.expanduser(path)
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(DISK_TEXT_MAX_BYTES + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ServeError("io_error", "That is not a regular file.")
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                data = handle.read(DISK_TEXT_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
         if len(data) > DISK_TEXT_MAX_BYTES:
             raise ServeError("io_error", "The file is too large to load as text.")
         return {"text": data.decode("utf-8")}
     except ServeError:
         raise
-    except (OSError, UnicodeDecodeError) as ex:
+    except (OSError, ValueError) as ex:          # ValueError: not UTF-8, or a NUL in the path
         raise ServeError("io_error", f"{type(ex).__name__}: {ex}")
 
 
@@ -1136,8 +1171,9 @@ def make_handler(app: App):
             pass
 
         def log_request(self, code="-", size="-"):
-            path = urllib.parse.urlsplit(self.path).path
-            app.debug(f"{self.command} {path[:80]} {code}")
+            # self.path is missing when the request line itself was refused, and may not even parse.
+            path = getattr(self, "path", "").split("?", 1)[0].split("#", 1)[0]
+            app.debug(f"{str(self.command)[:16]} {path[:80]} {int(code) if isinstance(code, int) else code}")
 
         def _headers(self, status, content_type, length):
             self.send_response(status)

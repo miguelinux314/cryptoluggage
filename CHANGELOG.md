@@ -32,6 +32,11 @@
 - `cl gui`: what clients can hold is bounded. A request has 30 s in all to arrive (it was 30 s per read, so a trickle held
   a thread for ever), at most 64 connections are served at a time (503 beyond that), and at most 16 unauthenticated event
   polls wait at once.
+- `cl gui`, smaller fixes: a damaged list of recent luggages no longer makes the page answer 500 for good (what makes no
+  sense is left out); control characters sent by a client no longer reach the log; the Content-Security-Policy allows no
+  frames at all and names the PDF worker's source; reading a text file refuses FIFOs and other non-regular files instead of
+  hanging; the file chooser's parameters are type-checked; searching for luggages works with `/` as the root; the GUI
+  luggage is not created in a configuration directory that belongs to another user (`unsafe_directory`).
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

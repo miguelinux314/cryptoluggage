@@ -5,6 +5,7 @@ import contextlib
 import errno
 import http.client
 import io
+import json
 import os
 import socket
 import threading
@@ -483,6 +484,136 @@ class TestStalledAndWaitingClients(tw.Base):
         time.sleep(0.5)
         for _ in range(8):                                                  # more than the cap, one after another
             self.assertEqual(self.get("/api/gate/state")[0], 200)
+
+
+class TestDamagedRecentsAndSettings(tw.Base):
+    """Web F10: a stored value of the wrong shape used to answer 500 from then on."""
+
+    def setUp(self):
+        super().setUp()
+        self.first_run()
+        self.known = self.make_luggage("known.lug")
+
+    def store(self, name, text):
+        reply = self.app._webui_call("secrets.set", {"name": name, "text": text})
+        self.assertTrue(reply["ok"], reply)
+
+    def test_any_stored_recents_value_leaves_the_list_usable(self):
+        bad_items = ['{"path": "/x", "last_used": "soon"}', '{"path": "/x", "last_used": 1e999}',
+                     '{"path": "/x", "last_used": NaN}', '{"path": "/x", "last_used": []}',
+                     '{"path": "/x", "last_used": null}', '{"path": 5}', '7', 'null', '"text"', '[]']
+        values = ['{"a": 1}', "7", "null", "true", '"text"', "not json", "[" * 200000,
+                  "[" + ", ".join(bad_items) + "]"]
+        for value in values:
+            with self.subTest(value=value[:40]):
+                self.store(web.RECENTS_SECRET, value)
+                self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
+                self.assertEqual(self.ok("/api/recents.pin", {"path": "/y"}), [])
+                self.ok("/api/recents.add", {"path": self.known})
+                self.assertEqual([i["path"] for i in self.ok("/api/recents.delete", {"path": "/y"})], [self.known])
+
+    def test_good_entries_survive_next_to_bad_ones(self):
+        good = {"path": self.known, "pinned": True, "last_used": 12, "empty": False}
+        self.store(web.RECENTS_SECRET, '[{"path": "/x", "last_used": "soon"}, ' + json.dumps(good) + ']')
+        self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [good])
+
+    def test_a_huge_number_in_the_settings_is_clamped(self):
+        huge = 10 ** 400
+        self.assertAlmostEqual(self.ok("/api/settings.set", {"key": "column_split", "value": huge})["column_split"],
+                               2 / 3, places=3)
+        self.store(web.SETTINGS_SECRET, '{"column_split": -%d}' % huge)
+        self.assertAlmostEqual(self.ok("/api/settings.get", {})["column_split"], 1 / 3, places=3)
+
+
+class TestLogAndHeaders(tw.Base):
+
+    def raw(self, request: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", self.port), timeout=20) as sock:
+            sock.sendall(request)
+            reply = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return reply
+                reply += chunk
+
+    def assertCleanLog(self):
+        log = self.app._log.getvalue()
+        for line in log.split("\n"):
+            self.assertTrue(all(" " <= c <= "~" for c in line), repr(line))
+            self.assertLessEqual(len(line), web.LOG_LINE_MAX + len("gui: "))
+        return log
+
+    def test_control_characters_of_the_client_never_reach_the_log(self):
+        """Web F11: the path and the method name are the client's own strings."""
+        self.first_run()
+        host = f"Host: 127.0.0.1:{self.port}\r\n".encode()
+        self.raw(b"GET /x\x1b[2J\x1b[31mFAKE\x07\x9b?q=1 HTTP/1.0\r\n" + host + b"\r\n")
+        self.raw(b"G\x1bT /y HTTP/1.0\r\n" + host + b"\r\n")
+        self.raw(b"\x1b[31mrubbish\r\n\r\n")
+        reply = self.raw(b"GET //[\x1b HTTP/1.0\r\n" + host + b"\r\n")
+        self.assertTrue(reply.startswith(b"HTTP/1.0 "), reply[:80])
+        self.raw(b"POST /api/evil\x1b[2J" + b"m" * 5000 + b" HTTP/1.0\r\n" + host
+                 + f"Origin: http://127.0.0.1:{self.port}\r\nAuthorization: Bearer {self.token}\r\n".encode()
+                 + b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+        log = self.assertCleanLog()
+        self.assertIn("GET /x?[2J?[31mFAKE??", log)
+        self.assertIn("evil?[2J", log)
+
+    def test_the_policy_frames_nothing_and_names_the_worker_source(self):
+        """Web F14."""
+        _, _, response = self.get("/")
+        policy = response.getheader("Content-Security-Policy").split("; ")
+        self.assertIn("frame-src 'none'", policy)
+        self.assertIn("worker-src 'self'", policy)
+        self.assertNotIn("blob:", "; ".join(policy))
+
+
+class TestSmallerDefects(tw.Base):
+    """Web F17."""
+
+    def test_find_luggages_works_with_the_file_system_root(self):
+        with open(os.path.join(self.root, "a.lug"), "wb"):
+            pass
+        with unittest.mock.patch.object(web.os, "walk", return_value=[(self.root, [], ["a.lug"])]):
+            found = web.find_luggages("/")
+        self.assertEqual([item["path"] for item in found], [os.path.join(self.root, "a.lug")])
+
+    def test_no_gui_luggage_in_a_directory_of_another_user(self):
+        someone_else = os.getuid() + 1
+        with unittest.mock.patch.object(web.os, "getuid", return_value=someone_else):
+            status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": tw.WEBUI_PASS})
+        self.assertEqual((status, reply["error"]["code"]), (400, "unsafe_directory"), reply)
+        self.assertNotIn(self.dir, json.dumps(reply))                  # the gate is public
+        self.assertFalse(os.path.exists(self.webui_path))
+
+    def test_reading_a_text_file_refuses_what_could_block(self):
+        self.first_run()
+        fifo = os.path.join(self.root, "fifo")
+        os.mkfifo(fifo)
+        link = os.path.join(self.root, "link")
+        os.symlink(fifo, link)
+        for path in (fifo, link, self.root, "/dev/null", "/no/such/file", "a\0b"):
+            with self.subTest(path=path):
+                status, reply, _ = self.post("/api/disk.read_text", {"path": path})
+                self.assertEqual((status, reply["error"]["code"]), (400, "io_error"), reply)
+        text = os.path.join(self.root, "t.txt")
+        with open(text, "w") as handle:
+            handle.write("hello")
+        os.symlink(text, link + "2")                                    # links to regular files are followed
+        self.assertEqual(self.ok("/api/disk.read_text", {"path": link + "2"}), {"text": "hello"})
+
+    def test_chooser_parameters_of_the_wrong_type_are_bad_params(self):
+        self.first_run()
+        with unittest.mock.patch.object(web.subprocess, "run", side_effect=AssertionError("chooser run")):
+            for method in ("disk.choose_file", "disk.choose_files", "disk.choose_folder"):
+                for key in ("start", "title", "save_name"):
+                    if key == "save_name" and method != "disk.choose_file":
+                        continue
+                    for value in (5, ["x"], {"a": 1}, True, "a\0b"):
+                        with self.subTest(method=method, key=key, value=value):
+                            status, reply, _ = self.post("/api/" + method, {key: value})
+                            self.assertEqual((status, reply["error"]["code"]), (400, "bad_params"), reply)
 
 
 if __name__ == "__main__":

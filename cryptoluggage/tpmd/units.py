@@ -277,6 +277,46 @@ def tools_install_command(os_release: "dict | None" = None, which=None) -> "list
     return None
 
 
+# Run by the install script just before it changes the first of the broker's files. The broker is stopped first, so that
+# an old daemon never runs beside new files and its socket cannot start one half-way through; from here on, a failure
+# must not leave the socket down without saying so.
+_STOP_BEFORE_INSTALL = """\
+# The broker is stopped before its files change. If anything fails from here on, this script says so, starts the socket
+# again if it was running, and says whether it is running now.
+SOCKET_WAS_ACTIVE=no
+if systemctl is-active --quiet cryptoluggage-tpmd.socket; then SOCKET_WAS_ACTIVE=yes; fi
+report_failure() {
+    status=$?
+    trap - EXIT
+    set +e    # every step below runs even if one fails (a message to a terminal that is gone, say)
+    if [ "$status" -ne 0 ]; then
+        echo "cryptoluggage-tpmd: the installation FAILED (exit status $status)." >&2
+        if [ "$SOCKET_WAS_ACTIVE" = yes ]; then
+            systemctl daemon-reload || true
+            systemctl start cryptoluggage-tpmd.socket || true
+        fi
+        if systemctl is-active --quiet cryptoluggage-tpmd.socket; then
+            echo "The broker socket is running, but the installation is incomplete and its files may be partly old and partly new: fix the error above and run 'cl tpm install' again." >&2
+        else
+            echo "WARNING: the broker socket is NOT running, so TPM keyslots cannot be opened through it: fix the error above and run 'cl tpm install' again." >&2
+        fi
+    fi
+    exit "$status"
+}
+trap report_failure EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Both in one command, so that the socket cannot start the old daemon again in between. On a first install there is
+# nothing to stop and this command fails, which is fine: what matters is that neither unit is active afterwards.
+systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service 2>/dev/null || true
+if systemctl is-active --quiet cryptoluggage-tpmd.socket cryptoluggage-tpmd.service; then
+    echo "Could not stop the running broker: none of its files were changed." >&2
+    exit 1
+fi
+"""
+
+
 def build_install_script(invoking_user: str, device_group: str,
                          tools_install_argv: "list | None" = None) -> str:
     """The full root-run install script - one string, no live path reference outside the fixed
@@ -321,6 +361,10 @@ def build_install_script(invoking_user: str, device_group: str,
         # failed here with "No such file or directory". Every directory a later line installs
         # into is created explicitly, up front.
         "install -d -m 0755 /etc/sysusers.d /etc/systemd/system",
+        "",
+        # After the tpm2-tools step, which can take long or fail: the running broker is left alone until here.
+        *_STOP_BEFORE_INSTALL.splitlines(),
+        "",
     ]
 
     for installed_name, content in payload.items():
@@ -346,10 +390,8 @@ def build_install_script(invoking_user: str, device_group: str,
         "systemd-sysusers /etc/sysusers.d/cryptoluggage-tpmd.conf",
         "systemctl daemon-reload",
         "systemctl enable cryptoluggage-tpmd.socket",
-        # On a reinstall `enable --now` would leave the active socket and a running daemon as they are. Both are stopped
-        # in one command (so the socket cannot start the old daemon again in between) and the socket is started anew:
-        # the next request starts the new code under the new units.
-        "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service",
+        # Both units were stopped above (on a reinstall `enable --now` would have left the active socket and a running
+        # daemon as they were): the next request starts the new code under the new units.
         "systemctl start cryptoluggage-tpmd.socket",
         "echo 'Installed. Log out and back in (or run: newgrp "
         + shlex.quote(CLIENT_GROUP) + ") before using the TPM keyslot.'",

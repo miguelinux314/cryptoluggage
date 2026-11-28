@@ -1827,16 +1827,54 @@ class TestUnitsHardening(unittest.TestCase):
             self.assertEqual(script.splitlines().count(line), 1)
         self.assertTrue(units.build_root_bootstrap(install)[3].startswith(f"set -eu; {line}; "))
 
+    _STOP = "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service 2>/dev/null || true"
+
     def test_a_reinstall_replaces_a_running_daemon(self):
-        """Core F8: both units are stopped (together, so the socket cannot revive the old daemon) before the socket
-        is started again, after the new files and units are in place."""
+        """Core F8 and re-review R2: both units are stopped (together, so the socket cannot revive the old daemon)
+        before the first file is installed, and the socket is started once the new files and units are in place."""
         script = units.build_install_script("testuser", "tss").splitlines()
-        expected = ["systemctl daemon-reload", "systemctl enable cryptoluggage-tpmd.socket",
-                    "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service",
-                    "systemctl start cryptoluggage-tpmd.socket"]
-        self.assertEqual([l for l in script if l.startswith("systemctl ")], expected)
-        last_install = max(i for i, l in enumerate(script) if l.startswith("install -m "))
-        self.assertGreater(script.index(expected[0]), last_install)
+        after = ["systemctl daemon-reload", "systemctl enable cryptoluggage-tpmd.socket",
+                 "systemctl start cryptoluggage-tpmd.socket"]
+        self.assertEqual([l for l in script if l.startswith("systemctl ")], [self._STOP] + after)
+        installs = [i for i, l in enumerate(script) if l.startswith("install -m ")]
+        self.assertLess(script.index(self._STOP), installs[0])
+        self.assertGreater(script.index(after[0]), installs[-1])
+
+    def test_nothing_is_installed_while_the_old_broker_is_still_active(self):
+        """Re-review R2: the stop may fail (a first install has nothing to stop), so what is checked is the result."""
+        script = units.build_install_script("testuser", "tss").splitlines()
+        stop = script.index(self._STOP)
+        self.assertEqual(
+            script[stop + 1],
+            "if systemctl is-active --quiet cryptoluggage-tpmd.socket cryptoluggage-tpmd.service; then")
+        self.assertEqual(script[stop + 3].strip(), "exit 1")
+        self.assertEqual(script[stop + 4], "fi")
+
+    def test_a_failure_after_the_stop_does_not_leave_the_socket_down_silently(self):
+        """Re-review R2. The script is never run here: this pins where the handler is armed and what it does."""
+        script = units.build_install_script("testuser", "tss", ["apt-get", "install", "-y", "tpm2-tools"])
+        lines = script.splitlines()
+        # Asked before the stop, and the handler is armed before it too.
+        was_active = "if systemctl is-active --quiet cryptoluggage-tpmd.socket; then SOCKET_WAS_ACTIVE=yes; fi"
+        for earlier in ("SOCKET_WAS_ACTIVE=no", was_active, "trap report_failure EXIT"):
+            self.assertLess(lines.index(earlier), lines.index(self._STOP), earlier)
+        # A failing package installation happens while the broker is still untouched.
+        self.assertLess(lines.index("apt-get install -y tpm2-tools"), lines.index("SOCKET_WAS_ACTIVE=no"))
+        # An interrupted run goes through the same handler.
+        for signal_line in ("trap 'exit 129' HUP", "trap 'exit 130' INT", "trap 'exit 143' TERM"):
+            self.assertIn(signal_line, lines)
+        handler = script[script.index("report_failure() {"):script.index("\n}\n")]
+        # Nothing in the handler, not even a message that cannot be written, may stop it before the socket is restarted.
+        self.assertLess(handler.index("set +e"), handler.index("echo "))
+        self.assertLess(handler.index('if [ "$SOCKET_WAS_ACTIVE" = yes ]'),
+                        handler.index("systemctl start cryptoluggage-tpmd.socket || true"))
+        self.assertLess(handler.index("systemctl start cryptoluggage-tpmd.socket || true"),
+                        handler.index("WARNING: the broker socket is NOT running"))
+        for text in ("installation FAILED", "run 'cl tpm install' again", 'exit "$status"'):
+            self.assertIn(text, handler)
+        # Nothing later replaces or removes the handler.
+        self.assertEqual([l.strip() for l in lines if l.strip().startswith("trap ") and "EXIT" in l],
+                         ["trap - EXIT", "trap report_failure EXIT"])
 
     def test_the_unit_carries_the_hash_of_the_embedded_payload(self):
         """Core F9."""

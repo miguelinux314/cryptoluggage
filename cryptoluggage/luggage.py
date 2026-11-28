@@ -92,16 +92,25 @@ class SymlinkRefusedError(Exception):
         self.path, self.resolved = path, resolved
 
 
-def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600) -> int:
+def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600, regular_only: bool = False) -> int:
     """Open `path` for writing plaintext and return the file descriptor. The file lands exactly at `path`, never where a
     symbolic link planted there points: a link as the LAST component is refused (SymlinkRefusedError), also when it
     appears between our check and the open (O_NOFOLLOW). Without `overwrite` the open is O_EXCL, so the existence check and
-    the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual."""
+    the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual.
+
+    With `regular_only`, writing over anything but a regular file is refused (OSError) without waiting: opening a FIFO
+    for writing otherwise blocks until somebody reads it."""
     if os.path.islink(path):
         raise SymlinkRefusedError(path, os.path.realpath(path))
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | (os.O_TRUNC if overwrite else os.O_EXCL)
+    if regular_only:
+        flags |= getattr(os, "O_NONBLOCK", 0)              # no effect on a regular file
     try:
-        return os.open(path, flags, mode)
+        fd = os.open(path, flags, mode)
+        if regular_only and not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        return fd
     except FileExistsError:
         try:
             planted = stat.S_ISLNK(os.lstat(path).st_mode)      # O_EXCL also fails on a link planted after the check
@@ -113,6 +122,8 @@ def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600) -
     except OSError as ex:
         if ex.errno == errno.ELOOP:
             raise SymlinkRefusedError(path, os.path.realpath(path))
+        if regular_only and ex.errno == errno.ENXIO:       # a FIFO that nobody is reading
+            raise OSError(errno.ENXIO, "not a regular file", path) from ex
         raise
 
 
@@ -3637,11 +3648,21 @@ class Luggage:
         physical device is the one behind slot N" without trusting any plaintext identifier.
         The unwrapped key is compared against this Luggage's actual master key in constant
         time, so this never leaks, by timing, how much of a candidate key matched.
+
+        For a security-key factor, one call is one operation of its PIN-rejection memory (see
+        Fido2Interaction): a rejection that an earlier open left on a reused interaction does not
+        refuse this call. A caller that tries a second factor for the same look-up (the other
+        FIDO2 mode) makes it with after=<the first factor>, and then a PIN the key has just
+        rejected is not offered again.
         """
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to match a factor "
                 "against.")
+        interaction = getattr(factor, "interaction", None)
+        if interaction is not None and getattr(factor, "after", None) is None:
+            from .fido2_keyslot import start_pin_attempts      # imports nothing of the fido2 package
+            start_pin_attempts(interaction)
         current = self._raw_master_key_bytes()
         has_post_check = self._factor_has_post_check(factor)
         slots = self._v2_read_keyslots()
@@ -4157,7 +4178,8 @@ class Luggage:
     def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
                 accept_rollback: bool = False, update_rollback_detector: bool = True,
                 try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-                fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None):
+                fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None,
+                _rewrite_legacy_params: bool = True):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string). None is only
@@ -4207,6 +4229,9 @@ class Luggage:
           check_rollback_detector() (a non-mutating, read-only primitive) without this open
           itself updating it, e.g. `cl info --check`, which is meant to stay read-only even
           when it asks for a passphrase.
+        :param _rewrite_legacy_params: internal, for `cl open --legacy`. False leaves the pickled parameters on disk
+          after a legacy open, for a caller that goes straight on to upgrade_format(): that replaces them in the same
+          transaction as everything else, so an upgrade that is refused or fails has changed nothing.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
         :raises PossibleRollbackDetected: see accept_rollback above.
         """
@@ -4290,7 +4315,7 @@ class Luggage:
             self.tpm_os_incompatible_slot_ids = self._check_tpm_os_compatibility()
 
         # If opened in legacy mode, immediately save to upgrade to the new format
-        if legacy:
+        if legacy and _rewrite_legacy_params:
             self._save_params(self.params, self.db_conn, db_cursor=None)
             print("The Luggage has been updated to use the non-legacy format. "
                   "You won't need to use the --legacy option again for this Luggage.")

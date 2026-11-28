@@ -23,6 +23,7 @@ import json
 import os
 import queue
 import re
+import stat
 import sys
 import threading
 import traceback
@@ -865,7 +866,7 @@ class Server:
             self.emit({"event": "info", "text": "Verifying that it opens the Luggage on its own..."})
             if fido:
                 interaction.phase = "verify"
-                factor = self._fido2_factor(interaction)
+                factor = self._fido2_factor(interaction, device=device)     # the key that was checked and enrolled
                 lug = Luggage(path=path, passphrase=None, try_fido2=True, try_tpm=False,
                               fido2_interaction=interaction, fido2_device=factor.device())
                 interaction.acknowledge_touch()
@@ -1382,9 +1383,10 @@ class Server:
         lug = self._lug()
         interaction = EventInteraction(self)
         _, device = self._gated_key(interaction)
-        found = None
+        found = factor = None
         for uv in ("discouraged", "required"):
-            found = lug.find_keyslot_for_factor(self._fido2_factor(interaction, device=device, uv=uv))
+            factor = self._fido2_factor(interaction, device=device, uv=uv, after=factor)    # one look-up, one wrong PIN
+            found = lug.find_keyslot_for_factor(factor)
             if found is not None:
                 break
         if found is None and interaction.pin_was_needed:
@@ -1394,8 +1396,16 @@ class Server:
     # ---- signing ---------------------------------------------------------------------------------
     @staticmethod
     def _read_bytes(path) -> bytes:
-        with open(os.path.expanduser(path), "rb") as f:
-            return f.read()
+        """A regular file's content. Links are followed. Anything else is refused: reading a FIFO would hold the request
+        until somebody wrote to it, so it is opened without blocking and looked at before reading."""
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ServeError("io_error", f"Cannot read {path!r}: it is not a regular file.")
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                return f.read()
+        finally:
+            os.close(fd)
 
     def sign_sign(self, virtual_path=None, disk_path=None, signature_path=None, overwrite=False):
         """Sign a file. With `signature_path` the record is also written there (JSON, like `cl sign`); an existing file is
@@ -1414,7 +1424,7 @@ class Server:
         if signature_path is not None:
             path = os.path.expanduser(signature_path)
             try:
-                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644)
+                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644, regular_only=True)
             except OverwriteRefuseError:
                 raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
             except SymlinkRefusedError as ex:

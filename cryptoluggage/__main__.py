@@ -1862,8 +1862,10 @@ def _find_fido2_slot(luggage, interaction, prefer_pin: bool = False):
     second (or the other way round with prefer_pin), or None. Raises what find_keyslot_for_factor
     raises."""
     modes = ("required", "discouraged") if prefer_pin else ("discouraged", "required")
+    factor = None
     for uv in modes:
-        found = luggage.find_keyslot_for_factor(Fido2Factor(interaction=interaction, uv=uv))
+        factor = Fido2Factor(interaction=interaction, uv=uv, after=factor)      # after: one look-up, one wrong PIN
+        found = luggage.find_keyslot_for_factor(factor)
         if found is not None:
             return found
     return None
@@ -4326,7 +4328,9 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
                 legacy=legacy,
                 try_fido2=False,
                 try_tpm=False,
-                update_rollback_detector=update_rollback_detector)
+                update_rollback_detector=update_rollback_detector,
+                # The upgrade below replaces pickled parameters itself, so that a refused one has written nothing.
+                _rewrite_legacy_params=not old_format)
             working.unlocked()
         if old_format:
             _upgrade_opened_luggage(luggage, passphrase)

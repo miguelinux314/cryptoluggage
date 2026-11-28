@@ -65,6 +65,30 @@ class GuiKeyBase(tw.Base):
         return path
 
 
+class TestHardwareOnlyCreationKeepsItsKey(GuiKeyBase):
+    """Re-review R5: the key that was checked and enrolled is the one that verifies the new Luggage; the connected keys
+    are not listed again."""
+
+    def test_a_second_key_plugged_in_before_the_verification_changes_nothing(self):
+        for kind in ("fido2-nopin", "fido2-pin"):
+            with self.subTest(kind=kind):
+                key = FakeCtap2Device(product_name="Key A", pin=PIN)
+                other = FakeCtap2Device(product_name="Key B", pin=PIN, aaguid=b"\x02" * 16)
+                plugged = [key]
+                server = serve.Server(None, None, fido2_device_source=lambda: list(plugged), log=io.StringIO())
+
+                def emit(event):
+                    if event.get("text", "").startswith("Verifying"):
+                        plugged.insert(0, other)
+                server.emit = emit
+                path = os.path.join(self.root, f"{kind}.lug")
+                lug = server._create_hardware_only(path, kind, pin=PIN)
+                self.addCleanup(lug.close)
+                self.assertEqual(plugged, [other, key])         # the second key did appear
+                self.assertEqual([slot["type"] for slot in lug.list_keyslots()], ["fido2"])
+                self.assertEqual((other.touch_count, other.get_assertion_count, other.pin_retries), (0, 0, 8))
+
+
 class TestPinRetryGate(GuiKeyBase):
     """With two or fewer PIN attempts left, or a key that wants a power cycle, the GUI sends it no PIN."""
 

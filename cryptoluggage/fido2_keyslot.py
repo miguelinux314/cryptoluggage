@@ -182,11 +182,15 @@ class Fido2Interaction:
     never prompts and never blocks: a library/API caller must never be silently blocked on
     an invisible PIN prompt. Only the CLI/TUI ever injects a real one.
 
-    One object is shared by every factor of one open (or of one enrolment), which is how `pin_rejected` stops all of them.
+    One object is shared by every factor of one operation, which is how `pin_rejected` stops all of them. An operation is
+    one open of a Luggage, one enrolment (enroll_or_reuse_credential, enrol_credential) or one look-up
+    (Luggage.find_keyslot_for_factor; a factor made with after= continues the look-up of that earlier factor). The same
+    object may be used again for the next operation, but not by two operations at the same time.
     """
 
-    # Set by any factor when the key rejects a PIN: from then on no factor sharing this object does anything that would
-    # offer a PIN again (each offer costs one of the key's few retries). Cleared when a new open or enrolment starts.
+    # Set by any factor when the key rejects a PIN: from then on, in this operation, no factor sharing this object does
+    # anything that would offer a PIN again (each offer costs one of the key's few retries). It stays set after the
+    # operation ends, until the next one starts (start_pin_attempts): a factor used directly in between still obeys it.
     pin_rejected = False
 
     def prompt_up(self) -> None:
@@ -207,10 +211,21 @@ _Candidate = namedtuple("_Candidate", ["output1", "output2", "uv"])
 _PIN_REJECTION_CODES = ("PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED")
 
 
+def _set_pin_rejected(interaction, rejected: bool) -> None:
+    """The only writer of Fido2Interaction.pin_rejected. An interaction is duck-typed: one that cannot take the attribute
+    must not turn the start of an operation, or the report of a rejected PIN, into an AttributeError. (Its factors are
+    then stopped only through after=.)"""
+    try:
+        interaction.pin_rejected = rejected
+    except (AttributeError, TypeError):
+        pass
+
+
 def start_pin_attempts(interaction) -> None:
-    """A new open or enrolment begins with this interaction: forget a PIN rejection recorded by an earlier one."""
+    """A new operation (see Fido2Interaction) begins with this interaction: forget a PIN rejection recorded by an earlier
+    one."""
     if interaction is not None:
-        interaction.pin_rejected = False
+        _set_pin_rejected(interaction, False)
 
 
 class _Cancellation:
@@ -468,7 +483,7 @@ class Fido2Factor(AEADKeyslotFactor):
         if not any(name in str(detail) for name in _PIN_REJECTION_CODES):
             return
         self.pin_rejected = True
-        self.interaction.pin_rejected = True
+        _set_pin_rejected(self.interaction, True)
         forget_pin = getattr(self.interaction, "reject_pin", None)
         if forget_pin is not None:
             forget_pin()

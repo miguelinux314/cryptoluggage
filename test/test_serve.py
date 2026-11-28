@@ -400,6 +400,59 @@ class TestPassphraseLuggage(Base):
         c.ok("sign.sign", disk_path=data, signature_path=resolved)
         self.assertTrue(c.ok("sign.verify", disk_path=data, signature_path=resolved)["valid"])
 
+    def _err_without_hanging(self, client, fifo, method, **params):
+        """client.err(), but a server stuck on `fifo` fails the test instead of stalling the run."""
+        stuck = threading.Event()
+
+        def unstick():
+            stuck.set()
+            os.close(os.open(fifo, os.O_RDWR | os.O_NONBLOCK))       # lets a blocked open (and read) go on
+
+        watchdog = threading.Timer(20, unstick)
+        watchdog.start()
+        try:
+            return client.err(method, **params)
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            self.assertFalse(stuck.is_set(), f"{method} hung on a FIFO: {sorted(params)}")
+
+    def test_signing_and_verifying_never_wait_for_a_fifo(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        data = os.path.join(self.dir, "data.bin")
+        with open(data, "wb") as f:
+            f.write(b"sign me")
+        record = c.ok("sign.sign", disk_path=data)
+        fifo = os.path.join(self.dir, "pipe")
+        os.mkfifo(fifo)
+        through_link = os.path.join(self.dir, "link-to-pipe")
+        os.symlink(fifo, through_link)
+        for method, params in (("sign.sign", {"disk_path": fifo}),
+                               ("sign.sign", {"disk_path": through_link}),
+                               ("sign.sign", {"disk_path": data, "signature_path": fifo, "overwrite": True}),
+                               ("sign.verify", {"disk_path": fifo, "record": record}),
+                               ("sign.verify", {"disk_path": data, "signature_path": fifo})):
+            with self.subTest(method=method, params=sorted(params)):
+                error = self._err_without_hanging(c, fifo, method, **params)
+                self.assertEqual(error["code"], "io_error", error)
+                self.assertIn("not a regular file", error["message"])
+        self.assertEqual(self._err_without_hanging(c, fifo, "sign.sign", disk_path=data,
+                                                   signature_path=fifo)["code"], "exists")
+        # A FIFO that somebody is reading is not written into either.
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        error = self._err_without_hanging(c, fifo, "sign.sign", disk_path=data, signature_path=fifo, overwrite=True)
+        self.assertEqual(error["code"], "io_error", error)
+        self.assertIn(os.read(reader, 100), (b"",))
+        # Other things that are not files, and ordinary files as before.
+        for path in (self.dir, os.devnull):
+            self.assertEqual(c.err("sign.sign", disk_path=path)["code"], "io_error", path)
+        signature = data + ".cls"
+        c.ok("sign.sign", disk_path=data, signature_path=signature)
+        c.ok("sign.sign", disk_path=data, signature_path=signature, overwrite=True)
+        self.assertTrue(c.ok("sign.verify", disk_path=data, signature_path=signature)["valid"])
+
     def test_sign_verify_export_and_rollback(self):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)

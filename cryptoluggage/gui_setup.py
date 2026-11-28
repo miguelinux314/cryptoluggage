@@ -413,4 +413,8 @@ def main(argv) -> int:
     if not set_up_new(path):
         return 1
     print("A running `cl gui` uses it at once: reload its page. Otherwise start `cl gui`.")
+    from cryptoluggage import tray_service
+    hint = tray_service.restart_hint()
+    if hint:
+        print(hint)
     return 0

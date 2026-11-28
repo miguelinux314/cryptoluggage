@@ -3475,6 +3475,28 @@ class Main:
             return ex.code in (None, 0)
         return True
 
+    @autofire.method("tray-install", category="keyslots", surfaces="shell", hidden=True)
+    def tray_install(self, print_only: bool = False) -> bool:
+        """Run `cl gui` with its tray icon from login on, as a systemd user service (never sudo).
+
+        Sets up the GUI first (in the terminal) if it is not set up, or checks that the existing setup opens; then
+        writes, enables and starts the unit. On any failure it undoes what it did. Pass print_only=true to only
+        show what would be written and run.
+
+        :return: True if it succeeded (or was only printed); False otherwise.
+        """
+        from cryptoluggage import tray_service
+        return tray_service.install(print_only=parse_bool_flag(print_only)) == 0
+
+    @autofire.method("tray-uninstall", category="keyslots", surfaces="shell", hidden=True)
+    def tray_uninstall(self, print_only: bool = False) -> bool:
+        """Stop, disable and remove the user service that `tray install` made; the GUI's setup is kept.
+
+        :return: True if it succeeded (or was only printed); False otherwise.
+        """
+        from cryptoluggage import tray_service
+        return tray_service.uninstall(print_only=parse_bool_flag(print_only)) == 0
+
     @autofire.method("tpm-info", category="keyslots", surfaces="shell", hidden=True)
     def tpm_status(self):
         """Report which TPM access route this machine currently has (read-only).
@@ -4839,9 +4861,10 @@ def _main_rows() -> list:
               for name in _MAIN_GROUPS_ORDER]
     last = [("tpm", groups["tpm"].purpose[0].upper() + groups["tpm"].purpose[1:]),
             ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
+    interface = [("gui", "Open the web interface in your browser"), ("tray", "Run it in the background, with a tray icon")]
     return ([_box_header_row("Luggages")] + first + [_BOX_BLANK_ROW, _box_header_row("Secrets and files")]
             + middle + [_BOX_BLANK_ROW, _box_header_row("System")] + last
-            + [_BOX_BLANK_ROW, _box_header_row("Interface"), ("gui", "Open the web interface in your browser")])
+            + [_BOX_BLANK_ROW, _box_header_row("Interface")] + interface)
 
 
 def _logo_above_box(width: int) -> None:
@@ -4997,7 +5020,7 @@ def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> Non
             return (group.name, group.purpose[0].upper() + group.purpose[1:])
         rows = ([_box_header_row("Luggages"), _row("luggage"), _row("key"), _BOX_BLANK_ROW,
                  _box_header_row("Secrets and files")] + [_row(n) for n in _MAIN_GROUPS_ORDER]
-                + [_BOX_BLANK_ROW, _box_header_row("System"), _row("tpm"),
+                + [_BOX_BLANK_ROW, _box_header_row("System"), _row("tpm"), _row("tray"),
                                               ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"]),
                                               ("quit", "Close the luggage and leave the prompt")])
         sections_subheader = ""
@@ -5350,12 +5373,24 @@ def _build_invocation_parser():
     tpm_uninstall_parser.add_argument(
         "--print-only", action="store_true", default=False, dest="print_only",
         help="Print the script and do nothing else.")
+    tray_parsers = {}
+    for name, words, description in (
+            ("tray-install", "install", "Run cl gui with its tray icon from login on, as a systemd user service (no "
+             "sudo). Sets up the GUI first if needed, or checks that its setup opens; on any failure it undoes what it "
+             "did."),
+            ("tray-uninstall", "uninstall", "Stop, disable and remove the user service made by cl tray install. The "
+             "GUI's setup is kept.")):
+        tray_parsers[name] = invocation_subparsers.add_parser(name, prog=f"cl tray {words}", description=description)
+        tray_parsers[name].add_argument(
+            "--print-only", action="store_true", default=False, dest="print_only",
+            help="Show what would be written and run, and change nothing.")
     autofire.raise_usage_errors(invocation_parser)
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
         "sign-verify": sign_verify_parser,
         "tpm-install": tpm_install_parser, "tpm-info": tpm_status_parser,
         "tpm-uninstall": tpm_uninstall_parser,
+        **tray_parsers,
     }
 
 
@@ -5446,10 +5481,11 @@ def __main__():
                     [("--config-home", "The configuration directory to use instead of XDG_CONFIG_HOME or ~/.config.")])
                 sys.exit(0)
             _print_command_help_box(
-                "cl gui [--no-browser] [--no-tray] [<luggage_path>]",
+                "cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]",
                 "Open the web interface in your browser. The first time, it is set up here in the terminal "
                 "(also: cl gui setup).",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
+                 ("--no-idle-exit", "Do not stop after 30 minutes without use (the tray service does this)."),
                  ("--no-browser", "Only print the address; do not open the browser."),
                  ("--no-tray", "No tray icon (green padlock: GUI closed, orange: open; a click opens the page). "
                                "Also off when CRYPTOLUGGAGE_NO_TRAY is set.")])
@@ -5688,6 +5724,10 @@ def __main__():
     elif options.command == "tpm-uninstall":
         _cli_tpm_uninstall(print_only=options.print_only)
         sys.exit(0)
+    elif options.command in ("tray-install", "tray-uninstall"):
+        from cryptoluggage import tray_service
+        run = tray_service.install if options.command == "tray-install" else tray_service.uninstall
+        sys.exit(run(print_only=options.print_only))
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

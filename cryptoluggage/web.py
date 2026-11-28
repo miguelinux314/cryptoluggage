@@ -462,6 +462,8 @@ class App:
         return True
 
     def should_stop(self) -> bool:
+        if self.server_idle is None:              # run as a service (--no-idle-exit): it stays, sessions still expire
+            return False
         return self.clock() - self.last_request > self.server_idle and not self._session_busy()
 
     # ---- which web UI luggage is on the disk -----------------------------------------------------
@@ -1547,14 +1549,20 @@ class TrayLink:
     """The tray icon of `cl gui`, run as a small helper process (cryptoluggage/trayicon/tray.py, under the system
     interpreter: python3-gi is not in a virtual environment) that this process feeds: a green padlock while the GUI is closed
     (locked, no session), an orange one while it is open (unlocked). Clicking the icon opens `url` in the browser. A missing
-    helper, interpreter or tray never stops `cl gui`: the reason goes to stderr and there is just no icon.
-    `command` replaces the helper's command line (tests)."""
+    helper, interpreter or tray never stops `cl gui`: the reason goes to stderr and there is just no icon. A helper
+    that stops is started again, so the icon comes back; after RESTART_DELAYS has been used up without one staying
+    up for STABLE_SECONDS, that is given up. `command` replaces the helper's command line (tests)."""
     POLL_SECONDS = 1.0
+    RESTART_DELAYS = (2, 10, 30, 60, 300)
+    STABLE_SECONDS = 600
 
     def __init__(self, app, url, command=None):
         self.app, self.url, self.command = app, url, command
         self.process = None
         self._thread = None
+        self._pass_state = False
+        self._stopped = False
+        self._process_lock = threading.Lock()
 
     def state(self) -> str:
         return "open" if self.app.session_active else "closed"
@@ -1562,38 +1570,63 @@ class TrayLink:
     def start(self) -> bool:
         if os.environ.get("CRYPTOLUGGAGE_NO_TRAY"):
             return False
-        command = self.command
-        if command is None:
+        if self.command is None:
             python = SYSTEM_PYTHON if os.path.exists(SYSTEM_PYTHON) else shutil.which("python3")
             if not python or not os.path.exists(TRAY_SCRIPT):
                 return False
-            command = [python, TRAY_SCRIPT, "--url", self.url, "--state", self.state()]
-        try:
-            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-        except OSError as ex:
-            print(f"cl gui: no tray icon ({ex})", file=sys.stderr)
+            self.command = [python, TRAY_SCRIPT, "--url", self.url]
+            self._pass_state = True
+        if not self._launch():
             return False
         self._thread = threading.Thread(target=self._feed, name="tray-feed", daemon=True)
         self._thread.start()
         return True
 
+    def _launch(self) -> bool:
+        command = self.command + (["--state", self.state()] if self._pass_state else [])
+        with self._process_lock:
+            if self._stopped:
+                return False
+            try:
+                self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+            except OSError as ex:
+                print(f"cl gui: no tray icon ({ex})", file=sys.stderr)
+                return False
+        return True
+
     def _feed(self) -> None:
-        last = None
+        last, failures, started = None, 0, time.monotonic()
         while not self.app.stop_requested.wait(self.POLL_SECONDS):
-            if self.process.poll() is not None:
-                print("cl gui: the tray icon helper stopped (is python3-gi installed for /usr/bin/python3?)", file=sys.stderr)
+            process = self.process
+            if process is None:
                 return
+            if process.poll() is not None:
+                if time.monotonic() - started >= self.STABLE_SECONDS:
+                    failures = 0
+                if failures >= len(self.RESTART_DELAYS):
+                    print("cl gui: the tray icon helper keeps stopping; no tray icon (is python3-gi installed for "
+                          "/usr/bin/python3?)", file=sys.stderr)
+                    return
+                delay = self.RESTART_DELAYS[failures]
+                failures += 1
+                print(f"cl gui: the tray icon helper stopped; starting it again in {delay} s", file=sys.stderr)
+                if self.app.stop_requested.wait(delay) or not self._launch():
+                    return
+                last, started = None, time.monotonic()
+                continue
             current = self.state()
             if current != last:
                 try:
-                    self.process.stdin.write(current + "\n")
-                    self.process.stdin.flush()
+                    process.stdin.write(current + "\n")
+                    process.stdin.flush()
                 except (OSError, ValueError):
-                    return
+                    continue                    # it has just stopped: seen at the next look
                 last = current
 
     def stop(self) -> None:
-        process, self.process = self.process, None
+        with self._process_lock:
+            self._stopped = True
+            process, self.process = self.process, None
         if process is None:
             return
         try:
@@ -1603,7 +1636,7 @@ class TrayLink:
             process.kill()
 
 
-USAGE = "Usage: cl gui [--no-browser] [--no-tray] [<luggage_path>]  |  cl gui setup"
+USAGE = "Usage: cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]  |  cl gui setup"
 
 
 def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
@@ -1612,12 +1645,15 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         return gui_setup.main(argv[1:])
     open_browser = True
     tray = True
+    server_idle = SERVER_IDLE_SECONDS
     paths = []
     for arg in argv:
         if arg == "--no-browser":
             open_browser = False
         elif arg == "--no-tray":
             tray = False
+        elif arg == "--no-idle-exit":
+            server_idle = None
         elif arg.startswith("-"):
             print(f"Unknown option {arg!r}. {USAGE}")
             return 2
@@ -1626,7 +1662,7 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     if len(paths) > 1:
         print(USAGE)
         return 2
-    app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None)
+    app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None, server_idle=server_idle)
     if not os.path.exists(app.webui_path):
         # The server never creates it, so it is set up here, before there is a port for anybody to reach.
         if not gui_setup.is_interactive():

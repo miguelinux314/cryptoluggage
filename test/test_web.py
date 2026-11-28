@@ -1300,6 +1300,38 @@ class TestRemovalByHand(Base):
         self.assertEqual(state["reset_command"], gui_setup.reset_command(self.webui_path))
 
 
+class TestNoIdleExit(unittest.TestCase):
+    """--no-idle-exit (the user service): the server stays, the sessions still expire."""
+
+    def test_the_server_never_stops_by_itself_but_the_session_still_expires(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clock = FakeClock()
+            app = web.App(port=0, webui_path=os.path.join(directory, "cryptoluggage", "webui.lug"), root=directory,
+                          clock=clock, server_idle=None, log=io.StringIO())
+            os.makedirs(os.path.dirname(app.webui_path))
+            with open(app.webui_path, "wb"):
+                pass
+            app.sync_webui()
+            app._start_session()
+            clock.t += web.SESSION_IDLE_SECONDS + 1
+            self.assertTrue(app.expire_if_idle())
+            self.assertFalse(app.session_active)
+            clock.t += 100 * web.SERVER_IDLE_SECONDS
+            self.assertFalse(app.should_stop())
+
+    def test_the_option_reaches_the_server(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "m.lug")
+            _fast_create_new(path, bytearray(b"x")).close()
+            for argv, expected in (([], web.SERVER_IDLE_SECONDS), (["--no-idle-exit"], None)):
+                seen = []
+                with unittest.mock.patch("sys.stdout", io.StringIO()), \
+                        unittest.mock.patch.object(web.WebServer, "serve_forever",
+                                                   lambda server: seen.append(server.app.server_idle)):
+                    code = web.main(argv + ["--no-browser", "--no-tray"], port=free_port(), webui_path=path)
+                self.assertEqual((code, seen), (0, [expected]))
+
+
 class TestTrayLink(unittest.TestCase):
     """`cl gui` feeds its tray helper one word per line: open / closed, as the session starts and ends."""
 
@@ -1337,6 +1369,44 @@ class TestTrayLink(unittest.TestCase):
             finally:
                 app.stop_requested.set()
                 link.stop()
+
+    def test_a_helper_that_stops_is_started_again_with_the_current_state_and_not_for_ever(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log")
+            # notes that it started, then stops at once
+            fake = "import sys\nwith open(sys.argv[1], 'a') as out:\n    out.write('started\\n')\n"
+            app = web.App(port=0, webui_path=os.path.join(d, "webui.lug"), root=d, log=open(os.devnull, "w"))
+            link = web.TrayLink(app, "http://localhost:1/", command=[sys.executable, "-c", fake, log])
+            link.POLL_SECONDS = 0.02
+            link.RESTART_DELAYS = (0.02, 0.02, 0.02)
+            with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}), \
+                    unittest.mock.patch("sys.stderr", io.StringIO()) as err:
+                self.assertTrue(link.start())
+                try:
+                    link._thread.join(20)
+                    self.assertFalse(link._thread.is_alive())
+                finally:
+                    app.stop_requested.set()
+                    link.stop()
+            with open(log) as handle:
+                self.assertEqual(handle.read().split(), ["started"] * 4)           # once, and three more times
+            self.assertIn("keeps stopping", err.getvalue())
+            self.assertFalse(link._launch())                                       # nothing is started after stop()
+
+    def test_the_real_command_passes_the_current_state_each_time(self):
+        app = web.App(port=0, webui_path="/nonexistent/webui.lug", root="/tmp", log=open(os.devnull, "w"))
+        link = web.TrayLink(app, "http://localhost:1/")
+        commands = []
+        with unittest.mock.patch.object(web.subprocess, "Popen", side_effect=lambda command, **kw: commands.append(command)), \
+                unittest.mock.patch.object(web.threading, "Thread"), \
+                unittest.mock.patch.object(web.os.path, "exists", return_value=True), \
+                unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}):
+            self.assertTrue(link.start())
+            app.token = "x"
+            link._launch()
+        self.assertEqual([command[-2:] for command in commands], [["--state", "closed"], ["--state", "open"]])
+        self.assertEqual(commands[0][:-2], commands[1][:-2])
 
     def test_it_can_be_turned_off_and_a_missing_helper_is_not_fatal(self):
         app = web.App(port=0, webui_path="/nonexistent/webui.lug", root="/tmp", log=open(os.devnull, "w"))

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, and `sign`.
+"""The command-group layer: `secret`, `file`, `luggage`, `key`, `tpm`, `tray` and `sign`.
 
 This sits ON TOP of the vendored autofire registry (which is left untouched): a static table
 maps (group, subcommand[, subsubcommand]) to the canonical name a command is registered
@@ -156,6 +156,14 @@ GROUPS = (
         Sub(("info",), "tpm-info",
             "Report which TPM access route this machine has (read-only).",
             usage_shell="", usage_cli="", machine_level=True),
+    )),
+    Group("tray", "the web interface as a background service with a tray icon", (
+        Sub(("install",), "tray-install",
+            "Run cl gui with its tray icon from login on (a user service, no sudo).",
+            usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
+        Sub(("uninstall",), "tray-uninstall",
+            "Remove that user service; the GUI's setup is kept.",
+            usage_shell="[--print-only]", usage_cli="[--print-only]", machine_level=True),
     )),
     # `sign` and `verify` are commands of their own, each a group with only its own command (so
     # `cl sign <luggage> <file>` and `cl verify <file> <signature> ...`): all backed by the

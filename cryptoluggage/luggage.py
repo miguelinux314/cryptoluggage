@@ -2236,7 +2236,8 @@ class SecretsDict(sortedcontainers.SortedDict):
 class _ImportBatchState:
     """The pending part of an EncryptedFS._import_batch: files whose rows are in the open transaction."""
 
-    def __init__(self):
+    def __init__(self, max_files: float, max_bytes: float):
+        self.max_files, self.max_bytes = max_files, max_bytes
         self.reset()
 
     def reset(self):
@@ -2486,10 +2487,11 @@ class EncryptedFS(model.Dir):
     # --- importing many files ----------------------------------------------------------
 
     @contextlib.contextmanager
-    def _import_batch(self):
+    def _import_batch(self, single_transaction: bool = False):
         """format_version 2: group the file imports made inside into few transactions. Each carries up to
-        Luggage.v2_import_batch_files files or v2_import_batch_bytes of content, with ONE write of the central index
-        and of the file tree, instead of two and one per file: otherwise the cost of importing a folder grows with
+        Luggage.v2_import_batch_files files or v2_import_batch_bytes of content (no limit with single_transaction,
+        for a copy that is of no use unless it is complete), with ONE write of the central index and of the file tree,
+        instead of two and one per file: otherwise the cost of importing a folder grows with
         (files imported) x (files stored).
 
         If the block raises an Exception, the files imported before it stay (committed), as when each was committed on
@@ -2501,7 +2503,9 @@ class EncryptedFS(model.Dir):
         if luggage.params.format_version != 2 or luggage._v2_batch is not None:
             yield
             return
-        luggage._v2_batch = _ImportBatchState()
+        luggage._v2_batch = _ImportBatchState(
+            max_files=float("inf") if single_transaction else luggage.v2_import_batch_files,
+            max_bytes=float("inf") if single_transaction else luggage.v2_import_batch_bytes)
         try:
             try:
                 yield
@@ -2534,8 +2538,7 @@ class EncryptedFS(model.Dir):
             # Rows of this file may be pending without the index listing them: nothing of this batch may be committed.
             self._drop_import_batch()
             raise
-        if (len(batch.added) >= luggage.v2_import_batch_files
-                or batch.bytes >= luggage.v2_import_batch_bytes):
+        if len(batch.added) >= batch.max_files or batch.bytes >= batch.max_bytes:
             self._flush_import_batch()
 
     def _flush_import_batch(self) -> None:
@@ -5924,7 +5927,7 @@ class Luggage:
                 nodes = list(self.encrypted_fs.root.get_descendents(get_files=True,
                                                                     get_dirs=True))
                 read = self._v2_item_reader() if self.params.format_version == 2 else None
-                with copy.encrypted_fs._import_batch():
+                with copy.encrypted_fs._import_batch(single_transaction=True):
                     for node in sorted(nodes, key=lambda n: n.path):
                         if node is self.encrypted_fs.root:     # "/" taken as a path would make a folder named ""
                             continue

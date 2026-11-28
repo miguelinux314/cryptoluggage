@@ -52,6 +52,8 @@ import weakref
 import platformdirs
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 # Item 16 (rollback detector) reads/writes real files under the OS's per-user config directory
 # ($XDG_CONFIG_HOME/cryptoluggage, moved from $XDG_STATE_HOME on 2026-10-17) via platformdirs

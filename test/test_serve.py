@@ -571,7 +571,7 @@ class TestRealSubprocess(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         env = dict(os.environ, CRYPTOLUGGAGE_RUNTIME_DIR=self.dir, CRYPTOLUGGAGE_NO_TPM="1",
                    CRYPTOLUGGAGE_NO_FIDO2="1", XDG_STATE_HOME=os.path.join(self.dir, "state"),
-                   XDG_DATA_HOME=os.path.join(self.dir, "data"), PYTHONPATH=_REPO)
+                   XDG_DATA_HOME=os.path.join(self.dir, "data"), PYTHONPATH=isolated_env.child_pythonpath(_REPO))
         self.proc = subprocess.Popen([sys.executable, "-m", "cryptoluggage", "serve"], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         self.addCleanup(self._reap)

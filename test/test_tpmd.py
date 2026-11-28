@@ -32,6 +32,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 _MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-tpmd-test-anchors-")
 os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _MODULE_ANCHOR_DIR

@@ -26,6 +26,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 # Same isolation as test_hardening.py's own module-level setup: format_version 2 opens the
 # rollback detector, which writes to a real per-user config directory unless this is set -

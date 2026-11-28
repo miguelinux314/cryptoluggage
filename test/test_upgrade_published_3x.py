@@ -189,6 +189,62 @@ class TestUpgradePublished3x(unittest.TestCase):
                 luggage.close()
                 self.assertUpgraded(path)
 
+    # --- secrets that are not text (only the 3.x library could store them) ----------------------------
+
+    # label -> (name, value). format_version 2 holds text only: converting these gave a file that no longer opened
+    # (or, for a name, silently renamed the secret).
+    NOT_TEXT = {
+        "int": ("k", 42), "float": ("k", 1.5), "none": ("k", None), "bool": ("k", True),
+        "list": ("k", ["a", "b"]), "dict": ("k", {"a": "b"}), "tuple": ("k", ("a",)), "bytes": ("k", b"raw"),
+        "int name": (7, "text value"),
+    }
+
+    def _with_secret(self, fixture, name, value):
+        """A copy of the fixture that also holds secrets[name] = value, still format_version 1."""
+        path = self._copy(fixture)
+        with Luggage(path, PASSPHRASE, legacy=FIXTURES[fixture]) as luggage:
+            if not isinstance(name, str):             # the dict is sorted: such a name cannot sit among text names
+                for other in list(luggage.secrets):
+                    del luggage.secrets[other]
+            luggage.secrets[name] = value
+        return path
+
+    def test_upgrade_refuses_secrets_that_are_not_text_and_changes_nothing(self):
+        for label, (name, value) in self.NOT_TEXT.items():
+            with self.subTest(label):
+                path = self._with_secret("published_3.1.4.lug", name, value)
+                before = _sha256_file(path)
+                with Luggage(path, PASSPHRASE) as luggage:
+                    with self.assertRaises(InvalidLuggageParamsError) as caught:
+                        luggage.upgrade_format(PASSPHRASE)
+                    self.assertIn(repr(name), str(caught.exception))
+                    self.assertIn(type(name if label == "int name" else value).__name__, str(caught.exception))
+                    self.assertNotIn("text value", str(caught.exception))
+                self.assertEqual(_sha256_file(path), before)
+                with Luggage(path, PASSPHRASE) as luggage:
+                    self.assertEqual(luggage.params.format_version, 1)
+                    self.assertEqual(luggage.secrets[name], value)
+
+    def test_upgrade_works_once_the_secret_is_text(self):
+        path = self._with_secret("published_3.1.4.lug", "k", 42)
+        with Luggage(path, PASSPHRASE) as luggage:
+            del luggage.secrets["k"]
+            luggage.upgrade_format(PASSPHRASE)
+        self.assertUpgraded(path)
+
+    def test_cl_open_legacy_refuses_secrets_that_are_not_text_without_a_traceback(self):
+        for fixture in FIXTURES:
+            with self.subTest(fixture=fixture):
+                path = self._with_secret(fixture, "k", 42)
+                luggage, code, output = self._cli_open(path, legacy=True)
+                self.assertIsNone(luggage)
+                self.assertNotEqual(code, 0)
+                self.assertIn("Cannot upgrade", output)
+                self.assertIn("'k'", output)
+                with Luggage(path, PASSPHRASE) as still_old:
+                    self.assertEqual(still_old.params.format_version, 1)
+                    self.assertEqual(still_old.secrets["k"], 42)
+
 
 if __name__ == "__main__":
     unittest.main()

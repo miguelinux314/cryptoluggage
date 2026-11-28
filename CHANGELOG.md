@@ -2,6 +2,12 @@
 
 ## v4.0.1 - Under development
 
+### Security review fixes
+- Upgrading a format_version 1 Luggage that holds secrets which are not text (an int, a list, bytes, ... or a name that is
+  not a string; only the 3.x library could store them) is now refused before anything is written, naming the secrets. It used
+  to "succeed" and leave a file that no longer opened (a non-string name was silently turned into text). New test: luggages
+  written by the published 3.x releases upgrade intact.
+
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.
 

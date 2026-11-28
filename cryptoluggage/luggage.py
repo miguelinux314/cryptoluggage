@@ -5105,8 +5105,9 @@ class Luggage:
           upgrade, not minting new pbkdf2 key material from scratch. Must be True for
           kdf="pbkdf2" to be accepted at all. Emits a DeprecationWarning when used.
         :raises InvalidLuggageParamsError: if this Luggage is not at format_version 1,
-          new_format_version is not a supported upgrade target, or kdf="pbkdf2" is requested
-          without allow_pbkdf2=True.
+          new_format_version is not a supported upgrade target, kdf="pbkdf2" is requested
+          without allow_pbkdf2=True, or a secret's name or value is not a str (possible only
+          through the library; nothing is written, see _refuse_non_text_secrets).
         :raises BadPasswordOrCorruptedException: if passphrase does not match this Luggage.
         """
         if self.params.format_version != 1:
@@ -5136,6 +5137,41 @@ class Luggage:
         self._upgrade_to_v2(
             passphrase=passphrase, kdf=kdf, argon2_memory_cost_kib=argon2_memory_cost_kib,
             argon2_time_cost=argon2_time_cost, argon2_parallelism=argon2_parallelism)
+
+    def _refuse_non_text_secrets(self, cursor, old_master_fernet) -> None:
+        """format_version 2 stores secret names and values as text, and its reader refuses anything else. A
+        format_version 1 Luggage can hold other types (written through the 3.x library; the CLI only ever stored text),
+        and converting such a Luggage would leave a file that no longer opens (or silently rename a secret whose name is
+        not text). Nothing is converted: the upgrade is refused, naming the secrets. A missing secrets row is left to the
+        upgrade itself to report. Reads only.
+
+        :raises BadPasswordOrCorruptedException: if the secrets row does not decrypt (wrong passphrase).
+        :raises InvalidLuggageParamsError: if a secret's name or value is not a str.
+        """
+        row = cursor.execute("SELECT token FROM token_store WHERE id=?", (self.secrets_id,)).fetchone()
+        if row is None:
+            return
+        try:
+            decrypted = self._crypto_decrypt(1, old_master_fernet, None, self.secrets_id, row[0])
+        except Exception as ex:
+            raise BadPasswordOrCorruptedException(
+                f"Failed to decrypt token id {self.secrets_id} - is the passphrase correct? ({ex})")
+        secrets_dict = restricted_loads(decrypted)
+        if not isinstance(secrets_dict, dict):
+            raise BadPasswordOrCorruptedException(f"Loaded secrets (id {self.secrets_id}) is not a dict")
+        # Names and type names only: never a value.
+        offending = []
+        for name, value in secrets_dict.items():
+            if not isinstance(name, str):
+                offending.append(f"{name!r} (its name is of type {type(name).__name__})")
+            elif not isinstance(value, str):
+                offending.append(f"{name!r} (its value is of type {type(value).__name__})")
+        if offending:
+            shown = ", ".join(offending[:20]) + (f" and {len(offending) - 20} more" if len(offending) > 20 else "")
+            raise InvalidLuggageParamsError(
+                f"This Luggage cannot be upgraded: format_version 2 stores secret names and values as text only, and "
+                f"these are not text: {shown}. The Python library still reads and writes this format_version 1 "
+                f"Luggage: store them as text (or delete them), then upgrade")
 
     def _upgrade_to_v2(self, passphrase: "Passphrase", kdf: str = None,
                        argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
@@ -5172,6 +5208,8 @@ class Luggage:
             luggage_id=new_luggage_id, generation=0)
 
         cursor = self.db_conn.cursor()
+        # Everything that could make the result unreadable is refused here, before the first write.
+        self._refuse_non_text_secrets(cursor, old_master_fernet)
         self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
 
         try:

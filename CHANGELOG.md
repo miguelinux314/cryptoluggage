@@ -10,6 +10,13 @@
   root) lift this, and only while they run.
 
 ### Security review fixes
+- Opening a format_version 2 Luggage now checks that its `luggage_id` is the public identity key derived from the master
+  key, and refuses the file otherwise (`LuggageIntegrityError`), also when the ID is missing or of another shape (such as
+  32 hex characters). The ID is in the unencrypted parameters row and a TPM keyslot bound to PCRs alone does not depend
+  on it, so an older copy of such a file with another ID opened without the rollback warning. A refused file is left byte
+  for byte as it was and no local rollback record is written. `cl open`, `cl info --check` and `cl gui` say what is
+  wrong. Files made by `create`, hardware-only creation, upgrades, passphrase changes, keyslot changes, backups and
+  compaction all pass the check.
 - Upgrading a format_version 1 Luggage that holds secrets which are not text (an int, a list, bytes, ... or a name that is
   not a string; only the 3.x library could store them) is now refused before anything is written, naming the secrets. It used
   to "succeed" and leave a file that no longer opened (a non-string name was silently turned into text). New test: luggages

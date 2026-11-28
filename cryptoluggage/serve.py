@@ -1478,7 +1478,7 @@ class Server:
     def rollback_check(self):
         lug = self._lug()
         verdict = lug.check_rollback_detector()
-        if lug.params.format_version < 2 or lug.params.luggage_id is None:
+        if lug.params.format_version < 2:
             status = "unknown"
             explanation = "This Luggage has no identity to check against (not format_version 2)."
         elif verdict["rollback_detected"]:

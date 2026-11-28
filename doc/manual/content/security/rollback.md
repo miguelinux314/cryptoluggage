@@ -7,6 +7,11 @@ So opening (or re-keying) a Luggage also checks and updates a small **local reco
 one snapshot of the Luggage's public info plus the index **generation** counter, signed with the Luggage's
 ML-DSA-87 identity.
 
+The record is found by the file's `luggage_id`, which is stored unencrypted. So every open first checks that the ID
+is the public identity key of the master key just unlocked, and **refuses** the file if it is not (or is missing):
+an older copy cannot dodge its record under another ID. That also covers a TPM keyslot bound to PCRs alone, which does
+not depend on the stored ID. Commands that need no key (`cl info` without `--check`, `cl verify`) cannot check it.
+
 ```mermaid
 flowchart TD
   O[open] --> R{local record<br/>for this luggage_id?}

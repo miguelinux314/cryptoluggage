@@ -4389,7 +4389,7 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
         print(f"Luggage file {luggage_path!r} does not exist. "
               f"Use the 'create' command to create a new one.")
         sys.exit(-1)
-    except InvalidLuggageParamsError as ex:
+    except (InvalidLuggageParamsError, cryptoluggage.LuggageIntegrityError) as ex:
         print(f"Cannot open {luggage_path!r}: {ex}")
         sys.exit(-1)
     finally:

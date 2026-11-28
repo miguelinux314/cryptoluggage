@@ -395,5 +395,95 @@ class TestSessionExpiryAndLocking(tw.Base):
         self.assertEqual((events, server._waiting_for), ([], None))
 
 
+class TestStalledAndWaitingClients(tw.Base):
+    """Web F9: every connection has a thread, so what clients can hold is bounded in time and in number."""
+
+    def connect(self, data=b""):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        self.addCleanup(sock.close)
+        if data:
+            sock.sendall(data)
+        return sock
+
+    def closed_after(self, sock, limit, trickle=b""):
+        """Seconds until the server closes the connection, sending `trickle` every 0.3 s meanwhile; None if not within
+        `limit`."""
+        start = time.monotonic()
+        sock.settimeout(0.3)
+        while time.monotonic() - start < limit:
+            try:
+                if not sock.recv(4096):
+                    return time.monotonic() - start
+            except socket.timeout:
+                if trickle:
+                    try:
+                        sock.sendall(trickle)
+                    except OSError:
+                        return time.monotonic() - start
+            except OSError:
+                return time.monotonic() - start
+        return None
+
+    def head(self, verb, path, extra=""):
+        return (f"{verb} {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                f"Origin: http://127.0.0.1:{self.port}\r\n{extra}").encode()
+
+    def test_a_request_trickling_in_is_dropped_at_its_deadline(self):
+        with unittest.mock.patch.object(web, "REQUEST_DEADLINE_SECONDS", 2):
+            took = self.closed_after(self.connect(self.head("GET", "/api/gate/state")), 10, trickle=b"X-A: b\r\n")
+        self.assertIsNotNone(took)
+        self.assertGreater(took, 1.0)
+
+    def test_a_body_that_never_arrives_is_dropped_at_the_deadline(self):
+        post = self.head("POST", "/api/gate/unlock",
+                         "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+        framed = self.head("POST", "/api/gate/unlock",
+                           "Content-Type: application/vnd.cryptoluggage.framed\r\nContent-Length: 100\r\n\r\n\0")
+        with unittest.mock.patch.object(web, "REQUEST_DEADLINE_SECONDS", 1):
+            for request in (post, framed):
+                self.assertIsNotNone(self.closed_after(self.connect(request), 10))
+        self.assertNotIn("internal error", self.app._log.getvalue())
+
+    def test_the_deadline_is_for_the_request_not_for_the_work_it_asks_for(self):
+        self.first_run()
+
+        def slow_chooser(*args, **kwargs):
+            time.sleep(2)
+            return {"path": None}
+        with unittest.mock.patch.object(web, "REQUEST_DEADLINE_SECONDS", 1), \
+                unittest.mock.patch.object(web, "choose_file", slow_chooser):
+            self.assertEqual(self.ok("/api/disk.choose_file", {}), {"path": None})
+
+    def test_unauthenticated_long_polls_do_not_pile_up_threads(self):
+        before = threading.active_count()
+        poll = self.head("GET", "/api/gate/events?after=0&wait=25", "\r\n")
+        for _ in range(web.MAX_GATE_WAITERS + 40):
+            self.connect(poll)
+        time.sleep(1.0)
+        self.assertLessEqual(threading.active_count() - before, web.MAX_GATE_WAITERS + 4)
+        self.assertEqual(self.get("/api/gate/state")[0], 200)               # others are still served
+        # a poll that does not get to wait still receives what is already there, and the cursor request still works
+        self.assertEqual(self.get("/api/gate/events?after=0&wait=0")[0], 200)
+        self.assertEqual(self.get("/api/gate/events?after=0&wait=5")[0], 503)
+        self.app.gate_hub.push({"event": "touch", "text": "x"})
+        time.sleep(0.5)                                                     # the waiting ones leave with it
+        with unittest.mock.patch.object(self.app, "gate_waiters", threading.Semaphore(0)):
+            status, reply, _ = self.get("/api/gate/events?after=0&wait=5")
+        self.assertEqual((status, [e["event"] for e in reply["result"]["events"]]), (200, ["touch"]))
+
+    def test_connections_beyond_the_cap_are_turned_away_and_slots_come_back(self):
+        with unittest.mock.patch.object(web, "MAX_CONNECTIONS", 3):
+            self.start()
+        idle = [self.connect(self.head("GET", "/api/gate/state")) for _ in range(3)]
+        time.sleep(0.5)
+        extra = self.connect()
+        self.assertTrue(extra.recv(100).startswith(b"HTTP/1.0 503"))
+        for sock in idle:
+            sock.close()
+        time.sleep(0.5)
+        for _ in range(8):                                                  # more than the cap, one after another
+            self.assertEqual(self.get("/api/gate/state")[0], 200)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,10 @@ SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
 BACKEND_CLOSE_SECONDS = 60      # how long locking waits for a worker that is still busy
+# Each connection has its own thread, so what a client can hold is bounded:
+REQUEST_DEADLINE_SECONDS = 30    # for all of a request's line, headers and body, however slowly it trickles in
+MAX_CONNECTIONS = 64             # at a time, on both loopback addresses together; more are answered 503 and closed
+MAX_GATE_WAITERS = 16            # unauthenticated long polls that may wait at once (they must not use up the above)
 RECENTS_SECRET = "recents"
 SETTINGS_SECRET = "settings"
 COLUMN_SPLIT_MIN, COLUMN_SPLIT_MAX = 1 / 3, 2 / 3
@@ -363,6 +367,7 @@ class App:
         self.last_request = clock()
         self.gate_hub = EventHub()
         self.session_hub = EventHub()
+        self.gate_waiters = threading.BoundedSemaphore(MAX_GATE_WAITERS)
         self._webui = None
         self._webui_closing = None                   # an Event while a detached web UI luggage is being closed
         self._running = collections.Counter()        # token -> its session requests that have not answered yet
@@ -1089,12 +1094,42 @@ def read_text(path: str) -> dict:
 # ---------------------------------------------------------------------------------------------------
 # HTTP
 
+class _DeadlineReader(io.RawIOBase):
+    """Reads from a socket with ONE deadline for everything read. A socket timeout alone applies to each read, so a
+    client that sends a line now and then would hold its thread for as long as it likes."""
+
+    def __init__(self, sock, deadline: float):
+        super().__init__()
+        self._sock = sock
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the request took too long to arrive")
+        self._sock.settimeout(remaining)
+        return self._sock.recv_into(buffer)
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "cryptoluggage"
         sys_version = ""
         protocol_version = "HTTP/1.0"
-        timeout = 30                          # a stalled client cannot hold a thread forever
+        timeout = 30                          # per write of the reply; reading has one deadline (see setup)
+
+        def setup(self):
+            super().setup()
+            self.rfile.close()
+            self.rfile = io.BufferedReader(_DeadlineReader(self.connection,
+                                                           time.monotonic() + REQUEST_DEADLINE_SECONDS))
+
+        def send_response(self, code, message=None):
+            self.connection.settimeout(self.timeout)     # reading may have left only the rest of its deadline
+            super().send_response(code, message)
 
         # -- plumbing --
         def log_message(self, fmt, *args):         # never the request line's query or any body
@@ -1185,8 +1220,8 @@ def make_handler(app: App):
         def _dispatch(self, verb):
             try:
                 self._handle(verb)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
             except Exception:
                 app.debug("internal error")
                 if os.environ.get("CRYPTOLUGGAGE_DEBUG") == "1":
@@ -1284,19 +1319,32 @@ def make_handler(app: App):
             self._headers(200, content_type, len(data))
             self.wfile.write(data)
 
-        def _events(self, hub, query):
+        def _events(self, hub, query, waiters=None):
+            """A long poll. `waiters`, for the public one, bounds how many may wait at once: beyond that, events that
+            are already there are still delivered at once, and with none the answer is 503 (the page tries again)."""
             try:
                 after = int(query.get("after", ["0"])[0])
                 wait = min(float(query.get("wait", ["0"])[0]), EVENT_WAIT_MAX_SECONDS)
             except ValueError:
                 return self._deny(400, "bad_request", "Bad query.")
-            self._send_json(200, {"ok": True, "result": hub.get(after, wait)})
+            if waiters is None or not wait > 0:
+                result = hub.get(after, wait)
+            elif waiters.acquire(blocking=False):
+                try:
+                    result = hub.get(after, wait)
+                finally:
+                    waiters.release()
+            else:
+                result = hub.get(after, 0)
+                if not result["events"]:
+                    return self._deny(503, "busy", "Too many requests are waiting. Try again in a moment.")
+            self._send_json(200, {"ok": True, "result": result})
 
         def _gate(self, verb, route, query, body):
             if route == "/api/gate/state":
                 return self._send_json(200, {"ok": True, "result": app.gate_state()})
             if route == "/api/gate/events":
-                return self._events(app.gate_hub, query)
+                return self._events(app.gate_hub, query, waiters=app.gate_waiters)
             if route == "/api/gate/provide":
                 reply = app.gate_provide(body)
                 return self._send_json(200 if reply["ok"] else 400, reply)
@@ -1328,6 +1376,29 @@ class _LoopbackServer(ThreadingHTTPServer):
     # minute); it never allows a second listener on a port that is still being listened on, so a running `cl gui`
     # (or another program) on the port is still refused. On Windows the option WOULD allow that, so it stays off there.
     allow_reuse_address = os.name == "posix"
+    slots = None            # a semaphore of MAX_CONNECTIONS, shared by both listeners
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                b"Connection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)       # starts the thread
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 class _IPv6Server(_LoopbackServer):
@@ -1349,10 +1420,13 @@ class WebServer(_LoopbackServer):
         self.app = app
         self.ipv6 = None
         self._ipv6_thread = None
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         handler = make_handler(app)
         super().__init__((HOST, app.port), handler)
         try:
             self.ipv6 = self._listen_on_ipv6(app.port, handler)
+            if self.ipv6 is not None:
+                self.ipv6.slots = self.slots
         except OSError as ex:
             self.server_close()
             raise LoopbackHeldError(ex.errno, ex.strerror or str(ex)) from ex

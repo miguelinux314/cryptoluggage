@@ -29,6 +29,9 @@
 - `cl gui`: a session no longer expires under its own running request (a long import, an open file chooser); the idle time
   starts again when it ends. Expiring no longer holds up every other request while it waits for a busy worker, and a
   request that arrived just as the session was locked is answered (401) instead of waiting for ever.
+- `cl gui`: what clients can hold is bounded. A request has 30 s in all to arrive (it was 30 s per read, so a trickle held
+  a thread for ever), at most 64 connections are served at a time (503 beyond that), and at most 16 unauthenticated event
+  polls wait at once.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

@@ -89,6 +89,30 @@ class TestHardwareOnlyCreationKeepsItsKey(GuiKeyBase):
                 self.assertEqual((other.touch_count, other.get_assertion_count, other.pin_retries), (0, 0, 8))
 
 
+class TestIdentifyOffersAWrongPinOnce(GuiKeyBase):
+    """Second review F3: key identify tries both FIDO2 modes. On a key that always verifies the user (alwaysUv) the
+    touch-only mode offers the PIN too, so the second mode must belong to the same look-up (after=)."""
+
+    def test_one_wrong_pin_one_retry(self):
+        self.device = FakeCtap2Device(product_name="Fake Key", pin=PIN, always_uv=True)
+        self.start()
+        path = self.make_slot_luggage("required")
+        server = self.server()
+        server.luggage_open(path, passphrase=tw.PASS)
+        asked = []
+
+        def wrong_pin(kind, event):
+            asked.append(kind)
+            return "0000"
+        server.wait_for = wrong_pin
+        self.assertIsNone(server.keys_identify()["slot_id"])
+        self.assertEqual((asked, 8 - self.device.pin_retries), (["pin"], 1))
+        # The next identify is a new look-up: it may ask again, and with the right PIN it finds the slot.
+        server.wait_for = lambda kind, event: PIN
+        self.assertIsNotNone(server.keys_identify()["slot_id"])
+        self.assertEqual(self.device.pin_retries, 8)
+
+
 class TestPinRetryGate(GuiKeyBase):
     """With two or fewer PIN attempts left, or a key that wants a power cycle, the GUI sends it no PIN."""
 

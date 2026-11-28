@@ -50,7 +50,14 @@ if [[ "$TYPED" != "$CONFIRMATION_SENTENCE" ]]; then
 fi
 
 BACKUP_PATH="${LUGGAGE_PATH}.bak"
-cp -p "$LUGGAGE_PATH" "$BACKUP_PATH"
+# An existing backup is never replaced: conv=excl creates the file exclusively, so it also refuses a link (dangling or
+# not) and a FIFO, in one step.
+if ! (umask 077 && dd if="$LUGGAGE_PATH" of="$BACKUP_PATH" bs=1M conv=excl status=none); then
+    echo "Error: could not write $BACKUP_PATH (does it exist already? Move it away first)." >&2
+    echo "Nothing was migrated." >&2
+    exit 1
+fi
+touch -r "$LUGGAGE_PATH" "$BACKUP_PATH"
 echo "Backed up $LUGGAGE_PATH to $BACKUP_PATH before migrating."
 
 "$CONTAINER" build -q -f "$SCRIPT_DIR/Containerfile" -t "$IMAGE_TAG" "$REPO_ROOT" >/dev/null

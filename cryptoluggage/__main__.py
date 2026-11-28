@@ -35,6 +35,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import string
 import subprocess
 import sys
@@ -57,7 +58,7 @@ from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
                                    KeyslotError, PassphraseFactor,
-                                   CentralIndex, _walk_node_chain)
+                                   CentralIndex, _walk_node_chain, public_luggage_id)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -2256,7 +2257,14 @@ class Main:
             return False
         rows_to_write = [(n, v) for n, v in sorted(self.luggage.secrets.items())
                          if only_secret is None or n == only_secret]
-        fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Without force the file is created exclusively: what appears after the look above (or a dangling link, which
+        # it does not see) is neither truncated nor written through.
+        try:
+            fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT
+                         | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL), 0o600)
+        except FileExistsError:
+            print(f"{csv_path!r} already exists; it is not overwritten. Nothing was exported.")
+            return False
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
             for name, value in rows_to_write:
@@ -3532,9 +3540,14 @@ class Main:
             print(str(ex))
             return False
         try:
-            with open(signature_path, "w") as f:
+            # without force, created exclusively (see secret export)
+            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL)
+            with os.fdopen(os.open(signature_path, flags, 0o666), "w") as f:
                 json.dump(record, f, indent=2)
                 f.write("\n")
+        except FileExistsError:
+            print(f"{signature!r} already exists. Use --force to overwrite it.")
+            return False
         except OSError as ex:
             print(f"Cannot write {signature!r}: {ex.strerror or ex}.")
             return False
@@ -4060,16 +4073,33 @@ class _HardwareCreateFailed(Exception):
     pass
 
 
-def _remove_failed_creation(path: str) -> None:
-    """Delete a half-made Luggage file and its sqlite side files, best effort. Only what this creation can have made:
-    never a "<path>.bak", which this version does not write and versions up to 4.0.0 wrote as the user's backup."""
-    for suffix in ("", "-journal", "-wal", "-shm"):
+def _remove_failed_creation(path: str, luggage_id: "str | None") -> str:
+    """Delete the half-made Luggage a failed hardware-only (or passkey-only) creation made at `path`, and its sqlite
+    side files, best effort. `luggage_id` is the new file's; None when create_new did not succeed, which leaves nothing
+    behind. Only that file goes: not what else is at `path` (it was there before, or has been put there since), not a
+    link, and never "<path>.bak", which this version does not write and versions up to 4.0.0 wrote as the user's backup.
+
+    :return: a sentence that says what became of the new file."""
+    if luggage_id is None:
+        return "No file was created."
+    try:
+        ours = stat.S_ISREG(os.lstat(path).st_mode) and public_luggage_id(path) == luggage_id
+    except FileNotFoundError:
+        return "There is no new file left."
+    except Exception:
+        ours = False
+    if not ours:
+        return (f"What is at {path} now was left as it is: it could not be shown to be the file this creation made "
+                f"(was it replaced meanwhile?).")
+    problems = []
+    for suffix in ("-journal", "-wal", "-shm", ""):
         try:
             os.remove(path + suffix)
         except FileNotFoundError:
             pass
         except OSError as ex:
-            print(f"Could not delete {path + suffix}: {ex}. Delete it by hand.")
+            problems.append(f"Could not delete {path + suffix}: {ex}. Delete it by hand.")
+    return " ".join(problems) or "The new file was deleted."
 
 
 def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | None",
@@ -4131,15 +4161,16 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             sys.exit(-1)
 
     throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
-    luggage = None
+    luggage = new_id = None
     try:
         try:
             luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
         except FileExistsError as ex:
             print(str(ex))
             sys.exit(-1)
+        new_id = luggage.params.luggage_id
         if created_ids is not None:
-            created_ids.append(luggage.params.luggage_id)
+            created_ids.append(new_id)
         passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
         main = Main(luggage=luggage)
         touch_interaction = CliFido2Interaction()      # one object for the whole flow
@@ -4176,6 +4207,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             raise _HardwareCreateFailed(f"reopening with only the new keyslot failed: {ex}")
         if luggage is None:
             raise _HardwareCreateFailed("reopening with only the new keyslot failed")
+        if luggage.params.luggage_id != new_id:
+            raise _HardwareCreateFailed("another file has taken the new one's place")
         if getattr(luggage, "_unlocked_slot_id", new_slot_id) != new_slot_id:
             raise _HardwareCreateFailed("the Luggage was not opened by the new keyslot")
 
@@ -4194,10 +4227,10 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                 luggage.close()
             except Exception:
                 pass
-        _remove_failed_creation(create_path)
+        outcome = _remove_failed_creation(create_path, new_id)
         reason = str(ex) if isinstance(ex, _HardwareCreateFailed) else (
             f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__)
-        print(f"Hardware-only Luggage NOT created ({reason}). The new file was deleted.")
+        print(f"Hardware-only Luggage NOT created ({reason}). {outcome}")
         sys.exit(-1)
     finally:
         zero_bytearray(throwaway)
@@ -5586,7 +5619,7 @@ def __main__():
         # confirmed one for nothing - a wasted, sensitive-input round trip for a mistake this
         # cheap to catch upfront.
         create_path = os.path.expanduser(options.luggage_path)
-        if os.path.exists(create_path):
+        if os.path.lexists(create_path):
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)

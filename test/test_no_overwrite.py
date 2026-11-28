@@ -1,0 +1,764 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Nothing that makes a new Luggage file replaces, deletes, truncates or writes through anything that is already
+there - whether it was there before the operation or was put there while it ran.
+
+For every way of making one (library, `cl`, `cl serve`, the web session, backup, clone, compaction, the rename of the
+old GUI luggage, the legacy migration script's backup): a file, a directory, a FIFO, a symbolic link (to a victim file,
+dangling, to a directory) at the target is refused, and afterwards the target and what a link there leads to are
+byte for byte what they were.
+
+Only the software security key and the fake TPM are used.
+"""
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
+import contextlib
+import io
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+import test_tpmd
+import test_web as tw
+from fake_fido2 import FakeCtap2Device
+from fake_webauthn import FakeBrowserPasskeys
+
+import cryptoluggage
+from cryptoluggage import Luggage, serve, web
+from cryptoluggage import __main__ as cli
+from cryptoluggage import luggage as library
+from cryptoluggage.fido2_keyslot import Fido2Factor
+from cryptoluggage.luggage import OverwriteRefuseError
+
+_REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+PASS = "correct horse battery staple 1"
+SERVE_KINDS = ("password", "none", "passkey", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")
+
+
+def cheap_create_new(path, passphrase, **kwargs):
+    """create_new with the smallest Argon2id cost the library takes (the cost is not what is tested)."""
+    return Luggage._create_new_for_tests(path=path, passphrase=passphrase, format_version=kwargs.get("format_version"),
+                                         argon2_memory_cost_kib=8 * 1024, argon2_time_cost=1, argon2_parallelism=1)
+
+
+def instead(owner, name, behaviour):
+    """owner.name replaced by a plain function (a MagicMock cannot stand for a method of Main: its constructor reads
+    the registration marks of its methods). `.calls` counts how often it was reached."""
+    def replacement(*args, **kwargs):
+        replacement.calls += 1
+        return behaviour()
+    replacement.calls = 0
+
+    @contextlib.contextmanager
+    def patched():
+        with unittest.mock.patch.object(owner, name, replacement):
+            yield replacement
+    return patched()
+
+
+def pw(text=PASS):
+    return bytearray(text.encode())
+
+
+def look(path):
+    """What is at `path` itself: type, inode, permissions and content (of a link: where it leads; of a directory: its
+    names)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        content = os.readlink(path)
+    elif stat.S_ISREG(info.st_mode):
+        with open(path, "rb") as handle:
+            content = handle.read()
+    elif stat.S_ISDIR(info.st_mode):
+        content = tuple((name, look(os.path.join(path, name))) for name in sorted(os.listdir(path)))
+    else:
+        content = None
+    return (stat.S_IFMT(info.st_mode), info.st_ino, stat.S_IMODE(info.st_mode), content)
+
+
+class Base(test_tpmd.FakeTpmTestCase):
+    def setUp(self):
+        super().setUp()
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-noover-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.place = os.path.join(self.dir, "place")            # where new luggages are made
+        self.outside = os.path.join(self.dir, "outside")        # what links lead to
+        os.makedirs(self.place)
+        os.makedirs(os.path.join(self.outside, "a directory"))
+        os.makedirs(os.path.join(self.dir, "run"), mode=0o700)
+        self.victim = os.path.join(self.outside, "victim")
+        with open(self.victim, "wb") as handle:
+            handle.write(b"precious bytes")
+        self.empty_victim = os.path.join(self.outside, "empty victim")      # what sqlite would happily fill
+        open(self.empty_victim, "wb").close()
+        self.target = os.path.join(self.place, "new.lug")
+        env = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_RUNTIME_DIR": os.path.join(self.dir, "run"), "CRYPTOLUGGAGE_NO_TPM": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        patch = unittest.mock.patch.object(Luggage, "create_new", side_effect=cheap_create_new)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def plants(self):
+        """name -> a function that puts something at a path."""
+        def write(content):
+            def plant(path):
+                with open(path, "wb") as handle:
+                    handle.write(content)
+            return plant
+
+        def link(to):
+            return lambda path: os.symlink(to, path)
+        return {"a file": write(b"someone's file"), "an empty file": write(b""), "a directory": os.mkdir,
+                "a FIFO": os.mkfifo, "a link to a file": link(self.victim),
+                "a link to an empty file": link(self.empty_victim),
+                "a dangling link": link(os.path.join(self.outside, "not there")),
+                "a link to a directory": link(os.path.join(self.outside, "a directory"))}
+
+    def clear(self):
+        for name in os.listdir(self.place):
+            path = os.path.join(self.place, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+
+    def state(self):
+        """Everything in the place and everything outside it a link could reach."""
+        return look(self.place), look(self.outside)
+
+    @contextlib.contextmanager
+    def refused_and_untouched(self, plant, path=None):
+        """`plant` something now; the body must leave everything as that made it."""
+        plant(path or self.target)
+        before = self.state()
+        yield
+        self.assertEqual(self.state(), before)
+
+    def assert_only(self, *names):
+        self.assertEqual(sorted(os.listdir(self.place)), sorted(names))
+
+
+class TestCreateNew(Base):
+    def makers(self):
+        return {"format 2": lambda path: cheap_create_new(path, pw()),
+                "format 1": lambda path: Luggage._create_new_for_tests(path, pw(), format_version=1, kdf="pbkdf2",
+                                                                       allow_pbkdf2=True)}
+
+    def test_whatever_is_at_the_target_is_refused_and_left(self):
+        for version, make in self.makers().items():
+            for name, plant in self.plants().items():
+                with self.subTest(version=version, what=name):
+                    with self.refused_and_untouched(plant):
+                        with self.assertRaises(FileExistsError):
+                            make(self.target)
+                    self.clear()
+
+    def test_leftover_side_files_are_refused_and_left(self):
+        for version, make in self.makers().items():
+            for suffix in ("-journal", "-wal", "-shm"):
+                for name, plant in self.plants().items():
+                    with self.subTest(version=version, suffix=suffix, what=name):
+                        with self.refused_and_untouched(plant, self.target + suffix):
+                            with self.assertRaises(FileExistsError):
+                                make(self.target)
+                        self.clear()
+
+    def test_a_backup_file_next_to_it_is_never_touched(self):
+        with self.refused_and_untouched(self.plants()["a file"], self.target + ".bak"):
+            with unittest.mock.patch.object(Luggage, "_create_new_v2_bootstrap", side_effect=RuntimeError("fails")):
+                with self.assertRaises(RuntimeError):
+                    cheap_create_new(self.target, pw())
+
+    def during(self, plant, path, moment):
+        """A patch that plants at `path` while a creation runs: "writing" (before sqlite has written the database) or
+        "publishing" (after the last look, right before the file gets its name)."""
+        planted = []
+
+        def once():
+            if not planted:
+                plant(path)
+                planted.append(self.state())
+        if moment == "writing":
+            real = Luggage._create_new_v2_bootstrap.__func__
+
+            def bootstrap(cls, *args, **kwargs):
+                once()
+                return real(cls, *args, **kwargs)
+            return planted, unittest.mock.patch.object(Luggage, "_create_new_v2_bootstrap", classmethod(bootstrap))
+        real_link = os.link
+
+        def link(source, destination, **kwargs):
+            if destination == self.target:
+                once()
+            return real_link(source, destination, **kwargs)
+        return planted, unittest.mock.patch.object(library.os, "link", link)
+
+    def test_put_there_while_it_is_being_made(self):
+        for moment in ("writing", "publishing"):
+            for name, plant in self.plants().items():
+                with self.subTest(moment=moment, what=name):
+                    planted, patch = self.during(plant, self.target, moment)
+                    with patch, self.assertRaises(FileExistsError):
+                        cheap_create_new(self.target, pw())
+                    self.assertEqual(len(planted), 1, "nothing was planted: the seam is gone")
+                    after = self.state()
+                    # only the draft's own directory may differ: it is gone
+                    self.assertEqual(self.without_drafts(after), self.without_drafts(planted[0]))
+                    self.assert_only("new.lug")
+                    self.clear()
+
+    @staticmethod
+    def without_drafts(state):
+        place, outside = state
+        kind, inode, mode, names = place
+        return [(n, v) for n, v in names if not n.startswith(".")], outside
+
+    def test_a_side_file_put_there_while_it_is_being_made(self):
+        for moment in ("writing", "publishing"):
+            for name in ("a file", "a link to a file", "a dangling link"):
+                with self.subTest(moment=moment, what=name):
+                    planted, patch = self.during(self.plants()[name], self.target + "-journal", moment)
+                    with patch, self.assertRaises(FileExistsError):
+                        cheap_create_new(self.target, pw())
+                    self.assertEqual(len(planted), 1)
+                    self.assertEqual(self.without_drafts(self.state()), self.without_drafts(planted[0]))
+                    self.assert_only("new.lug-journal")                          # and no luggage
+                    self.clear()
+
+    def test_without_hard_links(self):
+        no_links = unittest.mock.patch.object(library.os, "link", side_effect=PermissionError(1, "no hard links"))
+        with no_links:
+            for name, plant in self.plants().items():
+                with self.subTest(what=name):
+                    with self.refused_and_untouched(plant):
+                        with self.assertRaises(FileExistsError):
+                            cheap_create_new(self.target, pw())
+                    self.clear()
+            cheap_create_new(self.target, pw()).close()
+        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o600)
+        self.assert_only("new.lug")
+
+    def test_the_result_is_private_and_nothing_else_is_left(self):
+        with cheap_create_new(self.target, pw()) as made:
+            self.assertEqual(made.path, self.target)
+            made.secrets["a"] = "b"
+        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o600)
+        self.assertEqual(os.stat(self.target).st_nlink, 1)
+        self.assert_only("new.lug")
+
+    def test_a_creation_that_fails_leaves_nothing(self):
+        for seam in ("_create_new_v2_bootstrap", "_open"):
+            with self.subTest(failing=seam):
+                with unittest.mock.patch.object(Luggage, seam, side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        cheap_create_new(self.target, pw())
+                self.assert_only()
+
+    def test_a_creation_that_fails_after_the_file_was_replaced_leaves_the_replacement(self):
+        other = os.path.join(self.outside, "other")
+        with open(other, "wb") as handle:
+            handle.write(b"somebody else's file")
+
+        def replaced(*args, **kwargs):
+            os.replace(other, self.target)
+            raise RuntimeError("the open fails")
+        with unittest.mock.patch.object(Luggage, "_open", side_effect=replaced):
+            with self.assertRaises(RuntimeError):
+                cheap_create_new(self.target, pw())
+        with open(self.target, "rb") as handle:
+            self.assertEqual(handle.read(), b"somebody else's file")
+
+
+class TestServeAndWebCreate(Base):
+    """`cl serve` luggage.create, which the web session calls."""
+
+    def server(self):
+        device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        server = serve.Server(None, None, fido2_device=device, log=io.StringIO())
+        server.emit = lambda event: None
+        self.addCleanup(server._close_luggage)
+        return server
+
+    def create(self, server, kind, path=None):
+        kwargs = {"password": {"passphrase": PASS}, "none": {"confirm": "OPEN"},
+                  "passkey": {"passkey": FakeBrowserPasskeys().enrol_payload(), "confirm": "PASSKEY"},
+                  "fido2-pin": {"pin": "1234"}, "fido2-nopin": {"pin": "1234"},
+                  "tpm-machine": {"confirm": "HARDWARE"}, "tpm-os": {"confirm": "HARDWARE"}}[kind]
+        return server.luggage_create(path or self.target, kind, **kwargs)
+
+    def test_every_kind_works_and_leaves_only_the_luggage(self):
+        for kind in SERVE_KINDS:
+            with self.subTest(kind=kind):
+                server = self.server()
+                self.create(server, kind)
+                server._close_luggage()
+                self.assert_only("new.lug")
+                self.clear()
+
+    def test_every_kind_refuses_whatever_is_there_and_leaves_it(self):
+        for kind in SERVE_KINDS:
+            for name, plant in self.plants().items():
+                with self.subTest(kind=kind, what=name):
+                    with self.refused_and_untouched(plant):
+                        with self.assertRaises((FileExistsError, serve.ServeError)):
+                            self.create(self.server(), kind)
+                    self.clear()
+
+    def test_every_kind_when_it_appears_after_the_first_look(self):
+        """The case that deleted the target: the file appears (or is a dangling link, which the first look did not see)
+        after the existence check, create_new refuses, and the clean-up of a failed creation ran on that path."""
+        for kind in SERVE_KINDS:
+            for name, plant in self.plants().items():
+                with self.subTest(kind=kind, what=name):
+                    server = self.server()
+                    real = Luggage.create_new.side_effect
+                    planted = []
+
+                    def create_new(path, passphrase, **kwargs):
+                        plant(self.target)
+                        planted.append(self.state())
+                        return real(path, passphrase, **kwargs)
+                    with unittest.mock.patch.object(Luggage, "create_new", side_effect=create_new):
+                        with self.assertRaises((FileExistsError, serve.ServeError)):
+                            self.create(server, kind)
+                    self.assertEqual(self.state(), planted[0])
+                    self.clear()
+
+    def other_luggage(self, name="other.lug"):
+        other = os.path.join(self.outside, name)
+        cheap_create_new(other, pw("another one")).close()
+        return other
+
+    def test_a_hardware_creation_that_fails_after_the_file_was_replaced_deletes_nothing(self):
+        """While the key waits for a touch, another file lands at the path (a synchronisation client, say)."""
+        for kind, seam in (("fido2-nopin", "trust_hw_key"), ("tpm-machine", "add_tpm"), ("passkey", "enroll_keyslot")):
+            with self.subTest(kind=kind):
+                other = self.other_luggage(f"{kind}.lug")
+                with open(other, "rb") as handle:
+                    content = handle.read()
+
+                def replaced():
+                    os.replace(other, self.target)
+                    raise RuntimeError("the enrolment fails")
+                owner = Luggage if seam == "enroll_keyslot" else cli.Main
+                with instead(owner, seam, replaced) as step, self.assertRaises(serve.ServeError) as caught:
+                    self.create(self.server(), kind)
+                self.assertEqual(step.calls, 1, caught.exception.message)
+                self.assertNotIn("was deleted", caught.exception.message)
+                self.assertIn("left as it is", caught.exception.message)
+                with open(self.target, "rb") as handle:
+                    self.assertEqual(handle.read(), content)
+                self.clear()
+
+    def test_a_hardware_creation_that_fails_deletes_its_own_file(self):
+        for kind, seam in (("fido2-nopin", "trust_hw_key"), ("tpm-machine", "add_tpm")):
+            with self.subTest(kind=kind):
+                with instead(cli.Main, seam, lambda: False) as step, self.assertRaises(serve.ServeError) as caught:
+                    self.create(self.server(), kind)
+                self.assertEqual(step.calls, 1, caught.exception.message)
+                self.assertIn("was deleted", caught.exception.message)
+                self.assert_only()
+
+
+class TestWebSession(tw.Base):
+    def test_the_session_cannot_create_over_anything(self):
+        self.first_run()
+        victim = os.path.join(self.dir, "victim")
+        with open(victim, "wb") as handle:
+            handle.write(b"precious")
+        for name, plant in (("file", lambda p: shutil.copy(victim, p)), ("dangling", lambda p: os.symlink(p + ".x", p)),
+                            ("link", lambda p: os.symlink(victim, p))):
+            with self.subTest(what=name):
+                path = os.path.join(self.root, name + ".lug")
+                plant(path)
+                before = look(path), look(victim)
+                for body in ({"kind": "password", "passphrase": PASS}, {"kind": "none", "confirm": "OPEN"},
+                             {"kind": "password", "passphrase": PASS, "overwrite": True},
+                             {"kind": "password", "passphrase": PASS, "force": True},
+                             {"kind": "passkey", "passkey": FakeBrowserPasskeys().enrol_payload(), "confirm": "PASSKEY"}):
+                    status, reply, _ = self.post("/api/luggage.create", dict(body, path=path))
+                    self.assertNotEqual(status, 200, reply)
+                    self.assertEqual((look(path), look(victim)), before, body)
+                self.assertFalse(os.path.lexists(path + ".x"))
+        # the GUI's own luggage is no exception
+        before = look(self.webui_path)[3]
+        status, _, _ = self.post("/api/luggage.create", {"path": self.webui_path, "kind": "none", "confirm": "OPEN"})
+        self.assertNotEqual(status, 200)
+        self.assertEqual(look(self.webui_path)[3], before)
+
+
+class TestCliCreate(Base):
+    def cl_create(self, *options, typed=(), secrets=(PASS, PASS)):
+        out = io.StringIO()
+        typed, secrets = list(typed), list(secrets)
+        device = FakeCtap2Device(product_name="Fake Key", pin="1234")
+        with unittest.mock.patch.object(sys, "argv", ["cl", "create", self.target, *options]), \
+                unittest.mock.patch.object(cli, "getpass_bytes", side_effect=lambda *a: pw(secrets.pop(0))), \
+                unittest.mock.patch.object(cli.prompt_toolkit, "prompt", side_effect=lambda *a, **k: typed.pop(0)), \
+                unittest.mock.patch.object(cli, "Fido2Factor", side_effect=lambda interaction=None, timeout_ms=None,
+                                           **kw: Fido2Factor(device=device, interaction=interaction,
+                                                             uv=kw.get("uv", "discouraged"))), \
+                unittest.mock.patch.object(cli, "_print_system_banner"), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            cli.__main__()
+        return caught.exception.code, out.getvalue()
+
+    def test_cl_create_refuses_whatever_is_there_and_leaves_it(self):
+        for options, typed in (((), ()), (("--tpm-machine",), ("HARDWARE",)), (("--fido2-nopin",), ())):
+            for name, plant in self.plants().items():
+                with self.subTest(options=options, what=name):
+                    with self.refused_and_untouched(plant):
+                        code, said = self.cl_create(*options, typed=typed)
+                        self.assertNotEqual(code, 0, said)
+                    self.clear()
+
+    def hardware(self, keyslot, mode):
+        out = io.StringIO()
+        with unittest.mock.patch.object(cli.prompt_toolkit, "prompt", return_value="HARDWARE"), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli._create_hardware_only_luggage(self.target, keyslot, mode, False)
+        return out.getvalue()
+
+    def test_the_hardware_flow_when_the_target_appears_during_the_confirmation(self):
+        for name, plant in self.plants().items():
+            with self.subTest(what=name):
+                planted = []
+
+                def confirm(*args, **kwargs):
+                    plant(self.target)
+                    planted.append(self.state())
+                    return "HARDWARE"
+                with unittest.mock.patch.object(cli.prompt_toolkit, "prompt", side_effect=confirm), \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                    cli._create_hardware_only_luggage(self.target, "tpm", "machine", False)
+                self.assertEqual(self.state(), planted[0])
+                self.clear()
+
+    def test_the_hardware_flow_when_creation_itself_fails_deletes_nothing(self):
+        """create_new fails for another reason while something is at the path or its side files."""
+        for suffix in ("", "-journal"):
+            with self.subTest(suffix=suffix):
+                planted = []
+
+                def fails(*args, **kwargs):
+                    self.plants()["a file"](self.target + suffix)
+                    planted.append(self.state())
+                    raise MemoryError("not enough memory for the key derivation")
+                with unittest.mock.patch.object(Luggage, "create_new", side_effect=fails):
+                    self.hardware("tpm", "machine")
+                self.assertEqual(self.state(), planted[0])
+                self.clear()
+
+    def test_the_hardware_flow_after_the_file_was_replaced_deletes_nothing(self):
+        for name in ("a file", "a link to a file", "another luggage"):
+            with self.subTest(what=name):
+                planted = []
+
+                def replaced():
+                    os.remove(self.target)
+                    if name == "another luggage":
+                        cheap_create_new(self.target, pw("another one")).close()
+                    else:
+                        self.plants()[name](self.target)
+                    planted.append(self.state())
+                    return False
+                with instead(cli.Main, "add_tpm", replaced) as step:
+                    said = self.hardware("tpm", "machine")
+                self.assertEqual(step.calls, 1, said)
+                self.assertIn("left as it is", said)
+                self.assertEqual(self.state(), planted[0])
+                self.clear()
+
+    def test_the_hardware_flow_that_fails_deletes_its_own_file(self):
+        with instead(cli.Main, "add_tpm", lambda: False) as step:
+            said = self.hardware("tpm", "machine")
+        self.assertEqual(step.calls, 1, said)
+        self.assertIn("was deleted", said)
+        self.assert_only()
+
+
+class TestBackupAndClone(Base):
+    def setUp(self):
+        super().setUp()
+        source = os.path.join(self.dir, "source.lug")
+        self.source = cheap_create_new(source, pw())
+        self.source.secrets["s"] = "value"
+        self.source.encrypted_fs.insert_disk_file("/f", io.BytesIO(b"content"))
+        self.addCleanup(self.source.close)
+
+    def operations(self):
+        return {"backup": lambda **kw: self.source.backup(self.target, **kw),
+                "clone_to": lambda **kw: self.source.clone_to(self.target, pw("new one"), **kw)}
+
+    def test_without_overwrite_whatever_is_there_is_refused_and_left(self):
+        for operation, run in self.operations().items():
+            for suffix in ("", "-journal"):
+                for name, plant in self.plants().items():
+                    with self.subTest(operation=operation, suffix=suffix, what=name):
+                        with self.refused_and_untouched(plant, self.target + suffix):
+                            with self.assertRaises(OverwriteRefuseError):
+                                run()
+                        self.clear()
+
+    def test_the_cli_backup_without_force(self):
+        main = cli.Main(luggage=self.source)
+        for name, plant in self.plants().items():
+            with self.subTest(what=name):
+                with self.refused_and_untouched(plant):
+                    with unittest.mock.patch.object(cli, "getpass_bytes", side_effect=lambda *a: pw("new one")), \
+                            unittest.mock.patch.object(cli, "_print_message_box"), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertFalse(main.backup_luggage(self.target))
+                self.clear()
+
+    def test_put_there_while_the_copy_is_made(self):
+        for operation, run in self.operations().items():
+            for name, plant in self.plants().items():
+                with self.subTest(operation=operation, what=name):
+                    planted = []
+                    real_link, real_replace = os.link, os.replace
+
+                    def intrude(destination):
+                        if destination == self.target and not planted:
+                            plant(self.target)
+                            planted.append(look(self.target))
+
+                    def link(source, destination, **kwargs):
+                        intrude(destination)
+                        return real_link(source, destination, **kwargs)
+
+                    def replace(source, destination, **kwargs):
+                        intrude(destination)
+                        return real_replace(source, destination, **kwargs)
+                    outside = look(self.outside)
+                    with unittest.mock.patch.object(library.os, "link", link), \
+                            unittest.mock.patch.object(library.os, "replace", replace), \
+                            self.assertRaises(OverwriteRefuseError):
+                        run()
+                    self.assertEqual(len(planted), 1)
+                    self.assertEqual((look(self.target), look(self.outside)), (planted[0], outside))
+                    self.assert_only("new.lug")
+                    self.clear()
+
+    def test_a_copy_that_fails_removes_only_its_own_work(self):
+        for operation, run in self.operations().items():
+            with self.subTest(operation=operation):
+                seam = (unittest.mock.patch.object(library.sqlite3, "connect", side_effect=KeyboardInterrupt)
+                        if operation == "backup" else
+                        unittest.mock.patch.object(library.EncryptedFS, "insert_disk_file",
+                                                   side_effect=KeyboardInterrupt))
+                self.plants()["a file"](os.path.join(self.place, ".clone-looks-like-ours.tmp"))
+                before = self.state()
+                with seam, self.assertRaises(KeyboardInterrupt):
+                    run()
+                self.assertEqual(self.state(), before)
+                self.clear()
+
+    def test_the_explicit_overwrite_still_replaces_and_never_follows_a_link(self):
+        for operation, run in self.operations().items():
+            for name in ("a file", "a link to a file", "a dangling link", "a FIFO"):
+                with self.subTest(operation=operation, what=name):
+                    self.plants()[name](self.target)
+                    outside = look(self.outside)
+                    run(overwrite=True)
+                    self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
+                    self.assertEqual(look(self.outside), outside)
+                    self.assert_only("new.lug")
+                    self.clear()
+
+    def test_an_explicit_overwrite_that_fails_keeps_what_was_there(self):
+        for operation, run in self.operations().items():
+            with self.subTest(operation=operation):
+                with self.refused_and_untouched(self.plants()["a file"]):
+                    with unittest.mock.patch.object(library.os, "replace", side_effect=OSError(5, "I/O error")):
+                        with self.assertRaises(OSError):
+                            run(overwrite=True)
+                self.clear()
+
+
+class TestCompaction(Base):
+    def make(self, path):
+        lug = cheap_create_new(path, pw())
+        lug.encrypted_fs.insert_disk_file("/big", io.BytesIO(os.urandom(3 * 1024 * 1024)))
+        lug.secrets["kept"] = "value"
+        del lug.encrypted_fs["/big"]
+        return lug
+
+    def test_a_luggage_opened_through_a_link_keeps_the_link(self):
+        real = os.path.join(self.outside, "real.lug")
+        self.make(real).close()
+        os.symlink(real, self.target)
+        inode = os.stat(real).st_ino
+        with Luggage(self.target, pw()) as lug:
+            result = lug.compact(force=True)
+            self.assertTrue(result["compacted"], result)
+            self.assertNotEqual(os.stat(real).st_ino, inode)           # the destination is what was swapped
+            lug.secrets["after"] = "compaction"
+        self.assertTrue(os.path.islink(self.target))
+        self.assertEqual(os.readlink(self.target), real)
+        with Luggage(real, pw()) as lug:
+            self.assertEqual(lug.secrets["after"], "compaction")
+        self.assert_only("new.lug")
+
+    def test_a_file_put_at_the_path_is_not_replaced(self):
+        for moment in ("before", "during"):
+            for name, plant in self.plants().items():
+                if name == "a directory" and moment == "during":
+                    continue
+                with self.subTest(moment=moment, what=name):
+                    lug = self.make(self.target)
+                    planted = []
+
+                    def intrude():
+                        os.remove(self.target)
+                        plant(self.target)
+                        planted.append((look(self.target), look(self.outside)))
+                    real_chmod = os.chmod
+                    try:
+                        if moment == "before":
+                            intrude()
+                            # (of a link that leads nowhere not even the size can be read: an OSError, as good)
+                            with self.assertRaises((library.LuggageIntegrityError, FileNotFoundError)):
+                                lug.compact(force=True)
+                        else:
+                            def chmod(path, mode, **kwargs):
+                                real_chmod(path, mode, **kwargs)
+                                if ".cryptoluggage-compact-" in str(path):
+                                    intrude()                           # right before the swap
+                            with unittest.mock.patch.object(library.os, "chmod", chmod), \
+                                    self.assertRaises(library.LuggageIntegrityError):
+                                lug.compact(force=True)
+                        self.assertEqual((look(self.target), look(self.outside)), planted[0])
+                        self.assert_only("new.lug")
+                    finally:
+                        with contextlib.suppress(Exception):
+                            lug.close()
+                        self.clear()
+
+
+class TestOldGuiNameMigration(Base):
+    def setUp(self):
+        super().setUp()
+        self.old = os.path.join(self.place, "manager.lug")
+        self.new = os.path.join(self.place, "webui.lug")
+        with open(self.old, "wb") as handle:
+            handle.write(b"the old gui luggage")
+
+    def test_nothing_at_the_new_name_is_replaced(self):
+        for name, plant in self.plants().items():
+            with self.subTest(what=name):
+                with self.refused_and_untouched(plant, self.new):
+                    web._migrate_old_name(self.new)
+                os.rmdir(self.new) if name == "a directory" else os.remove(self.new)
+
+    def test_nothing_that_appears_after_the_look_is_replaced(self):
+        for name, plant in self.plants().items():
+            with self.subTest(what=name):
+                planted = []
+                real_exists = os.path.exists
+
+                def exists(path):
+                    found = real_exists(path)
+                    if path == self.old and not planted:
+                        plant(self.new)
+                        planted.append(self.state())
+                    return found
+                real_lexists = os.path.lexists
+                with unittest.mock.patch.object(web.os.path, "exists", exists), \
+                        unittest.mock.patch.object(web.os.path, "lexists",
+                                                   lambda p: False if p == self.new else real_lexists(p)):
+                    web._migrate_old_name(self.new)
+                self.assertEqual(self.state(), planted[0])
+                os.rmdir(self.new) if name == "a directory" else os.remove(self.new)
+
+    def test_it_still_moves_a_file_and_a_link(self):
+        web._migrate_old_name(self.new)
+        self.assert_only("webui.lug")
+        os.remove(self.new)
+        os.symlink(self.victim, self.old)
+        web._migrate_old_name(self.new)
+        self.assert_only("webui.lug")
+        self.assertEqual(os.readlink(self.new), self.victim)
+
+
+class TestPlaintextWritersWithoutForce(Base):
+    """`secret export` and `sign` looked first and then truncated: without force, what appears in between (or a
+    dangling link, which the look does not see) must stay as it is. (They can destroy a Luggage as any file.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.lug = cheap_create_new(os.path.join(self.dir, "source.lug"), pw())
+        self.lug.secrets["s"] = "value"
+        self.addCleanup(self.lug.close)
+        self.data = os.path.join(self.dir, "data")
+        with open(self.data, "wb") as handle:
+            handle.write(b"sign me")
+
+    def test_put_there_after_the_look_or_a_dangling_link(self):
+        main = cli.Main(luggage=self.lug)
+        operations = {"secret export": lambda: main.export_secret_csv(self.target),
+                      "sign": lambda: main.sign_data(self.data, self.target)}
+        for operation, run in operations.items():
+            for name, plant in self.plants().items():
+                if name in ("a FIFO", "a directory", "a link to a directory"):
+                    continue
+                with self.subTest(operation=operation, what=name):
+                    real_exists = os.path.exists
+                    with self.refused_and_untouched(plant):
+                        with unittest.mock.patch.object(
+                                cli.os.path, "exists",
+                                lambda p: False if p == self.target else real_exists(p)), \
+                                contextlib.redirect_stdout(io.StringIO()):
+                            self.assertFalse(run())
+                    self.clear()
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("dd"), "needs bash and dd")
+class TestLegacyMigrationScriptBackup(Base):
+    """container/legacy-migrate/migrate-legacy.sh copies the luggage to <path>.bak before migrating it. The container
+    engine is /bin/false here: the script stops right after that copy."""
+    SCRIPT = os.path.join(_REPO, "container", "legacy-migrate", "migrate-legacy.sh")
+    SENTENCE = ("I confirm this Luggage was created with cryptoluggage < 3.1.0, I am ENTIRELY SURE it has not been "
+                "tampered with, and I understand that migrating it is unsafe otherwise")
+
+    def setUp(self):
+        super().setUp()
+        with open(self.target, "wb") as handle:
+            handle.write(b"an old luggage" * 1000)
+
+    def run_script(self):
+        return subprocess.run(["bash", self.SCRIPT, self.target], input=self.SENTENCE + "\n", text=True,
+                              capture_output=True, timeout=60,
+                              env={"PATH": os.environ.get("PATH", os.defpath), "CONTAINER": "false", "HOME": self.dir})
+
+    def test_an_existing_backup_is_never_replaced_or_written_through(self):
+        for name, plant in self.plants().items():
+            with self.subTest(what=name):
+                with self.refused_and_untouched(plant, self.target + ".bak"):
+                    done = self.run_script()
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("Nothing was migrated", done.stderr)
+                path = self.target + ".bak"
+                os.rmdir(path) if name == "a directory" else os.remove(path)
+
+    def test_a_free_name_gets_a_private_copy(self):
+        self.run_script()
+        with open(self.target, "rb") as first, open(self.target + ".bak", "rb") as second:
+            self.assertEqual(first.read(), second.read())
+        self.assertEqual(stat.S_IMODE(os.stat(self.target + ".bak").st_mode), 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

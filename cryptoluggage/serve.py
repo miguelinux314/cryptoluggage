@@ -719,7 +719,7 @@ class Server:
         if kind not in CREATE_KINDS:
             raise ServeError("bad_params", f"kind must be one of {list(CREATE_KINDS)}.")
         path = self._expand(path)
-        if os.path.exists(path):
+        if os.path.lexists(path):
             raise FileExistsError(f"Luggage file {path} already exists. Refusing to overwrite it.")
         if kind == "password":
             buf = _as_bytearray(passphrase)
@@ -817,9 +817,10 @@ class Server:
             if gate is not None and kind == "fido2-pin":
                 raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {gate[1]}")
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
-        lug = None
+        lug = new_id = None
         try:
             lug = Luggage.create_new(path=path, passphrase=throwaway)
+            new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             main = self._luggage_main(lug)
             if fido:
@@ -846,6 +847,8 @@ class Server:
                 interaction.acknowledge_touch()
             else:
                 lug = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False)
+            if lug.params.luggage_id != new_id:
+                raise ServeError("create_failed", "Another file has taken the new one's place.")
             if getattr(lug, "_unlocked_slot_id", new_slot_id) != new_slot_id:
                 raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
             lug.revoke_keyslot(passphrase_slot)
@@ -860,14 +863,15 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            _remove_failed_creation(path)
+            outcome = _remove_failed_creation(path, new_id)
             if interaction.pin_was_needed:      # a touch-only enrolment that turned out to need the PIN
-                raise self._pin_retries_error(
-                    gate, f"Hardware-only Luggage NOT created. The new file was deleted. {gate[1]}")
+                raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {outcome} {gate[1]}")
+            if new_id is None and isinstance(ex, FileExistsError):
+                raise                               # "exists": something is at that place, and stays
             if isinstance(ex, ServeError):
-                raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). The new file was deleted.")
+                raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). {outcome}")
             raise ServeError("create_failed", f"Hardware-only Luggage NOT created "
-                             f"({type(ex).__name__}: {ex}). The new file was deleted.")
+                             f"({type(ex).__name__}: {ex}). {outcome}")
         finally:
             _zero(throwaway)
 
@@ -878,14 +882,17 @@ class Server:
         import secrets as _secrets
         from cryptoluggage.__main__ import _remove_failed_creation
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
-        lug = None
+        lug = new_id = None
         try:
             lug = Luggage.create_new(path=path, passphrase=throwaway)
+            new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             new_slot = lug.enroll_keyslot(factor)
             lug.close()
             lug = None
             lug = Luggage(path=path, passphrase=None, try_fido2=False, try_tpm=False, extra_factors=[factor])
+            if lug.params.luggage_id != new_id:
+                raise ServeError("create_failed", "Another file has taken the new one's place.")
             if getattr(lug, "_unlocked_slot_id", new_slot) != new_slot:
                 raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
             lug.revoke_keyslot(passphrase_slot)
@@ -900,10 +907,12 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            _remove_failed_creation(path)
+            outcome = _remove_failed_creation(path, new_id)
+            if new_id is None and isinstance(ex, FileExistsError):
+                raise                               # "exists": something is at that place, and stays
             if isinstance(ex, ServeError):
-                raise ServeError(ex.code, f"Luggage NOT created ({ex.message}). The new file was deleted.")
-            raise ServeError("create_failed", f"Luggage NOT created ({type(ex).__name__}: {ex}). The new file was deleted.")
+                raise ServeError(ex.code, f"Luggage NOT created ({ex.message}). {outcome}")
+            raise ServeError("create_failed", f"Luggage NOT created ({type(ex).__name__}: {ex}). {outcome}")
         finally:
             _zero(throwaway)
 

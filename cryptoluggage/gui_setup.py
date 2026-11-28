@@ -9,16 +9,15 @@ The luggage is built as a draft in a private directory next to its final place a
 call that cannot replace anything (see publish_new). So a running `cl gui` never sees a half-made one, a failed set-up
 leaves nothing behind, and nothing that exists is ever overwritten or removed.
 """
-import errno
 import os
 import shlex
 import shutil
-import sqlite3
 import sys
 import tempfile
 
 import cryptoluggage
-from cryptoluggage.luggage import LuggageParams, _readonly_sqlite_uri, _rollback_detector_path_for
+from cryptoluggage.luggage import (_occupied_for_a_new_file, _rollback_detector_path_for, public_luggage_id,
+                                   publish_new_file)
 
 # The ways the GUI can be unlocked that a terminal can set up (a browser passkey needs the browser, so it is not one).
 KINDS = (
@@ -124,16 +123,6 @@ def reset_command(webui_path: str) -> "str | None":
 
 # --- creation -----------------------------------------------------------------------------------------------------
 
-def public_luggage_id(path: str) -> "str | None":
-    """The luggage_id in the file's public parameters (no passphrase), read only. Raises when the file cannot be read."""
-    conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=1)
-    try:
-        row = conn.execute("SELECT token FROM token_store WHERE id=?", (cryptoluggage.Luggage.params_id,)).fetchone()
-    finally:
-        conn.close()
-    return LuggageParams.loads(row[0], legacy=False).luggage_id
-
-
 class Created:
     """A GUI luggage this process has just made: what undo() may remove, and nothing else."""
 
@@ -191,42 +180,29 @@ def _remove_empty(directories: list) -> None:
 
 
 def publish_new(draft: str, path: str) -> None:
-    """Give the finished file `draft` the name `path` (same file system) without ever replacing anything: a hard link
-    fails if the name exists, in one step. Where the file system has no hard links, the content is copied into a file
-    that is created exclusively."""
+    """Give the finished draft the GUI luggage's name, never replacing anything (see luggage.publish_new_file)."""
     try:
-        os.link(draft, path)
-        return
+        publish_new_file(draft, path)
     except FileExistsError:
         raise SetupError(f"{path} exists already; it is never overwritten.")
-    except OSError as ex:
-        if ex.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
-            raise
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise SetupError(f"{path} exists already; it is never overwritten.")
-    try:
-        with open(draft, "rb") as source, os.fdopen(descriptor, "wb", closefd=False) as target:
-            shutil.copyfileobj(source, target)
-        os.fsync(descriptor)
-    except BaseException:
-        made, there = os.fstat(descriptor), os.lstat(path)
-        if (made.st_dev, made.st_ino) == (there.st_dev, there.st_ino):
-            os.remove(path)
-        raise
-    finally:
-        os.close(descriptor)
 
 
 def _refuse_occupied(path: str) -> None:
-    if os.path.lexists(path):
+    taken = _occupied_for_a_new_file(path)
+    if taken == path:
         raise SetupError(f"{path} exists already; it is never overwritten.")
-    for suffix in ("-journal", "-wal", "-shm"):
-        if os.path.lexists(path + suffix):
-            # sqlite would apply a leftover journal to the new file; it is not ours to delete.
-            raise SetupError(f"{path + suffix} is left over from an earlier file at that place. Remove it (after "
-                             "making sure nothing uses it), then try again.")
+    if taken is not None:
+        # sqlite would apply a leftover journal to the new file; it is not ours to delete.
+        raise SetupError(f"{taken} is left over from an earlier file at that place. Remove it (after making sure "
+                         "nothing uses it), then try again.")
+
+
+def _remove_staging(staging: str) -> None:
+    """Remove the draft's directory, one of our own made just before; says so when that is not possible."""
+    try:
+        shutil.rmtree(staging)
+    except OSError as ex:
+        print(f"Could not remove {staging} ({ex.strerror or ex}): delete it by hand.")
 
 
 def ask_kind() -> str:
@@ -322,12 +298,12 @@ def create_gui_luggage(path: str) -> Created:
         publish_new(draft, path)
     except BaseException:
         if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)      # a directory of our own, made just above
+            _remove_staging(staging)
         for luggage_id in set(ids):
             _forget_local_state(luggage_id)
         _remove_empty(made)
         raise
-    shutil.rmtree(staging, ignore_errors=True)
+    _remove_staging(staging)
     return Created(path, ids[-1], made)
 
 
@@ -372,7 +348,7 @@ def set_up_new(path: str) -> bool:
         print(f"The GUI was NOT set up. {ex}")
         return False
     except (KeyboardInterrupt, EOFError):
-        print("\nThe GUI was NOT set up (interrupted). Nothing was left behind.")
+        print("\nThe GUI was NOT set up (interrupted).")
         return False
     print(f"The GUI is set up: {path}")
     return True

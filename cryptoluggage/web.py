@@ -41,7 +41,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
 from cryptoluggage import gui_setup
-from cryptoluggage.luggage import OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write
+from cryptoluggage.luggage import (OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
+                                   publish_new_file)
 from cryptoluggage.serve import Server, ServeError, _symlink_error
 
 DEFAULT_PORT = 10099
@@ -342,12 +343,16 @@ def default_webui_path() -> str:
 
 
 def _migrate_old_name(path: str) -> None:
-    """The luggage behind the page used to be called manager.lug: move an existing one to its new name (only when
-    the new name does not exist yet, so nothing is ever overwritten)."""
+    """The luggage behind the page used to be called manager.lug: move an existing one to its new name. Nothing at
+    the new name is ever overwritten, also not what appears there meanwhile (a rename would replace it)."""
     old = os.path.join(os.path.dirname(path), "manager.lug")
-    if os.path.basename(path) == "webui.lug" and os.path.exists(old) and not os.path.exists(path):
+    if os.path.basename(path) == "webui.lug" and os.path.exists(old) and not os.path.lexists(path):
         try:
-            os.rename(old, path)
+            if os.path.islink(old):
+                os.symlink(os.readlink(old), path)             # fails when the name is taken
+            else:
+                publish_new_file(old, path)                    # the same
+            os.remove(old)
         except OSError:
             pass
 

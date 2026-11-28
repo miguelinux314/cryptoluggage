@@ -12,7 +12,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -51,7 +50,6 @@ WantedBy=graphical-session.target
 """
 
 _TRAY_PROBE = """\
-import sys
 import gi
 for name in ("Gio", "GLib", "GdkPixbuf"):
     gi.require_version(name, "2.0")

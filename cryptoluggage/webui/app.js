@@ -1749,8 +1749,9 @@ function filesTab(leftRoot, rightRoot) {
   }
   function clearPreview() { if (importPanel) { importPanel.setDest(targetDir()); return; } preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }
 
-  // Extract with the system's own dialog (on the machine running this server): "save as" for a file, which asks by itself
-  // before replacing one; a folder chooser for a folder (extracted inside the chosen one).
+  // Extract with the system's own dialog (on the machine running this server): "save as" for a file, a folder chooser
+  // for a folder (extracted inside the chosen one). Nothing is replaced before the server has said that something is
+  // there and the user has agreed here: the dialog may or may not have asked, and not about where a link leads.
   async function extract() {
     const r = rowOf(f.selected);
     if (!r) return note('Select a file or folder first.');
@@ -1763,7 +1764,7 @@ function filesTab(leftRoot, rightRoot) {
       const dest = file ? chosen.path : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
       f.lastDir = file ? dirname(dest) : chosen.path;
       const written = await writeFollowingLink(dest, async (target) => {
-        try { await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: file }); } catch (err) {
+        try { await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: false }); } catch (err) {
           if (err.code !== 'exists') throw err;
           if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
           await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: true });

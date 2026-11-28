@@ -23,6 +23,9 @@
   counted, and a request naming no way of unlocking could end in a passphrase prompt that took one guess after another
   outside the throttle. What is sent now decides what is tried and counted; a `method` that does not match it, and a
   request that names no way, are refused (`bad_params`; `{}` used to answer `passkey_required` or prompt).
+- `cl gui` now listens on `[::1]:10099` as well as `127.0.0.1:10099`, and does not start if the IPv6 one is taken. The
+  browser is sent to `localhost`, which may mean `::1`: another local program listening there was shown to the user under
+  the page's own origin. (While `cl gui` is not running the port is still anyone's.)
 
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.

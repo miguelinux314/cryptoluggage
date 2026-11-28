@@ -6,7 +6,7 @@ Ctrl+C stops it and closes everything. The server also stops after 30 minutes wi
 
 ## What it listens on
 
-- Only `127.0.0.1` (the address `localhost` resolves to, which is the one the page uses), only port **10099**. If the port is taken, `cl gui` says so in one line and exits; it never picks another.
+- Only the two loopback addresses, `127.0.0.1` and `::1` (the browser opens `localhost`, which can mean either), only port **10099**. If the port is taken on either, `cl gui` says so in one line and exits; it never picks another. On a machine without an IPv6 loopback it listens on `127.0.0.1` alone.
 - A request is refused unless its `Host` is exactly `127.0.0.1:10099` or `localhost:10099`, and a POST also carries
   that same origin in `Origin`. No CORS headers are ever sent, so other web pages cannot talk to it.
 - Strict content-security policy, no framing, no caching, no referrer. Only five packaged files are served.

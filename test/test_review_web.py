@@ -1,8 +1,12 @@
 """Regression tests for the `cl gui` findings of the 2026-11-28 security review. Same harness as test_web.py: a real
 server on a free loopback port (never 10099), a fake clock and the software FIDO2 authenticator."""
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
+import contextlib
+import errno
+import http.client
 import io
 import os
+import socket
 import unittest
 import unittest.mock
 
@@ -213,6 +217,83 @@ class TestUnlockThrottleCannotBeBypassed(tw.Base):
             with self.assertRaises(serve.ServeError) as caught:
                 server.luggage_open(path, allow_prompt=False)
         self.assertEqual(caught.exception.code, "bad_params")
+
+
+def _has_ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6) as probe:
+            probe.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+def _listener(family, address, port):
+    """What another local program would do: listen on this address and port."""
+    other = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.bind((address, port))
+        other.listen()
+    except OSError:
+        other.close()
+        raise
+    return other
+
+
+@unittest.skipUnless(_has_ipv6_loopback(), "no IPv6 loopback here")
+class TestBothLoopbackAddresses(tw.Base):
+    """Web F2: `localhost` may resolve to ::1, so cl gui must hold [::1]:<port> as well as 127.0.0.1:<port>."""
+
+    def test_nobody_else_can_listen_on_the_ipv6_loopback_while_the_server_runs(self):
+        for family, address in ((socket.AF_INET6, "::1"), (socket.AF_INET6, "::"), (socket.AF_INET, "127.0.0.1")):
+            with self.subTest(address=address):
+                with self.assertRaises(OSError) as caught:
+                    _listener(family, address, self.port).close()
+                self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+
+    def test_the_page_is_served_on_ipv6_with_the_same_host_rules(self):
+        def get(host_header):
+            conn = http.client.HTTPConnection("::1", self.port, timeout=30)
+            try:
+                conn.request("GET", "/api/gate/state", headers={"Host": host_header})
+                return conn.getresponse().status
+            finally:
+                conn.close()
+        self.assertEqual(get(f"localhost:{self.port}"), 200)
+        self.assertEqual(get(f"[::1]:{self.port}"), 403)                  # the accepted Host values did not change
+
+    def test_stopping_the_server_frees_both(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.assertFalse(self.httpd._ipv6_thread.is_alive())
+        _listener(socket.AF_INET6, "::1", self.port).close()
+        _listener(socket.AF_INET, "127.0.0.1", self.port).close()
+        self.start()                                                      # (the clean-up stops a running server)
+
+    def test_it_refuses_to_start_when_ipv6_is_taken_and_leaves_ipv4_free(self):
+        port = tw.free_port()
+        squatter = _listener(socket.AF_INET6, "::1", port)
+        self.addCleanup(squatter.close)
+        app = web.App(port=port, webui_path=self.webui_path, root=self.root, log=io.StringIO())
+        with self.assertRaises(web.LoopbackHeldError) as caught:
+            web.WebServer(app)
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        _listener(socket.AF_INET, "127.0.0.1", port).close()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(web.main(["--no-browser", "--no-tray"], port=port, webui_path=self.webui_path), 1)
+        self.assertIn("another program holds that port", out.getvalue())
+        self.assertNotIn("listening on", out.getvalue())
+
+    def test_a_machine_without_an_ipv6_loopback_runs_on_ipv4_alone(self):
+        for number in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            with self.subTest(errno=errno.errorcode[number]):
+                with unittest.mock.patch.object(web._IPv6Server, "server_bind",
+                                                side_effect=OSError(number, os.strerror(number))):
+                    self.start()
+                self.assertIsNone(self.httpd.ipv6)
+                self.assertEqual(self.get("/api/gate/state")[0], 200)
 
 
 if __name__ == "__main__":

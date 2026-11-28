@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """`cl gui [luggage]`: the browser interface (see doc/gui-design.md).
 
-A small HTTP server (stdlib only) in this very process, bound to 127.0.0.1 and one fixed port. It reuses the
+A small HTTP server (stdlib only) in this very process, bound to the loopback addresses and one fixed port. It reuses the
 method layer of `cl serve` (cryptoluggage/serve.py): each request becomes one `Server` method call.
 
 Layers, outermost first:
@@ -16,6 +16,7 @@ Layers, outermost first:
 The two Luggage objects (the web UI's and the one being edited) each live in their own worker thread (sqlite
 connections are thread-bound), see `Backend`.
 """
+import errno
 import hmac
 import io
 import json
@@ -40,6 +41,9 @@ from cryptoluggage.serve import Server, ServeError, passphrase_strength, PASSKEY
 
 DEFAULT_PORT = 10099
 HOST = "127.0.0.1"
+HOST6 = "::1"
+# bind() / socket() errors that mean "this machine has no IPv6 loopback", so nobody else can listen there either.
+NO_IPV6_ERRNOS = (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT)
 MAX_BODY_BYTES = 4 * 1024 * 1024
 # A request that carries passkey secrets does not put them in the JSON text: the body is "4 bytes (big endian) = length of
 # the JSON part", the JSON part (no secret in it; "_bin" maps each secret's name to [offset, length] in the raw part), then
@@ -1239,16 +1243,76 @@ def make_handler(app: App):
     return Handler
 
 
-class WebServer(ThreadingHTTPServer):
+class LoopbackHeldError(OSError):
+    """127.0.0.1 is ours but [::1] on the same port cannot be had: `localhost` could lead a browser elsewhere."""
+
+
+class _LoopbackServer(ThreadingHTTPServer):
     daemon_threads = True
     # SO_REUSEADDR on POSIX only lets a restart bind while the previous run's connections sit in TIME_WAIT (about a
     # minute); it never allows a second listener on a port that is still being listened on, so a running `cl gui`
     # (or another program) on the port is still refused. On Windows the option WOULD allow that, so it stays off there.
     allow_reuse_address = os.name == "posix"
 
+
+class _IPv6Server(_LoopbackServer):
+    address_family = getattr(socket, "AF_INET6", None)
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+class WebServer(_LoopbackServer):
+    """The server on 127.0.0.1, with a second listener on [::1] for the same port, handler and lifetime. The browser
+    is sent to the name `localhost`, which may resolve to ::1 first: were that address left free, any local program
+    could listen there and be shown to the user as this page, under its very origin (the one the passkeys belong to).
+    Both are held or the server does not start; only a machine without an IPv6 loopback runs on 127.0.0.1 alone.
+    serve_forever / shutdown / server_close drive both."""
+
     def __init__(self, app: App):
         self.app = app
-        super().__init__((HOST, app.port), make_handler(app))
+        self.ipv6 = None
+        self._ipv6_thread = None
+        handler = make_handler(app)
+        super().__init__((HOST, app.port), handler)
+        try:
+            self.ipv6 = self._listen_on_ipv6(app.port, handler)
+        except OSError as ex:
+            self.server_close()
+            raise LoopbackHeldError(ex.errno, ex.strerror or str(ex)) from ex
+
+    @staticmethod
+    def _listen_on_ipv6(port, handler) -> "_IPv6Server | None":
+        if not socket.has_ipv6:
+            return None
+        try:
+            return _IPv6Server((HOST6, port), handler)
+        except OSError as ex:
+            if ex.errno in NO_IPV6_ERRNOS:
+                return None
+            raise
+
+    def serve_forever(self, poll_interval=0.5):
+        if self.ipv6 is not None:
+            self._ipv6_thread = threading.Thread(target=self.ipv6.serve_forever, args=(poll_interval,),
+                                                 name="web-ipv6", daemon=True)
+            self._ipv6_thread.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            if self._ipv6_thread is not None:
+                self.ipv6.shutdown()
+
+    def shutdown(self):
+        super().shutdown()
+        if self._ipv6_thread is not None:
+            self._ipv6_thread.join(timeout=10)
+
+    def server_close(self):
+        super().server_close()
+        if self.ipv6 is not None:
+            self.ipv6.server_close()
 
 
 def _reaper(httpd: WebServer) -> None:
@@ -1349,6 +1413,12 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None)
     try:
         httpd = WebServer(app)
+    except LoopbackHeldError as ex:
+        held = ("another program holds that port there" if ex.errno == errno.EADDRINUSE
+                else ex.strerror or str(ex))
+        print(f"Port {port} on [{HOST6}] is not available: {held}. A browser opening http://localhost:{port}/ may "
+              "reach that program instead of cl gui, so cl gui does not start. Stop that program first.")
+        return 1
     except OSError as ex:
         print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
               "Close it first.")

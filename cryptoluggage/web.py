@@ -16,6 +16,8 @@ Layers, outermost first:
 The two Luggage objects (the web UI's and the one being edited) each live in their own worker thread (sqlite
 connections are thread-bound), see `Backend`.
 """
+import collections
+import contextlib
 import errno
 import hmac
 import io
@@ -55,6 +57,7 @@ FRAMED_SECRETS = {"passkey.prf": ("passkey", "prf"), "passkey.prf_check": ("pass
 SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
+BACKEND_CLOSE_SECONDS = 60      # how long locking waits for a worker that is still busy
 RECENTS_SECRET = "recents"
 SETTINGS_SECRET = "settings"
 COLUMN_SPLIT_MIN, COLUMN_SPLIT_MAX = 1 / 3, 2 / 3
@@ -221,33 +224,61 @@ class Backend:
         self.server = _WebServer(hub, log, **server_kwargs)
         self._next = 0
         self._id_lock = threading.Lock()
-        self._thread = threading.Thread(target=self.server._worker, name="web-worker", daemon=True)
+        self._closed = False                      # guarded by server.pending_lock
+        self._thread = threading.Thread(target=self._run, name="web-worker", daemon=True)
         self._thread.start()
 
+    def _run(self) -> None:
+        try:
+            self.server._worker()
+        finally:
+            self._answer_pending()
+
+    @staticmethod
+    def _closed_reply(rid) -> dict:
+        return {"id": rid, **_error("unauthorized", "The session was locked.")}
+
+    def _answer_pending(self) -> None:
+        """The worker is gone: nothing else will ever answer a caller that is still waiting."""
+        with self.server.pending_lock:
+            self._closed = True
+            waiting, self.server.pending = self.server.pending, {}
+        for rid, waiter in waiting.items():
+            waiter.put(self._closed_reply(rid))
+
     def _register(self):
+        """(request id, the queue its reply arrives on, whether to send the request at all: a closed backend answers
+        right away)."""
         with self._id_lock:
             self._next += 1
             rid = self._next
         waiter = queue.Queue()
         with self.server.pending_lock:
+            if self._closed:
+                waiter.put(self._closed_reply(rid))
+                return rid, waiter, False
             self.server.pending[rid] = waiter
-        return rid, waiter
+        return rid, waiter, True
 
     def call(self, method: str, params: dict = None) -> dict:
-        rid, waiter = self._register()
-        self.server._requests.put({"id": rid, "method": method, "params": params or {}})
+        rid, waiter, send = self._register()
+        if send:      # one that lands behind the stop marker is answered by _answer_pending when the worker ends
+            self.server._requests.put({"id": rid, "method": method, "params": params or {}})
         return waiter.get()
 
     def provide(self, params: dict) -> dict:
-        rid, waiter = self._register()
-        self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
+        rid, waiter, send = self._register()
+        if send:
+            self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
         return waiter.get()
 
     def close(self) -> None:
-        if self.server._waiting_for is not None:
-            self.server._answers.put(("cancel", None))
+        with self.server.pending_lock:
+            self._closed = True                  # from here on, calls are answered at once
+        self.server.closing = True               # a prompt that has not started yet is cancelled as it starts ...
+        self.server._answers.put(("cancel", None))     # ... and one that is waiting, now
         self.server._requests.put(None)
-        self._thread.join(timeout=60)
+        self._thread.join(timeout=BACKEND_CLOSE_SECONDS)
 
 
 def _error(code: str, message: str, **data) -> dict:
@@ -333,6 +364,8 @@ class App:
         self.gate_hub = EventHub()
         self.session_hub = EventHub()
         self._webui = None
+        self._webui_closing = None                   # an Event while a detached web UI luggage is being closed
+        self._running = collections.Counter()        # token -> its session requests that have not answered yet
         self._empty_tried = False
         self._empty_works = False     # the empty passphrase opened the web UI luggage once in this run
         self._session = None
@@ -366,45 +399,82 @@ class App:
         with self._state_lock:
             self.last_activity = self.clock()
 
+    @contextlib.contextmanager
+    def running_request(self):
+        """Around one request of the session: while it runs the session is in use (a large import or an open file
+        chooser can outlast the idle time), and the idle time starts again when it ends."""
+        with self._state_lock:
+            token = self.token
+            self._running[token] += 1
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._running[token] -= 1
+                if not self._running[token]:
+                    del self._running[token]
+                if token is not None and token == self.token:
+                    self.last_activity = self.clock()
+
+    def _session_busy(self) -> bool:
+        with self._state_lock:
+            return self.token is not None and self._running[self.token] > 0
+
     def expire_if_idle(self) -> bool:
         with self._state_lock:
-            if self.token is not None and self.clock() - self.last_activity > self.session_idle:
-                self.debug("session expired")
-                self.lock()
-                return True
-        return False
+            if self.token is None or self._session_busy() or self.clock() - self.last_activity <= self.session_idle:
+                return False
+            self.debug("session expired")
+            detached = self._detach()
+        self._close_detached(*detached)           # waits for the workers, so never under the state lock
+        return True
 
     def should_stop(self) -> bool:
-        return self.clock() - self.last_request > self.server_idle
+        return self.clock() - self.last_request > self.server_idle and not self._session_busy()
+
+    @staticmethod
+    def _close_quietly(backend) -> None:
+        if backend is not None:
+            try:
+                backend.close()
+            except Exception:
+                pass
 
     def _start_session(self) -> dict:
         with self._state_lock:
             self.token = _secrets.token_urlsafe(32)          # 256 bits
             self.last_activity = self.clock()
             self.session_hub.clear()
-            previous, self._session = self._session, None
-            if previous is not None:             # a new session never inherits an open luggage
-                try:
-                    previous.close()
-                except Exception:
-                    pass
+            previous = self._session              # a new session never inherits an open luggage
             self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
             self.gate_hub.clear()
-            return {"token": self.token, "idle_seconds": self.session_idle}
+            result = {"token": self.token, "idle_seconds": self.session_idle}
+        self._close_quietly(previous)
+        return result
+
+    def _detach(self) -> tuple:
+        """Forget the token and take both backends out of the state (the caller holds _state_lock); the result goes to
+        _close_detached, outside the lock."""
+        self.token = None
+        session, webui = self._session, self._webui
+        self._session = self._webui = None
+        self.session_hub.clear()
+        closed = None
+        if webui is not None:
+            closed = self._webui_closing = threading.Event()
+        return session, webui, closed
+
+    def _close_detached(self, session, webui, closed) -> None:
+        self._close_quietly(webui)               # first: the next unlock opens the same file again
+        if closed is not None:
+            closed.set()
+        self._close_quietly(session)
 
     def lock(self) -> None:
         """Close the open luggage and the web UI luggage, forget the token."""
         with self._state_lock:
-            self.token = None
-            session, webui = self._session, self._webui
-            self._session = self._webui = None
-            self.session_hub.clear()
-        for backend in (session, webui):
-            if backend is not None:
-                try:
-                    backend.close()
-                except Exception:
-                    pass
+            detached = self._detach()
+        self._close_detached(*detached)
 
     def close_luggage(self) -> None:
         """Close the open luggage only; the GUI session stays. The page forgets its luggage when it is reloaded, so the
@@ -438,6 +508,10 @@ class App:
 
     def _webui_backend(self) -> Backend:
         with self._state_lock:
+            closing = self._webui_closing
+        if closing is not None:                  # an expiry in another thread may still be closing the same file
+            closing.wait(BACKEND_CLOSE_SECONDS)
+        with self._state_lock:
             if self._webui is None:
                 self._webui = Backend(self.gate_hub, self._log, **self._server_kwargs)
             return self._webui
@@ -455,12 +529,10 @@ class App:
         if not self._acquire_gate():
             return 409, _error("busy", "Another unlock attempt is still in progress. Try again in a moment.")
         try:
-            with self._state_lock:
-                if self.session_active:
-                    self.expire_if_idle()
-                if self.session_active:
-                    return 409, _error("session_active", "A session is already active. Lock it first, or wait "
-                                       "until it expires.")
+            self.expire_if_idle()
+            if self.session_active:
+                return 409, _error("session_active", "A session is already active. Lock it first, or wait "
+                                   "until it expires.")
             wait = self.throttle.retry_after()
             if wait:
                 code = "locked_out" if self.throttle.locked_out else "throttled"
@@ -1185,16 +1257,19 @@ def make_handler(app: App):
                     return self._events(app.session_hub, query)
                 if name in ("session.state", "browser.list"):
                     app.touch()
-                    status, reply = app.session_call(name, {})
+                    with app.running_request():
+                        status, reply = app.session_call(name, {})
                     return self._send_json(status, reply)
                 return self._deny(404, "not_found", "Not found.")
             app.touch()
             if name == "session.fresh":
                 # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
                 # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
-                app.close_luggage()
+                with app.running_request():
+                    app.close_luggage()
                 return self._send_json(200, {"ok": True, "result": {}})
-            status, reply = app.session_call(name, body)
+            with app.running_request():
+                status, reply = app.session_call(name, body)
             for value in body.values():          # a passkey secret lives in a nested object: empty that too
                 if isinstance(value, dict):
                     value.clear()

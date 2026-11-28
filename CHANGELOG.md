@@ -26,6 +26,9 @@
 - `cl gui` now listens on `[::1]:10099` as well as `127.0.0.1:10099`, and does not start if the IPv6 one is taken. The
   browser is sent to `localhost`, which may mean `::1`: another local program listening there was shown to the user under
   the page's own origin. (While `cl gui` is not running the port is still anyone's.)
+- `cl gui`: a session no longer expires under its own running request (a long import, an open file chooser); the idle time
+  starts again when it ends. Expiring no longer holds up every other request while it waits for a busy worker, and a
+  request that arrived just as the session was locked is answered (401) instead of waiting for ever.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was

@@ -183,6 +183,7 @@ class Server:
         self._requests = queue.Queue()
         self._answers = queue.Queue()
         self._waiting_for = None
+        self.closing = False            # set when the owner of this server is shutting it down: no new prompt
         self._luggage = None
         self._main = None
         self._opened_with = None
@@ -208,8 +209,12 @@ class Server:
         while not self._answers.empty():          # stale answers from an earlier prompt
             self._answers.get_nowait()
         self._waiting_for = kind
-        self.emit(event)
         try:
+            # Looked at only after the drain above: a closer sets this first and sends its "cancel" after, so one of the
+            # two is always seen here.
+            if self.closing:
+                raise Cancelled()
+            self.emit(event)
             answer_kind, value = self._answers.get(timeout=PROMPT_TIMEOUT_SECONDS)
         except queue.Empty:
             raise ServeError("timeout", "Nobody answered the prompt in time.")

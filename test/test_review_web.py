@@ -7,6 +7,8 @@ import http.client
 import io
 import os
 import socket
+import threading
+import time
 import unittest
 import unittest.mock
 
@@ -294,6 +296,103 @@ class TestBothLoopbackAddresses(tw.Base):
                     self.start()
                 self.assertIsNone(self.httpd.ipv6)
                 self.assertEqual(self.get("/api/gate/state")[0], 200)
+
+
+class TestSessionExpiryAndLocking(tw.Base):
+    """Web F8: a session is not expired under its own request, expiry does not hold the state lock while it waits for a
+    worker, and no caller of a closed backend waits for ever."""
+
+    def setUp(self):
+        super().setUp()
+        self.first_run()
+
+    def in_thread(self, call):
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(value=call()), daemon=True)
+        thread.start()
+        return thread, result
+
+    def block_a_worker(self, backend):
+        """Occupy this backend's worker until the returned event is set."""
+        entered, release = threading.Event(), threading.Event()
+
+        def slow():
+            entered.set()
+            release.wait(30)
+            return {}
+        handlers = backend.server._handlers
+        backend.server._handlers = lambda: dict(handlers(), slow=slow)
+        self.addCleanup(release.set)
+        thread, result = self.in_thread(lambda: backend.call("slow"))
+        self.assertTrue(entered.wait(10))
+        return release, thread, result
+
+    def test_a_request_that_outlasts_the_idle_time_keeps_its_session(self):
+        seen = []
+
+        def slow_chooser(*args, **kwargs):
+            self.clock.t += 10000
+            seen.append((self.app.expire_if_idle(), self.app.should_stop(), self.app.session_active))
+            return {"path": None}
+        with unittest.mock.patch.object(web, "choose_file", slow_chooser):
+            self.assertEqual(self.ok("/api/disk.choose_file", {}), {"path": None})
+        self.assertEqual(seen, [(False, False, True)])
+        self.assertEqual(self.get("/api/session.state")[0], 200)     # the idle time started again when it ended
+        self.clock.t += 301
+        self.assertEqual(self.get("/api/session.state")[0], 401)
+        self.assertEqual(sum(self.app._running.values()), 0)
+
+    def test_expiring_with_a_busy_worker_does_not_block_other_requests(self):
+        release, busy, _ = self.block_a_worker(self.app._session)
+        self.clock.t += 301
+        expiry, expired = self.in_thread(self.app.expire_if_idle)       # waits for the busy worker
+        for _ in range(100):
+            if not self.app.session_active:
+                break
+            time.sleep(0.05)
+        self.assertFalse(self.app.session_active)
+        self.assertTrue(expiry.is_alive())
+        got = self.app._state_lock.acquire(timeout=5)
+        self.assertTrue(got, "the state lock is held while waiting for the worker")
+        self.app._state_lock.release()
+        self.assertEqual(self.get("/api/gate/state")[0], 200)
+        self.assertEqual(self.get("/api/session.state")[0], 401)
+        self.assertEqual(self.unlock()[0], 200)                          # the web UI luggage is free again
+        release.set()
+        expiry.join(10)
+        busy.join(10)
+        self.assertEqual(expired, {"value": True})
+
+    def test_calls_to_a_closed_backend_are_answered(self):
+        backend = self.app._session
+        self.app.lock()
+        for call in (lambda: backend.call("app.version"), lambda: backend.provide({"kind": "pin", "value": "1"})):
+            thread, result = self.in_thread(call)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result["value"]["error"]["code"], "unauthorized")
+
+    def test_a_call_that_lands_behind_the_stop_marker_is_answered(self):
+        backend = self.app._session
+        release, busy, first = self.block_a_worker(backend)
+        # As if close() had run between this caller's registration and its put.
+        rid, waiter, send = backend._register()
+        self.assertTrue(send)
+        backend.server._requests.put(None)
+        backend.server._requests.put({"id": rid, "method": "app.version", "params": {}})
+        release.set()
+        self.assertEqual(waiter.get(timeout=10)["error"]["code"], "unauthorized")
+        busy.join(10)
+        self.assertTrue(first["value"]["ok"], first)
+
+    def test_a_closing_server_starts_no_prompt(self):
+        server = serve.Server(None, None, log=io.StringIO())
+        events = []
+        server.emit = events.append
+        server.closing = True
+        with self.assertRaises(serve.Cancelled):
+            server.wait_for("pin", {"event": "pin_required"})
+        self.assertEqual((events, server._waiting_for), ([], None))
 
 
 if __name__ == "__main__":

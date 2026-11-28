@@ -87,6 +87,17 @@ def look(path):
 
 
 class Base(test_tpmd.FakeTpmTestCase):
+    KEEP = ()              # names in the place that belong to a test's set-up, not to one case
+
+    @contextlib.contextmanager
+    def subTest(self, msg=None, **params):
+        """Every case starts clean, also after one that failed (else its leftovers would fail the next ones)."""
+        with super().subTest(msg, **params):
+            try:
+                yield
+            finally:
+                self.clear()
+
     def setUp(self):
         super().setUp()
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-noover-"))
@@ -127,7 +138,17 @@ class Base(test_tpmd.FakeTpmTestCase):
                 "a link to a directory": link(os.path.join(self.outside, "a directory"))}
 
     def clear(self):
+        with open(self.victim, "wb") as handle:
+            handle.write(b"precious bytes")
+        open(self.empty_victim, "wb").close()
+        for name in os.listdir(self.outside):
+            if name not in ("victim", "empty victim", "a directory"):
+                os.remove(os.path.join(self.outside, name))
+        for name in os.listdir(os.path.join(self.outside, "a directory")):
+            os.remove(os.path.join(self.outside, "a directory", name))
         for name in os.listdir(self.place):
+            if name in self.KEEP:
+                continue
             path = os.path.join(self.place, name)
             if os.path.isdir(path) and not os.path.islink(path):
                 shutil.rmtree(path)
@@ -163,7 +184,6 @@ class TestCreateNew(Base):
                     with self.refused_and_untouched(plant):
                         with self.assertRaises(FileExistsError):
                             make(self.target)
-                    self.clear()
 
     def test_leftover_side_files_are_refused_and_left(self):
         for version, make in self.makers().items():
@@ -173,8 +193,7 @@ class TestCreateNew(Base):
                         with self.refused_and_untouched(plant, self.target + suffix):
                             with self.assertRaises(FileExistsError):
                                 make(self.target)
-                        self.clear()
-
+    
     def test_a_backup_file_next_to_it_is_never_touched(self):
         with self.refused_and_untouched(self.plants()["a file"], self.target + ".bak"):
             with unittest.mock.patch.object(Luggage, "_create_new_v2_bootstrap", side_effect=RuntimeError("fails")):
@@ -217,7 +236,6 @@ class TestCreateNew(Base):
                     # only the draft's own directory may differ: it is gone
                     self.assertEqual(self.without_drafts(after), self.without_drafts(planted[0]))
                     self.assert_only("new.lug")
-                    self.clear()
 
     @staticmethod
     def without_drafts(state):
@@ -235,7 +253,6 @@ class TestCreateNew(Base):
                     self.assertEqual(len(planted), 1)
                     self.assertEqual(self.without_drafts(self.state()), self.without_drafts(planted[0]))
                     self.assert_only("new.lug-journal")                          # and no luggage
-                    self.clear()
 
     def test_without_hard_links(self):
         no_links = unittest.mock.patch.object(library.os, "link", side_effect=PermissionError(1, "no hard links"))
@@ -245,7 +262,6 @@ class TestCreateNew(Base):
                     with self.refused_and_untouched(plant):
                         with self.assertRaises(FileExistsError):
                             cheap_create_new(self.target, pw())
-                    self.clear()
             cheap_create_new(self.target, pw()).close()
         self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o600)
         self.assert_only("new.lug")
@@ -305,7 +321,6 @@ class TestServeAndWebCreate(Base):
                 self.create(server, kind)
                 server._close_luggage()
                 self.assert_only("new.lug")
-                self.clear()
 
     def test_every_kind_refuses_whatever_is_there_and_leaves_it(self):
         for kind in SERVE_KINDS:
@@ -314,7 +329,6 @@ class TestServeAndWebCreate(Base):
                     with self.refused_and_untouched(plant):
                         with self.assertRaises((FileExistsError, serve.ServeError)):
                             self.create(self.server(), kind)
-                    self.clear()
 
     def test_every_kind_when_it_appears_after_the_first_look(self):
         """The case that deleted the target: the file appears (or is a dangling link, which the first look did not see)
@@ -334,7 +348,6 @@ class TestServeAndWebCreate(Base):
                         with self.assertRaises((FileExistsError, serve.ServeError)):
                             self.create(server, kind)
                     self.assertEqual(self.state(), planted[0])
-                    self.clear()
 
     def other_luggage(self, name="other.lug"):
         other = os.path.join(self.outside, name)
@@ -360,7 +373,6 @@ class TestServeAndWebCreate(Base):
                 self.assertIn("left as it is", caught.exception.message)
                 with open(self.target, "rb") as handle:
                     self.assertEqual(handle.read(), content)
-                self.clear()
 
     def test_a_hardware_creation_that_fails_deletes_its_own_file(self):
         for kind, seam in (("fido2-nopin", "trust_hw_key"), ("tpm-machine", "add_tpm")):
@@ -422,7 +434,6 @@ class TestCliCreate(Base):
                     with self.refused_and_untouched(plant):
                         code, said = self.cl_create(*options, typed=typed)
                         self.assertNotEqual(code, 0, said)
-                    self.clear()
 
     def hardware(self, keyslot, mode):
         out = io.StringIO()
@@ -444,7 +455,6 @@ class TestCliCreate(Base):
                         contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
                     cli._create_hardware_only_luggage(self.target, "tpm", "machine", False)
                 self.assertEqual(self.state(), planted[0])
-                self.clear()
 
     def test_the_hardware_flow_when_creation_itself_fails_deletes_nothing(self):
         """create_new fails for another reason while something is at the path or its side files."""
@@ -459,7 +469,6 @@ class TestCliCreate(Base):
                 with unittest.mock.patch.object(Luggage, "create_new", side_effect=fails):
                     self.hardware("tpm", "machine")
                 self.assertEqual(self.state(), planted[0])
-                self.clear()
 
     def test_the_hardware_flow_after_the_file_was_replaced_deletes_nothing(self):
         for name in ("a file", "a link to a file", "another luggage"):
@@ -479,7 +488,6 @@ class TestCliCreate(Base):
                 self.assertEqual(step.calls, 1, said)
                 self.assertIn("left as it is", said)
                 self.assertEqual(self.state(), planted[0])
-                self.clear()
 
     def test_the_hardware_flow_that_fails_deletes_its_own_file(self):
         with instead(cli.Main, "add_tpm", lambda: False) as step:
@@ -510,8 +518,7 @@ class TestBackupAndClone(Base):
                         with self.refused_and_untouched(plant, self.target + suffix):
                             with self.assertRaises(OverwriteRefuseError):
                                 run()
-                        self.clear()
-
+    
     def test_the_cli_backup_without_force(self):
         main = cli.Main(luggage=self.source)
         for name, plant in self.plants().items():
@@ -521,7 +528,6 @@ class TestBackupAndClone(Base):
                             unittest.mock.patch.object(cli, "_print_message_box"), \
                             contextlib.redirect_stdout(io.StringIO()):
                         self.assertFalse(main.backup_luggage(self.target))
-                self.clear()
 
     def test_put_there_while_the_copy_is_made(self):
         for operation, run in self.operations().items():
@@ -550,7 +556,6 @@ class TestBackupAndClone(Base):
                     self.assertEqual(len(planted), 1)
                     self.assertEqual((look(self.target), look(self.outside)), (planted[0], outside))
                     self.assert_only("new.lug")
-                    self.clear()
 
     def test_a_copy_that_fails_removes_only_its_own_work(self):
         for operation, run in self.operations().items():
@@ -564,7 +569,6 @@ class TestBackupAndClone(Base):
                 with seam, self.assertRaises(KeyboardInterrupt):
                     run()
                 self.assertEqual(self.state(), before)
-                self.clear()
 
     def test_the_explicit_overwrite_still_replaces_and_never_follows_a_link(self):
         for operation, run in self.operations().items():
@@ -576,7 +580,6 @@ class TestBackupAndClone(Base):
                     self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
                     self.assertEqual(look(self.outside), outside)
                     self.assert_only("new.lug")
-                    self.clear()
 
     def test_an_explicit_overwrite_that_fails_keeps_what_was_there(self):
         for operation, run in self.operations().items():
@@ -585,7 +588,6 @@ class TestBackupAndClone(Base):
                     with unittest.mock.patch.object(library.os, "replace", side_effect=OSError(5, "I/O error")):
                         with self.assertRaises(OSError):
                             run(overwrite=True)
-                self.clear()
 
 
 class TestCompaction(Base):
@@ -645,10 +647,18 @@ class TestCompaction(Base):
                     finally:
                         with contextlib.suppress(Exception):
                             lug.close()
-                        self.clear()
-
+    
 
 class TestOldGuiNameMigration(Base):
+    KEEP = ("manager.lug",)
+
+    def clear(self):
+        super().clear()
+        old = os.path.join(self.place, "manager.lug")
+        if not os.path.lexists(old):               # a case moved it
+            with open(old, "wb") as handle:
+                handle.write(b"the old gui luggage")
+
     def setUp(self):
         super().setUp()
         self.old = os.path.join(self.place, "manager.lug")
@@ -661,7 +671,6 @@ class TestOldGuiNameMigration(Base):
             with self.subTest(what=name):
                 with self.refused_and_untouched(plant, self.new):
                     web._migrate_old_name(self.new)
-                os.rmdir(self.new) if name == "a directory" else os.remove(self.new)
 
     def test_nothing_that_appears_after_the_look_is_replaced(self):
         for name, plant in self.plants().items():
@@ -681,7 +690,6 @@ class TestOldGuiNameMigration(Base):
                                                    lambda p: False if p == self.new else real_lexists(p)):
                     web._migrate_old_name(self.new)
                 self.assertEqual(self.state(), planted[0])
-                os.rmdir(self.new) if name == "a directory" else os.remove(self.new)
 
     def test_it_still_moves_a_file_and_a_link(self):
         web._migrate_old_name(self.new)
@@ -722,7 +730,6 @@ class TestPlaintextWritersWithoutForce(Base):
                                 lambda p: False if p == self.target else real_exists(p)), \
                                 contextlib.redirect_stdout(io.StringIO()):
                             self.assertFalse(run())
-                    self.clear()
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("dd"), "needs bash and dd")
@@ -732,6 +739,8 @@ class TestLegacyMigrationScriptBackup(Base):
     SCRIPT = os.path.join(_REPO, "container", "legacy-migrate", "migrate-legacy.sh")
     SENTENCE = ("I confirm this Luggage was created with cryptoluggage < 3.1.0, I am ENTIRELY SURE it has not been "
                 "tampered with, and I understand that migrating it is unsafe otherwise")
+
+    KEEP = ("new.lug",)
 
     def setUp(self):
         super().setUp()
@@ -750,8 +759,6 @@ class TestLegacyMigrationScriptBackup(Base):
                     done = self.run_script()
                     self.assertNotEqual(done.returncode, 0)
                     self.assertIn("Nothing was migrated", done.stderr)
-                path = self.target + ".bak"
-                os.rmdir(path) if name == "a directory" else os.remove(path)
 
     def test_a_free_name_gets_a_private_copy(self):
         self.run_script()

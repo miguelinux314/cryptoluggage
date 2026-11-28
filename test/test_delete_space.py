@@ -121,6 +121,8 @@ class Base(unittest.TestCase):
         decoys = sum(b.content_type == L.BLOCK_CONTENT_TYPE_DECOY for b in blocks.values())
         self.assertGreaterEqual(decoys, Luggage.v2_initial_decoy_count)
         self.assertLessEqual(decoys, Luggage.v2_max_decoy_count)
+        self.assertEqual(sorted(index_of(lug).decoy_node_ids), sorted(
+            i for i, b in blocks.items() if b.content_type == L.BLOCK_CONTENT_TYPE_DECOY))
         lug.check()
 
 
@@ -251,14 +253,17 @@ class TestDecoyPoolAndGrowth(Base):
         room = Luggage.v2_max_decoy_count - Luggage.v2_initial_decoy_count
         for i in range(room + 6):
             self.add(lug, f"f{i}", b"x")
-        rows = len(table(lug))
+
+        def rows():             # without the rows of the index itself, whose number follows its size
+            return len(index_of(lug).all_node_ids)
+        before = rows()
         for i in range(room):
             del lug.encrypted_fs[f"f{i}"]
-            self.assertEqual(len(table(lug)), rows)
+            self.assertEqual(rows(), before)
             self.assertEqual(self.decoy_count(lug), Luggage.v2_initial_decoy_count + i + 1)
         for i in range(room, room + 6):
             del lug.encrypted_fs[f"f{i}"]
-            self.assertEqual(len(table(lug)), rows - (i - room + 1))
+            self.assertEqual(rows(), before - (i - room + 1))
         self.assertEqual(self.decoy_count(lug), Luggage.v2_max_decoy_count)
         self.assert_clean(lug)
 
@@ -325,23 +330,41 @@ class TestDecoyPoolAndGrowth(Base):
         self.assertEqual(chain_of(lug, item), ids)
         self.assertEqual(lug._v2_read_file_content(item), b"no tree entry " * 1000)
 
-    def test_a_broken_chain_stops_the_cleanup_without_deleting_anything(self):
+    def test_a_broken_chain_stops_the_full_pass_without_deleting_anything(self):
         lug = self.new()
         self.add(lug, "victim", os.urandom(30000))
         self.add(lug, "other", os.urandom(30000))
-        item = file_item(lug, "victim")
-        ids = chain_of(lug, item)
-        # Make one link unreadable: what the chain refers to can no longer be known.
+        ids = chain_of(lug, file_item(lug, "victim"))
+        # Make one link unreadable: what the chain refers to can no longer be known. Without a decoy list, the next
+        # write has to know that for every chain.
         lug.db_conn.execute("UPDATE token_store SET token = ? WHERE id = ?", (os.urandom(4060), ids[2]))
+        index = index_of(lug)
+        index.decoy_node_ids = None
+        index.write(lug.db_conn.cursor(), lug.master_aead, 2)
         lug.db_conn.commit()
         before = table(lug)
         with self.assertRaises(Exception):
             lug.secrets["k"] = "v"
         with self.assertRaises(Exception):
             del lug.encrypted_fs["other"]
+        with self.assertRaises(Exception):
+            lug.compact(force=True)
         self.assertEqual(table(lug), before)
         self.assertNotIn("k", lug.secrets)
         self.assertIn("other", lug.encrypted_fs.root.children)
+
+    def test_writes_next_to_a_broken_file_do_not_touch_it(self):
+        lug = self.new()
+        self.add(lug, "victim", os.urandom(30000))
+        self.add(lug, "other", os.urandom(30000))
+        ids = chain_of(lug, file_item(lug, "victim"))
+        lug.db_conn.execute("UPDATE token_store SET token = ? WHERE id = ?", (os.urandom(4060), ids[2]))
+        lug.db_conn.commit()
+        rows = {i: table(lug)[i] for i in ids}
+        for i in range(30):
+            lug.secrets["k"] = str(i)
+        del lug.encrypted_fs["other"]
+        self.assertEqual({i: table(lug)[i] for i in ids}, rows)
 
     def test_a_broken_file_can_still_be_deleted(self):
         lug = self.new()
@@ -468,7 +491,7 @@ class TestFailuresInTheMiddleOfAWrite(Base):
     may reach the file, and memory must keep matching the file."""
 
     POINTS = [(L, "_write_node_or_chain"), (L.CentralIndex, "write"), (Luggage, "_v2_insert_decoy"),
-              (Luggage, "_v2_prune_unreferenced")]
+              (Luggage, "_v2_delete_if_decoy"), (Luggage, "_v2_delete_items"), (Luggage, "_v2_turn_over_decoys")]
 
     def prepare(self):
         lug = self.new()
@@ -603,8 +626,10 @@ class TestKilledProcess(Base):
                     os.kill(os.getpid(), signal.SIGKILL)
                 return result
             return wrapper
-        if point == "prune":
-            L.Luggage._v2_prune_unreferenced = staticmethod(killer(L.Luggage._v2_prune_unreferenced))
+        if point == "deleted":
+            L.Luggage._v2_delete_items = killer(L.Luggage._v2_delete_items)
+        elif point == "relocated":
+            L.Luggage._v2_turn_over_decoys = staticmethod(killer(L.Luggage._v2_turn_over_decoys))
         elif point == "decoy":
             L.Luggage._v2_insert_decoy = staticmethod(killer(L.Luggage._v2_insert_decoy))
         elif point == "new-content":
@@ -630,8 +655,8 @@ class TestKilledProcess(Base):
             os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             *env.get("PYTHONPATH", "").split(os.pathsep))
         hot_journals = 0
-        for point, count in (("prune", 1), ("decoy", 1), ("decoy", 5), ("new-content", 1), ("index", 1),
-                             ("index", 2), ("never", 1)):
+        for point, count in (("deleted", 1), ("decoy", 1), ("decoy", 5), ("relocated", 1), ("new-content", 1),
+                             ("index", 1), ("index", 2), ("never", 1)):
             with self.subTest(point=point, count=count):
                 shutil.copy(pristine, self.path)
                 result = subprocess.run([sys.executable, "-c", self.SCRIPT, self.path, PASSWORD, point, str(count)],
@@ -756,6 +781,192 @@ class TestLuggagesFromBeforeThisChange(Base):
         self.assertEqual(table(lug), before)
         self.assertFalse(lug.db_conn.in_transaction)
         self.assert_contents(lug)
+
+
+class TestDecoyList(Base):
+    """The central index lists the decoys, so a write can pick some without reading the rest of the Luggage. The list
+    is only a hint: whatever it says, a row is deleted as a decoy only after it has been decrypted and found to be one."""
+
+    def decrypted_tokens(self, action) -> set:
+        """The ciphertexts the action decrypts."""
+        decrypted = set()
+        real_decrypt = L.LuggageAEAD.decrypt_binary
+
+        def decrypt(this, token, aad):
+            decrypted.add(bytes(token))
+            return real_decrypt(this, token, aad)
+        with unittest.mock.patch.object(L.LuggageAEAD, "decrypt_binary", decrypt):
+            action()
+        return decrypted
+
+    def with_files(self):
+        lug = self.new()
+        for i in range(6):
+            self.add(lug, f"f{i}", os.urandom(100000))
+        lug.secrets["s"] = "v"
+        return lug
+
+    def file_tokens(self, lug, *names):
+        rows = table(lug)
+        return {rows[n] for name in names for n in chain_of(lug, file_item(lug, name))}
+
+    def test_writes_do_not_read_other_files(self):
+        lug = self.with_files()
+        others = self.file_tokens(lug, "f1", "f2", "f3", "f4", "f5")
+        victim = self.file_tokens(lug, "f0")
+        for action in (lambda: lug.secrets.__setitem__("s", "w"),
+                       lambda: lug.secrets.__delitem__("s"),
+                       lambda: self.add(lug, "new", b"new"),
+                       lambda: lug.encrypted_fs.move("new", "renamed")):
+            self.assertFalse(self.decrypted_tokens(action) & (others | victim))
+        decrypted = self.decrypted_tokens(lambda: lug.encrypted_fs.__delitem__("f0"))
+        self.assertFalse(decrypted & others)
+        self.assertTrue(victim <= decrypted)        # the deleted file's own chain is walked
+        self.assert_clean(lug)
+
+    def test_a_new_luggage_and_an_upgraded_one_have_the_list(self):
+        lug = self.new()
+        self.assert_clean(lug)
+        self.assertIsNotNone(index_of(lug).decoy_node_ids)
+        lug.close()
+        old = os.path.join(self.dir, "v1.lug")
+        v1 = Luggage._create_new_for_tests(old, PASSWORD, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
+        v1.upgrade_format(PASSWORD, **KDF)
+        self.assertIsNotNone(index_of(v1).decoy_node_ids)
+        self.assert_clean(v1)
+        v1.close()
+
+    def set_list(self, lug, value):
+        """Store `value` as the index's decoy list, whatever it is (None: no such field)."""
+        index = index_of(lug)
+        original = L.CentralIndex.to_jsonable
+
+        def with_value(this):
+            result = original(this)
+            result.pop("decoy_node_ids", None)
+            if value is not None:
+                result["decoy_node_ids"] = value
+            return result
+        with unittest.mock.patch.object(L.CentralIndex, "to_jsonable", with_value):
+            index.write(lug.db_conn.cursor(), lug.master_aead, 2)
+        lug.db_conn.commit()
+
+    def test_a_missing_list_is_rebuilt_by_the_next_write_only(self):
+        """As after an older cryptoluggage has written the file: it drops the field it does not know."""
+        lug = self.with_files()
+        self.set_list(lug, None)
+        lug.close()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        lug = self.open()
+        all_files(lug)
+        dict(lug.secrets)
+        lug.check()
+        lug.compact()
+        lug.close()
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        lug = self.open()
+        others = self.file_tokens(lug, "f1")
+        self.assertTrue(self.decrypted_tokens(lambda: lug.secrets.__setitem__("s", "w")) & others)    # one full pass
+        self.assertIsNotNone(index_of(lug).decoy_node_ids)
+        self.assertFalse(self.decrypted_tokens(lambda: lug.secrets.__setitem__("s", "x")) & others)
+        self.assert_clean(lug)
+
+    def forged_ids(self, lug):
+        index = index_of(lug)
+        big = chain_of(lug, file_item(lug, "f1"))
+        return ([-1, 0, 1, 2, 10 ** 17, True, None, "7", 3.5]
+                + [index.items["secrets"]["node_id"], index.items["tree"]["node_id"], big[0], big[3], big[-1]]
+                + big + big)
+
+    def test_a_list_that_lies_never_costs_a_referenced_row(self):
+        for label, forge in (("only wrong entries", self.forged_ids),
+                             ("every row", lambda lug: sorted(table(lug))),
+                             ("wrong and right, repeated",
+                              lambda lug: self.forged_ids(lug) + index_of(lug).decoy_node_ids * 3),
+                             ("empty", lambda lug: []),
+                             ("not a list", lambda lug: "decoys"),
+                             ("a mapping", lambda lug: {"1": 2})):
+            with self.subTest(label):
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+                lug = self.with_files()
+                files = all_files(lug)
+                self.set_list(lug, forge(lug))
+                lug.close()
+                lug = self.open()
+                for i in range(40):
+                    lug.secrets["s"] = str(i)
+                self.add(lug, "extra", b"x" * 9000)
+                del lug.encrypted_fs["f0"]
+                del files["f0"]
+                files["extra"] = b"x" * 9000
+                lug.close()
+                lug = self.open()
+                self.assertEqual(all_files(lug), files)
+                self.assertEqual(dict(lug.secrets), {"s": "39"})
+                lug.check()
+                listed = index_of(lug).decoy_node_ids
+                blocks = decrypted_rows(lug)
+                self.assertEqual(len(listed), len(set(listed)))
+                for node_id in listed:
+                    self.assertEqual(blocks[node_id].content_type, L.BLOCK_CONTENT_TYPE_DECOY)
+                self.assertLessEqual(len(listed), Luggage.v2_max_decoy_count)
+                self.assertGreaterEqual(len(listed), Luggage.v2_initial_decoy_count)
+                lug.close()
+
+    def forge_item(self, lug, name, node_id):
+        index = index_of(lug)
+        index.items[name] = {"node_id": node_id, "block_index": 0}
+        cursor = lug.db_conn.cursor()
+        index.write(cursor, lug.master_aead, 2)
+        lug.db_conn.commit()
+
+    def test_two_entries_on_the_same_chain(self):
+        """No version writes this. Deleting or replacing one of them must keep what the other reads."""
+        for start in (0, 3):
+            with self.subTest(start=start):
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+                lug = self.with_files()
+                ids = chain_of(lug, file_item(lug, "f1"))
+                self.forge_item(lug, "alias", ids[start])
+                shared = lug._v2_read_file_content("alias")
+                del lug.encrypted_fs["f1"]
+                self.assertEqual(lug._v2_read_file_content("alias"), shared)
+                self.assertTrue(set(ids[start:]) <= set(table(lug)))
+                lug.check()
+
+    def test_replacing_an_item_whose_chain_another_entry_enters(self):
+        lug = self.new()
+        lug.secrets["long"] = "y" * 30000
+        ids = chain_of(lug, "secrets")
+        self.forge_item(lug, "alias", ids[2])
+        shared = {i: table(lug)[i] for i in ids[2:]}
+        lug.secrets["long"] = "short"
+        self.assertEqual({i: table(lug).get(i) for i in shared}, shared)
+        self.assertEqual(lug.secrets["long"], "short")
+
+    def test_two_tree_entries_for_one_file(self):
+        lug = self.with_files()
+        node = lug.encrypted_fs.get_node("f1")
+        twin = L.model.File(name="twin", parent=lug.encrypted_fs.root, token_id=node.token_id)
+        lug.encrypted_fs.root.children["twin"] = twin
+        content = lug.encrypted_fs["f1"]
+        del lug.encrypted_fs["f1"]
+        self.assertEqual(lug.encrypted_fs["twin"], content)
+        del lug.encrypted_fs["twin"]
+        self.assert_clean(lug)
+
+    def test_a_tree_entry_naming_a_reserved_item(self):
+        lug = self.with_files()
+        for name in ("secrets", "tree"):
+            lug.encrypted_fs.root.children["evil"] = L.model.File(name="evil", parent=lug.encrypted_fs.root,
+                                                                  token_id=name)
+            del lug.encrypted_fs["evil"]
+        lug.close()
+        self.assertEqual(dict(self.open().secrets), {"s": "v"})
 
 
 if __name__ == "__main__":

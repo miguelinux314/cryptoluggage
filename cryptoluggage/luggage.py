@@ -9,6 +9,7 @@ __date__ = "08/02/2020"
 
 import base64
 import binascii
+import collections
 import datetime
 import fnmatch
 import hashlib
@@ -1726,22 +1727,30 @@ class CentralIndex:
 
     def __init__(self, generation: int = 0, nonce_counter: int = 0,
                  last_compacted_generation: int = 0, keyslots_digest: str = "",
-                 all_node_ids: list = None, items: dict = None):
+                 all_node_ids: list = None, items: dict = None, decoy_node_ids: list = None):
         self.generation = generation
         self.nonce_counter = nonce_counter
         self.last_compacted_generation = last_compacted_generation
         self.keyslots_digest = keyslots_digest
         self.all_node_ids = list(all_node_ids) if all_node_ids is not None else []
         self.items = dict(items) if items is not None else {}
+        # Which rows are decoys, so that a write can pick some without reading all the others. None: not known (the
+        # Luggage was last written by a cryptoluggage without this list, which drops fields it does not know), and the
+        # next content write works it out. Only a hint, never trusted: see Luggage._v2_delete_if_decoy.
+        self.decoy_node_ids = ([node_id for node_id in decoy_node_ids if type(node_id) is int]
+                               if isinstance(decoy_node_ids, list) else None)
 
     def to_jsonable(self) -> dict:
-        return {"format": "cryptoluggage-index-v1",
-                "generation": self.generation,
-                "nonce_counter": self.nonce_counter,
-                "last_compacted_generation": self.last_compacted_generation,
-                "keyslots_digest": self.keyslots_digest,
-                "all_node_ids": sorted(self.all_node_ids),
-                "items": self.items}
+        result = {"format": "cryptoluggage-index-v1",
+                  "generation": self.generation,
+                  "nonce_counter": self.nonce_counter,
+                  "last_compacted_generation": self.last_compacted_generation,
+                  "keyslots_digest": self.keyslots_digest,
+                  "all_node_ids": sorted(self.all_node_ids),
+                  "items": self.items}
+        if self.decoy_node_ids is not None:
+            result["decoy_node_ids"] = sorted(self.decoy_node_ids)
+        return result
 
     @classmethod
     def from_jsonable(cls, obj: dict) -> "CentralIndex":
@@ -1751,7 +1760,7 @@ class CentralIndex:
         return cls(generation=obj["generation"], nonce_counter=obj["nonce_counter"],
                    last_compacted_generation=obj["last_compacted_generation"],
                    keyslots_digest=obj["keyslots_digest"], all_node_ids=obj["all_node_ids"],
-                   items=obj["items"])
+                   items=obj["items"], decoy_node_ids=obj.get("decoy_node_ids"))
 
     def dumps(self) -> bytes:
         return json.dumps(self.to_jsonable(), sort_keys=True).encode("utf-8")
@@ -2807,14 +2816,14 @@ class EncryptedFS(model.Dir):
         self.luggage._v2_written_generation = None
         try:
             if self.luggage.params.format_version == 2:
-                try:
-                    # Assume it is a file - removes its item from the central index; the tree
-                    # write below deletes its rows, in this same transaction.
-                    self.luggage._v2_delete_item(target.token_id, cursor=cursor)
-                except AttributeError:
-                    # It must be a directory
-                    for file in target.get_descendents(get_files=True, get_dirs=False):
-                        self.luggage._v2_delete_item(file.token_id, cursor=cursor)
+                files = (list(target.get_descendents(get_files=True, get_dirs=False))
+                         if hasattr(target, "children") else [target])
+                del parent.children[name]
+                # No writer lets two entries of the tree name one file; were it so, the other one keeps it.
+                still_named = {node.token_id for node in
+                               self.luggage.encrypted_fs.root.get_descendents(get_files=True, get_dirs=False)}
+                self.luggage._v2_delete_items(
+                    [node.token_id for node in files if node.token_id not in still_named], cursor=cursor)
             else:
                 try:
                     # Assume it is a file
@@ -2823,8 +2832,8 @@ class EncryptedFS(model.Dir):
                     # It must be a directory
                     for file in target.get_descendents(get_files=True, get_dirs=False):
                         cursor.execute(f"DELETE FROM token_store WHERE id={file.token_id:d}")
+                del parent.children[name]
 
-            del parent.children[name]
             self._replace_root_dumps(cursor, commit=True)
         except BaseException:
             # Same reasoning as insert_disk_file's own try/except: a failed format_version 2
@@ -2909,14 +2918,12 @@ class Luggage:
     # before this is considered production-ready.
     v2_decoy_count = 2
     # format_version 2 only: how many genuinely-decoy nodes (content_type=DECOY, in
-    # all_node_ids but never in index.items) a brand-new Luggage is seeded with at
-    # create_new time (see _create_new_v2_bootstrap) - without this, v2_decoy_count has NO
-    # effect at all until some real item is deleted (the only other way a decoy-eligible
-    # node currently comes into existence), since a fresh Luggage otherwise starts with
-    # zero decoys. Same placeholder-default caveat as v2_decoy_count: not yet empirically
-    # tuned, and ONGOING replenishment over a Luggage's lifetime (beyond this one-time seed)
-    # is a separate, deliberately deferred future workstream (see ROADMAP.md's own note on a
-    # background decoy-write service) - this constant only governs the INITIAL pool size.
+    # all_node_ids and decoy_node_ids, never in index.items) a brand-new Luggage is seeded
+    # with at create_new time (see _create_new_v2_bootstrap), and the fewest a content write
+    # leaves behind - without them v2_decoy_count would have nothing to draw from. Same
+    # placeholder-default caveat as v2_decoy_count: not yet empirically tuned, and ONGOING
+    # replenishment over a Luggage's lifetime is a separate, deliberately deferred future
+    # workstream (see ROADMAP.md's own note on a background decoy-write service).
     v2_initial_decoy_count = 8
     # format_version 2 only: the most decoys a Luggage keeps (the "pool" the v2_decoy_count relocations of every write
     # are drawn from). Deleted content is removed from the file at once; up to this cap, one fresh decoy takes the place
@@ -3062,9 +3069,9 @@ class Luggage:
         """Reclaim unused space in this Luggage's file (sqlite pages freed by deletes/updates
         and never returned to the filesystem), atomically.
 
-        For format_version 2, when it goes ahead, it first removes whatever no content needs
-        any more (_v2_prune_unreferenced: content deleted by an earlier cryptoluggage that is
-        still in the file, and decoys over the cap), in a transaction of its own.
+        For format_version 2, when it goes ahead and the Luggage was last written by an earlier
+        cryptoluggage, it first removes the content deleted back then, which is still in the
+        file (_v2_full_pass), in a transaction of its own.
 
         :param force: if False (the default), compact only if it is actually due - see
           _compaction_is_due (both the operation cooldown and the reclaimable-space threshold,
@@ -4657,24 +4664,16 @@ class Luggage:
         # Seed the decoy pool (see v2_initial_decoy_count's own docstring): without this, a
         # brand-new Luggage has zero genuinely-decoy nodes, so v2_decoy_count's relocate-on-
         # write mechanism would have nothing to draw from until some real item is deleted.
-        # Each seeded node is registered in all_node_ids but never in items - exactly what
-        # makes it decoy-eligible (see _v2_write_item_with_decoys).
-        decoy_node_ids = []
-        for _ in range(cls.v2_initial_decoy_count):
-            decoy_node_id = _draw_random_node_id(cursor)
-            decoy_plaintext = _pack_node_blocks(
-                [BlockSpec(BLOCK_CONTENT_TYPE_DECOY, secrets.token_bytes(secrets.randbelow(200)))])
-            decoy_aad = LuggageAEAD.make_aad(decoy_node_id, "node", format_version)
-            cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
-                           (decoy_node_id, master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
-            decoy_node_ids.append(decoy_node_id)
+        # Each seeded node is listed in all_node_ids and in decoy_node_ids, never in items.
+        decoy_node_ids = [cls._v2_insert_decoy(cursor, master_aead) for _ in range(cls.v2_initial_decoy_count)]
 
         index = CentralIndex(
             generation=0, nonce_counter=0, last_compacted_generation=0,
             keyslots_digest=keyslots_digest,
             all_node_ids=[secrets_node_id, tree_node_id] + decoy_node_ids,
             items={"secrets": {"node_id": secrets_node_id, "block_index": 0},
-                   "tree": {"node_id": tree_node_id, "block_index": 0}})
+                   "tree": {"node_id": tree_node_id, "block_index": 0}},
+            decoy_node_ids=decoy_node_ids)
         index.write(cursor, master_aead, format_version)
         return luggage_id
 
@@ -4798,73 +4797,142 @@ class Luggage:
                        (node_id, master_aead.encrypt_binary(plaintext, aad=aad)))
         return node_id
 
+    @staticmethod
+    def _v2_read_row_block(cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", node_id: int) -> "BlockSpec | None":
+        """format_version 2 only: the one block row node_id holds, or None if there is no such row, it does not
+        decrypt under this id, or it does not parse as exactly one block."""
+        row = cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            blocks = _unpack_node_blocks(master_aead.decrypt_binary(
+                bytes(row[0]), aad=LuggageAEAD.make_aad(node_id, "node", 2)))
+        except Exception:
+            return None
+        return blocks[0] if len(blocks) == 1 else None
+
     @classmethod
-    def _v2_prune_unreferenced(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
-                               index: "CentralIndex", referenced: set) -> "tuple[list, bool]":
-        """format_version 2 only: delete what no content needs any more, within the caller's transaction (which must
-        also write index, whose all_node_ids this updates, before committing).
+    def _v2_delete_if_decoy(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", node_id: int) -> bool:
+        """format_version 2 only: the one way a row named by the decoy list leaves the file. It is decrypted, and
+        deleted only if it holds an unchained block of content type Decoy. That block type is never part of anything:
+        every reader refuses it, chain links have their item's type, and the type is inside the authenticated
+        ciphertext, bound to the row id. So the list may be stale or wrong in any way without a referenced row being
+        at risk.
 
-        Only rows listed in index.all_node_ids and absent from referenced (see _v2_referenced_node_ids) are even
-        looked at, and of those only two kinds are deleted, both recognised by decrypting the row:
-
-        - what is left of deleted file content (a File or JumboFile block): all of it, at once. It comes from the
-          delete in progress, or from a delete made by an earlier cryptoluggage, which only dropped the index entry.
-        - decoys beyond v2_max_decoy_count, chosen at random.
-
-        A row that does not decrypt or parse, or that holds anything else, is left exactly as it is: not
-        understanding a row is no reason to destroy it.
-
-        For each row of deleted content removed, one fresh decoy is added while the pool is below the cap.
-        secure_delete (set on every connection) makes sqlite overwrite what a DELETE frees with zeros.
-
-        :return: (decoys, changed) - the ids of the decoys that were there before and remain (the ones a write may
-          relocate), and whether anything was deleted.
+        :return: whether the row was a decoy, and has been deleted. Otherwise it is untouched.
         """
-        format_version = 2
+        block = cls._v2_read_row_block(cursor, master_aead, node_id)
+        if block is None or block.chained or block.content_type != BLOCK_CONTENT_TYPE_DECOY:
+            return False
+        cursor.execute("DELETE FROM token_store WHERE id = ?", (node_id,))
+        return True
+
+    @staticmethod
+    def _v2_listed_decoys(index: "CentralIndex") -> list:
+        """format_version 2 only: index.decoy_node_ids without what cannot be right: repeats, ids that are not in
+        all_node_ids (the fixed anchors never are, nor the links of the keyslot and index chains) and the head of any
+        item. This does not make the rest decoys: _v2_delete_if_decoy finds that out, row by row."""
+        inventory = set(index.all_node_ids)
+        heads = {item["node_id"] for item in index.items.values()}
+        return [node_id for node_id in dict.fromkeys(index.decoy_node_ids or [])
+                if node_id in inventory and node_id not in heads]
+
+    @staticmethod
+    def _v2_chain_is_own(links: list, content_type: int, inventory: set, heads: "collections.Counter") -> bool:
+        """format_version 2 only: whether the chain of an item about to be deleted or replaced, as walked from its
+        head, has exactly the shape a writer gives a chain: one unchained block of the item's type, or links all of
+        that type (JumboFile for a File) each pointing back at the one before; every row in the inventory; and no row
+        that is another item's head (nor the head shared with another item).
+
+        This is checked instead of following every other item's chain. It cannot see another item's chain running
+        into the middle of this one, which no writer can produce: a chain is only ever written whole, to fresh ids.
+
+        :param heads: how many index entries start at each node id, this one included.
+        """
+        ids = [node_id for node_id, _spec in links]
+        if len(links) == 1 and not links[0][1].chained:
+            if links[0][1].content_type != content_type:
+                return False
+        else:
+            link_type = BLOCK_CONTENT_TYPE_JUMBO_FILE if content_type == BLOCK_CONTENT_TYPE_FILE else content_type
+            if not all(spec.chained and spec.content_type == link_type and spec.prev_block_id == before
+                       for (_node_id, spec), before in zip(links, [0] + ids[:-1])):
+                return False
+        return all(node_id in inventory and heads[node_id] == (1 if node_id == ids[0] else 0) for node_id in ids)
+
+    @classmethod
+    def _v2_full_pass(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", index: "CentralIndex") -> None:
+        """format_version 2 only: follow every chain and decrypt every other row, once, to remove deleted content that
+        is still in the file and to work out the decoy list. Needed only when the index has no list: a Luggage last
+        written by an earlier cryptoluggage (which also never removed the rows of deleted files), or after a delete met
+        a chain that is not as writers leave it. Part of the caller's transaction, which must write index.
+
+        Only rows listed in index.all_node_ids and not referenced (see _v2_referenced_node_ids) are looked at. Those
+        holding file content (File or JumboFile) are deleted, all of them: that is what is left of deleted files.
+        Unchained Decoy blocks make up the new list. A row that does not decrypt or parse, or that holds anything else,
+        is left as it is: not understanding a row is no reason to destroy it. For each row removed, one fresh decoy is
+        added while the pool is below the cap; the caller trims a pool that is over it.
+
+        :raises Exception: as _v2_referenced_node_ids, before anything is deleted.
+        """
+        referenced = cls._v2_referenced_node_ids(cursor, master_aead, index)
         stale, decoys = [], []
         for node_id in index.all_node_ids:
             if node_id in referenced:
                 continue
-            row = cursor.execute("SELECT token FROM token_store WHERE id = ?", (node_id,)).fetchone()
-            if row is None:
+            block = cls._v2_read_row_block(cursor, master_aead, node_id)
+            if block is None:
                 continue
-            try:
-                plaintext = master_aead.decrypt_binary(
-                    bytes(row[0]), aad=LuggageAEAD.make_aad(node_id, "node", format_version))
-                blocks = _unpack_node_blocks(plaintext)
-            except Exception:
-                continue
-            if len(blocks) != 1:
-                continue
-            if blocks[0].content_type in (BLOCK_CONTENT_TYPE_FILE, BLOCK_CONTENT_TYPE_JUMBO_FILE):
+            if block.content_type in (BLOCK_CONTENT_TYPE_FILE, BLOCK_CONTENT_TYPE_JUMBO_FILE):
                 stale.append(node_id)
-            elif blocks[0].content_type == BLOCK_CONTENT_TYPE_DECOY and not blocks[0].chained:
+            elif block.content_type == BLOCK_CONTENT_TYPE_DECOY and not block.chained:
                 decoys.append(node_id)
-
-        cap = cls.v2_max_decoy_count
-        trimmed = set(secrets.SystemRandom().sample(decoys, max(0, len(decoys) - cap)))
-        kept = [node_id for node_id in decoys if node_id not in trimmed]
-        doomed = set(stale) | trimmed
-        if not doomed:
-            return kept, False
-        cursor.executemany("DELETE FROM token_store WHERE id = ?", [(node_id,) for node_id in doomed])
+        cursor.executemany("DELETE FROM token_store WHERE id = ?", [(node_id,) for node_id in stale])
         added = [cls._v2_insert_decoy(cursor, master_aead)
-                 for _ in range(min(len(stale), max(0, cap - len(kept))))]
-        index.all_node_ids = [node_id for node_id in index.all_node_ids if node_id not in doomed] + added
-        return kept, True
+                 for _ in range(min(len(stale), max(0, cls.v2_max_decoy_count - len(decoys))))]
+        removed = set(stale)
+        index.all_node_ids = [node_id for node_id in index.all_node_ids if node_id not in removed] + added
+        index.decoy_node_ids = decoys + added
+
+    @classmethod
+    def _v2_turn_over_decoys(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD", index: "CentralIndex",
+                             relocate: int) -> None:
+        """format_version 2 only: what every content write does to the pool, in its transaction: bring it down to
+        v2_max_decoy_count, replace `relocate` decoys chosen at random by fresh ones at new ids, and keep at least
+        v2_initial_decoy_count. Every listed row is checked before it is deleted (_v2_delete_if_decoy); one that is not
+        a decoy is only struck off the list. Updates index.all_node_ids and index.decoy_node_ids."""
+        pool = cls._v2_listed_decoys(index)
+        secrets.SystemRandom().shuffle(pool)
+        deleted = set()
+        while len(pool) > cls.v2_max_decoy_count:
+            node_id = pool.pop()
+            if cls._v2_delete_if_decoy(cursor, master_aead, node_id):
+                deleted.add(node_id)
+        relocated = 0
+        while pool and relocated < relocate:
+            node_id = pool.pop()
+            if cls._v2_delete_if_decoy(cursor, master_aead, node_id):
+                deleted.add(node_id)
+                relocated += 1
+        added = [cls._v2_insert_decoy(cursor, master_aead)
+                 for _ in range(max(relocated, cls.v2_initial_decoy_count - len(pool)))]
+        index.all_node_ids = [node_id for node_id in index.all_node_ids if node_id not in deleted] + added
+        index.decoy_node_ids = pool + added
 
     def _v2_remove_unreferenced(self) -> None:
-        """format_version 2 only: _v2_prune_unreferenced as a transaction of its own, for compact(). Writes nothing
-        at all if there is nothing to remove."""
+        """format_version 2 only, for compact(): if the index has no decoy list, do the full pass in a transaction of
+        its own. Otherwise there is nothing to look for (rows are removed as they are replaced or deleted) and nothing
+        is written."""
         cursor = self.db_conn.cursor()
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
-        referenced = self._v2_referenced_node_ids(cursor, self.master_aead, index)
+        if index.decoy_node_ids is not None:
+            return
         try:
-            _decoys, changed = self._v2_prune_unreferenced(cursor, self.master_aead, index, referenced)
-            if changed:
-                index.generation += 1
-                index.write(cursor, self.master_aead, format_version=2)
-                self.db_conn.commit()
+            self._v2_full_pass(cursor, self.master_aead, index)
+            self._v2_turn_over_decoys(cursor, self.master_aead, index, relocate=0)
+            index.generation += 1
+            index.write(cursor, self.master_aead, format_version=2)
+            self.db_conn.commit()
         except BaseException:
             self.db_conn.rollback()
             raise
@@ -4895,15 +4963,16 @@ class Luggage:
         indistinguishable from outside (same AAD role "node", same padded size, same
         relocate-on-write treatment - see ROADMAP.md's structural privacy redesign).
 
-        In the same transaction, the rows of item_name's previous content are deleted, and so
-        is everything else no content needs any more (_v2_prune_unreferenced): this is how a
-        deleted file leaves the file, since a delete is _v2_delete_item (the index entry)
-        followed by the write of the tree.
+        In the same transaction, the rows of item_name's previous content are deleted.
 
         Critical correctness rule: a row that backs some OTHER real item, including any
-        non-head link of its chain, must never be deleted or turned into a decoy. That is what
-        _v2_referenced_node_ids is for; it raises, before anything is written, if it cannot
-        follow every chain.
+        non-head link of its chain, must never be deleted or turned into a decoy. No other
+        item's chain is read for that (the cost of a write must not grow with what is
+        stored): a decoy is deleted only after its own row has been found to be one
+        (_v2_delete_if_decoy), and the replaced chain only if it looks exactly as a writer
+        leaves one (_v2_chain_is_own); if it does not, every other chain is followed after
+        all, and only what none of them reaches is deleted. If the index has no decoy list,
+        the full pass comes first (_v2_full_pass).
 
         Mutates and re-writes index (caller still owns committing the transaction). Wired
         into every real format_version 2 write path (SecretsDict and EncryptedFS go through
@@ -4916,31 +4985,27 @@ class Luggage:
           decoy-write service.
         """
         format_version = 2
-        referenced_by_others = cls._v2_referenced_node_ids(cursor, master_aead, index, skip_item=item_name)
+        if index.decoy_node_ids is None:
+            cls._v2_full_pass(cursor, master_aead, index)
+
+        replaced_ids = set()
         old_node_id = index.items.get(item_name, {}).get("node_id")
-        old_chain_ids = ({node_id for node_id, _spec in
-                          _walk_node_chain(cursor, master_aead, old_node_id, format_version)}
-                         if old_node_id is not None else set())
+        if old_node_id is not None:
+            links = _walk_node_chain(cursor, master_aead, old_node_id, format_version)
+            replaced_ids = {node_id for node_id, _spec in links}
+            heads = collections.Counter(item["node_id"] for item in index.items.values())
+            if not cls._v2_chain_is_own(links, content_type, set(index.all_node_ids), heads):
+                replaced_ids -= cls._v2_referenced_node_ids(cursor, master_aead, index, skip_item=item_name)
 
-        decoys, _changed = cls._v2_prune_unreferenced(
-            cursor, master_aead, index, referenced_by_others | old_chain_ids)
-        decoy_ids = secrets.SystemRandom().sample(decoys, min(decoy_count, len(decoys)))
-
-        replaced_ids = old_chain_ids - referenced_by_others
-        remaining_ids = set(index.all_node_ids) - replaced_ids - set(decoy_ids)
+        cls._v2_turn_over_decoys(cursor, master_aead, index, relocate=decoy_count)
 
         new_real_ids = _write_node_or_chain(cursor, master_aead, content_type, payload,
                                             format_version)
-        remaining_ids.update(new_real_ids)
-        for old_id in replaced_ids:
-            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_id,))
-
-        for old_decoy_id in decoy_ids:
-            cursor.execute("DELETE FROM token_store WHERE id = ?", (old_decoy_id,))
-            remaining_ids.add(cls._v2_insert_decoy(cursor, master_aead))
+        cursor.executemany("DELETE FROM token_store WHERE id = ?", [(node_id,) for node_id in replaced_ids])
 
         index.items[item_name] = {"node_id": new_real_ids[0], "block_index": 0}
-        index.all_node_ids = list(remaining_ids)
+        index.all_node_ids = [node_id for node_id in index.all_node_ids
+                              if node_id not in replaced_ids] + new_real_ids
         index.generation += 1
         index.write(cursor, master_aead, format_version)
 
@@ -4992,16 +5057,55 @@ class Luggage:
         return self._v2_read_item(item_id, BLOCK_CONTENT_TYPE_FILE)
 
     def _v2_delete_item(self, item_id: str, cursor: sqlite3.Cursor = None) -> None:
-        """format_version 2 only: remove item_id (file content) from the central index. Does not commit, matching
-        encrypt_row's own cursor convention.
+        """format_version 2 only: _v2_delete_items for one file."""
+        self._v2_delete_items([item_id], cursor=cursor)
 
-        This only drops the reference. The item's rows are deleted by the next content write, which the caller must
-        make in the same transaction (EncryptedFS.__delitem__ writes the tree and commits): see
-        _v2_prune_unreferenced. Doing it there walks every chain once per delete, not once per deleted file.
+    def _v2_delete_items(self, item_ids: list, cursor: sqlite3.Cursor = None) -> None:
+        """format_version 2 only: delete file contents: their index entries and their rows, with one read and one
+        write of the index however many there are. Does not commit, matching encrypt_row's own cursor convention.
+        Unknown ids are ignored, and so are "secrets" and "tree", which are not files.
+
+        Only the chains of the deleted files are read. A chain's rows are deleted if it looks exactly as a writer
+        leaves it (_v2_chain_is_own). One that cannot be followed to its end, or looks different, is left to the full
+        pass: the decoy list is dropped, so that the next content write (the caller's tree write) follows every
+        remaining chain and removes only what none of them reaches. So a damaged file can still be deleted. Without a
+        decoy list to begin with, all of it is left to that pass.
         """
         cursor = self.db_conn.cursor() if cursor is None else cursor
         index = CentralIndex.read(cursor, self.master_aead, format_version=2)
-        index.items.pop(item_id, None)
+        names = [name for name in dict.fromkeys(item_ids)
+                 if name in index.items and name not in ("secrets", "tree")]
+        if index.decoy_node_ids is not None:
+            inventory = set(index.all_node_ids)
+            heads = collections.Counter(item["node_id"] for item in index.items.values())
+            removed, as_written = set(), True
+            for name in names:
+                try:
+                    links = _walk_node_chain(cursor, self.master_aead, index.items[name]["node_id"], 2)
+                except sqlite3.Error:
+                    raise
+                except Exception:
+                    as_written = False
+                    continue
+                if not self._v2_chain_is_own(links, BLOCK_CONTENT_TYPE_FILE, inventory, heads):
+                    as_written = False
+                    continue
+                ids = [node_id for node_id, _spec in links]
+                cursor.executemany("DELETE FROM token_store WHERE id = ?", [(node_id,) for node_id in ids])
+                removed.update(ids)
+            index.all_node_ids = [node_id for node_id in index.all_node_ids if node_id not in removed]
+        for name in names:
+            del index.items[name]
+        if index.decoy_node_ids is not None:
+            if as_written:
+                # One fresh decoy for each row removed, while the pool is below the cap.
+                pool = self._v2_listed_decoys(index)
+                added = [self._v2_insert_decoy(cursor, self.master_aead)
+                         for _ in range(min(len(removed), max(0, self.v2_max_decoy_count - len(pool))))]
+                index.all_node_ids += added
+                index.decoy_node_ids = pool + added
+            else:
+                index.decoy_node_ids = None
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=2)
         self._v2_written_generation = index.generation
@@ -5473,16 +5577,9 @@ class Luggage:
             # --- Step 4: seed the decoy pool exactly like a brand-new format_version 2
             # Luggage does (v2_initial_decoy_count) - without this, the result would have
             # zero decoys, unlike one created fresh (see _create_new_v2_bootstrap).
-            for _ in range(self.v2_initial_decoy_count):
-                decoy_node_id = _draw_random_node_id(cursor)
-                decoy_plaintext = _pack_node_blocks(
-                    [BlockSpec(BLOCK_CONTENT_TYPE_DECOY,
-                               secrets.token_bytes(secrets.randbelow(200)))])
-                decoy_aad = LuggageAEAD.make_aad(decoy_node_id, "node", 2)
-                cursor.execute(
-                    "INSERT INTO token_store (id, token) VALUES (?, ?)",
-                    (decoy_node_id, new_master_aead.encrypt_binary(decoy_plaintext, aad=decoy_aad)))
-                all_node_ids.append(decoy_node_id)
+            decoy_node_ids = [self._v2_insert_decoy(cursor, new_master_aead)
+                              for _ in range(self.v2_initial_decoy_count)]
+            all_node_ids.extend(decoy_node_ids)
 
             # --- Step 5: EXACTLY ONE fresh passphrase keyslot wrapping the new master key -
             # regardless of how many keyslots the source Luggage had (see upgrade_format's
@@ -5500,7 +5597,8 @@ class Luggage:
             # --- Step 6: the central index tying every node above together.
             index = CentralIndex(
                 generation=0, nonce_counter=0, last_compacted_generation=0,
-                keyslots_digest=keyslots_digest, all_node_ids=all_node_ids, items=items)
+                keyslots_digest=keyslots_digest, all_node_ids=all_node_ids, items=items,
+                decoy_node_ids=decoy_node_ids)
             index.write(cursor, new_master_aead, format_version=2)
         except Exception:
             # Nothing has been committed yet: roll back so the params write (and every

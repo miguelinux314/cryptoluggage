@@ -36,7 +36,7 @@
   sense is left out); control characters sent by a client no longer reach the log; the Content-Security-Policy allows no
   frames at all and names the PDF worker's source; reading a text file refuses FIFOs and other non-regular files instead of
   hanging; the file chooser's parameters are type-checked; searching for luggages works with `/` as the root; the GUI
-  luggage is not created in a configuration directory that belongs to another user (`unsafe_directory`).
+  luggage is not created in a configuration directory that belongs to another user.
 - A failed `cl create --fido2-*/--tpm-*` (or its GUI equivalent) no longer deletes an existing `<path>.bak`, which
   version 4.0.0 and earlier wrote as your backup.
 - Luggages with `#`, `?` or `%` in their path: the looks at a file that need no passphrase now open the right file, read
@@ -48,6 +48,49 @@
   again`): the install records a hash of its code. Every broker installed before this version is reported as different.
 - Manual: the TPM page now warns that, without TPM parameter encryption (not implemented), a **discrete** TPM receives and
   returns the master key unencrypted on a bus that somebody with physical access can tap. A firmware TPM has no such bus.
+
+### `cl gui`: setting up and resetting (findings F1 and F6 of the review)
+- Anyone who reached the port could reset the GUI's own luggage without credentials, set it up again and get a session.
+  `/api/gate/reset` is now accepted only with the current session token (401 otherwise, and nothing changes).
+- **The GUI is set up in a terminal only.** The web server can no longer create or replace its luggage:
+  `/api/gate/first_run`, `/api/gate/strength` and the first-run screen are gone. New `cl gui setup` (password, security
+  key, TPM or no passphrase; never overwrites; leaves nothing behind when it fails or is interrupted). A plain `cl gui`
+  asks the same questions before it opens the port; without a terminal it exits with status 78. A browser passkey cannot
+  be chosen there; existing passkey GUI luggages unlock as before.
+- On the locked page "Reset GUI" is now a link that copies one command, which removes the GUI's luggage and sets up a new
+  one (`rm -- ... && cl gui setup --config-home ...`); a running server uses the new one without a restart, and drops
+  the session, the throttle and what it remembered of the old one.
+- The warning for a GUI that opens without typing (no passphrase, TPM) now says what that gives away: anyone who can
+  reach the port, other accounts and sandboxed apps with network access included, can read and overwrite your files as
+  you and open luggages that need no typing. The behaviour is unchanged.
+
+### `cl tray install` / `cl tray uninstall`
+- `cl gui` with its tray icon as a systemd user service, from any installation (replaces `systemd/install.sh`, which only
+  worked from a source tree). Installing sets up the GUI first or checks that its setup opens, and undoes what it did if
+  anything fails. `--print-only` on both. Refused as root. Not yet run against a real systemd user session.
+- The service runs with the new `cl gui --no-idle-exit`: the server (and the icon) no longer goes away after 30 idle
+  minutes; sessions still expire after 5. A tray helper that stops is started again.
+
+### New Luggage files never replace anything
+- `cl serve` and the web interface: a failed hardware-only or passkey-only creation **deleted whatever was at the path**,
+  also when it failed because a file was already there (one that appeared after the first check, or a dangling link).
+  The clean-up (the CLI's too) now removes only the file the failed creation made.
+- `create_new` (every way of creating a Luggage) builds the file in a private directory and gives it its name in one
+  step that cannot replace anything. Before, a file swapped for a link while it was being created was written through,
+  and a `-journal` file or link already at the path was deleted by sqlite. New: a leftover `<path>-journal`, `-wal` or
+  `-shm` is refused; a creation that fails leaves no file.
+- `backup` and `luggage backup` (`clone_to`) without force: a dangling link at the destination was replaced (`backup`
+  also deleted whatever appeared between its check and its write). With force, what is there is now replaced only once
+  the copy is complete.
+- Compaction no longer replaces a symbolic link with a regular file (a Luggage opened through a link was left stale at
+  the link's destination); it also no longer replaces a file that was put at the path while the Luggage was open.
+- `secret export` and `sign` without force create their output exclusively: they truncated a file that appeared after
+  their check, and wrote through a dangling link.
+- The web page no longer extracts a file with overwrite before asking: it relied on the system's "save as" dialog, also
+  for the destination of a link chosen there.
+- Renaming an old `manager.lug` to `webui.lug` can no longer replace anything.
+- `container/legacy-migrate/migrate-legacy.sh` no longer overwrites an existing `<luggage>.bak` (or writes through a
+  link there): it stops.
 
 ### Fixed: message of a forced compaction
 - `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was
@@ -62,8 +105,6 @@
   (unlocked); a click opens a new tab on `http://localhost:10099/`. It is a small helper process (`cryptoluggage/trayicon/`,
   run with `/usr/bin/python3`, needs python3-gi) started and fed by `cl gui`; no helper or no tray means no icon, nothing else
   changes. `--no-tray` / `CRYPTOLUGGAGE_NO_TRAY` turn it off.
-- `systemd/install.sh` installs `cryptoluggage-gui.service`, a user unit that runs `cl gui --no-browser` from login on and
-  restarts it whenever it exits. Nothing is installed by the package itself.
 
 ### Changed: secrets view, keyslots view, compaction
 - `cl gui`: a luggage opens on its information (the Keyslots tab); the luggage name is over the padlock, in the accent orange and 25% bigger.

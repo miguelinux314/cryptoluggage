@@ -27,6 +27,11 @@
   browser is sent to `localhost`, which may mean `::1`: another local program listening there was shown to the user under
   the page's own origin. (While `cl gui` is not running the port is still anyone's.)
 
+### Fixed: message of a forced compaction
+- `cl compact` that finds nothing to gain no longer advises forcing it ("pass 'true' ... or drop --lazy") when it already was
+  forced: it says the file cannot be made smaller. (A test still expected "Compacted" there since compaction stopped making
+  files bigger.)
+
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.
 

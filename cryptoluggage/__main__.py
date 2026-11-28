@@ -2672,8 +2672,13 @@ class Main:
         :param force: true (the default) compacts unconditionally. Pass false to compact only
           if the automatic thresholds are already met, and do nothing otherwise.
         """
-        result = self.luggage.compact(force=parse_bool_flag(force))
+        forced = parse_bool_flag(force)
+        result = self.luggage.compact(force=forced)
         if not result["compacted"]:
+            if forced:      # compaction ran, and the rebuilt copy was not smaller: the file was kept
+                print(f"Nothing to compact: the file ({_format_size_human(result['size_before'])}) cannot be made "
+                      f"smaller.")
+                return
             print(f"Nothing to compact: only "
                   f"{_format_size_human(result['reclaimable_before'])} reclaimable out of "
                   f"{_format_size_human(result['size_before'])}. Pass 'true' as the first "

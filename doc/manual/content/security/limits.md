@@ -13,6 +13,7 @@ What cryptoluggage does **not** do, stated plainly.
 | **Rollback detector is local** | it warns only if this machine saw a newer generation, and its state directory must be out of the attacker's reach |
 | **Metadata** | file existence, total size, format version, KDF cost, `luggage_id`, and for a FIDO2 slot whether it needs the key's PIN |
 | **Revoking is not rotating** | removing a keyslot does not help against a key already extracted |
+| **Deleting reaches the current file only** | older copies (backups, a synced folder's history), and disk blocks not yet reused, can still hold what was deleted |
 | **Backups are new Luggages** | TPM and FIDO2 slots do not carry over; enrol them again |
 
 ## Memory

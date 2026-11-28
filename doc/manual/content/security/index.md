@@ -40,6 +40,12 @@ flowchart LR
 
 All content is AES-256-GCM, each block bound to its own identity, so rows cannot be swapped or moved unnoticed.
 
+Someone who has **several copies of one file taken at different times** learns more than from one: which rows changed
+between them (real ones and decoys alike), that rows which stayed put are probably file content, and how the number of
+rows moved. It drops when much is deleted, or a long secret becomes a short one
+(see [Deleting](format.md#deleting)). What is *in* the rows stays closed to her. What has been deleted is gone from
+the current file, but any older copy still holds it, for whoever has the master key.
+
 ??? note "One honest caveat"
     A keyslot's public key-derivation parameters must be readable to be used, so their *shape* can hint at the likely
     factor category. The explicit type tag is encrypted and padded away; the shape is what remains.

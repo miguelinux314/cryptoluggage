@@ -39,9 +39,13 @@ $ cl luggage backup -h
 
 ### compact
 
-Deleting frees space *inside* the file but does not shrink it. It compacts **automatically** once at least 25
-mutating operations have passed *and* at least 10 % is reclaimable. Compaction is atomic: the old file or the new one,
-never half. Run it by hand any time (`--lazy` obeys the thresholds):
+Deleting removes the data from the file at once (see [Deleting](../security/format.md#deleting)). The space it took
+is free *inside* the file: later changes use it again, but the file does not shrink by itself. Compaction shrinks it.
+It runs **automatically** once at least 25 changes have passed since the last one *and* at least 10 % of the file is
+reclaimable, as the last step of the change that gets there, so that change takes longer. It writes a complete new
+copy next to the Luggage and swaps it in, so it needs free disk space for that copy (a synced folder may start
+uploading it). Compaction is atomic: the old file or the new one, never half. Run it by hand any time (`--lazy` obeys
+the thresholds):
 
 ```cl-example
 $ cl luggage compact vault.lug
@@ -50,6 +54,11 @@ $ cl luggage compact vault.lug
 ```cl-example
 $ cl luggage compact -h
 ```
+
+For a Luggage last written by a version that left deleted content in the file, `compact` (without `--lazy`), like the
+first change to a secret, file or folder, also removes that content. This one time the whole Luggage is read.
+
+How big a Luggage can sensibly get is in [Limits](../security/limits.md#size).
 
 ### Old formats
 

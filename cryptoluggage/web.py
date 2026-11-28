@@ -950,7 +950,7 @@ def write_text(path: str, text, overwrite: bool = False) -> dict:
         raise ServeError("bad_params", "text must be a string.")
     path = os.path.expanduser(path)
     try:
-        fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o600)
+        fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o600, regular_only=True)
     except OverwriteRefuseError:
         raise ServeError("exists", f"{path!r} already exists; it is not overwritten.")
     except SymlinkRefusedError as ex:

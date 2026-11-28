@@ -28,10 +28,16 @@
   the object during one operation: an open, an enrolment, or a `find_keyslot_for_factor` look-up (give the factor for the
   other FIDO2 mode `after=` the first one, so that it belongs to the same look-up). The next operation may offer a PIN
   again, also on a reused interaction object; one that cannot take the attribute no longer causes an `AttributeError`.
+  The factors of one operation do not rely on that attribute: they share a `PinAttempts` object (`Fido2Factor`'s new
+  `pin_attempts=`; `after=` hands it on), so a wrong PIN costs one retry also with an interaction that cannot hold it.
 - `cl gui` (and `cl serve`): checking a new hardware-only Luggage uses the security key that was enrolled, instead of
   looking for connected keys again (a second key plugged in meanwhile made the creation fail and delete the new file).
 - `cl gui` (and `cl serve`): signing and verifying no longer hang on a FIFO. The file to sign or verify and the signature
   file must be regular files (links to one are followed when reading).
+- Plaintext is only ever written over a regular file: extracting (`cl extract` and the GUI, a file or a folder) and the
+  GUI's text file writing refuse a FIFO, a device or anything else, with `NotRegularFileError`. With overwrite they used
+  to hang on a FIFO, or hand the plaintext to whatever was reading it; extracting one file onto a FIFO crashed
+  (`RuntimeError`). When a folder extraction is refused part-way, what was already extracted stays.
 - `cl gui` (and `cl serve`) now has the CLI's PIN-retry gate: with two or fewer PIN attempts left, or a key that wants to be
   replugged, no PIN is sent to it (unlocking, set-up, adding and identifying keys); the error `pin_retries_low` says why.
   Touch-only slots still work. The page has no "try anyway"; `cl open --fido2` remains the explicit way.

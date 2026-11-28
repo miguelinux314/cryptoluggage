@@ -8,11 +8,14 @@ test/fake_fido2.py's software authenticator; never real hardware, never a termin
 """
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import base64
+import contextlib
+import io
 import json
 import os
 os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")
 os.environ.setdefault("CRYPTOLUGGAGE_NO_TRAY", "1")        # no PyPI lookups from the tests
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,8 +28,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from fake_fido2 import FakeCtap2Device
 import cryptoluggage
-from cryptoluggage import Luggage
-from cryptoluggage.serve import Server
+from cryptoluggage import Luggage, web
+from cryptoluggage.__main__ import Main
+from cryptoluggage.serve import Server, ServeError
 
 _REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PASS = "correct horse battery staple 1"
@@ -400,8 +404,9 @@ class TestPassphraseLuggage(Base):
         c.ok("sign.sign", disk_path=data, signature_path=resolved)
         self.assertTrue(c.ok("sign.verify", disk_path=data, signature_path=resolved)["valid"])
 
-    def _err_without_hanging(self, client, fifo, method, **params):
-        """client.err(), but a server stuck on `fifo` fails the test instead of stalling the run."""
+    @contextlib.contextmanager
+    def _not_hanging_on(self, fifo, what):
+        """Something stuck on `fifo` inside the block fails the test instead of stalling the run."""
         stuck = threading.Event()
 
         def unstick():
@@ -411,11 +416,117 @@ class TestPassphraseLuggage(Base):
         watchdog = threading.Timer(20, unstick)
         watchdog.start()
         try:
-            return client.err(method, **params)
+            yield
         finally:
             watchdog.cancel()
             watchdog.join()
-            self.assertFalse(stuck.is_set(), f"{method} hung on a FIFO: {sorted(params)}")
+            self.assertFalse(stuck.is_set(), f"{what} hung on a FIFO")
+
+    def _err_without_hanging(self, client, fifo, method, **params):
+        with self._not_hanging_on(fifo, f"{method} {sorted(params)}"):
+            return client.err(method, **params)
+
+    def _fifo_with_a_reader(self, path):
+        """A FIFO at `path` that somebody is reading: -> a function giving what arrived."""
+        os.mkfifo(path)
+        reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+
+        def arrived():
+            try:
+                return os.read(reader, 1000)
+            except BlockingIOError:
+                return b"(a writer is still connected)"
+        return arrived
+
+    def _luggage_with_files(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        source = os.path.join(self.dir, "source", "folder")
+        os.makedirs(os.path.join(source, "sub"))
+        for name, content in (("f.txt", "top plaintext"), (os.path.join("sub", "g.txt"), "nested plaintext")):
+            with open(os.path.join(source, name), "w") as f:
+                f.write(content)
+        c.ok("files.import", disk_path=source, virtual_path="/")
+        return c
+
+    def test_extracting_never_waits_for_nor_writes_into_a_fifo(self):
+        c = self._luggage_with_files()
+        # label -> (what is extracted, where the FIFO sits below the destination, whether the destination is the FIFO)
+        cases = {"a file onto a FIFO": ("/folder/f.txt", ""),
+                 "a file into a folder holding a FIFO of that name": ("/folder/f.txt", "f.txt"),
+                 "a folder with a FIFO where a file goes": ("/folder", os.path.join("folder", "f.txt")),
+                 "a folder with a FIFO where a nested file goes": ("/folder", os.path.join("folder", "sub", "g.txt")),
+                 "a folder with a FIFO where a subfolder goes": ("/folder", os.path.join("folder", "sub")),
+                 "a folder with a FIFO where it goes itself": ("/folder", "folder"),
+                 "a folder onto a FIFO": ("/folder", "")}
+        for number, (label, (virtual_path, below)) in enumerate(cases.items()):
+            for read in (False, True):
+                with self.subTest(label, somebody_reading=read):
+                    destination = os.path.join(self.dir, f"out-{number}-{read}")
+                    fifo = os.path.join(destination, below) if below else destination
+                    os.makedirs(os.path.dirname(fifo), exist_ok=True)
+                    arrived = self._fifo_with_a_reader(fifo) if read else os.mkfifo(fifo)
+                    error = self._err_without_hanging(c, fifo, "files.extract", virtual_path=virtual_path,
+                                                      disk_path=destination, overwrite=True)
+                    self.assertEqual(error["code"], "io_error", error)
+                    self.assertIn("not a regular file", error["message"])
+                    self.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode))
+                    if read:
+                        self.assertEqual(arrived(), b"")
+                    # Without overwrite it is refused as well, as anything already there is.
+                    error = self._err_without_hanging(c, fifo, "files.extract", virtual_path=virtual_path,
+                                                      disk_path=destination)
+                    self.assertIn(error["code"], ("exists", "io_error"), error)
+                    if read:
+                        self.assertEqual(arrived(), b"")
+        self.assertEqual(c.err("files.extract", virtual_path="/folder/f.txt", disk_path=os.devnull,
+                               overwrite=True)["code"], "io_error")
+        # Ordinary destinations as before.
+        out = os.path.join(self.dir, "plain")
+        c.ok("files.extract", virtual_path="/folder", disk_path=out)
+        c.ok("files.extract", virtual_path="/folder", disk_path=out, overwrite=True)
+        c.ok("files.extract", virtual_path="/folder/f.txt", disk_path=out, overwrite=True)       # into a folder
+        with open(os.path.join(out, "folder", "sub", "g.txt")) as f:
+            self.assertEqual(f.read(), "nested plaintext")
+        with open(os.path.join(out, "f.txt")) as f:
+            self.assertEqual(f.read(), "top plaintext")
+
+    def test_writing_a_text_file_never_waits_for_nor_writes_into_a_fifo(self):
+        for read in (False, True):
+            with self.subTest(somebody_reading=read):
+                fifo = os.path.join(self.dir, f"pipe-{read}")
+                arrived = self._fifo_with_a_reader(fifo) if read else os.mkfifo(fifo)
+                with self._not_hanging_on(fifo, "disk.write_text"):
+                    with self.assertRaises(ServeError) as caught:
+                        web.write_text(fifo, "secret text", overwrite=True)
+                self.assertEqual(caught.exception.code, "io_error")
+                self.assertIn("not a regular file", caught.exception.message)
+                with self.assertRaises(ServeError) as caught:
+                    web.write_text(fifo, "secret text")
+                self.assertEqual(caught.exception.code, "exists")
+                if read:
+                    self.assertEqual(arrived(), b"")
+        with self.assertRaises(ServeError):
+            web.write_text(os.devnull, "secret text", overwrite=True)
+        path = os.path.join(self.dir, "note.txt")
+        web.write_text(path, "one")
+        web.write_text(path, "two", overwrite=True)
+        with open(path) as f:
+            self.assertEqual(f.read(), "two")
+
+    def test_cl_extract_onto_a_fifo_says_so_without_a_traceback(self):
+        self._luggage_with_files().ok("luggage.close")
+        fifo = os.path.join(self.dir, "pipe")
+        arrived = self._fifo_with_a_reader(fifo)
+        with Luggage(self.path, PASS) as luggage:
+            out = io.StringIO()
+            with self._not_hanging_on(fifo, "cl extract"), contextlib.redirect_stdout(out):
+                result = Main(luggage=luggage).extract_file_or_dir("/folder/f.txt", fifo, force="true")
+        self.assertIs(result, False)
+        self.assertIn("not a regular file", out.getvalue())
+        self.assertIn(fifo, out.getvalue())
+        self.assertEqual(arrived(), b"")
 
     def test_signing_and_verifying_never_wait_for_a_fifo(self):
         c = self.start()

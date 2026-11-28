@@ -56,7 +56,7 @@ from cryptoluggage import model
 from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
-                                   KeyslotError, PassphraseFactor,
+                                   KeyslotError, PassphraseFactor, NotRegularFileError,
                                    CentralIndex, _walk_node_chain)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
@@ -2342,6 +2342,9 @@ class Main:
         except OverwriteRefuseError as ex:
             print(f"{ex} Pass 'true' as the third argument (force) (--force on the command "
                   f"line) to overwrite.")
+            return False
+        except NotRegularFileError as ex:
+            print(f"Cannot extract to {ex.filename!r}: it is not a regular file. Nothing was written to it.")
             return False
 
     def _read_stored_file(self, virtual_path):

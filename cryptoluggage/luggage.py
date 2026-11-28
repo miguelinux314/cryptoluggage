@@ -92,14 +92,32 @@ class SymlinkRefusedError(Exception):
         self.path, self.resolved = path, resolved
 
 
+class NotRegularFileError(OSError):
+    """Raised when plaintext would be written over something that is not a regular file (a FIFO, a device, a socket).
+    Nothing was written to it. `filename` is its path."""
+
+    def __init__(self, path, code: int = errno.EINVAL):
+        super().__init__(code, "not a regular file", path)
+
+
+def _refuse_special_file(path) -> None:
+    """NotRegularFileError if something that is neither a regular file nor a directory is at `path` (links followed)."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:                 # nothing there, or nothing to be learnt: what comes next reports it
+        return
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        raise NotRegularFileError(path)
+
+
 def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600, regular_only: bool = False) -> int:
     """Open `path` for writing plaintext and return the file descriptor. The file lands exactly at `path`, never where a
     symbolic link planted there points: a link as the LAST component is refused (SymlinkRefusedError), also when it
     appears between our check and the open (O_NOFOLLOW). Without `overwrite` the open is O_EXCL, so the existence check and
     the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual.
 
-    With `regular_only`, writing over anything but a regular file is refused (OSError) without waiting: opening a FIFO
-    for writing otherwise blocks until somebody reads it."""
+    With `regular_only`, writing over anything but a regular file is refused (NotRegularFileError) without waiting:
+    opening a FIFO for writing otherwise blocks until somebody reads it."""
     if os.path.islink(path):
         raise SymlinkRefusedError(path, os.path.realpath(path))
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | (os.O_TRUNC if overwrite else os.O_EXCL)
@@ -109,7 +127,7 @@ def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600, r
         fd = os.open(path, flags, mode)
         if regular_only and not stat.S_ISREG(os.fstat(fd).st_mode):
             os.close(fd)
-            raise OSError(errno.EINVAL, "not a regular file", path)
+            raise NotRegularFileError(path)
         return fd
     except FileExistsError:
         try:
@@ -123,16 +141,17 @@ def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600, r
         if ex.errno == errno.ELOOP:
             raise SymlinkRefusedError(path, os.path.realpath(path))
         if regular_only and ex.errno == errno.ENXIO:       # a FIFO that nobody is reading
-            raise OSError(errno.ENXIO, "not a regular file", path) from ex
+            raise NotRegularFileError(path, errno.ENXIO) from ex
         raise
 
 
 def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
     """Write data to path with 0o600 permissions (see open_plaintext_for_write for the symbolic link rule).
+    Only a regular file is ever written over (NotRegularFileError otherwise).
     :param overwrite: if False (the default) and path already exists, raise
       OverwriteRefuseError instead of overwriting it.
     """
-    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600)
+    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600, regular_only=True)
     with os.fdopen(fd, "wb") as output_file:
         output_file.write(data)
 
@@ -2390,6 +2409,8 @@ class EncryptedFS(model.Dir):
         """Export virtual_path (a file or directory) into output_path on disk.
         :param overwrite: if False (the default), refuse to overwrite any existing plaintext
           file this export would write to. Written files are created with mode 0o600.
+        :raises NotRegularFileError: where something that is neither a file nor a folder (a FIFO, a
+          device) is in the way. Nothing is written to it; what was extracted before it stays.
         """
         # abspath, not realpath: a symbolic link as the LAST component of the destination must stay visible, so that
         # open_plaintext_for_write can refuse it (a link in a parent directory is still followed as usual).
@@ -2401,10 +2422,12 @@ class EncryptedFS(model.Dir):
             contents = self[virtual_path]
             if hasattr(contents, "children"):
                 # Export a dir
+                _refuse_special_file(output_path)
                 if os.path.isfile(output_path):
                     raise ValueError(f"Cannot export directory {virtual_path} to existing file {output_path}")
                 else:
                     output_path = os.path.join(output_path, os.path.basename(virtual_path))
+                    _refuse_special_file(output_path)
                     os.makedirs(output_path, exist_ok=True)
 
                 os.makedirs(output_path, exist_ok=True)
@@ -2418,6 +2441,7 @@ class EncryptedFS(model.Dir):
                         for child in current_element.children.values():
                             remaining_elements.append(child)
                         target = os.path.join(output_path, current_path)
+                        _refuse_special_file(target)
                         os.makedirs(target, exist_ok=True)
                     except AttributeError:
                         target = os.path.join(output_path, current_path)
@@ -2425,14 +2449,12 @@ class EncryptedFS(model.Dir):
                         _write_new_plaintext_file(target, self[current_element.path], overwrite=overwrite)
             else:
                 # Export a file
-                if not os.path.exists(output_path) or os.path.isfile(output_path):
-                    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-                    _write_new_plaintext_file(output_path, contents, overwrite=overwrite)
-                elif os.path.isdir(output_path):
+                if os.path.isdir(output_path):
                     target = os.path.join(output_path, os.path.basename(virtual_path))
                     _write_new_plaintext_file(target, contents, overwrite=overwrite)
                 else:
-                    raise RuntimeError(f"Unexpected situation {virtual_path} -> {output_path}")
+                    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+                    _write_new_plaintext_file(output_path, contents, overwrite=overwrite)
 
         except KeyError:
             raise BadPathException(f"Virtual path {virtual_path} does not exist.")

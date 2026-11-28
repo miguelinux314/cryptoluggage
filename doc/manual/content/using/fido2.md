@@ -37,6 +37,11 @@ Enrolled keyslot 9c4e1a. It can now open this Luggage on its own.
 carries a public hint of its mode (touch only, or touch + PIN), so a PIN Luggage goes straight to the PIN prompt and one touch; a slot
 without the hint (an older file) tries touch-only first, then asks for the PIN and one more touch.
 
+**PIN attempts.** A key blocks after three wrong PINs in a row (until it is replugged) and for good after eight. One wrong
+PIN typed here costs it one attempt, however many slots the Luggage has. With two or fewer attempts left, or when the key
+wants to be replugged, `cl open` skips its automatic attempt (`--fido2` forces it) and `cl gui` sends the key no PIN at all:
+there, touch-only slots still work and there is no way to force a PIN.
+
 | Option | |
 |---|---|
 | `--no-fido2` / `CRYPTOLUGGAGE_NO_FIDO2=1` | skip the attempt |

@@ -39,6 +39,9 @@ from cryptoluggage.passkey_keyslot import (
     PASSKEY_ATTACHMENTS, b64decode as _passkey_b64decode, b64encode as _passkey_b64encode, public_passkeys_of)
 
 PROTOCOL_VERSION = 1
+# The CLI's PIN-retry gate (`cl open`): with this many PIN attempts or fewer left on a security key, no PIN is sent to it
+# from here. The CLI can be told to go on anyway (`cl open --fido2`); this layer (and the page) cannot.
+PIN_RETRIES_FLOOR = 2
 PROMPT_TIMEOUT_SECONDS = 300
 PREVIEW_MAX_BYTES = 256 * 1024
 IMAGE_MAX_BYTES = 16 * 1024 * 1024
@@ -129,6 +132,11 @@ class EventInteraction(Fido2Interaction):
         self._pin = None
         self.announce = False
         self.phase = None
+        self.pin_withheld = None        # (retries left, message) when the retry gate forbids offering the key a PIN
+        self.pin_was_needed = False     # ... and something then asked for one
+
+    def withhold_pin(self, gate) -> None:
+        self.pin_withheld = gate
 
     def prompt_up(self) -> None:
         why = self._PHASE_TEXT.get(self.phase) if self.announce else None
@@ -140,6 +148,9 @@ class EventInteraction(Fido2Interaction):
             self._server.emit({"event": "touch_done", "text": "Touch received."})
 
     def request_pin(self, permissions, rp_id):
+        if self.pin_withheld is not None:     # whatever was typed up front: nothing is offered to the key, nothing asked
+            self.pin_was_needed = True
+            return None
         if self._pin is not None:
             return self._pin
         self._pin = self._server.wait_for("pin", {"event": "pin_required",
@@ -337,9 +348,47 @@ class Server:
         from cryptoluggage.__main__ import Main
         return Main(luggage=self._luggage)
 
-    def _fido2_factor(self, interaction, **kwargs) -> Fido2Factor:
-        return Fido2Factor(interaction=interaction, device=self._fido2_device,
+    def _fido2_factor(self, interaction, device=None, **kwargs) -> Fido2Factor:
+        return Fido2Factor(interaction=interaction, device=device if device is not None else self._fido2_device,
                            device_source=self._fido2_device_source, **kwargs)
+
+    @staticmethod
+    def _pin_gate(factor) -> "tuple | None":
+        """(retries left, message) when no PIN may be offered to the key `factor` resolves to (no touch, no PIN needed to
+        find out), else None. Also None when there is no single usable key: the operation reports that itself."""
+        try:
+            retries = factor.pin_retries()
+        except (KeyslotError, Fido2NotAvailableError):
+            return None
+        if retries is None:
+            return None
+        count, power_cycle_state = retries
+        if count <= PIN_RETRIES_FLOOR:
+            return count, (f"This security key has only {count} PIN attempt(s) left before it locks, so no PIN is sent "
+                           "to it from here. Use another way in. Only if you are sure of the PIN, `cl open --fido2` in "
+                           "a terminal still sends it; a correct PIN restores the attempts.")
+        if power_cycle_state:
+            return count, ("This security key must be unplugged and plugged in again before another PIN attempt, so no "
+                           "PIN is sent to it from here.")
+        return None
+
+    def _gated_key(self, interaction, **kwargs) -> tuple:
+        """For an operation that may offer a PIN: (the retry gate or None, the device it was read from or the test seam's).
+        When the gate is closed the interaction is told to give no PIN. The caller hands the very same device on, so the
+        key that was checked is the key that is used."""
+        probe = self._fido2_factor(interaction, **kwargs)
+        gate = self._pin_gate(probe)
+        if gate is not None:
+            interaction.withhold_pin(gate)
+        try:
+            device = probe.device()
+        except (KeyslotError, Fido2NotAvailableError):
+            device = self._fido2_device
+        return gate, device
+
+    @staticmethod
+    def _pin_retries_error(gate, message: str = None) -> ServeError:
+        return ServeError("pin_retries_low", message or gate[1], pin_retries=gate[0])
 
     @staticmethod
     def _passkey_secret(value, what: str):
@@ -565,6 +614,8 @@ class Server:
                 self._luggage = self._open_fido2(path, accept, pin=pin if isinstance(pin, str) and pin else None)
                 if self._luggage is None:
                     kind, text = self._fido2_failure or ("other", "The security key did not open it.")
+                    if kind == "pin_retries_low":
+                        raise self._pin_retries_error(text)
                     if kind == "touch_timeout":
                         raise ServeError("touch_timeout", "No touch in time. Try again.")
                     if kind == "no_key":
@@ -625,11 +676,20 @@ class Server:
             self._fido2_failure = ("no_key", f"No usable security key: {ex}")
             self.emit({"event": "info", "text": f"No usable security key: {ex}"})
             return None
+        gate = self._pin_gate(factor)
+        if gate is not None:
+            interaction.withhold_pin(gate)
+            if (Luggage.public_fido2_uv_hints(path) == {"required"}
+                    and all(item["uv"] for item in Luggage.public_passkeys(path))):
+                # Every slot a key could open asks for the PIN: do not even ask for a touch.
+                return self._fido2_gated(gate)
         try:
             return Luggage(path=path, passphrase=None, try_fido2=True, try_tpm=False,
                            fido2_interaction=interaction, accept_rollback=accept,
                            fido2_device=factor.device())
         except BadPasswordOrCorruptedException as ex:
+            if interaction.pin_was_needed:
+                return self._fido2_gated(gate)
             _reject_pin_if_needed(interaction, ex)
             detail = f"{getattr(ex, 'factor_detail', None) or ex}"
             # No touch in time, or a cancelled wait, tested no credential: it is not a wrong guess.
@@ -637,6 +697,12 @@ class Server:
             self._fido2_failure = (kind, f"The security key did not open it ({detail}).")
             self.emit({"event": "info", "text": f"The security key did not open it ({ex})."})
             return None
+
+    def _fido2_gated(self, gate) -> None:
+        """_open_fido2's outcome when only a PIN could have opened the Luggage and the retry gate holds it back."""
+        self._fido2_failure = ("pin_retries_low", gate)
+        self.emit({"event": "info", "text": gate[1]})
+        return None
 
     def luggage_create(self, path, kind, passphrase=None, confirm=None, gui_config=False, pin=None, passkey=None):
         if self._luggage is not None:
@@ -759,17 +825,22 @@ class Server:
         import secrets as _secrets
         from cryptoluggage.__main__ import _remove_failed_creation
         fido = kind.startswith("fido2")
+        interaction = EventInteraction(self)
+        interaction._pin = pin          # typed on the page up front; otherwise asked for by an event
+        gate, device = None, self._fido2_device
+        if fido:
+            gate, device = self._gated_key(interaction)
+            if gate is not None and kind == "fido2-pin":
+                raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {gate[1]}")
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
         lug = None
         try:
             lug = Luggage.create_new(path=path, passphrase=throwaway)
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             main = self._luggage_main(lug)
-            interaction = EventInteraction(self)
-            interaction._pin = pin          # typed on the page up front; otherwise asked for by an event
             if fido:
                 enrolled = main.trust_hw_key(confirm=False, interaction=interaction,
-                                             pin=(kind == "fido2-pin"), fido2_device=self._fido2_device)
+                                             pin=(kind == "fido2-pin"), fido2_device=device)
             else:
                 enrolled = main.add_tpm(machine=(kind == "tpm-machine"), os=(kind == "tpm-os"),
                                         no_auth=False, confirm=False)
@@ -806,6 +877,9 @@ class Server:
                 except Exception:
                     pass
             _remove_failed_creation(path)
+            if interaction.pin_was_needed:      # a touch-only enrolment that turned out to need the PIN
+                raise self._pin_retries_error(
+                    gate, f"Hardware-only Luggage NOT created. The new file was deleted. {gate[1]}")
             if isinstance(ex, ServeError):
                 raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). The new file was deleted.")
             raise ServeError("create_failed", f"Hardware-only Luggage NOT created "
@@ -1213,14 +1287,20 @@ class Server:
             return {"slot_id": slot_id, "enrolled": True}
         main = self._make_main()
         before = {s["slot_id"] for s in lug.list_keyslots()}
+        interaction = None
         if kind.startswith("fido2"):
             interaction = EventInteraction(self)
+            gate, device = self._gated_key(interaction)
+            if gate is not None and kind == "fido2-pin":
+                raise self._pin_retries_error(gate)
             ok = main.trust_hw_key(confirm=False, interaction=interaction, pin=(kind == "fido2-pin"),
-                                   fido2_device=self._fido2_device)
+                                   fido2_device=device)
         else:
             ok = main.add_tpm(machine=(kind == "tpm-machine"), os=(kind == "tpm-os"),
                               session=(kind == "tpm-session"), confirm=False)
         added = [s["slot_id"] for s in lug.list_keyslots() if s["slot_id"] not in before]
+        if (not ok or not added) and interaction is not None and interaction.pin_was_needed:
+            raise self._pin_retries_error(interaction.pin_withheld)
         if not ok or not added:
             raise ServeError("keyslot_error", "No keyslot was enrolled.")
         return {"slot_id": added[0], "enrolled": True}
@@ -1292,11 +1372,14 @@ class Server:
         from cryptoluggage.__main__ import _short_slot_id
         lug = self._lug()
         interaction = EventInteraction(self)
+        _, device = self._gated_key(interaction)
         found = None
         for uv in ("discouraged", "required"):
-            found = lug.find_keyslot_for_factor(self._fido2_factor(interaction, uv=uv))
+            found = lug.find_keyslot_for_factor(self._fido2_factor(interaction, device=device, uv=uv))
             if found is not None:
                 break
+        if found is None and interaction.pin_was_needed:
+            raise self._pin_retries_error(interaction.pin_withheld)
         return {"slot_id": found, "id": _short_slot_id(found) if found else None}
 
     # ---- signing ---------------------------------------------------------------------------------

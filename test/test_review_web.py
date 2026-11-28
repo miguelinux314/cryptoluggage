@@ -1,0 +1,150 @@
+"""Regression tests for the `cl gui` findings of the 2026-11-28 security review. Same harness as test_web.py: a real
+server on a free loopback port (never 10099), a fake clock and the software FIDO2 authenticator."""
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
+import io
+import os
+import unittest
+import unittest.mock
+
+import test_web as tw
+from fake_fido2 import FakeCtap2Device
+from cryptoluggage import Luggage, serve, web
+from cryptoluggage.fido2_keyslot import Fido2Factor, Fido2Interaction
+
+PIN = "1234"
+
+
+class GuiKeyBase(tw.Base):
+    """The GUI with a software security key that has a PIN."""
+
+    def start(self, **kwargs):
+        if not hasattr(self, "device"):
+            self.device = FakeCtap2Device(product_name="Fake Key", pin=PIN)
+        super().start(fido2_device=self.device, **kwargs)
+
+    def server(self):
+        """A `cl serve` server (the method layer of the page's session) on the same software key."""
+        self.events = []
+        server = serve.Server(None, None, fido2_device=self.device, log=io.StringIO())
+        server.emit = self.events.append
+
+        def no_prompt(kind, event):
+            self.events.append(event)
+            raise serve.Cancelled()
+        server.wait_for = no_prompt
+        self.addCleanup(server._close_luggage)
+        return server
+
+    def gate_post(self, path, body):
+        status, reply, _ = self.post(path, body, token=None)
+        return status, reply
+
+    def gui_with_pin_key(self):
+        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-pin", "pin": PIN})
+        self.assertEqual(status, 200, reply)
+        self.token = reply["result"]["token"]
+        self.ok("/api/session.lock")
+        self.token = None
+
+    def make_slot_luggage(self, uv, name="k.lug"):
+        """A passphrase luggage with one security-key slot ("required": with the PIN) added."""
+        path = self.make_luggage(name)
+        with Luggage(path, bytearray(tw.PASS.encode())) as luggage:
+            interaction = Fido2Interaction()
+            interaction.request_pin = lambda permissions, rp_id: PIN
+            factor = Fido2Factor(interaction=interaction, device=self.device, uv=uv)
+            factor.enroll_or_reuse_credential(luggage.params.luggage_id, require_uv_match=True)
+            luggage.enroll_keyslot(factor)
+        return path
+
+
+class TestPinRetryGate(GuiKeyBase):
+    """With two or fewer PIN attempts left, or a key that wants a power cycle, the GUI sends it no PIN."""
+
+    def exhaust(self, retries=2, power_cycle=False):
+        self.device.pin_retries = retries
+        self.device.power_cycle_state = power_cycle
+
+    def test_unlock_sends_no_pin_and_asks_for_nothing(self):
+        self.gui_with_pin_key()
+        for retries, power_cycle in ((2, False), (1, False), (8, True)):
+            with self.subTest(retries=retries, power_cycle=power_cycle):
+                self.exhaust(retries, power_cycle)
+                touches = self.device.touch_count
+                for body in ({"method": "fido2", "pin": "0000"}, {"method": "fido2", "pin": PIN}, {"method": "fido2"}):
+                    status, reply = self.gate_post("/api/gate/unlock", body)
+                    self.assertEqual((status, reply["error"]["code"], reply["error"]["pin_retries"]),
+                                     (400, "pin_retries_low", retries), reply)
+                self.assertEqual((self.device.pin_retries, self.device.touch_count), (retries, touches))
+                events = self.get("/api/gate/events?after=0&wait=0")[1]["result"]["events"]
+                self.assertNotIn("pin_required", [event["event"] for event in events])
+                self.assertEqual(self.app.throttle.retry_after(), 0)          # nothing was guessed
+
+    def test_three_attempts_left_still_takes_the_pin_then_the_gate_closes(self):
+        self.gui_with_pin_key()
+        self.exhaust(3)
+        status, reply = self.gate_post("/api/gate/unlock", {"method": "fido2", "pin": "0000"})
+        self.assertEqual((status, reply["error"]["code"], self.device.pin_retries), (401, "unlock_failed", 2), reply)
+        self.clock.t += 60
+        status, reply = self.gate_post("/api/gate/unlock", {"method": "fido2", "pin": "0000"})
+        self.assertEqual((reply["error"]["code"], self.device.pin_retries), ("pin_retries_low", 2), reply)
+
+    def test_set_up_with_a_pin_key_is_refused_before_anything_is_made(self):
+        self.exhaust(2)
+        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-pin", "pin": "0000"})
+        self.assertEqual((status, reply["error"]["code"], reply["error"]["pin_retries"]), (400, "pin_retries_low", 2))
+        self.assertEqual(self.device.pin_retries, 2)
+        self.assertFalse(os.path.exists(self.webui_path))
+        self.assertEqual(self.device.credentials, {})
+
+    def test_touch_only_set_up_that_would_need_the_pin_is_refused(self):
+        """A key with a PIN asks for it to create the credential, even for a touch-only slot."""
+        self.exhaust(2)
+        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-nopin"})
+        self.assertEqual((status, reply["error"]["code"]), (400, "pin_retries_low"), reply)
+        self.assertEqual(self.device.pin_retries, 2)
+        self.assertFalse(os.path.exists(self.webui_path))
+
+    def test_a_touch_only_slot_still_opens(self):
+        path = self.make_slot_luggage("discouraged")
+        self.exhaust(2)
+        server = self.server()
+        self.assertEqual(server.luggage_open(path, only="fido2", pin=PIN)["unlocked_with"], "fido2")
+        found = server.keys_identify()
+        self.assertIsNotNone(found["slot_id"])
+        self.assertEqual(self.device.pin_retries, 2)
+
+    def test_session_methods_send_no_pin(self):
+        path = self.make_slot_luggage("required")
+        self.exhaust(2)
+        server = self.server()
+        with self.assertRaises(serve.ServeError) as caught:
+            server.luggage_open(path, only="fido2", pin="0000")
+        self.assertEqual(caught.exception.code, "pin_retries_low")
+        server.luggage_open(path, passphrase=tw.PASS)
+        slots = len(server.keys_list()["slots"])
+        for call in (lambda: server.keys_add("fido2-pin", confirm="TRUST"), server.keys_identify):
+            with self.assertRaises(serve.ServeError) as caught:
+                call()
+            self.assertEqual((caught.exception.code, caught.exception.data["pin_retries"]), ("pin_retries_low", 2))
+        self.assertEqual(len(server.keys_list()["slots"]), slots)
+        server.luggage_close()
+        with self.assertRaises(serve.ServeError) as caught:
+            server.luggage_create(os.path.join(self.root, "new.lug"), "fido2-pin", pin="0000")
+        self.assertEqual(caught.exception.code, "pin_retries_low")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new.lug")))
+        self.assertEqual(self.device.pin_retries, 2)
+
+    def test_the_general_open_falls_back_to_the_passphrase(self):
+        path = self.make_slot_luggage("required")
+        self.exhaust(2)
+        server = self.server()
+        with self.assertRaises(serve.Cancelled):
+            server.luggage_open(path)                     # reaches the passphrase prompt
+        self.assertEqual([e["event"] for e in self.events], ["info", "passphrase_required"])
+        self.assertIn("2 PIN attempt(s) left", self.events[0]["text"])
+        self.assertEqual(self.device.pin_retries, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

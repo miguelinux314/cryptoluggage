@@ -16,6 +16,9 @@
   key blocks after three wrong PINs in a row, for good after eight. A failed or cancelled request to the key is also no
   longer repeated for every keyslot. Library: `Fido2Interaction.pin_rejected` records a rejection for all factors sharing
   the object, until the next open or enrolment.
+- `cl gui` (and `cl serve`) now has the CLI's PIN-retry gate: with two or fewer PIN attempts left, or a key that wants to be
+  replugged, no PIN is sent to it (unlocking, set-up, adding and identifying keys); the error `pin_retries_low` says why.
+  Touch-only slots still work. The page has no "try anyway"; `cl open --fido2` remains the explicit way.
 
 ### Changed: main screen
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.

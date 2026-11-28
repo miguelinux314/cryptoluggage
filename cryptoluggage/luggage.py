@@ -3547,8 +3547,8 @@ class Luggage:
         """Decrypt slot's label with master_key (just unwrapped from that very slot by
         factor) and hand it to factor.verify_post_unlock(). Shared by _open and
         find_keyslot_for_factor, so "this factor opens this slot" means the same thing
-        wherever it is asked (unlock, `keys --identify`, the revocation re-auth guard, the
-        already-enrolled check) - a factor the post-check rejects opens nothing, anywhere.
+        wherever it is asked (unlock, `keys --identify`, the already-enrolled check) - a
+        factor the post-check rejects opens nothing, anywhere.
 
         A label that does not decrypt/parse (corrupted, or - if the manifest check that
         follows every open does not already catch it - tampered with) skips the check
@@ -3734,11 +3734,10 @@ class Luggage:
                 if has_post_check:
                     # The same post-check _open applies (see _run_post_unlock_check): a
                     # factor that would be refused at unlock time must not count as
-                    # "opening" this slot here either - otherwise `keys --identify` and the
-                    # revocation re-auth guard would vouch for a key that cannot actually
-                    # open the Luggage, and enroll_keyslot's already-enrolled check would
-                    # block re-enrolling a drifted key, the very fix the post-check's own
-                    # message prescribes.
+                    # "opening" this slot here either - otherwise `keys --identify` would
+                    # vouch for a key that cannot actually open the Luggage, and
+                    # enroll_keyslot's already-enrolled check would block re-enrolling a
+                    # drifted key, the very fix the post-check's own message prescribes.
                     try:
                         self._run_post_unlock_check(factor, slot, current)
                     except BadPasswordOrCorruptedException:

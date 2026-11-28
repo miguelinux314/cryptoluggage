@@ -1857,13 +1857,11 @@ _FIDO2_REMOVED_MESSAGE = ("`--fido2` no longer exists: use --fido2-nopin (touch 
                           "(touch + the key's PIN). Nothing was created or enrolled.")
 
 
-def _find_fido2_slot(luggage, interaction, prefer_pin: bool = False):
+def _find_fido2_slot(luggage, interaction):
     """The slot_id a connected FIDO2 key opens, trying the touch-only mode first and the PIN mode
-    second (or the other way round with prefer_pin), or None. Raises what find_keyslot_for_factor
-    raises."""
-    modes = ("required", "discouraged") if prefer_pin else ("discouraged", "required")
+    second, or None. Raises what find_keyslot_for_factor raises."""
     factor = None
-    for uv in modes:
+    for uv in ("discouraged", "required"):
         factor = Fido2Factor(interaction=interaction, uv=uv, after=factor)      # after: one look-up, one wrong PIN
         found = luggage.find_keyslot_for_factor(factor)
         if found is not None:
@@ -2511,6 +2509,10 @@ class Main:
     def change_password(self) -> bool:
         """Change the luggage's passphrase.
 
+        An open luggage allows key changes without re-authentication: the current passphrase is not asked for, only the
+        new one, twice. It changes the passphrase keyslot that opened this luggage; opened another way, the only
+        passphrase keyslot there is (one is added if there is none; refused if there are several).
+
         Also resets the kdf/argon2 settings to this cryptoluggage version's current
         strongest (Argon2id by default) regardless of what this Luggage used before - a
         routine passphrase change is also an opportunity to bring an old/weaker kdf up to
@@ -2520,8 +2522,6 @@ class Main:
           mismatched passphrases) - used by the one-shot `cl key pass` to report an
           accurate exit code; ignored by the interactive shell.
         """
-        if not self._reauth_guard():
-            return False
         new_passphrase = getpass_bytes(prompt="New passphrase: ")
         confirm_passphrase = getpass_bytes(prompt="Repeat new passphrase: ")
         try:
@@ -2532,7 +2532,11 @@ class Main:
 
             # No backup copy is written: the re-key is a single database transaction (all or
             # nothing), so an interruption leaves the file as it was.
-            self.luggage.change_passphrase(new_passphrase)
+            try:
+                self.luggage.change_passphrase(new_passphrase)
+            except KeyslotError as ex:           # several passphrase keyslots, none of which opened this luggage
+                _print_message_box(str(ex))
+                return False
             print("Passphrase changed successfully.")
             # Re-keying rewrites every row anyway, so the
             # marginal cost of also compacting is small - unlike an ordinary single-secret
@@ -2812,6 +2816,9 @@ class Main:
         """Add a key: a password (a passphrase you type), a FIDO2 hardware security key (touch
         only, or touch + its PIN), this machine's TPM, or a passkey on a roaming security key.
 
+        An open luggage allows key changes without re-authentication: only what enrolling the new
+        key needs is asked.
+
         Step by step when no kind is given: asks for the kind, then (tpm only) its scope.
         Given directly (at most one), skips straight to that kind's own flow and its
         confirmations - e.g. `key add --tpm-machine` enrolls a machine-bound TPM key with no
@@ -2909,71 +2916,6 @@ class Main:
             zero_bytearray(new_passphrase)
             zero_bytearray(confirm_passphrase)
 
-    def _reauth_guard(self, exempt_slot_id: str = None) -> bool:
-        """Broadened non-passphrase-session re-authentication guard (ROADMAP.md, restated
-        generically from the original TPM-specific one and extended for FIDO2). Guards
-        change_password and revoke_keyslot: from a session NOT opened via a passphrase,
-        touching the passphrase slot (change_password always does) or revoking a keyslot
-        other than the one that opened this session must re-prove something, so that
-        someone at an unlocked, non-passphrase-authenticated desktop cannot silently
-        replace the owner's passphrase or revoke their backup key.
-
-        :param exempt_slot_id: the slot_id about to be revoked (None for change_password,
-          which has no single target - it always touches the sole passphrase slot). No
-          guard is needed if this is the slot that opened the CURRENT session - that factor
-          was just proven, seconds ago, to open this Luggage.
-        :return: True if the caller may proceed (already re-authenticated, or no guard
-          applies); False if it should abort (a message has already been printed).
-        """
-        if not self.luggage.envelope_active:
-            # format_version 1: no keyslots, no non-passphrase session possible - this guard
-            # does not apply at all (change_password/revoke_keyslot's own format_version 1
-            # handling is unaffected either way).
-            return True
-        if exempt_slot_id is not None and exempt_slot_id == self.luggage._unlocked_slot_id:
-            return True
-        if self.luggage._unlocked_slot_type == "passphrase":
-            return True
-        try:
-            slots = self.luggage.list_keyslots()
-        except KeyslotError:
-            slots = []
-        if any(slot.get("type") == "passphrase" for slot in slots):
-            current_passphrase = getpass_bytes(
-                prompt="Current passphrase (re-authentication required): ")
-            try:
-                verified = self.luggage.find_keyslot_for_factor(
-                    PassphraseFactor(current_passphrase)) is not None
-            finally:
-                zero_bytearray(current_passphrase)
-            if not verified:
-                print("Incorrect passphrase - refusing.")
-            return verified
-        if self.luggage._unlocked_slot_type == "fido2":
-            # Weaker than a full re-authentication under the touch-only policy (ROADMAP.md,
-            # stated honestly there too): this proves the specific enrolled key is present
-            # right now, not that a human re-entered a secret - a fresh Fido2Factor instance
-            # is used rather than .forget()-ing the session's own factor, which this caller
-            # never held a reference to in the first place (_master_key_from_keyslots
-            # returns only the winning slot_type string - see its own docstring).
-            try:
-                session_slot = next((slot for slot in self.luggage.list_keyslots()
-                                     if slot.get("slot_id") == self.luggage._unlocked_slot_id), {})
-                matched = _find_fido2_slot(self.luggage, CliFido2Interaction(),
-                                           prefer_pin=session_slot.get("uv") == "required")
-            except (KeyslotError, Fido2NotAvailableError) as ex:
-                print(f"Could not re-verify this session's FIDO2 key: {ex}")
-                return False
-            if matched != self.luggage._unlocked_slot_id:
-                print("This session's FIDO2 key could not be re-verified just now (a "
-                      "different key answered, or none did) - refusing.")
-                return False
-            return True
-        # No passphrase slot exists, and this session's own factor type has no way to be
-        # re-touched here (a future TPM slot needs no human input at all, so it would be
-        # vacuous) - the typed tier-3 confirmation in revoke_keyslot is the only guard left.
-        return True
-
     def _resolve_slot_id(self, text: str, slots: list = None) -> "str | None":
         """The full slot_id that text names: a full id, or a unique prefix of at least
         _MIN_SLOT_ID_PREFIX_CHARS characters (`key list` shows the first 6). None, after
@@ -3023,9 +2965,10 @@ class Main:
         slot_id = self._resolve_slot_id(slot_id)
         if slot_id is None:
             return False
-        # No passphrase/touch re-authentication here (owner's call, 2026-11-01): someone who lost
-        # a passphrase must be able to clean up its keyslot from a TPM or FIDO2 session. The
-        # typed confirmations below and the never-remove-the-last-slot rule still apply.
+        # No re-authentication, as for every key change: an open luggage is enough. For removal this
+        # was already the owner's call on 2026-11-01 (someone who lost a passphrase must be able to
+        # clean up its keyslot from a TPM or FIDO2 session). The typed confirmations below and the
+        # never-remove-the-last-slot rule still apply.
         try:
             slots = self.luggage.list_keyslots()
         except KeyslotError as ex:
@@ -3092,6 +3035,8 @@ class Main:
     @autofire.method("key-remove", category="keyslots", surfaces="shell", hidden=True)
     def remove_key(self, slot_id: str = None, force: bool = False) -> bool:
         """Remove a keyslot, so whatever it held no longer opens this Luggage.
+
+        An open luggage allows key changes without re-authentication: neither a passphrase nor a key is asked for.
 
         Without slot_id, every keyslot is listed and the slot_id is asked for (a slot_id
         already names its type unambiguously, so there is no need to pick a type first). All

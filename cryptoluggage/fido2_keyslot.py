@@ -326,7 +326,7 @@ class Fido2Factor(AEADKeyslotFactor):
     Caching contract: this instance performs at most one getAssertion per luggage_id for
     its whole lifetime - every wrap()/unwrap() call, device_id(), and label_extra() for
     that luggage_id read the one cached result. A caller needing a genuinely fresh touch
-    (e.g. the revocation re-auth guard) must construct a NEW Fido2Factor instance.
+    must construct a NEW Fido2Factor instance.
     """
     slot_type = FIDO2_SLOT_TYPE
 

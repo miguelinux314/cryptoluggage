@@ -1356,24 +1356,27 @@ class Server:
         "reclaimable_before"}."""
         return self._lug().compact(force=bool(force))
 
-    def keys_change_passphrase(self, slot_id=None, old=None, new=None, allow_empty=False):
-        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, no backup
-        copy is written (the change is one database transaction), and the KDF is reset to the current default."""
-        from cryptoluggage.__main__ import _short_slot_id
+    def keys_change_passphrase(self, slot_id=None, new=None, allow_empty=False):
+        """Changes the passphrase keyslot (the CLI's `key pass`). An open luggage allows key changes without
+        re-authentication: the current passphrase is not asked for. The library picks the slot (the one that unlocked
+        this session if it is a passphrase slot, else the only one); a `slot_id` given must name that one, or nothing is
+        changed. No backup copy is written (the change is one database transaction), and the KDF is reset to the current
+        default."""
         lug = self._lug()
-        old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
+        new_buf = _as_bytearray(new)
         try:
             if not new_buf and not allow_empty:
                 raise ServeError("bad_params", "The new passphrase is empty.")
-            found = lug.find_keyslot_for_factor(PassphraseFactor(old_buf))
-            if found is None:
-                raise ServeError("wrong_passphrase", "The current passphrase is not right.")
-            if slot_id and found != slot_id and not found.startswith(str(slot_id)):
-                raise ServeError("keyslot_error", "That passphrase belongs to a different keyslot.")
+            if slot_id:
+                passphrase_slots = [s["slot_id"] for s in lug.list_keyslots() if s.get("type") == "passphrase"]
+                changed = (lug._unlocked_slot_id if lug._unlocked_slot_id in passphrase_slots
+                           else passphrase_slots[0] if len(passphrase_slots) == 1 else None)
+                if changed is None or not changed.startswith(str(slot_id)):
+                    raise ServeError("keyslot_error", "That is not the keyslot a passphrase change would change: it "
+                                     "is the one that opened this Luggage, or else the only passphrase keyslot.")
             lug.change_passphrase(new_buf)
             lug.compact(force=True)
         finally:
-            _zero(old_buf)
             _zero(new_buf)
         return {"changed": True}
 

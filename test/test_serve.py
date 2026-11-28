@@ -339,9 +339,7 @@ class TestPassphraseLuggage(Base):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
         c.ok("secrets.set", name="k", text="v")
-        self.assertEqual(c.err("keys.change_passphrase", old="not it", new="new pass phrase 22")["code"],
-                         "wrong_passphrase")
-        result = c.ok("keys.change_passphrase", old=PASS, new="new pass phrase 22")
+        result = c.ok("keys.change_passphrase", new="new pass phrase 22")       # the current one is not asked for
         self.assertNotIn("backup", result)
         self.assertFalse(os.path.exists(self.path + ".bak"))
         c.ok("luggage.close")
@@ -352,14 +350,29 @@ class TestPassphraseLuggage(Base):
     def test_an_empty_new_passphrase_is_refused_unless_explicitly_allowed(self):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
-        self.assertEqual(c.err("keys.change_passphrase", old=PASS, new="")["code"], "bad_params")
+        self.assertEqual(c.err("keys.change_passphrase", new="")["code"], "bad_params")
         self.assertEqual(c.err("keys.add", kind="password", passphrase="")["code"], "bad_params")
         c.ok("keys.add", kind="password", passphrase="", allow_empty=True)
         c.ok("luggage.close")
         c.ok("luggage.open", path=self.path, passphrase="")
-        c.ok("keys.change_passphrase", old=PASS, new="", allow_empty=True)
+        c.ok("keys.change_passphrase", new="", allow_empty=True)
         c.ok("luggage.close")
         c.ok("luggage.open", path=self.path, passphrase="")
+
+    def test_change_passphrase_never_changes_another_slot_than_the_one_named(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        second = c.ok("keys.add", kind="password", passphrase="second pass phrase 33")["slot_id"]
+        first = next(s["slot_id"] for s in c.ok("keys.list")["slots"] if s["slot_id"] != second)
+        error = c.err("keys.change_passphrase", slot_id=second, new="new pass phrase 22")
+        self.assertEqual(error["code"], "keyslot_error", error)
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase="second pass phrase 33")     # nothing was changed
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase=PASS)
+        c.ok("keys.change_passphrase", slot_id=first[:6], new="new pass phrase 22")
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase="new pass phrase 22")
 
     def test_sign_to_a_signature_file_and_verify_from_it(self):
         c = self.start()

@@ -9,6 +9,15 @@
   times and opened the HID devices. Only the opt-in tests (`CRYPTOLUGGAGE_HW_TESTS=1`, `CRYPTOLUGGAGE_SUDO_TESTS=1` as
   root) lift this, and only while they run.
 
+### Changed: key changes ask for no re-authentication
+- The rule is now the same for every key change: **an open luggage allows key changes without re-authentication**.
+  Changing the passphrase no longer asks to prove anything again: `cl key pass` from a session opened by a TPM, security
+  key or passkey no longer asks for the current passphrase (or another touch of the key), and the web interface's "Change
+  passphrase" no longer asks for the current passphrase. `cl serve`'s `keys.change_passphrase` no longer takes `old`; a
+  `slot_id` given must name the slot the change would touch. Removing and adding keys already asked for nothing again.
+  What a change itself needs is still asked: the new passphrase twice, the typed word for a removal that cannot be
+  undone, and the touch (and PIN) of a security key being enrolled. The library's methods are unchanged.
+
 ### Security review fixes
 - Opening a format_version 2 Luggage now checks that its `luggage_id` is the public identity key derived from the master
   key, and refuses the file otherwise (`LuggageIntegrityError`), also when the ID is missing or of another shape (such as

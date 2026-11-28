@@ -847,28 +847,18 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_change_password_requires_current_passphrase(self):
+    def test_change_password_from_a_tpm_session_does_not_ask_for_the_current_one(self):
+        """An open luggage allows key changes without re-authentication."""
         with self._v2_lug_with_tpm() as (password, path, lug):
             main = Main(luggage=lug)
+            calls = [bytearray(b"newpass123456"), bytearray(b"newpass123456")]
             with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     return_value=bytearray(b"totally wrong")):
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    result = main.change_password()
-                self.assertFalse(result)
-                self.assertIn("Incorrect passphrase", buf.getvalue())
-
-    def test_change_password_succeeds_with_correct_current_passphrase(self):
-        with self._v2_lug_with_tpm() as (password, path, lug):
-            main = Main(luggage=lug)
-            calls = [bytearray(password.encode()), bytearray(b"newpass123456"),
-                    bytearray(b"newpass123456")]
-            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     side_effect=calls):
+                                     side_effect=calls) as mock_getpass:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     result = main.change_password()
                 self.assertTrue(result)
+                self.assertEqual(mock_getpass.call_count, 2)
 
     def test_revoke_passphrase_slot_from_a_tpm_session_needs_only_the_typed_confirmation(self):
         with self._v2_lug_with_tpm() as (password, path, lug):
@@ -910,7 +900,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     """The user-visible `key add --tpm-<machine|os|session>`, `key remove [slot_id]` and `key
     pass`, driven through Main.dispatch_tokens exactly as the prompt does, over the fake tpm2
     tools. Every keyslot guard must still trigger through these front-ends (they only choose
-    WHICH slot; revoke_keyslot/_reauth_guard do the guarding)."""
+    WHICH slot; revoke_keyslot's confirmations do the guarding)."""
 
     def setUp(self):
         super().setUp()
@@ -1161,16 +1151,29 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             self.assertNotIn("Incorrect passphrase", out)
             self.assertIn(f"Revoked keyslot {other}.", out)
 
-    def test_key_pass_reauth_guard_and_success_from_a_tpm_session(self):
+    def test_key_pass_from_a_tpm_session_asks_only_for_the_new_passphrase(self):
+        """An open luggage allows key changes without re-authentication."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            out, _ = self._run(main, "key pass", getpass=[bytearray(b"totally wrong")])
-            self.assertIn("Incorrect passphrase", out)
-            new = b"newpass123456"
-            out, _ = self._run(main, "key pass", getpass=[
-                bytearray(password.encode()), bytearray(new), bytearray(new)])
+            new = "newpass123456"
+            out, mocks = self._run(main, "key pass", getpass=[bytearray(new.encode()), bytearray(new.encode())])
+            self.assertEqual([call.kwargs["prompt"] for call in mocks[0].call_args_list],
+                             ["New passphrase: ", "Repeat new passphrase: "])
             self.assertIn("Passphrase changed successfully.", out)
             self.assertFalse(os.path.exists(path + ".bak"))
+            lug.close()
+            with Luggage(path=path, passphrase=new, try_tpm=False) as reopened:
+                self.assertEqual(reopened._unlocked_slot_type, "passphrase")
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password, try_tpm=False)
+
+    def test_key_pass_that_cannot_tell_which_passphrase_slot_says_so(self):
+        with self._tpm_session() as (password, path, lug):
+            main = Main(luggage=lug)
+            lug.enroll_keyslot(PassphraseFactor("a second passphrase 987"))
+            out, _ = self._run(main, "key pass", getpass=[bytearray(b"newpass123456"), bytearray(b"newpass123456")])
+            self.assertIn("several passphrase keyslots", " ".join(out.replace("│", " ").split()))
+            self.assertNotIn("changed successfully", out)
 
     # --- review additions ------------------------------------------------------------------------
 

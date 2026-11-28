@@ -148,7 +148,7 @@ class TestOneWrongPinOneRetry(PinRetryBase):
         self.assertEqual(self.key.pin_retries, 8)
 
     def test_identifying_a_slot_offers_a_wrong_pin_once(self):
-        """The two FIDO2 factors of `key list --identify` and of the re-authentication guard."""
+        """The two FIDO2 factors of `key list --identify`."""
         with self.create() as luggage:
             self.add_fido2(luggage, self.key)
             self.add_device_passkey(luggage, self.key)
@@ -156,7 +156,7 @@ class TestOneWrongPinOneRetry(PinRetryBase):
             wrong = TypedPin(WRONG)
             with mock.patch("cryptoluggage.__main__.Fido2Factor",
                             side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
-                self.assertIsNone(_find_fido2_slot(luggage, wrong, prefer_pin=True))
+                self.assertIsNone(_find_fido2_slot(luggage, wrong))
             self.assertEqual((self.key.pin_retries, wrong.asked), (7, 1))
 
     def test_a_cancelled_pin_prompt_is_not_asked_once_per_slot(self):
@@ -212,24 +212,21 @@ class TestOneWrongPinOneRetry(PinRetryBase):
                 mock.patch("cryptoluggage.__main__.Fido2Factor",
                            side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
             for look_up in (1, 2):
-                self.assertIsNone(_find_fido2_slot(luggage, wrong, prefer_pin=True))
+                self.assertIsNone(_find_fido2_slot(luggage, wrong))
                 self.assertEqual((8 - self.key.pin_retries, wrong.asked), (look_up, look_up))
 
     def test_the_two_modes_of_one_look_up_offer_a_wrong_pin_once_to_an_always_uv_key(self):
         """On an alwaysUv key even the touch-only mode offers the PIN, so the second mode must stay refused although it
         is another call of find_keyslot_for_factor."""
-        for prefer_pin in (False, True):
-            with self.subTest(prefer_pin=prefer_pin):
-                self.key = FakeCtap2Device(product_name="Key A", pin=PIN, always_uv=True)
-                with self.create() as luggage:
-                    self.add_fido2(luggage, self.key)
-                wrong = TypedPin(WRONG)
-                with Luggage(self.path, "a passphrase for this test only") as luggage, \
-                        mock.patch("cryptoluggage.__main__.Fido2Factor",
-                                   side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
-                    self.assertIsNone(_find_fido2_slot(luggage, wrong, prefer_pin=prefer_pin))
-                self.assertEqual((self.key.pin_retries, wrong.asked), (7, 1))
-                os.remove(self.path)
+        self.key = FakeCtap2Device(product_name="Key A", pin=PIN, always_uv=True)
+        with self.create() as luggage:
+            self.add_fido2(luggage, self.key)
+        wrong = TypedPin(WRONG)
+        with Luggage(self.path, "a passphrase for this test only") as luggage, \
+                mock.patch("cryptoluggage.__main__.Fido2Factor",
+                           side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
+            self.assertIsNone(_find_fido2_slot(luggage, wrong))
+        self.assertEqual((self.key.pin_retries, wrong.asked), (7, 1))
 
     def test_an_interaction_that_cannot_take_the_attribute_is_tolerated(self):
         """The interaction is duck-typed; a rejected PIN must stay a rejected PIN, not become an AttributeError."""
@@ -399,15 +396,14 @@ class TestOneRetryForEveryLayoutAndOrder(PinRetryBase):
             self.add_fido2(luggage, self.key)
         self.key.always_uv = True                    # both modes of the look-up would offer the PIN
         for kind in (Slotted, Frozen):
-            for prefer_pin in (False, True):
-                with self.subTest(interaction=kind.__name__, prefer_pin=prefer_pin):
-                    self.key.pin_retries = 8
-                    interaction = kind(WRONG)
-                    with Luggage(self.path, "a passphrase for this test only") as luggage, \
-                            mock.patch("cryptoluggage.__main__.Fido2Factor",
-                                       side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
-                        self.assertIsNone(_find_fido2_slot(luggage, interaction, prefer_pin=prefer_pin))
-                    self.assertEqual((8 - self.key.pin_retries, interaction.asked), (1, 1))
+            with self.subTest(interaction=kind.__name__):
+                self.key.pin_retries = 8
+                interaction = kind(WRONG)
+                with Luggage(self.path, "a passphrase for this test only") as luggage, \
+                        mock.patch("cryptoluggage.__main__.Fido2Factor",
+                                   side_effect=lambda **kw: Fido2Factor(device=self.key, **kw)):
+                    self.assertIsNone(_find_fido2_slot(luggage, interaction))
+                self.assertEqual((8 - self.key.pin_retries, interaction.asked), (1, 1))
 
 
 if __name__ == "__main__":

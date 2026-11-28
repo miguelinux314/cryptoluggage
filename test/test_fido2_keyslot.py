@@ -520,7 +520,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
 
     def test_find_keyslot_for_factor_applies_the_same_postcheck(self):
         """A drifted key that _open would refuse must not be vouched for by
-        find_keyslot_for_factor either (keys --identify, the revocation re-auth guard) -
+        find_keyslot_for_factor either (keys --identify) -
         and, as a consequence, re-running key add fido on it must be able to enroll a fresh
         slot under the current state instead of refusing with 'already enrolled'."""
         password, path, luggage = self._create_luggage()

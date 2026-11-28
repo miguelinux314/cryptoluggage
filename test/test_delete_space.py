@@ -761,6 +761,33 @@ class TestLuggagesFromBeforeThisChange(Base):
                 reopened.check()
                 reopened.close()
 
+    def test_a_folder_import_as_the_first_change(self):
+        """The full pass then runs when a batch is committed, with the new files' rows pending and listed only in the
+        index in memory: they must count as referenced. Over one batch and over several."""
+        source = os.path.join(self.dir, "source")
+        os.makedirs(os.path.join(source, "sub"))
+        added = {}
+        for i in range(11):
+            relative = f"{'sub/' if i % 2 else ''}n{i}"
+            data = os.urandom(15000 if i % 3 == 0 else 50)
+            with open(os.path.join(source, relative), "wb") as f:
+                f.write(data)
+            added[f"in/source/{relative}"] = data
+        for batch_files in (1000, 3):
+            with self.subTest(batch_files=batch_files):
+                with open(self.path, "wb") as f:
+                    f.write(self.original)
+                lug = self.open_fixture()
+                stale = self.left_over(lug)
+                with unittest.mock.patch.object(Luggage, "v2_import_batch_files", batch_files):
+                    lug.encrypted_fs["in"] = source
+                self.assert_cleaned(lug, stale)
+                lug.close()
+                reopened = self.open_fixture()
+                self.assertEqual(all_files(reopened), {**self.expected_files(), **added})
+                self.assert_clean(reopened)
+                reopened.close()
+
     def test_compact_removes_what_was_left_over(self):
         lug = self.open_fixture()
         stale = self.left_over(lug)

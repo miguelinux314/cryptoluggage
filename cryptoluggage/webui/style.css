@@ -297,12 +297,12 @@ button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px
 .emptybox { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
 .emptybox input { accent-color: var(--accent); cursor: pointer; }
 
-/* "Reset GUI" on the GUI's unlock screen: a link on the left edge; what it says after a click, and the command when it
-   could not be copied (one click selects all of it) */
+/* "Reset GUI" on the GUI's unlock screen (and "Copy the command" when the GUI is not set up): a link on the left edge;
+   what is said about the command it offers, and the command itself when shown (one click selects all of it) */
 .logoframe .framefooter > button.resetlink { margin-left: 0; margin-right: auto; padding: 3px 2px; font-size: 13px; }
-.logoframe .resetnote:empty { display: none; }
-.logoframe .resetnote { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); text-align: left; }
-.logoframe .resetcmd { font-family: var(--mono); color: var(--text); background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.logoframe .cmdnote:empty { display: none; }
+.logoframe .cmdnote { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); text-align: left; }
+.logoframe .cmdtext { font-family: var(--mono); color: var(--text); background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 
 /* ---- main view, round 2 ---- */
 .logoframe.wide .detailbody { justify-content: flex-start; }                 /* the right column starts at the top */

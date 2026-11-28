@@ -9,6 +9,7 @@ try:
 except ImportError:      # the helper is not in every checkout
     pass
 import base64
+import io
 import json
 import os
 import re
@@ -21,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import test_serve as ts
 import test_web as tw
-from cryptoluggage import Luggage, web
+from cryptoluggage import Luggage, serve, web
 from fake_webauthn import FakeBrowserPasskeys, b64
 
 PASS = "correct horse battery staple 1"
@@ -190,15 +191,17 @@ class TestServeMethods(ts.Base):
 
 
 class TestGateWithPasskey(tw.Base):
-    def passkey_first_run(self, authenticator, confirm=True):
-        body = {"kind": "passkey", "passkey": authenticator.enrol_payload()}
-        status, reply, _ = self.post("/api/gate/first_run", body, token=None)
-        self.assertEqual((status, reply["error"]["code"]), (400, "confirmation_required"))
-        self.assertFalse(os.path.exists(self.webui_path))
-        body = {"kind": "passkey", "passkey": authenticator.enrol_payload(), "confirm": "PASSKEY"}
-        return self.post("/api/gate/first_run", body, token=None)
+    def passkey_first_run(self, authenticator):
+        """A GUI luggage that opens with a passkey only, and an unlocked session. The terminal set-up cannot make one
+        (it takes a browser); such luggages exist from the former set-up in the page, and still unlock."""
+        os.makedirs(os.path.dirname(self.webui_path), mode=0o700, exist_ok=True)
+        server = serve.Server(None, None, log=io.StringIO())
+        server.luggage_create(self.webui_path, "passkey", passkey=authenticator.enrol_payload(), confirm="PASSKEY")
+        server._close_luggage()
+        passkeys = self.get("/api/gate/state", token=None)[1]["result"]["webui"]["passkeys"]
+        return self.post("/api/gate/unlock", {"passkey": authenticator.unlock_payload(passkeys)}, token=None)
 
-    def test_first_run_with_a_passkey_then_unlock_with_it(self):
+    def test_a_passkey_gui_luggage_unlocks_with_it_and_nothing_else(self):
         authenticator = FakeBrowserPasskeys()
         status, reply, _ = self.passkey_first_run(authenticator)
         self.assertEqual(status, 200, reply)
@@ -273,15 +276,19 @@ class TestGateWithPasskey(tw.Base):
         self.assertEqual(self.get("/api/gate/state")[1]["result"]["retry_after"], 0)
         self.assertEqual(self.post("/api/gate/unlock", {"passkey": good}, token=None)[0], 200)
 
-    def post_framed(self, path, body, **tamper):
-        return self.request("POST", path, raw_body=tw.frame(body, **tamper), headers=tw.FRAMED, token=None)
+    def post_framed(self, path, body, token=None, **tamper):
+        return self.request("POST", path, raw_body=tw.frame(body, **tamper), headers=tw.FRAMED, token=token)
 
     def test_framed_requests_carry_the_secrets_as_raw_bytes_that_are_zeroed_afterwards(self):
         """The page sends the PRF output as raw bytes after the JSON part: the request parameters never hold it as text,
         the bytearray the server read is zeroed when the request is done, and the flows work as with JSON."""
-        from cryptoluggage import serve
         authenticator = FakeBrowserPasskeys()
-        status, reply, _ = self.post_framed("/api/gate/first_run", {"kind": "passkey", "passkey": authenticator.enrol_payload()})
+        status, reply, _ = self.passkey_first_run(authenticator)
+        self.assertEqual(status, 200, reply)
+        self.token = reply["result"]["token"]
+        made = {"path": os.path.join(self.root, "framed.lug"), "kind": "passkey",
+                "passkey": authenticator.enrol_payload()}
+        status, reply, _ = self.post_framed("/api/luggage.create", made, token=self.token)
         self.assertEqual((status, reply["error"]["code"]), (400, "confirmation_required"))
         seen = []
         real_enrol = serve.Server._passkey_enrol_factor
@@ -296,10 +303,9 @@ class TestGateWithPasskey(tw.Base):
             return staticmethod(wrapper)
         with unittest.mock.patch.object(serve.Server, "_passkey_enrol_factor", spy(real_enrol)), \
                 unittest.mock.patch.object(serve.Server, "_passkey_unlock_factor", spy(real_unlock)):
-            status, reply, _ = self.post_framed("/api/gate/first_run", {"kind": "passkey", "confirm": "PASSKEY",
-                                                "passkey": authenticator.enrol_payload()})
+            made.update(confirm="PASSKEY", passkey=authenticator.enrol_payload())
+            status, reply, _ = self.post_framed("/api/luggage.create", made, token=self.token)
             self.assertEqual(status, 200, reply)
-            self.token = reply["result"]["token"]
             self.ok("/api/session.lock")
             self.token = None
             manager = self.get("/api/gate/state")[1]["result"]["webui"]
@@ -394,6 +400,7 @@ class TestGuiUrl(unittest.TestCase):
         import tempfile
         import threading
         directory = tempfile.mkdtemp(prefix="cl-web-url-")
+        tw._fast_create_new(os.path.join(directory, "m.lug"), bytearray(b"x")).close()
         port = tw.free_port()
         opened = []
         out = io.StringIO()

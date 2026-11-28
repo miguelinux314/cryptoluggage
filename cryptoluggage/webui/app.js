@@ -510,10 +510,6 @@ new MutationObserver((records) => {
   fitSoon();
 }).observe(document.getElementById('app'), { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 
-function blockButton(text, onclick, { title } = {}) {
-  return el('button', { class: 'block', text, title, onclick });
-}
-
 function endSession(message) {
   state.path = null; state.name = ''; state.unlockContext = null;
   if (tabCleanup) { try { tabCleanup('force'); } catch { /* nothing to clean */ } tabCleanup = null; }
@@ -526,7 +522,7 @@ function endSession(message) {
 // then set up again). The server does this only for the session's own token, and ends the session.
 async function resetGui() {
   const text = "Reset GUI\n• Deletes the GUI's setup: your list of recent luggages, pins and settings are lost.\n" +
-    "• Your luggages and their keys are not affected.\n• You set the GUI up again afterwards.";
+    "• Your luggages and their keys are not affected.\n• The GUI is then set up again from a terminal.";
   const inFrame = frameAsk({ text, confirmText: 'Confirm' });
   const ok = inFrame === undefined ? await confirmDialog(text, { yes: 'Confirm', danger: true, title: 'Reset GUI' }) : await inFrame;
   if (!ok) return;
@@ -537,32 +533,60 @@ async function resetGui() {
   }, { what: 'Resetting the GUI' });
 }
 
-// "Reset GUI" on the locked screen. The server resets only for an unlocked GUI, so from here the way is the disk: who
-// can remove the file is the owner. This copies the command that does it (`command` comes from the server, which knows
-// which file it uses); if the browser refuses the clipboard, the command is shown to be selected.
-function resetByCommand(command) {
-  const note = el('div', { class: 'resetnote', role: 'status' });
+// This page cannot set up the GUI, and resets it only when unlocked: that takes a terminal, because who can write to the
+// disk is the owner. These offer the command for it (`command` comes from the server, which knows the files it uses):
+// `copy` puts it on the clipboard and says so in `note`; when the browser refuses, the note shows it to be selected.
+// `texts`: what to say when copied, when not, and without a command, and a line shown below in every case.
+function commandOffer(command, texts, shown = false) {
+  const note = el('div', { class: 'cmdnote', role: 'status' });
+  const show = (line, withCommand) => note.replaceChildren(
+    ...(line ? [el('div', { text: line })] : []),
+    ...(command && withCommand ? [el('code', { class: 'cmdtext', text: command })] : []),
+    el('div', { text: texts.after }));
   const copy = async () => {
     let copied = false;
     if (command) { try { await navigator.clipboard.writeText(command); copied = true; } catch { /* shown below */ } }
-    const next = 'Run it in a terminal on this machine, then reload this page to set the GUI up anew.';
-    note.replaceChildren(
-      el('div', { text: !command ? 'To set the GUI up anew, remove its file (webui.lug, in the cryptoluggage configuration directory) in a terminal on this machine, then reload this page.'
-        : copied ? `Command copied. ${next}` : `The command could not be copied: select it below. ${next}` }),
-      ...(command && !copied ? [el('code', { class: 'resetcmd', text: command })] : []),
-      el('div', { text: "It removes the GUI's setup only (recent luggages, pins, settings): your luggages and their keys are not affected." }));
+    show(!command ? texts.missing : copied ? texts.copied : texts.refused, shown || !copied);
   };
+  if (shown) show(command ? texts.before : texts.missing, true);
   return { copy, note };
 }
+const RUN_THEN_RELOAD = 'Run it in a terminal on this machine, then reload this page';
 
-// The gate: first-run protection choice, or unlocking the web UI luggage (the server's own config).
+// "Reset GUI" on the locked screen: the command removes the GUI's setup and sets up a new one.
+function resetByCommand(command) {
+  return commandOffer(command, {
+    copied: `Command copied. ${RUN_THEN_RELOAD}: it sets the GUI up anew.`,
+    refused: `The command could not be copied: select it below. ${RUN_THEN_RELOAD}: it sets the GUI up anew.`,
+    missing: 'To set the GUI up anew, remove its file (webui.lug, in the cryptoluggage configuration directory) and run "cl gui setup" in a terminal on this machine, then reload this page.',
+    after: "It removes the GUI's setup only (recent luggages, pins, settings): your luggages and their keys are not affected.",
+  });
+}
+
+// There is no GUI luggage: the page can only say how to make one in a terminal. It stays locked.
+function showNoGui(gate, message) {
+  const offer = commandOffer(gate.setup_command, {
+    before: `${RUN_THEN_RELOAD}:`,
+    copied: `Command copied. ${RUN_THEN_RELOAD}.`,
+    refused: `The command could not be copied: select it below. ${RUN_THEN_RELOAD}.`,
+    missing: 'Run "cl gui setup" in a terminal on this machine, then reload this page.',
+    after: 'It asks how the GUI is to be unlocked.',
+  }, true);
+  const copy = gate.setup_command ? el('button', { class: 'linkbtn resetlink', 'data-footer': '1', text: 'Copy the command', onclick: offer.copy }) : null;
+  render(el('div', { class: 'front' }, logoBlock(
+    el('div', { class: 'frametitle', text: 'The GUI is not set up' }),
+    el('div', { class: 'framehint', text: 'It is set up from a terminal on this machine; this page cannot do it.' }),
+    el('div', { class: 'error' }, message || ''), offer.note, copy)));
+}
+
+// The gate: unlocking the web UI luggage (the server's own config), or saying how to set it up when there is none.
 async function showGate(message) {
   let gate;
   try { gate = await http('GET', '/api/gate/state'); } catch (err) {
     return render(el('div', { class: 'panel' }, el('h2', { text: 'Cannot reach the server' }), el('div', { class: 'box error', text: err.message })));
   }
   appVersion = gate.version || appVersion;
-  if (gate.state === 'first_run') return showFirstRun();
+  if (gate.state === 'no_gui') return showNoGui(gate, message);
   let mgr = gate.webui || {};
   // The unlock view lives in the framed logo. First the automatic ways (the TPM keyslot, an empty passphrase) are
   // tried, with a spinner; if one works we go straight in. Not right after a deliberate Lock (unless the GUI has no
@@ -591,6 +615,11 @@ function showUnlockChoices(gate, mgr, message) {
     notice: gate.session_active ? 'A session is already active; it must be locked or expire first.' : '',
     send: (params) => http('POST', '/api/gate/unlock', params),
     done: async (result) => { setToken(result.token); await enterSession(); },
+    onError: async (err) => {                       // the GUI's setup was removed or replaced since this page was drawn
+      if (err.code !== 'no_gui' && err.code !== 'gui_changed') return false;
+      await showGate(err.message);
+      return true;
+    },
     bottom: { text: 'Reset GUI', title: 'Copy the command that removes the GUI setup', onclick: reset.copy, link: true, note: reset.note },
   });
 }
@@ -709,9 +738,9 @@ const WAYS = {
   },
 };
 
-// The way a GUI or a luggage is first made to unlock, inside the framed logo: one button per way (Interactive / Automatic),
-// the chosen way's description and only its inputs, then Back / the action button. The GUI's set-up and "Creating new
-// luggage" share this; `cfg` says what differs: title, texts, groups, the call that creates, what follows.
+// The way a new luggage is first made to unlock, inside the framed logo: one button per way (Interactive / Automatic),
+// the chosen way's description and only its inputs, then Back / the action button. "Creating new luggage" uses this;
+// `cfg` says: title, texts, groups, the call that creates, what follows.
 function unlockSetupView(cfg) {
   let kind = null;
   const label = (value) => WAYS.label[value] || value;
@@ -878,34 +907,6 @@ function unlockSetupView(cfg) {
   refresh();
 }
 
-async function showFirstRun(started = false) {
-  // Before the first set-up the framed logo has a single block button; it leads to the choice of how to unlock.
-  if (!started) {
-    return render(el('div', { class: 'front' }, logoBlock(
-      el('div', { class: 'framehint', text: 'No GUI set up yet. A one-time configuration is required.' }),
-      blockButton('Set up GUI on this machine', () => showFirstRun(true), { title: 'One-time setup' }))));
-  }
-  unlockSetupView({
-    title: 'Setting up GUI', hint: 'Choose how to unlock the GUI.', actionText: 'Set up GUI', failText: 'Nothing was set up.',
-    allowEmpty: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']], ['Remote', ['passkey']]],
-    texts: {
-      'password': ['Type a passphrase to open the GUI.'],
-      'fido2-nopin': ['Plug in a FIDO2 key and touch it to open the GUI.'],
-      'fido2-pin': ['Touch a FIDO2 key and enter its PIN to open the GUI.', 'The key must already have a PIN.'],
-      'passkey': ['Use a passkey (security key, phone or password manager) to open the GUI. It works only in this page.',
-        'If the passkey asks for a PIN or fingerprint, that is needed each time; otherwise anyone who can use it can open the GUI.',
-        'EXTRA COPY OF THE SECRET: it passes through your browser and this local web server\'s memory, and the OS network stack and the browser may also keep copies this program cannot erase.'],
-      'tpm-machine': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a firmware/UEFI change.'],
-      'tpm-os': ["The GUI opens by itself with this machine's TPM.", 'Stops working after a bootloader or Secure Boot certificate update.'],
-      'none': ['The GUI opens by itself; nothing to type.', 'Anyone who can use this account can see which luggages you have opened, but not their content.'],
-    },
-    strength: (passphrase) => http('POST', '/api/gate/strength', { passphrase }),
-    send: (params) => http('POST', '/api/gate/first_run', params),
-    done: async (result) => { setToken(result.token); await enterSession(); },
-  });
-}
-
 async function enterSession() {
   sessionLostShown = false;
   const info = await http('GET', '/api/session.state');
@@ -1030,8 +1031,7 @@ async function showUnlock(path) {
 }
 
 // ---------------------------------------------------------------- create
-// "Creating new luggage": the same block as the GUI's set-up, with the privacy and data-loss warnings a real luggage needs,
-// and a place to save it.
+// "Creating new luggage": with the privacy and data-loss warnings a real luggage needs, and a place to save it.
 function createFlow() {
   unlockSetupView({
     title: 'Creating new luggage', hint: 'Unlock method', note: '(More unlock methods can be added after creation)', actionText: 'Create luggage',

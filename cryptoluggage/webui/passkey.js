@@ -10,7 +10,7 @@
 // http://localhost:<port>/ (not the IP address). No innerHTML, no inline script, nothing stored in the browser.
 //
 //   PasskeyUI.available()                 -> { ok, reason }  whether a ceremony can run here
-//   await PasskeyUI.enrol({ label })      -> payload for keys.add / luggage.create / gate first_run ("passkey" param):
+//   await PasskeyUI.enrol({ label })      -> payload for keys.add / luggage.create ("passkey" param):
 //                                            { credential_id, salt, prf, uv, prf_check, uv_check, attachment }
 //                                            (prf and prf_check are Uint8Arrays; the rest is text/booleans)
 //                                            Refuses (throws) when the authenticator has no PRF support: nothing to undo.

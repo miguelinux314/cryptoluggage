@@ -4051,7 +4051,7 @@ def _remove_failed_creation(path: str) -> None:
 
 
 def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | None",
-                                  no_auth: bool):
+                                  no_auth: bool, warning: str = None, created_ids: list = None):
     """`cl create <path> --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os`: a Luggage whose
     ONLY keyslot is a hardware one (for "fido", mode is "nopin" or "pin").
 
@@ -4062,6 +4062,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     prove it works, and only then revoke the throw-away passphrase slot. Any failure at any step
     deletes the new file and exits non-zero, so no unopenable or half-made file is left behind.
 
+    :param warning: shown instead of the box about a Luggage's data (the GUI's own setup says what is at stake there).
+    :param created_ids: gets the new file's luggage_id as soon as there is one.
     :return: the Luggage, opened through the hardware factor, with exactly one keyslot.
     """
     if keyslot not in ("fido", "tpm"):
@@ -4093,9 +4095,9 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
               if keyslot == "fido" else
               "anyone who can run commands as you on this machine can open it, unattended")
     _print_message_box(
-        f"NO passphrase: only {what} will open this Luggage.\n"
-        f"• {access[0].upper() + access[1:]}.\n"
-        f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.",
+        warning or (f"NO passphrase: only {what} will open this Luggage.\n"
+                    f"• {access[0].upper() + access[1:]}.\n"
+                    f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good."),
         style="", title="Warning")
     if keyslot == "fido":
         pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
@@ -4114,6 +4116,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
         except FileExistsError as ex:
             print(str(ex))
             sys.exit(-1)
+        if created_ids is not None:
+            created_ids.append(luggage.params.luggage_id)
         passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
         main = Main(luggage=luggage)
         touch_interaction = CliFido2Interaction()      # one object for the whole flow
@@ -5435,9 +5439,16 @@ def __main__():
     if argv and argv[0] == "gui":            # the browser interface (cryptoluggage/web.py)
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
+            if argv[1] == "setup":
+                _print_command_help_box(
+                    "cl gui setup [--config-home <directory>]",
+                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites.",
+                    [("--config-home", "The configuration directory to use instead of XDG_CONFIG_HOME or ~/.config.")])
+                sys.exit(0)
             _print_command_help_box(
                 "cl gui [--no-browser] [--no-tray] [<luggage_path>]",
-                "Open the web interface in your browser.",
+                "Open the web interface in your browser. The first time, it is set up here in the terminal "
+                "(also: cl gui setup).",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
                  ("--no-browser", "Only print the address; do not open the browser."),
                  ("--no-tray", "No tray icon (green padlock: GUI closed, orange: open; a click opens the page). "

@@ -47,11 +47,10 @@ class GuiKeyBase(tw.Base):
         return status, reply
 
     def gui_with_pin_key(self):
-        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-pin", "pin": PIN})
-        self.assertEqual(status, 200, reply)
-        self.token = reply["result"]["token"]
-        self.ok("/api/session.lock")
-        self.token = None
+        os.makedirs(os.path.dirname(self.webui_path), mode=0o700, exist_ok=True)
+        server = self.server()
+        server.luggage_create(self.webui_path, "fido2-pin", pin=PIN)
+        server._close_luggage()
 
     def make_slot_luggage(self, uv, name="k.lug"):
         """A passphrase luggage with one security-key slot ("required": with the PIN) added."""
@@ -96,21 +95,16 @@ class TestPinRetryGate(GuiKeyBase):
         status, reply = self.gate_post("/api/gate/unlock", {"method": "fido2", "pin": "0000"})
         self.assertEqual((reply["error"]["code"], self.device.pin_retries), ("pin_retries_low", 2), reply)
 
-    def test_set_up_with_a_pin_key_is_refused_before_anything_is_made(self):
-        self.exhaust(2)
-        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-pin", "pin": "0000"})
-        self.assertEqual((status, reply["error"]["code"], reply["error"]["pin_retries"]), (400, "pin_retries_low", 2))
-        self.assertEqual(self.device.pin_retries, 2)
-        self.assertFalse(os.path.exists(self.webui_path))
-        self.assertEqual(self.device.credentials, {})
-
-    def test_touch_only_set_up_that_would_need_the_pin_is_refused(self):
+    def test_touch_only_creation_that_would_need_the_pin_is_refused(self):
         """A key with a PIN asks for it to create the credential, even for a touch-only slot."""
         self.exhaust(2)
-        status, reply = self.gate_post("/api/gate/first_run", {"kind": "fido2-nopin"})
-        self.assertEqual((status, reply["error"]["code"]), (400, "pin_retries_low"), reply)
+        server = self.server()
+        path = os.path.join(self.root, "new.lug")
+        with self.assertRaises(serve.ServeError) as caught:
+            server.luggage_create(path, "fido2-nopin")
+        self.assertEqual(caught.exception.code, "pin_retries_low")
         self.assertEqual(self.device.pin_retries, 2)
-        self.assertFalse(os.path.exists(self.webui_path))
+        self.assertFalse(os.path.exists(path))
 
     def test_a_touch_only_slot_still_opens(self):
         path = self.make_slot_luggage("discouraged")
@@ -278,6 +272,7 @@ class TestBothLoopbackAddresses(tw.Base):
         port = tw.free_port()
         squatter = _listener(socket.AF_INET6, "::1", port)
         self.addCleanup(squatter.close)
+        self.make_gui()
         app = web.App(port=port, webui_path=self.webui_path, root=self.root, log=io.StringIO())
         with self.assertRaises(web.LoopbackHeldError) as caught:
             web.WebServer(app)
@@ -578,14 +573,6 @@ class TestSmallerDefects(tw.Base):
         with unittest.mock.patch.object(web.os, "walk", return_value=[(self.root, [], ["a.lug"])]):
             found = web.find_luggages("/")
         self.assertEqual([item["path"] for item in found], [os.path.join(self.root, "a.lug")])
-
-    def test_no_gui_luggage_in_a_directory_of_another_user(self):
-        someone_else = os.getuid() + 1
-        with unittest.mock.patch.object(web.os, "getuid", return_value=someone_else):
-            status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": tw.WEBUI_PASS})
-        self.assertEqual((status, reply["error"]["code"]), (400, "unsafe_directory"), reply)
-        self.assertNotIn(self.dir, json.dumps(reply))                  # the gate is public
-        self.assertFalse(os.path.exists(self.webui_path))
 
     def test_reading_a_text_file_refuses_what_could_block(self):
         self.first_run()

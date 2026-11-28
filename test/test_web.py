@@ -13,11 +13,9 @@ import json
 import os
 os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")
 os.environ.setdefault("CRYPTOLUGGAGE_NO_TRAY", "1")        # no PyPI lookups from the tests
-import shlex
 import shutil
 import socket
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
@@ -28,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from fake_fido2 import FakeCtap2Device
-from cryptoluggage import Luggage, web
+from cryptoluggage import Luggage, gui_setup, web
 
 PASS = "correct horse battery staple 1"
 WEBUI_PASS = "webui passphrase 1 two three"
@@ -145,10 +143,18 @@ class Base(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         return reply["result"]
 
+    def make_gui(self, passphrase=WEBUI_PASS):
+        """The GUI luggage as a set-up in the terminal leaves it (the server cannot make one; the set-up itself is
+        tested in test_gui_setup.py)."""
+        os.makedirs(os.path.dirname(self.webui_path), mode=0o700, exist_ok=True)
+        _fast_create_new(self.webui_path, bytearray(passphrase.encode())).close()
+        os.chmod(self.webui_path, 0o600)
+
     def first_run(self, passphrase=WEBUI_PASS):
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": passphrase})
+        """A GUI set up for the first time, and unlocked."""
+        self.make_gui(passphrase)
+        status, reply = self.unlock(passphrase)
         self.assertEqual(status, 200, reply)
-        self.token = reply["result"]["token"]
         return reply["result"]
 
     def unlock(self, passphrase=WEBUI_PASS):
@@ -185,21 +191,34 @@ class TestGate(Base):
             status, _, _ = self.post(path, {}, token="not-the-token")
             self.assertEqual(status, 401, path)
 
-    def test_first_run_strength_meter_is_public_only_until_the_web_ui_luggage_exists(self):
-        status, reply, _ = self.post("/api/gate/strength", {"passphrase": "correct horse battery staple"}, token=None)
-        self.assertEqual(status, 200, reply)
-        self.assertGreater(reply["result"]["bits"], 40)
-        self.assertEqual(self.post("/api/gate/strength", {"passphrase": 5}, token=None)[0], 400)
+    def test_the_server_cannot_create_or_replace_the_gui_luggage(self):
+        """Every route that could is gone: without a token they are 401 like any unknown path, with one 404."""
+        gone = ("/api/gate/first_run", "/api/gate/strength", "/api/gate/setup", "/api/gate/create")
+        bodies = ({"kind": "password", "passphrase": WEBUI_PASS}, {"kind": "none", "confirm": "OPEN"},
+                  {"path": self.webui_path, "kind": "none", "confirm": "OPEN", "gui_config": True})
+        for path in gone:
+            for body in bodies:
+                self.assertEqual(self.post(path, body, token=None)[0], 401, path)
+        self.assertFalse(os.path.exists(os.path.dirname(self.webui_path)))
+        for path, body in (("/api/gate/unlock", {"passphrase": ""}), ("/api/gate/auto", {}), ("/api/gate/try_empty", {})):
+            status, reply, _ = self.post(path, body, token=None)
+            self.assertEqual((status, reply["error"]["code"]), (409, "no_gui"), path)
+        self.assertEqual(self.post("/api/gate/provide", {"kind": "pin", "value": "1"}, token=None)[0], 400)
+        self.assertEqual(self.post("/api/gate/reset", {"confirm": True}, token=None)[0], 401)
+        self.assertFalse(os.path.exists(os.path.dirname(self.webui_path)))
         self.first_run()
-        status, reply, _ = self.post("/api/gate/strength", {"passphrase": "x"}, token=None)
-        self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
+        with open(self.webui_path, "rb") as handle:
+            before = handle.read()
+        for path in gone:
+            for body in bodies:
+                self.assertEqual(self.post(path, body)[0], 404, path)
+        with open(self.webui_path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
 
     def test_no_passphrase_webui_luggage_opens_by_itself(self):
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "none"}, token=None)
-        self.assertEqual((status, reply["error"]["code"], reply["error"]["word"]), (400, "confirmation_required", "OPEN"))
-        self.assertFalse(os.path.exists(self.webui_path))
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "none", "confirm": "OPEN"}, token=None)
-        self.assertEqual(status, 200, reply)
+        self.make_gui("")
+        status, reply, _ = self.post("/api/gate/try_empty", {}, token=None)
+        self.assertEqual((status, reply["result"]["opened"]), (200, True), reply)
         self.token = reply["result"]["token"]
         self.ok("/api/session.lock", {})
         state = self.get("/api/gate/state")[1]["result"]
@@ -214,7 +233,6 @@ class TestGate(Base):
             self.token = reply["result"]["token"]
             self.ok("/api/session.lock", {})
         # a fresh server run tries the empty passphrase by itself, without the throttle noticing
-        self.stop_app_only = True
         self.httpd.shutdown(); self.httpd.server_close(); self.app.shutdown()
         self.start()
         status, reply, _ = self.post("/api/gate/try_empty", {}, token=None)
@@ -251,8 +269,8 @@ class TestGate(Base):
         self.ok("/api/session.lock")
         state = self.get("/api/gate/state", token=None)[1]["result"]
         self.assertNotIn("path", state["webui"])
-        # The one place that names the file is the removal command of the locked page (see TestRemovalCommand: under the
-        # home directory it says "~", not the home directory).
+        # The one place that names the file is the command of the locked page (see test_gui_setup.py: under the home
+        # directory it says "~", not the home directory).
         state.pop("reset_command")
         self.assertNotIn(self.webui_path, json.dumps(state))
 
@@ -268,30 +286,17 @@ class TestGate(Base):
             self.assertEqual(status, 200, path)
         status, reply, _ = self.get("/api/gate/state")
         self.assertEqual(status, 200)
-        self.assertEqual(reply["result"]["state"], "first_run")
+        self.assertEqual(reply["result"]["state"], "no_gui")
         self.assertEqual(self.get("/api/gate/events?after=0&wait=0")[0], 200)
 
-    def test_first_run_creates_webui_luggage_with_tight_permissions_and_a_token(self):
+    def test_unlocking_gives_a_long_token(self):
         result = self.first_run()
         self.assertGreaterEqual(len(result["token"]), 43)               # 256 bits, urlsafe base64
-        self.assertEqual(stat.S_IMODE(os.stat(self.webui_path).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.webui_path)).st_mode), 0o700)
         self.assertEqual(self.ok("/api/session.state", verb="GET")["root"], self.root)
 
-    def test_loose_config_directory_is_tightened_and_existing_webui_never_overwritten(self):
-        directory = os.path.dirname(self.webui_path)
-        os.makedirs(directory, mode=0o755)
-        os.chmod(directory, 0o755)
-        self.first_run()
-        self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700)
-        self.post("/api/session.lock")
-        before = open(self.webui_path, "rb").read()
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "password", "passphrase": "other other other 1"}, token=None)
-        self.assertEqual(status, 409)
-        self.assertEqual(open(self.webui_path, "rb").read(), before)
-
     def test_no_cookie_and_no_cors_and_security_headers(self):
-        status, _, response = self.post("/api/gate/first_run", {"kind": "password", "passphrase": WEBUI_PASS})
+        self.make_gui()
+        status, _, response = self.post("/api/gate/unlock", {"passphrase": WEBUI_PASS})
         self.assertEqual(status, 200)
         for response_ in [response, self.get("/")[2], self.get("/api/gate/state")[2], self.get("/api/nope")[2],
                                  self.request("OPTIONS", "/api/gate/unlock")[2]]:
@@ -328,14 +333,15 @@ class TestGate(Base):
         self.assertEqual(self.get("/", headers={"Host": f"127.0.0.1:{self.port}"})[0], 200)
 
     def test_origin_is_required_and_exact_on_posts(self):
-        body = {"kind": "password", "passphrase": WEBUI_PASS}
+        self.make_gui()
+        body = {"passphrase": WEBUI_PASS}
         for origin in (None, "null", "http://evil.example", f"http://127.0.0.1:{self.port + 1}",
                        f"https://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
             # (localhost origin with a 127.0.0.1 Host is a mismatch too: the origin must be the server's own)
-            status, _, _ = self.post("/api/gate/first_run", body, origin=origin, token=None)
+            status, _, _ = self.post("/api/gate/unlock", body, origin=origin, token=None)
             self.assertEqual(status, 403, origin)
-        self.assertFalse(os.path.exists(self.webui_path))
-        status, _, _ = self.post("/api/gate/first_run", body, token=None, headers={"Host": f"localhost:{self.port}"},
+        self.assertFalse(self.app.session_active)
+        status, _, _ = self.post("/api/gate/unlock", body, token=None, headers={"Host": f"localhost:{self.port}"},
                                  origin=f"http://localhost:{self.port}")
         self.assertEqual(status, 200)
 
@@ -915,6 +921,7 @@ class TestPortAndLifecycle(unittest.TestCase):
         port = free_port()
         directory = tempfile.mkdtemp(prefix="cl-web-main-")
         self.addCleanup(shutil.rmtree, directory, True)
+        _fast_create_new(os.path.join(directory, "m.lug"), bytearray(b"x")).close()
         out = io.StringIO()
         real = web.WebServer.serve_forever
 
@@ -945,26 +952,26 @@ class TestHardwareWebui(Base):
                     return event
         self.fail(f"no {name} event")
 
-    def test_first_run_and_unlock_with_a_pin_key_through_events(self):
+    def make_key_gui(self):
+        """A GUI luggage that opens with the software key and its PIN, made the way `cl create --fido2-pin` makes one."""
+        from cryptoluggage import serve
+        os.makedirs(os.path.dirname(self.webui_path), mode=0o700, exist_ok=True)
+        server = serve.Server(None, None, fido2_device=self.device, log=io.StringIO())
+        server.emit = lambda event: None
+        server.luggage_create(self.webui_path, "fido2-pin", pin="1234")
+        server._close_luggage()
+
+    def test_unlock_with_a_pin_key_through_events(self):
         results = {}
 
         def run(path, body, key):
             results[key] = self.post(path, body, token=None)
-        thread = threading.Thread(target=run, args=("/api/gate/first_run", {"kind": "fido2-pin"}, "create"))
-        thread.start()
-        self.wait_event("pin_required")
-        self.assertEqual(self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)[0], 200)
-        thread.join(60)
-        status, reply, _ = results["create"]
-        self.assertEqual(status, 200, reply)
-        self.token = reply["result"]["token"]
+        self.make_key_gui()
         self.assertEqual(self.get("/api/gate/state")[1]["result"]["webui"]["pin_likely"], True)
-        self.ok("/api/session.lock")
-        self.token = None
         thread = threading.Thread(target=run, args=("/api/gate/unlock", {"method": "fido2"}, "unlock"))
         thread.start()
         self.wait_event("pin_required")
-        self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)
+        self.assertEqual(self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)[0], 200)
         thread.join(60)
         self.assertEqual(results["unlock"][0], 200, results["unlock"][1])
 
@@ -980,38 +987,29 @@ class TestHardwareWebui(Base):
         return calls, unittest.mock.patch.object(serve.Server, "wait_for", spy)
 
     def test_a_pin_typed_up_front_is_never_asked_for_again(self):
+        self.make_key_gui()
         calls, patch = self.pin_prompts()
         with patch:
-            status, reply, _ = self.post("/api/gate/first_run", {"kind": "fido2-pin", "pin": "1234"}, token=None)
-            self.assertEqual(status, 200, reply)
-            self.token = reply["result"]["token"]
-            self.assertNotIn("pin", calls)                                 # set-up: not a single PIN prompt
-            self.ok("/api/session.lock")
-            self.token = None
             status, reply = self.unlock_with({"method": "fido2", "pin": "1234"})
             self.assertEqual(status, 200, reply)
-            self.assertNotIn("pin", calls)                                 # unlock: not one either
+            self.assertNotIn("pin", calls)                                 # not a single PIN prompt
 
-    def test_without_a_pin_up_front_it_is_asked_exactly_once_per_operation(self):
+    def test_without_a_pin_up_front_it_is_asked_exactly_once(self):
+        self.make_key_gui()
         calls, patch = self.pin_prompts()
         results = {}
         with patch:
             thread = threading.Thread(target=lambda: results.update(
-                create=self.post("/api/gate/first_run", {"kind": "fido2-pin"}, token=None)))
+                unlock=self.post("/api/gate/unlock", {"method": "fido2"}, token=None)))
             thread.start()
             self.wait_event("pin_required")
             self.post("/api/gate/provide", {"kind": "pin", "value": "1234"}, token=None)
             thread.join(60)
-            self.assertEqual(results["create"][0], 200, results["create"][1])
-            self.assertEqual(calls.count("pin"), 1)                        # one PIN for create + check + enrol + verify
+            self.assertEqual(results["unlock"][0], 200, results["unlock"][1])
+            self.assertEqual(calls.count("pin"), 1)
 
     def test_a_missing_key_is_not_a_wrong_attempt(self):
-        self.device_present = True
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "fido2-pin", "pin": "1234"}, token=None)
-        self.assertEqual(status, 200, reply)
-        self.token = reply["result"]["token"]
-        self.ok("/api/session.lock")
-        self.token = None
+        self.make_key_gui()
         # the key is unplugged: the server says so, and the throttle does not count it
         from cryptoluggage import fido2_keyslot
         with unittest.mock.patch.object(fido2_keyslot.Fido2Factor, "info", side_effect=fido2_keyslot.KeyslotError("No FIDO2 security key found.")):
@@ -1132,8 +1130,9 @@ class TestReset(Base):
         self.assertTrue(os.path.exists(luggage))
         self.assertEqual(self.get("/api/browser.list", token=old)[0], 401)             # the session ended with it
         state = self.get("/api/gate/state")[1]["result"]
-        self.assertEqual((state["state"], state["session_active"]), ("first_run", False))
+        self.assertEqual((state["state"], state["session_active"]), ("no_gui", False))
         self.assertNotIn("reset_command", state)
+        self.assertEqual(state["setup_command"], gui_setup.setup_command(self.webui_path))
         self.first_run("another passphrase for the gui 2")
         self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
         self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})            # the old session let go of it
@@ -1147,20 +1146,28 @@ class TestReset(Base):
 
 
 class TestRemovalByHand(Base):
-    """The locked page offers a command that removes the web UI luggage; after it ran, this same server offers the
-    first set-up again, with nothing left over from before."""
+    """The locked page offers a command that removes the web UI luggage and sets up a new one (in the terminal). This
+    same server then serves the new one, with nothing left over from before."""
 
     def remove(self):
         os.remove(self.webui_path)
 
+    def replace(self, passphrase=WEBUI_PASS):
+        """`rm ... && cl gui setup`, between two requests: the server never sees the file missing."""
+        self.remove()
+        self.make_gui(passphrase)
+
     def state(self):
         return self.get("/api/gate/state", token=None)[1]["result"]
 
-    def test_the_command_is_given_while_locked_and_no_client_can_change_it(self):
-        self.assertNotIn("reset_command", self.state())                    # nothing to remove yet
+    def test_the_commands_are_given_and_no_client_can_change_them(self):
+        state = self.state()
+        self.assertEqual((state["state"], state["setup_command"]), ("no_gui", gui_setup.setup_command(self.webui_path)))
+        self.assertNotIn("reset_command", state)
         self.first_run()
         self.ok("/api/session.lock", {})
-        expected = web.removal_command(self.webui_path)
+        expected = gui_setup.reset_command(self.webui_path)
+        self.assertNotIn("setup_command", self.state())
         self.assertEqual(self.state()["reset_command"], expected)
         for path in ("/api/gate/state?path=/etc/passwd&reset_command=x", "/api/gate/state?webui_path=/tmp/x"):
             reply = self.get(path, token=None, headers={"X-Forwarded-Prefix": "/etc"})[1]
@@ -1168,28 +1175,37 @@ class TestRemovalByHand(Base):
         self.post("/api/gate/unlock", {"passphrase": "wrong", "path": "/etc/passwd"}, token=None)
         self.assertEqual(self.state()["reset_command"], expected)
 
-    def test_first_run_is_offered_after_a_lockout(self):
-        self.first_run()
-        self.ok("/api/session.lock", {})
+    def lock_out(self):
         for _ in range(web.Throttle.LOCKOUT_AFTER):
             self.clock.t += web.Throttle.DELAY_MAX + 1
             self.assertEqual(self.unlock("wrong")[0], 401)
         self.assertTrue(self.state()["locked_out"])
-        self.remove()
-        state = self.state()
-        self.assertEqual((state["state"], state["retry_after"], state["locked_out"]), ("first_run", 0, False))
-        self.first_run("the next passphrase for the gui")
+
+    def test_a_lockout_does_not_carry_over_to_the_new_setup(self):
+        self.first_run()
         self.ok("/api/session.lock", {})
-        self.assertEqual(self.unlock("the next passphrase for the gui")[0], 200)       # at once
+        for seen_missing in (True, False):
+            with self.subTest(seen_missing=seen_missing):
+                self.lock_out()
+                passphrase = f"the next passphrase for the gui {seen_missing}"
+                if seen_missing:
+                    self.remove()
+                    state = self.state()
+                    self.assertEqual((state["state"], state["retry_after"], state["locked_out"]), ("no_gui", 0, False))
+                    self.make_gui(passphrase)
+                else:
+                    self.replace(passphrase)
+                self.assertEqual(self.unlock(passphrase)[0], 200)                 # at once
+                self.ok("/api/session.lock", {})
+                self.token = None
 
     def test_a_password_gui_after_a_no_passphrase_one_is_not_taken_for_empty(self):
-        status, reply, _ = self.post("/api/gate/first_run", {"kind": "none", "confirm": "OPEN"}, token=None)
-        self.assertEqual(status, 200, reply)
-        self.token = reply["result"]["token"]
-        self.ok("/api/session.lock", {})
-        self.remove()
-        self.first_run()                                      # no look at the gate state in between
-        self.ok("/api/session.lock", {})
+        self.make_gui("")
+        self.assertTrue(self.post("/api/gate/try_empty", {}, token=None)[1]["result"]["opened"])
+        self.token = None
+        self.app.lock()
+        self.assertTrue(self.state()["webui"]["empty_passphrase"])
+        self.replace()
         self.assertFalse(self.state()["webui"]["empty_passphrase"])
         self.assertEqual(self.post("/api/gate/auto", {}, token=None)[1]["result"]["opened"], False)
         self.assertEqual(self.unlock()[0], 200)
@@ -1198,36 +1214,66 @@ class TestRemovalByHand(Base):
         self.first_run()
         self.ok("/api/session.lock", {})
         self.assertFalse(self.post("/api/gate/try_empty", {}, token=None)[1]["result"]["opened"])   # remembered
-        self.remove()
-        self.assertEqual(self.state()["state"], "first_run")
-        # made outside the server (so nothing in this run says that the empty passphrase works)
-        os.makedirs(os.path.dirname(self.webui_path), exist_ok=True)
-        _fast_create_new(self.webui_path, bytearray()).close()
+        self.replace("")
         reply = self.post("/api/gate/try_empty", {}, token=None)[1]
         self.assertTrue(reply["result"]["opened"], reply)
 
     def test_a_session_does_not_outlive_its_gui_luggage(self):
-        """Another tab may hold a session (with the idle timer paused it never expires): it must not block the set-up."""
-        for first_look in ("gate state", "first run", "session request", "reaper"):
-            with self.subTest(first_look=first_look):
-                token = self.first_run()["token"]
-                luggage = self.make_luggage(f"{first_look}.lug")
-                self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})
-                self.remove()
-                if first_look == "gate state":
-                    state = self.state()
-                    self.assertEqual((state["state"], state["session_active"]), ("first_run", False))
-                elif first_look == "session request":
-                    self.assertEqual(self.get("/api/browser.list")[0], 401)
-                elif first_look == "reaper":
-                    self.assertTrue(self.app.expire_if_idle())
-                self.token = None
-                self.first_run()
-                self.assertEqual(self.get("/api/browser.list", token=token)[0], 401)
-                self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
-                self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})
-                self.ok("/api/gate/reset", {"confirm": True})
-                self.token = None
+        """Another tab may hold a session (with the idle timer paused it never expires): it must not block the new GUI."""
+        for first_look in ("gate state", "unlock", "session request", "reaper"):
+            for replaced in (False, True):
+                with self.subTest(first_look=first_look, replaced=replaced):
+                    token = self.first_run()["token"]
+                    luggage = self.make_luggage(f"{first_look}{replaced}.lug")
+                    self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})
+                    self.replace("new gui passphrase 1 two") if replaced else self.remove()
+                    if first_look == "gate state":
+                        state = self.state()
+                        self.assertEqual((state["state"], state["session_active"]),
+                                         ("locked" if replaced else "no_gui", False))
+                    elif first_look == "unlock":
+                        status, reply, _ = self.post("/api/gate/unlock", {"passphrase": "new gui passphrase 1 two"},
+                                                     token=None)
+                        self.assertEqual(status, 200 if replaced else 409, reply)
+                        self.app.lock() if replaced else None
+                    elif first_look == "session request":
+                        self.assertEqual(self.get("/api/browser.list")[0], 401)
+                    else:
+                        self.app.expire_if_idle()
+                        self.assertFalse(self.app.session_active)
+                    self.token = None
+                    self.assertEqual(self.get("/api/browser.list", token=token)[0], 401)
+                    if not replaced:
+                        self.make_gui("new gui passphrase 1 two")
+                    self.assertEqual(self.unlock("new gui passphrase 1 two")[0], 200)
+                    self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
+                    self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})    # the old session let go of it
+                    self.ok("/api/gate/reset", {"confirm": True})
+                    self.token = None
+
+    def test_the_gui_luggage_being_written_to_ends_nothing(self):
+        self.first_run()
+        for number in range(3):
+            self.ok("/api/settings.set", {"key": "maximized", "value": bool(number % 2)})
+            self.assertTrue(self.state()["session_active"])
+        self.ok("/api/browser.list", verb="GET")
+
+    def test_a_replacement_during_an_unlock_gives_no_session(self):
+        self.first_run()
+        self.ok("/api/session.lock", {})
+        self.token = None
+        real = web.Backend.call
+
+        def replaced_meanwhile(backend, method, params=None):
+            reply = real(backend, method, params)
+            if method == "luggage.open":
+                self.replace("another one entirely 12")
+            return reply
+        with unittest.mock.patch.object(web.Backend, "call", replaced_meanwhile):
+            status, reply = self.unlock()
+        self.assertEqual((status, reply["error"]["code"]), (409, "gui_changed"), reply)
+        self.assertFalse(self.app.session_active)
+        self.assertEqual(self.unlock("another one entirely 12")[0], 200)
 
     def test_a_damaged_gui_luggage_still_gives_the_command(self):
         os.makedirs(os.path.dirname(self.webui_path))
@@ -1237,13 +1283,12 @@ class TestRemovalByHand(Base):
                     handle.write(content)
                 state = self.state()
                 self.assertEqual(state["state"], "locked")
-                self.assertEqual(state["reset_command"], web.removal_command(self.webui_path))
+                self.assertEqual(state["reset_command"], gui_setup.reset_command(self.webui_path))
                 self.assertEqual(self.post("/api/gate/auto", {}, token=None)[0], 200)
                 self.assertNotEqual(self.unlock()[0], 200)
-                self.assertEqual(self.state()["reset_command"], web.removal_command(self.webui_path))
+                self.assertEqual(self.state()["reset_command"], gui_setup.reset_command(self.webui_path))
         self.remove()
-        self.clock.t += 3600
-        self.assertEqual(self.state()["state"], "first_run")
+        self.assertEqual(self.state()["state"], "no_gui")
         self.first_run()
 
     def test_the_command_is_given_even_when_the_file_cannot_be_looked_at(self):
@@ -1252,79 +1297,7 @@ class TestRemovalByHand(Base):
         with unittest.mock.patch.object(self.app._helper, "luggage_info", side_effect=OSError("cannot read")):
             state = self.state()
         self.assertIn("error", state["webui"])
-        self.assertEqual(state["reset_command"], web.removal_command(self.webui_path))
-
-
-class TestRemovalCommand(unittest.TestCase):
-    """The command is run here by a real shell, only ever on files in a scratch directory."""
-
-    def setUp(self):
-        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-rm-"))
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        self.home = os.path.join(self.dir, "home of 'us' $x")
-        self.cwd = os.path.join(self.dir, "elsewhere")
-        os.makedirs(self.home)
-        os.makedirs(self.cwd)
-        env = unittest.mock.patch.dict(os.environ, {"HOME": self.home})
-        env.start()
-        self.addCleanup(env.stop)
-
-    NASTY = ["plain", "with space", "it's", 'say "hi"', "$HOME", "$(touch pwned)", "`touch pwned`", "a;touch pwned",
-             "a && touch pwned", "back\\slash", "star*", "-rf", "~", "#x", "n\u00e9"]
-
-    def run_command(self, path):
-        command = web.removal_command(path)
-        self.assertTrue(command.startswith("rm -- "), command)
-        self.assertNotIn("\n", command)
-        words = shlex.split(command)
-        self.assertEqual(len(words), 3, command)                            # one file and no more
-        target = os.path.expanduser(words[2])
-        self.assertTrue(target.startswith(self.dir + os.sep), command)      # checked before it is run
-        done = subprocess.run(["/bin/sh", "-c", command], cwd=self.cwd, env={"HOME": self.home, "PATH": os.defpath},
-                              capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, (command, done.stderr))
-        self.assertEqual(os.listdir(self.cwd), [], command)                  # nothing else was run
-        return command
-
-    def check(self, base):
-        for name in self.NASTY:
-            with self.subTest(base=base, name=name):
-                directory = os.path.join(base, name, "cryptoluggage")
-                os.makedirs(directory)
-                path, keep = os.path.join(directory, "webui.lug"), os.path.join(directory, "keep.lug")
-                for each in (path, keep):
-                    open(each, "w").close()
-                command = self.run_command(path)
-                self.assertEqual(os.listdir(directory), ["keep.lug"])
-                yield command
-
-    def test_under_the_home_directory_without_naming_it(self):
-        for command in self.check(self.home):
-            self.assertTrue(command.startswith("rm -- ~/"), command)
-            self.assertNotIn("home of", command)
-
-    def test_outside_the_home_directory(self):
-        for command in self.check(os.path.join(self.dir, "x dg")):
-            self.assertNotIn("~/", command.split(" ", 2)[2][:3])
-
-    def test_a_relative_configuration_directory_is_made_absolute(self):
-        old = os.getcwd()
-        os.chdir(self.dir)
-        try:
-            command = web.removal_command(os.path.join("re l", "webui.lug"))
-        finally:
-            os.chdir(old)
-        self.assertEqual(shlex.split(command)[2], os.path.join(self.dir, "re l", "webui.lug"))
-
-    def test_a_path_that_is_not_text_gives_no_command(self):
-        self.assertIsNone(web.removal_command(os.fsdecode(b"/nowhere/\xff/webui.lug")))
-
-    def test_the_server_names_the_file_it_really_uses(self):
-        config = os.path.join(self.dir, "con fig's")
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": config}):
-            app = web.App(port=0, root=self.dir, log=io.StringIO())
-        self.assertEqual(app.webui_path, os.path.join(config, "cryptoluggage", "webui.lug"))
-        self.assertEqual(shlex.split(app.reset_command), ["rm", "--", app.webui_path])
+        self.assertEqual(state["reset_command"], gui_setup.reset_command(self.webui_path))
 
 
 class TestTrayLink(unittest.TestCase):

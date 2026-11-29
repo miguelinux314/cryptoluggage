@@ -2408,15 +2408,79 @@ def _compaction_record_aad() -> bytes:
     return LuggageAEAD.make_aad(0, "compaction-record", 2)
 
 
-def _remove_own_compaction_dir(directory: str) -> None:
-    """Remove the directory compact() has just made, the record last, so that what is left if this is cut short can
-    still be recognised. Errors are ignored."""
+class _HeldDirectory:
+    """One particular directory, for looking into and removing files from. Whoever can write to its parent can put a
+    symbolic link or another directory under its name at any moment: so it is opened without following links, accepted
+    only if it is the very directory expected, and everything is then done relative to what was opened, never by path.
+    Where the platform cannot do that (Windows), the name is checked again before each use."""
+
+    _BY_DESCRIPTOR = (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.listdir in os.supports_fd
+                      and {os.open, os.stat, os.unlink} <= os.supports_dir_fd)
+
+    def __init__(self, path: str, expected: os.stat_result):
+        """:raises OSError: if what is at path is not the directory `expected` (an lstat result) describes."""
+        self.path, self.expected, self.fd = path, expected, None
+        if self._BY_DESCRIPTOR:
+            self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            self._check(os.fstat(self.fd) if self.fd is not None else os.lstat(path))
+        except BaseException:
+            self.close()
+            raise
+
+    def _check(self, found: os.stat_result) -> None:
+        if not stat.S_ISDIR(found.st_mode) or (found.st_dev, found.st_ino) != (self.expected.st_dev,
+                                                                              self.expected.st_ino):
+            raise OSError(f"{self.path} is no longer the same directory")
+
+    def _where(self, name: str) -> dict:
+        if self.fd is not None:
+            return {"path": name, "dir_fd": self.fd}
+        self._check(os.lstat(self.path))
+        return {"path": os.path.join(self.path, name)}
+
+    def names(self) -> list:
+        if self.fd is not None:
+            return os.listdir(self.fd)
+        self._check(os.lstat(self.path))
+        return os.listdir(self.path)
+
+    def lstat(self, name: str) -> os.stat_result:
+        return os.stat(follow_symlinks=False, **self._where(name))
+
+    def open(self, name: str, flags: int) -> int:
+        return os.open(flags=flags, **self._where(name))
+
+    def unlink(self, name: str) -> None:
+        os.unlink(**self._where(name))
+
+    def remove_if_empty(self) -> None:
+        """rmdir never follows a link and never takes anything with it; still, only while the name means this one."""
+        self._check(os.lstat(self.path))
+        os.rmdir(self.path)
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def _remove_own_compaction_dir(directory: str, made: os.stat_result) -> None:
+    """Remove the directory compact() has just made (`made` is its lstat result from then), the record last, so that
+    what is left if this is cut short can still be recognised. Nothing is touched if another one has taken its name.
+    Errors are ignored."""
     try:
-        for name in sorted(os.listdir(directory), key=lambda name: name == _COMPACT_RECORD_NAME):
-            os.remove(os.path.join(directory, name))
-        os.rmdir(directory)
+        held = _HeldDirectory(directory, made)
+    except OSError:
+        return
+    try:
+        for name in sorted(held.names(), key=lambda name: name == _COMPACT_RECORD_NAME):
+            held.unlink(name)
+        held.remove_if_empty()
     except OSError:
         pass
+    finally:
+        held.close()
 
 
 class _ImportBatchState:
@@ -3624,11 +3688,11 @@ class Luggage:
 
         self._remove_compaction_leftovers()
 
-        # Of a Luggage opened through a symbolic link, the file it leads to is rewritten: the link stays a link.
-        target = os.path.realpath(self.path) if os.path.islink(self.path) else self.path
+        target = self._compaction_target()
         self._refuse_to_replace_another_file(target)
         parent_dir = os.path.dirname(os.path.abspath(target))
         tmp_dir = tempfile.mkdtemp(prefix=_COMPACT_DIR_PREFIX, dir=parent_dir)
+        made = os.lstat(tmp_dir)
         tmp_path = os.path.join(tmp_dir, os.path.basename(target))
         record = None
         swapping = False
@@ -3663,7 +3727,7 @@ class Luggage:
             # An interrupt can arrive just after the rename: what counts is whether the copy has gone.
             swapped = swapping and not os.path.lexists(tmp_path)
             try:
-                _remove_own_compaction_dir(tmp_dir)
+                _remove_own_compaction_dir(tmp_dir, made)
             finally:
                 try:
                     if record is not None:
@@ -3739,7 +3803,7 @@ class Luggage:
         if self.params.format_version != 2:
             return None
         fields = {"directory": os.path.basename(directory), "inode": os.stat(directory).st_ino,
-                  "host": platform.node(), "file": os.path.basename(self.path),
+                  "host": platform.node(), "file": os.path.basename(self._compaction_target()),
                   "generation": self._v2_current_generation()}
         token = self.master_aead.encrypt_binary(
             json.dumps(fields).encode("utf-8"), aad=_compaction_record_aad())
@@ -3765,7 +3829,7 @@ class Luggage:
         warning, and the ones removed in self.compaction_leftovers_removed."""
         self.compaction_leftovers_removed, self.compaction_leftovers_kept = [], []
         try:
-            parent_dir = os.path.dirname(os.path.abspath(self.path))
+            parent_dir = os.path.dirname(os.path.abspath(self._compaction_target()))
             with os.scandir(parent_dir) as entries:
                 found = sorted(entry.path for entry in entries if entry.name.startswith(_COMPACT_DIR_PREFIX))
         except OSError:
@@ -3793,8 +3857,16 @@ class Luggage:
         directory_info = os.lstat(directory)
         if not stat.S_ISDIR(directory_info.st_mode):
             return ""
-        copy_name = os.path.basename(self.path)
-        names = set(os.listdir(directory))
+        held = _HeldDirectory(directory, directory_info)
+        try:
+            return self._remove_if_own_held_leftover(directory, directory_info, held)
+        finally:
+            held.close()
+
+    def _remove_if_own_held_leftover(self, directory: str, directory_info: os.stat_result,
+                                     held: _HeldDirectory) -> "str | None":
+        copy_name = os.path.basename(self._compaction_target())
+        names = set(held.names())
 
         def unproven(reason: str) -> str:
             return reason if copy_name in names else ""
@@ -3806,7 +3878,7 @@ class Luggage:
         if hasattr(os, "getuid") and directory_info.st_uid != os.getuid():
             return unproven("it belongs to another user")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(os.path.join(directory, _COMPACT_RECORD_NAME), flags), "rb") as handle:
+        with os.fdopen(held.open(_COMPACT_RECORD_NAME, flags), "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 return unproven("its record is not a file")
             try:
@@ -3835,12 +3907,17 @@ class Luggage:
             copies = [name for name in (copy_name, copy_name + "-journal") if name in names]
             if names != set(copies) | {_COMPACT_RECORD_NAME}:
                 return "it holds files that compaction does not make"
-            if not all(stat.S_ISREG(os.lstat(os.path.join(directory, name)).st_mode) for name in copies):
+            if not all(stat.S_ISREG(held.lstat(name).st_mode) for name in copies):
                 return "it holds something that is not a plain file"
             for name in copies + [_COMPACT_RECORD_NAME]:
-                os.remove(os.path.join(directory, name))
-        os.rmdir(directory)
+                held.unlink(name)
+        held.remove_if_empty()
         return None
+
+    def _compaction_target(self) -> str:
+        """The file compact() rewrites, next to which it works and where leftovers are looked for: of a Luggage opened
+        through a symbolic link, the file it leads to (the link stays a link)."""
+        return os.path.realpath(self.path) if os.path.islink(self.path) else self.path
 
     # --- Envelope encryption / keyslots ------------------------------------------------------
 

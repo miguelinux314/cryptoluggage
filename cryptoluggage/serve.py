@@ -819,8 +819,10 @@ class Server:
                 raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {gate[1]}")
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
         lug = new_id = None
+        witnessed = []      # the new file's id, known before the file exists (see _witness_new_luggage_ids)
         try:
-            lug = Luggage.create_new(path=path, passphrase=throwaway)
+            with _luggage_module._witness_new_luggage_ids(witnessed):
+                lug = Luggage.create_new(path=path, passphrase=throwaway)
             new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             main = self._luggage_main(lug)
@@ -864,7 +866,7 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            outcome = _remove_failed_creation(path, new_id)
+            outcome = _remove_failed_creation(path, new_id or (witnessed[-1] if witnessed else None))
             if interaction.pin_was_needed:      # a touch-only enrolment that turned out to need the PIN
                 raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {outcome} {gate[1]}")
             if new_id is None and isinstance(ex, FileExistsError):
@@ -884,8 +886,10 @@ class Server:
         from cryptoluggage.__main__ import _remove_failed_creation
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
         lug = new_id = None
+        witnessed = []      # the new file's id, known before the file exists (see _witness_new_luggage_ids)
         try:
-            lug = Luggage.create_new(path=path, passphrase=throwaway)
+            with _luggage_module._witness_new_luggage_ids(witnessed):
+                lug = Luggage.create_new(path=path, passphrase=throwaway)
             new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             new_slot = lug.enroll_keyslot(factor)
@@ -908,7 +912,7 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            outcome = _remove_failed_creation(path, new_id)
+            outcome = _remove_failed_creation(path, new_id or (witnessed[-1] if witnessed else None))
             if new_id is None and isinstance(ex, FileExistsError):
                 raise                               # "exists": something is at that place, and stays
             if isinstance(ex, ServeError):

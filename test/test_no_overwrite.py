@@ -392,6 +392,43 @@ class TestCreateNew(Base):
                     cheap_create_new(self.target, pw())
                 self.assert_only()
 
+    def test_an_interruption_in_the_last_step_after_publication_leaves_nothing(self):
+        """The step that follows the new Luggage's first opening is inside what is cleaned up."""
+        real_init, real_generation = Luggage.__init__, Luggage._v2_current_generation
+        opened = []
+
+        def init(luggage, *args, **kwargs):
+            real_init(luggage, *args, **kwargs)
+            opened.append(luggage)
+
+        def generation(luggage, *args, **kwargs):
+            if opened:
+                raise KeyboardInterrupt
+            return real_generation(luggage, *args, **kwargs)
+        with unittest.mock.patch.object(Luggage, "__init__", init), \
+                unittest.mock.patch.object(Luggage, "_v2_current_generation", generation), \
+                self.assertRaises(KeyboardInterrupt):
+            cheap_create_new(self.target, pw())
+        self.assertEqual(len(opened), 1)
+        self.assert_only()
+
+    def test_the_new_id_is_witnessed_before_the_file_can_exist(self):
+        seen = []
+        real_publish = library.publish_new_file
+
+        def publish(draft, path, **kwargs):
+            seen.append(list(ids))
+            return real_publish(draft, path, **kwargs)
+        ids = []
+        with unittest.mock.patch.object(library, "publish_new_file", publish), \
+                library._witness_new_luggage_ids(ids):
+            luggage = cheap_create_new(self.target, pw())
+        self.addCleanup(luggage.close)
+        self.assertEqual((seen, ids), ([[luggage.params.luggage_id]], [luggage.params.luggage_id]))
+        other = os.path.join(self.place, "other.lug")
+        cheap_create_new(other, pw()).close()
+        self.assertEqual(len(ids), 1)                       # no longer witnessing
+
 
 class TestServeAndWebCreate(Base):
     """`cl serve` luggage.create, which the web session calls."""
@@ -585,6 +622,38 @@ class TestCliCreate(Base):
                 self.assertIn("left as it is", said)
                 self.assertEqual(self.state(), planted[0])
 
+    def test_an_interruption_as_soon_as_the_file_exists_leaves_no_file_and_says_so(self):
+        """Ctrl+C between the file's creation and the moment the flow has its new Luggage (and its id)."""
+        def interrupted_on_return(path, passphrase, **kwargs):
+            cheap_create_new(path, passphrase, **kwargs).close()
+            self.assertTrue(os.path.exists(path))
+            raise KeyboardInterrupt
+        created_ids = []
+        out = io.StringIO()
+        with unittest.mock.patch.object(Luggage, "create_new", side_effect=interrupted_on_return), \
+                unittest.mock.patch.object(cli.prompt_toolkit, "prompt", return_value="HARDWARE"), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli._create_hardware_only_luggage(self.target, "tpm", "machine", False, created_ids=created_ids)
+        self.assertIn("The new file was deleted.", out.getvalue())
+        self.assertNotIn("No file was created", out.getvalue())
+        self.assertEqual(len(created_ids), 1)
+        self.assert_only()
+
+    def test_the_same_in_the_servers_creation_flows(self):
+        def interrupted_on_return(path, passphrase, **kwargs):
+            cheap_create_new(path, passphrase, **kwargs).close()
+            raise KeyboardInterrupt
+        server = serve.Server(None, None, log=io.StringIO())
+        flows = {"hardware": lambda: server._create_hardware_only(self.target, "tpm-machine"),
+                 "passkey": lambda: server._create_passkey_only(self.target, None)}
+        for name, flow in flows.items():
+            with self.subTest(name):
+                with unittest.mock.patch.object(Luggage, "create_new", side_effect=interrupted_on_return), \
+                        self.assertRaises(serve.ServeError) as caught:
+                    flow()
+                self.assertIn("The new file was deleted.", caught.exception.message)
+                self.assert_only()
+
     def test_the_hardware_flow_that_fails_deletes_its_own_file(self):
         with instead(cli.Main, "add_tpm", lambda: False) as step:
             said = self.hardware("tpm", "machine")
@@ -740,6 +809,69 @@ class TestBackupAndClone(Base):
                 with seam(), self.assertRaises(expected):
                     self.operations()["clone_to"](overwrite=True)
                 self.assertEqual(self.state(), before)
+
+    def kept_side_files(self):
+        """What a forced clone that could not put everything back left in its directory."""
+        (staging,) = [name for name in os.listdir(self.place) if name.startswith(".clone-")]
+        directory = os.path.join(self.place, staging)
+        found = {}
+        for name in os.listdir(directory):
+            with open(os.path.join(directory, name), "rb") as handle:
+                found[name] = handle.read()
+        return directory, found
+
+    def test_a_side_file_that_cannot_be_put_back_keeps_the_others_going_back_and_is_never_deleted(self):
+        real_rename, real_replace = os.rename, os.replace
+        suffixes = ("-journal", "-wal", "-shm")
+        for stuck in [(suffix,) for suffix in suffixes] + [suffixes]:
+            for why in ("the rename fails", "another file has the name", "interrupted"):
+                with self.subTest(stuck=stuck, why=why):
+                    for suffix in ("",) + suffixes:
+                        with open(self.target + suffix, "wb") as handle:
+                            handle.write(b"old" + suffix.encode())
+                    interrupted = []
+
+                    def rename(source, destination):
+                        if os.path.basename(source).startswith("replaced") and destination[len(self.target):] in stuck:
+                            if why == "the rename fails":
+                                raise PermissionError(13, "no")
+                            if why == "interrupted" and not interrupted:
+                                interrupted.append(destination)
+                                raise KeyboardInterrupt
+                        return real_rename(source, destination)
+
+                    def replace(source, destination):
+                        if destination != self.target:
+                            return real_replace(source, destination)
+                        if why == "another file has the name":
+                            for suffix in stuck:
+                                with open(self.target + suffix, "wb") as handle:
+                                    handle.write(b"newcomer")
+                        raise OSError(5, "I/O error")
+                    errors = io.StringIO()
+                    with unittest.mock.patch.object(library.os, "rename", rename), \
+                            unittest.mock.patch.object(library.os, "replace", replace), \
+                            contextlib.redirect_stderr(errors), \
+                            self.assertRaises(KeyboardInterrupt if why == "interrupted" else
+                                              library.SideFilesNotRestoredError) as caught:
+                        self.operations()["clone_to"](overwrite=True)
+                    still = stuck[:1] if why == "interrupted" else stuck
+                    directory, kept = self.kept_side_files()
+                    self.assertEqual(kept, {"replaced" + suffix: b"old" + suffix.encode() for suffix in still})
+                    said = errors.getvalue() if why == "interrupted" else str(caught.exception)
+                    for suffix in still:
+                        self.assertIn(os.path.join(directory, "replaced" + suffix), said)
+                        self.assertIn(self.target + suffix, said)
+                    for suffix in ("",) + suffixes:
+                        if suffix in still:
+                            if why == "another file has the name":
+                                with open(self.target + suffix, "rb") as handle:
+                                    self.assertEqual(handle.read(), b"newcomer")
+                            else:
+                                self.assertFalse(os.path.lexists(self.target + suffix))
+                        else:
+                            with open(self.target + suffix, "rb") as handle:
+                                self.assertEqual(handle.read(), b"old" + suffix.encode(), suffix)
 
     def test_a_forced_clone_moves_a_side_link_and_never_follows_it(self):
         self.plants()["a link to a file"](self.target + "-journal")

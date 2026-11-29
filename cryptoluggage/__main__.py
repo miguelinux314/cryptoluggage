@@ -58,7 +58,8 @@ from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
                                    KeyslotError, PassphraseFactor, NotRegularFileError,
-                                   CentralIndex, _walk_node_chain, public_luggage_id)
+                                   CentralIndex, _walk_node_chain, public_luggage_id,
+                                   _witness_new_luggage_ids, SideFilesNotRestoredError)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -2668,6 +2669,9 @@ class Main:
             except (OverwriteRefuseError, ValueError) as ex:
                 print(f"{ex} Nothing was backed up.")
                 return False
+            except SideFilesNotRestoredError as ex:
+                print(f"Nothing was backed up. {ex}")       # last: it ends with where the kept files are
+                return False
         finally:
             zero_bytearray(password)
             zero_bytearray(confirmation)
@@ -4113,9 +4117,11 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
 
     throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
     luggage = new_id = None
+    witnessed = []      # the new file's id, known before the file exists (an interruption can come at any point)
     try:
         try:
-            luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
+            with _witness_new_luggage_ids(witnessed):
+                luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
         except FileExistsError as ex:
             print(str(ex))
             sys.exit(-1)
@@ -4178,6 +4184,10 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                 luggage.close()
             except Exception:
                 pass
+        if new_id is None and witnessed:        # interrupted before the new Luggage was in our hands
+            new_id = witnessed[-1]
+            if created_ids is not None:
+                created_ids.append(new_id)
         outcome = _remove_failed_creation(create_path, new_id)
         reason = str(ex) if isinstance(ex, _HardwareCreateFailed) else (
             f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__)

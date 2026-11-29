@@ -115,6 +115,12 @@
   minutes; sessions still expire after 5. A tray helper that stops is started again.
 
 ### New Luggage files never replace anything
+- A forced `clone` whose replacement failed, and which then could not put one of the destination's `-journal`, `-wal` or
+  `-shm` files back, **deleted the ones it had moved** with its temporary directory. Each is now put back by itself;
+  what cannot go back stays where it was moved to, and the error (`SideFilesNotRestoredError`) says where that is.
+- An interruption just after a new luggage file got its name could leave it behind: in the creation's last step
+  (library), and in `cl create --fido2-*/--tpm-*` (which then said "No file was created." about a file it had made) and
+  the same flows of `cl gui`/`cl serve`.
 - `cl serve` and the web interface: a failed hardware-only or passkey-only creation **deleted whatever was at the path**,
   also when it failed because a file was already there (one that appeared after the first check, or a dangling link).
   The clean-up (the CLI's too) now removes only the file the failed creation made.

@@ -6,6 +6,9 @@
 - `cl tpm install` no longer prints the System info box (`cl info` shows it). With `--print-only`, standard output of
   `cl tpm install` and `cl tpm uninstall` is the script alone, so a saved script parses and `sha256sum` gives the hash
   that `cl tpm install` announces.
+- `cl sign` and `cl verify`, also at the prompt, no longer wait for ever on a FIFO. The file to sign or verify and the
+  signature record to verify must be regular files (links are followed); anything else is refused, so a pipe, such as
+  a shell's `<(command)`, is no longer accepted. How `sign` writes its record, with or without `--force`, is unchanged.
 
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small

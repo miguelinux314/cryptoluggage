@@ -15,6 +15,7 @@ import contextlib
 import io
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1037,6 +1038,78 @@ class TestPlaintextWritersWithoutForce(Base):
                                 lambda p: False if p == self.target else real_exists(p)), \
                                 contextlib.redirect_stdout(io.StringIO()):
                             self.assertFalse(run())
+
+
+@unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "SIGALRM"), "needs FIFOs and SIGALRM")
+class TestSignAndVerifyReadRegularFilesOnly(Base):
+    """`sign` and `verify`, one-shot and at the prompt: opening a FIFO to read it waits for a writer, for ever if none
+    comes. Anything but a regular file (links followed) is refused instead."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = os.path.join(self.dir, "source.lug")
+        self.lug = cheap_create_new(self.source, pw())
+        self.addCleanup(self.lug.close)
+        self.data = os.path.join(self.dir, "data")
+        with open(self.data, "wb") as handle:
+            handle.write(b"sign me")
+        self.record = os.path.join(self.dir, "record")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(cli.Main(luggage=self.lug).sign_data(self.data, self.record))
+        self.fifo = os.path.join(self.dir, "fifo")
+        os.mkfifo(self.fifo)
+        self.link = os.path.join(self.dir, "link to the fifo")
+        os.symlink(self.fifo, self.link)
+
+    @contextlib.contextmanager
+    def not_for_ever(self):
+        def waited(signum, frame):
+            raise RuntimeError("still waiting after 20 s")          # not an OSError: nothing here catches it
+        previous = signal.signal(signal.SIGALRM, waited)
+        signal.alarm(20)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_at_the_prompt(self):
+        main = cli.Main(luggage=self.lug)
+        out = os.path.join(self.dir, "new record")
+        for what in (self.fifo, self.link, os.devnull):
+            for name, run in (("sign", lambda: main.sign_data(what, out)),
+                              ("verify, the file", lambda: main.verify_identity(what, self.record)),
+                              ("verify, the record", lambda: main.verify_identity(self.data, what))):
+                with self.subTest(name, what=what):
+                    said = io.StringIO()
+                    with self.not_for_ever(), contextlib.redirect_stdout(said):
+                        self.assertIs(run(), False)
+                    self.assertEqual(said.getvalue(), f"Cannot read {what!r}: not a regular file.\n")
+                    self.assertFalse(os.path.lexists(out))
+
+    def test_regular_files_through_links_and_the_message_for_a_directory_are_as_before(self):
+        main = cli.Main(luggage=self.lug)
+        linked = os.path.join(self.dir, "link to the data")
+        os.symlink(self.data, linked)
+        linked_record = os.path.join(self.dir, "link to the record")
+        os.symlink(self.record, linked_record)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(main.verify_identity(linked, linked_record))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertFalse(main.verify_identity(self.dir, self.record))
+        self.assertEqual(said.getvalue(), f"Cannot read {self.dir!r}: Is a directory.\n")
+
+    def test_one_shot_cl_verify(self):
+        for argv in ((self.source, self.fifo, self.record), (self.source, self.data, self.fifo),
+                     (self.fifo, self.data, self.record)):
+            with self.subTest(argv=[os.path.basename(word) for word in argv]):
+                said = io.StringIO()
+                with self.not_for_ever(), unittest.mock.patch.object(sys, "argv", ["cl", "verify", *argv]), \
+                        contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as ended:
+                    cli.__main__()
+                self.assertNotEqual(ended.exception.code, 0)
+                self.assertRegex(said.getvalue(), "not a regular file")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("dd"), "needs bash and dd")

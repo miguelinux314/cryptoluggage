@@ -3487,9 +3487,25 @@ class Main:
         return True
 
     @staticmethod
+    def _open_to_read(path, mode: str):
+        """open() for a file `sign` or `verify` reads (links followed). Only a regular file: it is opened without
+        blocking and looked at before anything is read, because opening a FIFO otherwise waits for a writer, for ever
+        if none comes. A directory is left to open(), which says so itself.
+
+        :raises OSError: NotRegularFileError for a FIFO, a device and the like, else what open() raises."""
+        def opener(name, flags):
+            descriptor = os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+            kind = os.fstat(descriptor).st_mode
+            if not (stat.S_ISREG(kind) or stat.S_ISDIR(kind)):
+                os.close(descriptor)
+                raise NotRegularFileError(name)
+            return descriptor
+        return open(os.path.expanduser(path), mode, opener=opener)
+
+    @staticmethod
     def _read_file_bytes(path):
         try:
-            with open(os.path.expanduser(path), "rb") as f:
+            with Main._open_to_read(path, "rb") as f:
                 return f.read()
         except OSError as ex:
             print(f"Cannot read {path!r}: {ex.strerror or ex}.")
@@ -3498,7 +3514,7 @@ class Main:
     @staticmethod
     def _read_record(path):
         try:
-            with open(os.path.expanduser(path), "r") as f:
+            with Main._open_to_read(path, "r") as f:
                 record = json.load(f)
         except OSError as ex:
             print(f"Cannot read {path!r}: {ex.strerror or ex}.")
@@ -5685,7 +5701,7 @@ def __main__():
         try:
             luggage_id = cryptoluggage.Luggage.inspect(
                 os.path.expanduser(options.luggage_path)).get("luggage_id")
-        except FileNotFoundError as ex:
+        except OSError as ex:                       # not there, or not a regular file
             print(str(ex))
             sys.exit(-1)
         if not luggage_id or len(luggage_id) != 5184:

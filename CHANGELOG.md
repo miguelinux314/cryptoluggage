@@ -37,6 +37,10 @@
   opened just to be refused, which could move this machine's rollback record.
 - `cl gui reset`: a message that cannot be printed (the terminal has gone away) no longer stops the roll-back before the
   old set-up is back.
+- Importing into the root folder works: the page's import failed there with "The folder '/' does not exist". In the
+  library, `dir_from_path("/")` and `dir_from_path("")` are the root (with `create=True` they made a folder named "").
+  A virtual path starting with `//` (what "+ Dir" sends for a name typed with a leading `/` under the root) no longer
+  loops for ever, using up memory.
 
 ### Deleting removes the data; big Luggages stay usable
 - Deleting files and folders in a format_version 2 Luggage now removes their rows from the file, in the same

@@ -222,6 +222,76 @@ class TestPassphraseLuggage(Base):
             self.assertEqual(len(c.ok("secrets.generate", kind=kind)), length)
         self.assertEqual(c.err("secrets.generate", kind="x")["code"], "bad_params")
 
+    def test_the_root_folder_is_a_target_like_any_other(self):
+        """"/" (what the page sends) and "" name the root, for an import of several, of one and of a folder."""
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        src = os.path.join(self.dir, "src")
+        os.makedirs(os.path.join(src, "folder", "sub"))
+        for name in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt", os.path.join("folder", "sub", "in.txt")):
+            with open(os.path.join(src, name), "w") as f:
+                f.write(name)
+
+        def disk(name):
+            return os.path.join(src, name)
+
+        def paths():
+            return sorted(row["path"] for row in c.ok("files.tree"))
+        self.assertEqual(c.ok("files.import_many", disk_paths=[disk("a.txt"), disk("folder")],
+                              virtual_path="/")["imported"], 2)
+        self.assertEqual(c.ok("files.import_many", disk_paths=[disk("b.txt")], virtual_path="")["imported"], 1)
+        c.ok("files.import", disk_path=disk("c.txt"), virtual_path="/")
+        c.ok("files.import", disk_path=disk("d.txt"), virtual_path="")
+        at_root = ["/a.txt", "/b.txt", "/c.txt", "/d.txt", "/folder", "/folder/sub", "/folder/sub/in.txt"]
+        self.assertEqual(paths(), at_root)
+        for root in ("/", ""):                                       # nothing is overwritten there either
+            for name in ("a.txt", "folder"):
+                self.assertEqual(c.err("files.import_many", disk_paths=[disk(name)], virtual_path=root)["code"],
+                                 "exists")
+            self.assertEqual(c.err("files.mkdir", virtual_path=root)["code"], "exists")
+            self.assertEqual(c.err("files.delete", virtual_path=root)["code"], "bad_path")
+        self.assertEqual(paths(), at_root)
+        # nested targets, however they are spelled
+        c.ok("files.mkdir", virtual_path="/one/two")
+        for target, name in (("/one", "a.txt"), ("/one/two", "b.txt"), ("one/two/", "c.txt")):
+            c.ok("files.import_many", disk_paths=[disk(name)], virtual_path=target)
+        self.assertLessEqual({"/one/a.txt", "/one/two/b.txt", "/one/two/c.txt"}, set(paths()))
+        self.assertEqual(c.err("files.import_many", disk_paths=[disk("d.txt")], virtual_path="/a.txt")["code"],
+                         "bad_path")                                 # a file is not a folder
+        c.ok("files.move", source_path="/one/two/b.txt", target_path="/moved.txt")
+        c.ok("files.move", source_path="/one/a.txt", target_path="/one/two")
+        c.ok("files.move", source_path="/one/two", target_path="/")
+        self.assertLessEqual({"/moved.txt", "/two", "/two/a.txt", "/two/c.txt"}, set(paths()))
+        # "//name" is what "/name" typed as a new folder's name under the root becomes
+        c.ok("files.mkdir", virtual_path="//typed")
+        c.ok("files.import_many", disk_paths=[disk("d.txt")], virtual_path="//typed")
+        c.ok("files.import_many", disk_paths=[disk("e.txt")], virtual_path="//")
+        self.assertEqual(c.err("files.mkdir", virtual_path="//")["code"], "exists")
+        self.assertIn("/typed/d.txt", paths())
+        # all of it is what the file holds, and nothing is named ""
+        before = paths()
+        c.ok("luggage.close")
+        c.ok("luggage.open", path=self.path, passphrase=PASS)
+        self.assertEqual(paths(), before)
+        self.assertEqual([path for path in before if "//" in path or path.endswith("/")], [])
+
+    def test_a_path_of_slashes_splits_and_ends(self):
+        from cryptoluggage.luggage import EncryptedFS
+        real, calls = os.path.split, []
+
+        def bounded(path):                                          # unfixed, it never ended and kept growing
+            calls.append(path)
+            if len(calls) > 50:
+                raise AssertionError(f"split_path does not end: {path!r}")
+            return real(path)
+        expected = {"/": ([], ""), "": ([], ""), "//": ([], ""), "///": ([], ""), "//a": ([], "a"),
+                    "//a/b": (["a"], "b"), "/a/b/": (["a"], "b"), "a": ([], "a")}
+        for path, result in expected.items():
+            with self.subTest(path=path):
+                del calls[:]
+                with unittest.mock.patch.object(os.path, "split", bounded):
+                    self.assertEqual(EncryptedFS.split_path(None, path), result)
+
     def test_files(self):
         c = self.start()
         c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)

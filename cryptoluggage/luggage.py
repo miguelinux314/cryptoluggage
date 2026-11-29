@@ -3212,7 +3212,8 @@ class EncryptedFS(model.Dir):
         #     raise ValueError(f"Virtual path '{virtual_path}' contains non-printable characters")
         parents, file_name = os.path.split(virtual_path)
         parent_names = []
-        while parents and os.path.normpath(parents) != "/":
+        # (nothing but slashes is the root: normpath keeps two leading ones, and "//" splits into itself)
+        while parents and os.path.normpath(parents).strip(os.sep):
             parents, parent_name = os.path.split(os.path.normpath(parents))
             parent_names.append(parent_name)
         if not file_name and parent_names:
@@ -3224,13 +3225,14 @@ class EncryptedFS(model.Dir):
     def dir_from_path(self, virtual_path, create=True, created: list = None):
         """Get a directory corresponding to virtual_path. Note that the last
         element of virtual_path is assumed to be the name of the deepest
-        directory.
+        directory. "/" and "" are the root.
 
         :param create: if True, parent directories are created as needed. Otherwise,
           a KeyError is raised.
         """
         parent_names, file_name = self.split_path(virtual_path=virtual_path)
-        parent_names.append(file_name)
+        if file_name:       # none: the root itself, which has no child called ""
+            parent_names.append(file_name)
         return self.dir_from_parents(parent_names=parent_names, create=create, created=created)
 
     def dir_from_parents(self, parent_names, create=True, created: list = None):
@@ -6690,7 +6692,7 @@ class Luggage:
                 read = self._v2_item_reader() if self.params.format_version == 2 else None
                 with copy.encrypted_fs._import_batch(single_transaction=True):
                     for node in sorted(nodes, key=lambda n: n.path):
-                        if node is self.encrypted_fs.root:     # "/" taken as a path would make a folder named ""
+                        if node is self.encrypted_fs.root:     # the copy has its own
                             continue
                         if hasattr(node, "children"):
                             # Folders are recreated even when empty (deleting a folder's last file

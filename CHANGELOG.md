@@ -2,6 +2,51 @@
 
 ## v4.0.1 - Under development
 
+### Deleting removes the data; big Luggages stay usable
+- Deleting files and folders in a format_version 2 Luggage now removes their rows from the file, in the same
+  transaction. Before, only the index entry was dropped: the content could still be decrypted with the master key until
+  a later write happened to turn its rows into decoys, nothing was ever freed, and the file only grew. Overwritten and
+  deleted secrets were already removed at once. sqlite overwrites what is deleted with zeros (`secure_delete`). Copies of
+  the file made earlier (backups, the history of a synced folder), and blocks the filesystem or disk has not reused yet,
+  are not affected.
+- Only a limited number of decoys is kept, from 8 to 32. While there are fewer than 32, a fresh one takes the place of
+  each removed row; beyond that the number of rows drops, which someone comparing copies of the file can see
+  (overwriting a long secret could already show that).
+- Existing Luggages: what earlier versions left behind is removed by the first change to a secret, file or folder, or
+  by `cl luggage compact`. That one change reads the whole Luggage. Opening and reading never write.
+- The central index now lists the decoys, so a change reads only what it touches instead of decrypting everything
+  stored. A row is still deleted as a decoy only after it has been decrypted and found to be one. The format is the
+  same (`format_version` 2): versions that do not know the list ignore it and drop it when they write, and the next
+  change by this version works it out again.
+- Folder imports, deleting a folder, importing secrets from CSV, `backup`, `check`, extracting a folder, `file info` and
+  the GUI file list no longer read or rewrite the central index once per item (in a big Luggage that took minutes to
+  hours). A folder import is committed in transactions of up to 1000 files or 64 MiB (so a killed process can lose the
+  last of them, where it used to lose the last file); importing a CSV of secrets is now one transaction, all or nothing.
+  New library method `Luggage.secrets.set_many(mapping)`.
+- Fixed: `backup` added a folder with an empty name to every copy.
+- A write that fails or is interrupted by Ctrl+C is now always rolled back whole (if the interrupt arrives once the file
+  has the change, it is kept whole, and memory follows); before, a half-made change could stay pending, which the next
+  write would have committed. This covers every write: secrets, files, deletes, moves, imports, keyslots, passphrase
+  changes, upgrades and the last step of compaction, where it could leave a file that no longer opened or had lost its
+  index. A `format_version` 1 passphrase change interrupted while deriving the new key did the same. As a second line
+  of defence, no write starts while the database has a change pending (`LuggageUnfinishedWriteError`: close the
+  Luggage, which discards it, and open it again), and `close` discards it. Compaction no longer commits whatever it
+  finds pending.
+- Compaction is atomic: the file is the one from before or the compacted one. An interrupt just after the swap no longer
+  leaves the open Luggage on the old, removed file; if reconnecting fails, the Luggage is closed.
+- A compaction that was killed leaves a folder with a complete encrypted copy next to the Luggage, which can hold
+  content deleted since. Opening or compacting the Luggage now removes it when that can be proven safe (a record in it,
+  encrypted with the master key, names this file, that very folder, this host and a generation the file has reached, and
+  nothing holds its lock). Otherwise it stays and a warning says why; so do folders from earlier versions and from
+  `format_version` 1. Library: `Luggage.compaction_leftovers_removed` and `compaction_leftovers_kept`.
+- Fixed: after a failed or interrupted import, move or new folder, folders created for what did not make it into the
+  file stayed in memory, and the next write saved them, empty.
+- Fixed: moving a folder to a new path below itself (`mv d d/new`) removed the folder, and everything in it, from the
+  tree, and saved it that way, with no error. It is refused, as moving it into an existing subfolder already was.
+- Fixed: the library's `move` of the root folder (of `encrypted_fs[folder]`, that folder) is refused; it could corrupt
+  the tree in memory.
+- The manual states practical size limits, from measurements.
+
 ### Tests: kept off this machine's security hardware
 - A regular test run can no longer reach the installed TPM broker (`/run/cryptoluggage-tpmd.sock`), the FIDO2 device nodes
   (`/dev/hidraw*`) or the TPM (`/dev/tpm*`), in the test process or in the Python processes it starts; the software

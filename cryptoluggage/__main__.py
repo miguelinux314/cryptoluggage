@@ -57,8 +57,7 @@ from cryptoluggage import model
 from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
-                                   KeyslotError, PassphraseFactor, NotRegularFileError,
-                                   CentralIndex, _walk_node_chain, public_luggage_id)
+                                   KeyslotError, PassphraseFactor, NotRegularFileError, public_luggage_id)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -2231,8 +2230,7 @@ class Main:
                     f"About to overwrite {existing_secret_count} elements. Type {existing_secret_count} to confirm: "):
                 print("Typed text did not match. (Nothing was inserted nor overwriten)")
                 return False
-        for name, value in rows:
-            self.luggage.secrets[name] = value
+        self.luggage.secrets.set_many(dict(rows))       # one write: all of the file, or nothing
 
     @autofire.method("esecrets", "es", category="secrets", surfaces="shell")
     def export_secret_csv(self, csv_path, force=False, secret=None):
@@ -2476,11 +2474,10 @@ class Main:
         if self.luggage.params.format_version == 2:
             # node.token_id is a logical item id here (resolved through the central index),
             # never a direct token_store row id - see model.File/Attachment's own docstrings
-            # and ROADMAP.md's structural privacy redesign. Summed via each file's own node
-            # chain (JumboFile, if it needed more than one block) instead of the v1 query
-            # below, which would silently match nothing (and so always report 0 bytes) here.
-            for node in files:
-                stored_bytes += self._v2_file_stored_bytes(node.token_id)
+            # and ROADMAP.md's structural privacy redesign. Summed over each file's own rows
+            # instead of the v1 query below, which would silently match nothing here.
+            sizes = self.luggage._v2_stored_sizes([node.token_id for node in files])
+            stored_bytes = sum(sizes[node.token_id] for node in files)
         else:
             cursor = self.luggage.db_conn.cursor()
             for node in files:
@@ -2492,26 +2489,6 @@ class Main:
             ("Folders", str(len(dirs))),
             ("Stored size (encrypted)", f"{_format_size_human(stored_bytes)} ({stored_bytes} bytes)"),
         ])])
-
-    def _v2_file_stored_bytes(self, item_id: str) -> int:
-        """format_version 2 only: total on-disk (encrypted, block-padded) bytes for a file
-        content item, for `file info`'s size total. item_id is a logical item id (see
-        model.File's token_id/model.Attachment's item_id) resolved through the central
-        index to a physical node id, then walked as a chain (JumboFile, for a file that
-        needed more than one MAX_BLOCK_SIZE block) summing each real row's stored length -
-        never the item_id used directly as a token_store row id, which would not exist."""
-        cursor = self.luggage.db_conn.cursor()
-        index = CentralIndex.read(cursor, self.luggage.master_aead, format_version=2)
-        item = index.items.get(item_id)
-        if item is None:
-            return 0
-        total = 0
-        for node_id, _ in _walk_node_chain(cursor, self.luggage.master_aead, item["node_id"],
-                                           format_version=2):
-            row = cursor.execute("SELECT LENGTH(token) FROM token_store WHERE id=?",
-                                 (node_id,)).fetchone()
-            total += int(row[0]) if row and row[0] is not None else 0
-        return total
 
     @autofire.method("key-pass", category="keyslots", surfaces="shell", hidden=True)
     def change_password(self) -> bool:

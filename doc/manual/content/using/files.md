@@ -11,7 +11,8 @@ $ cl help file
 
 ### import
 
-The disk original is untouched; the Luggage gets an encrypted copy.
+The disk original is untouched; the Luggage gets an encrypted copy. A folder is committed in steps of up to 1000
+files or 64 MiB: Ctrl+C undoes the whole import, but if the process is killed, the steps already committed stay.
 
 ```cl-example
 @fresh
@@ -91,7 +92,8 @@ $ cl file mv -h
 
 ### rm
 
-Deleting a folder deletes everything below it.
+Deleting a folder deletes everything below it. What is deleted leaves the file at once
+(see [Deleting](../security/format.md#deleting), also for what that does not cover).
 
 ```cl-example
 $ cl file rm vault.lug /archive

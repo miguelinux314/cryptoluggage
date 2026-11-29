@@ -697,6 +697,7 @@ class TestV2DecoyWrites(unittest.TestCase):
         cursor.execute("INSERT INTO token_store (id, token) VALUES (?, ?)",
                        (decoy_id, master_aead.encrypt_binary(plaintext, aad=aad)))
         index.all_node_ids = list(set(index.all_node_ids) | {decoy_id})
+        index.decoy_node_ids = index.decoy_node_ids + [decoy_id]
         return decoy_id
 
     def test_write_relocates_the_real_node_and_updates_the_index(self):
@@ -736,9 +737,10 @@ class TestV2DecoyWrites(unittest.TestCase):
             conn, cursor, master_aead, index = self._bootstrapped()
         try:
             before_ids = set(index.all_node_ids)
-            Luggage._v2_write_item_with_decoys(
-                cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
-                b"{}", decoy_count=50)
+            with unittest.mock.patch.object(Luggage, "v2_initial_decoy_count", 0):
+                Luggage._v2_write_item_with_decoys(
+                    cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                    b"{}", decoy_count=50)
             conn.commit()
             after_ids = set(index.all_node_ids)
             self.assertEqual(len(before_ids), 2)
@@ -757,9 +759,10 @@ class TestV2DecoyWrites(unittest.TestCase):
         try:
             decoy_id = self._seed_decoy(cursor, master_aead, index)
             old_tree_node_id = index.items["tree"]["node_id"]
-            Luggage._v2_write_item_with_decoys(
-                cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
-                b"{}", decoy_count=1)
+            with unittest.mock.patch.object(Luggage, "v2_initial_decoy_count", 0):
+                Luggage._v2_write_item_with_decoys(
+                    cursor, master_aead, index, "secrets", BLOCK_CONTENT_TYPE_SECRETS,
+                    b"{}", decoy_count=1)
             conn.commit()
             # The seeded decoy is gone from its old id (relocated) ...
             cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (decoy_id,))
@@ -806,9 +809,8 @@ class TestV2DecoyWrites(unittest.TestCase):
             conn.close()
 
     def test_overwriting_a_chained_item_relocates_every_old_link(self):
-        """Unlike _v2_delete_item (index-only, deferred cleanup), overwriting an EXISTING
-        item_name's content via _v2_write_item_with_decoys eagerly deletes every one of
-        that item's old chain links, not just its head - exercised today only by "secrets"/
+        """Overwriting an EXISTING item_name's content via _v2_write_item_with_decoys deletes
+        every one of that item's old chain links, not just its head - exercised today only by "secrets"/
         "tree" (always written under a fixed, stable item_name), but the same chain-walk-
         based cleanup applies regardless of content_type or chain length."""
         conn, cursor, master_aead, index = self._bootstrapped()
@@ -950,7 +952,7 @@ class TestV2PublicAPI(unittest.TestCase):
             if tmp_dir and os.path.isdir(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    def test_file_delete_removes_item_from_index_and_row_count_stays_stable(self):
+    def test_file_delete_removes_its_row_and_a_decoy_takes_its_place(self):
         password = _random_password()
         path = _tmp_lug_path()
         disk_path, _ = self._small_disk_file()
@@ -961,6 +963,7 @@ class TestV2PublicAPI(unittest.TestCase):
                 index = CentralIndex.read(cursor, l.master_aead, format_version=2)
                 item_id = l.encrypted_fs.root.children["a.txt"].token_id
                 self.assertIn(item_id, index.items)
+                node_id = index.items[item_id]["node_id"]
                 cursor.execute("SELECT COUNT(*) FROM token_store")
                 count_before = cursor.fetchone()[0]
 
@@ -969,8 +972,10 @@ class TestV2PublicAPI(unittest.TestCase):
                 self.assertNotIn("a.txt", l.encrypted_fs.root.children)
                 index_after = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
                 self.assertNotIn(item_id, index_after.items)
+                self.assertNotIn(node_id, index_after.all_node_ids)
+                self.assertIsNone(cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (node_id,)).fetchone())
                 cursor.execute("SELECT COUNT(*) FROM token_store")
-                self.assertEqual(cursor.fetchone()[0], count_before)  # row count unchanged
+                self.assertEqual(cursor.fetchone()[0], count_before)  # the pool was below its cap
             with Luggage(path=path, passphrase=password) as l:
                 self.assertNotIn("a.txt", l.encrypted_fs.root.children)
         finally:
@@ -1062,14 +1067,10 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_oversized_file_delete_leaves_row_count_stable(self):
-        """Deleting a chained file, like deleting a single-node file (see
-        test_file_delete_removes_item_from_index_and_row_count_stays_stable), is an
-        index-only operation - the chain's links are not immediately dropped, only made
-        decoy-eligible on some later write (see _v2_delete_item's own docstring). So the
-        row count right after delete must equal the row count right after insert (every
-        link still physically present, just unreferenced), not the count from before the
-        file ever existed."""
+    def test_oversized_file_delete_removes_every_link_and_decoys_take_their_place(self):
+        """Deleting a chained file removes all its links at once; with the decoy pool below its
+        cap, one fresh decoy takes the place of each, so the row count is that right after the
+        insert (see test_delete_space for what happens at the cap)."""
         password = _random_password()
         path = _tmp_lug_path()
         big = tempfile.NamedTemporaryFile(delete=False)
@@ -1081,10 +1082,16 @@ class TestV2PublicAPI(unittest.TestCase):
                 l.encrypted_fs.insert_disk_file("/big.bin", big.name)
                 cursor.execute("SELECT COUNT(*) FROM token_store")
                 count_after_insert = cursor.fetchone()[0]
+                item_id = l.encrypted_fs.root.children["big.bin"].token_id
+                head = CentralIndex.read(cursor, l.master_aead, format_version=2).items[item_id]["node_id"]
+                links = [node_id for node_id, _spec in
+                         _walk_node_chain(cursor, l.master_aead, head, format_version=2)]
 
                 del l.encrypted_fs["/big.bin"]
 
                 self.assertNotIn("big.bin", l.encrypted_fs.root.children)
+                remaining = {row[0] for row in cursor.execute("SELECT id FROM token_store")}
+                self.assertFalse(remaining & set(links))
                 cursor.execute("SELECT COUNT(*) FROM token_store")
                 self.assertEqual(cursor.fetchone()[0], count_after_insert)
         finally:
@@ -8052,21 +8059,11 @@ class TestCompaction(unittest.TestCase):
         Luggage. Automatic compaction may well have fired along the way; tests that care
         about that control it explicitly instead of relying on this.
 
-        format_version 2: deleting a file is deliberately lazy (the row isn't touched at
-        all), and even the later decoy-cycling that eventually reclaims an orphaned chain
-        (see _v2_write_item_with_decoys) nets little real sqlite freelist growth on its own -
-        found live, 2026-10-10: every churn write replaces one node's worth of content with
-        another node's worth, so sqlite tends to reuse the page it just freed for the row
-        it's about to insert, in the same transaction, rather than leaving it on the
-        freelist. What DOES reliably free pages is a single logical item (secrets, here)
-        shrinking a lot in one write: _v2_write_item_with_decoys unconditionally deletes
-        an item's entire OLD chain the moment that same item_name is rewritten (not
-        probabilistically, unlike decoy-cycling), so growing the secrets dict large (forcing
-        it into a multi-node JumboFile-style chain) and then deleting almost all of those
-        keys in one go frees that whole old chain's pages for real - this is what actually
-        produces the large, reliable reclaimable_bytes() this helper promises, on top of the
-        ordinary file churn (kept so /f18 and /f19 still exist afterward, as several tests
-        here check).
+        format_version 2: deleting a file frees its pages (some go to the fresh decoys that take
+        the place of removed rows, up to the pool's cap). The secrets churn on top (a large
+        secrets chain that shrinks to almost nothing) frees a whole chain's pages more, so that
+        reclaimable_bytes() is reliably large. /f18 and /f19 still exist afterward, as several
+        tests here check.
         """
         luggage = Luggage._create_new_for_tests(path=path, passphrase=password,
                                      format_version=format_version, kdf="pbkdf2",
@@ -9640,20 +9637,27 @@ class TestCommandGroups(unittest.TestCase):
     # --- cancelling an import (Ctrl+C) and the notice printed before it starts ------------------
 
     @staticmethod
+    @contextlib.contextmanager
     def _interrupt_nth_content_write(luggage, n):
-        """Patch luggage._v2_write_file_content so its n-th call (1-based) raises
-        KeyboardInterrupt AFTER writing the content nodes (uncommitted), like a Ctrl+C in the
-        middle of a big write; the other calls behave normally."""
-        original = luggage._v2_write_file_content
+        """Make the n-th file content write (1-based; one file, or one file of a folder import)
+        raise KeyboardInterrupt AFTER writing the content nodes (uncommitted), like a Ctrl+C
+        in the middle of a big write; the other calls behave normally."""
         calls = {"n": 0}
 
-        def wrapper(payload, cursor=None):
-            calls["n"] += 1
-            item_id = original(payload, cursor=cursor)
-            if calls["n"] == n:
-                raise KeyboardInterrupt
-            return item_id
-        return unittest.mock.patch.object(luggage, "_v2_write_file_content", side_effect=wrapper)
+        def interrupting(original):
+            def wrapper(*args, **kwargs):
+                calls["n"] += 1
+                item_id = original(*args, **kwargs)
+                if calls["n"] == n:
+                    raise KeyboardInterrupt
+                return item_id
+            return wrapper
+        with unittest.mock.patch.object(luggage, "_v2_write_file_content",
+                                        side_effect=interrupting(luggage._v2_write_file_content)), \
+                unittest.mock.patch.object(luggage, "_v2_add_file_item",
+                                           side_effect=interrupting(luggage._v2_add_file_item)):
+            yield
+        assert calls["n"] >= n, "the interrupt was never reached"
 
     @staticmethod
     def _row_count(luggage):
@@ -9716,7 +9720,7 @@ class TestCommandGroups(unittest.TestCase):
                 names_after = sorted(n.path for n in l.encrypted_fs.root.get_descendents(
                     get_files=True, get_dirs=True))
                 self.assertEqual(names_after, names_before)       # files AND created dirs gone
-                # (Deleted files' nodes stay as decoy candidates, exactly as after `rm`, so the
+                # (Removed rows may leave decoys in their place, exactly as after `rm`, so the
                 # raw row count is not compared here - the tree and the check are.)
                 l.check()
                 # A normal import afterwards imports all three.

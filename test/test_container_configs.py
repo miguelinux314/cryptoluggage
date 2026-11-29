@@ -8,6 +8,7 @@ Real-engine tests (opt-in, they pull a base image and install packages, so they 
 They run once per engine found on PATH (podman, docker).
 """
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
+import json
 import os
 import shutil
 import stat
@@ -74,6 +75,24 @@ class TestMigrateScriptEngineChoice(unittest.TestCase):
         proc, _ = self._run([])
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("neither podman nor docker", proc.stderr)
+
+
+class TestScriptsRunByNameGetTheirModeInTheImage(unittest.TestCase):
+    """An image whose entry point is a script copied from the checkout starts only if the script is executable there,
+    and a checkout can lose that (a synchronised folder, an unpacked archive): the COPY says the mode itself."""
+
+    def test_every_copied_entry_point(self):
+        seen = []
+        for containerfile in sorted((REPO / "container").glob("*/Containerfile")):
+            lines = containerfile.read_text().splitlines()
+            entries = [json.loads(line.split(None, 1)[1])[0] for line in lines if line.startswith("ENTRYPOINT [")]
+            for line in lines:
+                words = line.split()
+                if words[:1] == ["COPY"] and words[-1] in entries:
+                    with self.subTest(containerfile.parent.name):
+                        seen.append(containerfile.parent.name)
+                        self.assertIn("--chmod=755", words)
+        self.assertEqual(seen, ["docs", "release"])
 
 
 @unittest.skipUnless(os.environ.get("CL_TEST_CONTAINERS") == "1", "set CL_TEST_CONTAINERS=1 (needs network)")

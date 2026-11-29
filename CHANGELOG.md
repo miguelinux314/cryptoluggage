@@ -15,6 +15,7 @@
   with mode 0700, so what takes its name at that instant is left alone. On a file system that does not keep modes or
   owners, so that a new directory does not show these, compaction is refused. A swap that fails because that directory
   was moved no longer closes the Luggage.
+- `make dist`: the release image makes its build script executable, whatever mode the checkout has.
 
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small

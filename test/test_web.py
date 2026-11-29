@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 
@@ -1009,6 +1010,42 @@ class TestHardwareWebui(Base):
             thread.join(60)
             self.assertEqual(results["unlock"][0], 200, results["unlock"][1])
             self.assertEqual(calls.count("pin"), 1)
+
+    def create_with_a_pin_key_in_the_session(self, **extra):
+        """`luggage.create` of a hardware-only luggage through the web session: (path, the thread, its results)."""
+        path, results = os.path.join(self.root, "hardware.lug"), {}
+        body = dict({"path": path, "kind": "fido2-pin"}, **extra)
+        thread = threading.Thread(target=lambda: results.update(create=self.post("/api/luggage.create", body)),
+                                  daemon=True)
+        thread.start()
+        return path, thread, results
+
+    def assert_created_with_pin_prompts(self, expected, calls, thread, results):
+        """Fails at the first PIN prompt too many, which would otherwise leave the creation waiting for an answer."""
+        deadline = time.monotonic() + 60
+        while thread.is_alive() and calls.count("pin") <= expected and time.monotonic() < deadline:
+            thread.join(0.2)
+        self.assertEqual(calls.count("pin"), expected, "PIN prompts")
+        self.assertEqual(results["create"][0], 200, results["create"][1])
+
+    def test_a_hardware_creation_asks_for_the_pin_exactly_once(self):
+        """One PIN for the whole of it: credential, its check, the enrolment and the reopening that verifies it."""
+        self.first_run()
+        calls, patch = self.pin_prompts()
+        with patch:
+            path, thread, results = self.create_with_a_pin_key_in_the_session()
+            self.wait_event("pin_required", path="/api/events")
+            self.assertEqual(self.post("/api/luggage.provide", {"kind": "pin", "value": "1234"})[0], 200)
+            self.assert_created_with_pin_prompts(1, calls, thread, results)
+        self.assertEqual([slot["type"] for slot in self.ok("/api/keys.list")["slots"]], ["fido2-pin"])
+        self.assertTrue(os.path.isfile(path))
+
+    def test_a_hardware_creation_with_the_pin_typed_up_front_never_asks(self):
+        self.first_run()
+        calls, patch = self.pin_prompts()
+        with patch:
+            _, thread, results = self.create_with_a_pin_key_in_the_session(pin="1234")
+            self.assert_created_with_pin_prompts(0, calls, thread, results)
 
     def test_a_missing_key_is_not_a_wrong_attempt(self):
         self.make_key_gui()

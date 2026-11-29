@@ -12,6 +12,7 @@ leaves nothing behind, and nothing that exists is ever overwritten or removed.
 import os
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -130,8 +131,10 @@ class Created:
         self.path, self.luggage_id, self.made_directories = path, luggage_id, made_directories
 
     def undo(self) -> None:
+        """Does no harm when the luggage was never published, or has been undone already."""
         try:
-            ours = public_luggage_id(self.path) == self.luggage_id
+            # only a regular file is read: opening a FIFO would block
+            ours = stat.S_ISREG(os.lstat(self.path).st_mode) and public_luggage_id(self.path) == self.luggage_id
         except Exception:
             ours = False                  # gone, or not the file that was made: left alone
         if ours:
@@ -199,6 +202,8 @@ def _refuse_occupied(path: str) -> None:
 
 def _remove_staging(staging: str) -> None:
     """Remove the draft's directory, one of our own made just before; says so when that is not possible."""
+    if not os.path.lexists(staging):
+        return
     try:
         shutil.rmtree(staging)
     except OSError as ex:
@@ -270,13 +275,16 @@ def _make_draft(draft: str, kind: str, ids: list) -> None:
         raise SetupError(f"Unknown way to unlock: {kind!r}.")
 
 
-def create_gui_luggage(path: str) -> Created:
+def create_gui_luggage(path: str, record=None) -> Created:
     """Ask how the GUI is to be unlocked and make its luggage at `path`, which must be free. Needs a terminal. On any
-    failure, a Ctrl+C included, nothing is left behind and nothing that existed is touched."""
+    failure, a Ctrl+C included, nothing is left behind and nothing that existed is touched.
+
+    :param record: given the Created BEFORE the luggage can be at `path`, so that whoever may still have to undo it
+        (a Ctrl+C just as it is published or returned) can: its undo() does nothing to any other file."""
     path = os.path.abspath(path)
     _refuse_occupied(path)
     directory = os.path.dirname(path)
-    made, ids, staging = [], [], None
+    made, ids, staging, created = [], [], None, None
     try:
         made = _make_directories(directory)
         info = os.stat(directory)
@@ -295,16 +303,26 @@ def create_gui_luggage(path: str) -> Created:
             os.umask(old_umask)
         os.chmod(draft, 0o600)
         _refuse_occupied(path)
+        created = Created(path, ids[-1], made)       # on record before the file can be at `path`
+        if record is not None:
+            record(created)
         publish_new(draft, path)
+        _remove_staging(staging)
     except BaseException:
         if staging is not None:
             _remove_staging(staging)
-        for luggage_id in set(ids):
+        kept = None
+        if created is not None:
+            try:
+                created.undo()                      # removes `path` only if it is the luggage made here
+            except OSError as ex:
+                kept = created.luggage_id           # still there: its local records stay with it
+                print(f"Could not remove {path} ({ex.strerror or ex}): delete it by hand.")
+        for luggage_id in set(ids) - {kept}:
             _forget_local_state(luggage_id)
         _remove_empty(made)
         raise
-    _remove_staging(staging)
-    return Created(path, ids[-1], made)
+    return created
 
 
 def check_gui_opens(path: str) -> str:
@@ -342,12 +360,19 @@ def check_gui_opens(path: str) -> str:
 
 def set_up_new(path: str) -> bool:
     """create_gui_luggage for the command line: prints the outcome, returns whether the GUI is set up now."""
+    records = []
     try:
-        create_gui_luggage(path)
+        create_gui_luggage(path, record=records.append)
     except SetupError as ex:
         print(f"The GUI was NOT set up. {ex}")
         return False
     except (KeyboardInterrupt, EOFError):
+        try:
+            for created in records:                 # also an interruption on the way out of the creation
+                created.undo()
+        except OSError as ex:
+            print(f"\nInterrupted, and {path} could not be removed ({ex.strerror or ex}): delete it by hand.")
+            return False
         print("\nThe GUI was NOT set up (interrupted).")
         return False
     print(f"The GUI is set up: {path}")

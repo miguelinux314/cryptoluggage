@@ -313,7 +313,8 @@ def _set_up_or_check_gui(run: _Installation, gui_path: str) -> None:
         return
     if not gui_setup.is_interactive():
         raise InstallError("Installing sets up the GUI, which asks how it is to be unlocked: run it in a terminal.")
-    run.gui = gui_setup.create_gui_luggage(gui_path)
+    # run.gui is set before the luggage is published, so that undo() covers an interruption at any point after it
+    gui_setup.create_gui_luggage(gui_path, record=lambda created: setattr(run, "gui", created))
     print(f"The GUI is set up: {gui_path}")
 
 

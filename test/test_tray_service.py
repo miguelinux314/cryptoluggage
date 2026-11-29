@@ -292,6 +292,32 @@ class TestAFailedInstallIsUndone(TrayBase):
                 self.assert_fresh_machine()
                 self.assertFalse({"enable", "restart", "daemon-reload"} & set(self.systemd.verbs()))
 
+    def test_interrupted_just_as_the_gui_is_published(self):
+        real_link, real_publish, real_remove_staging = os.link, gui_setup.publish_new, gui_setup._remove_staging
+        real_create = gui_setup.create_gui_luggage
+
+        def after(real, applies=lambda *args: True):
+            raised = []
+
+            def then_ctrl_c(*args, **kwargs):
+                result = real(*args, **kwargs)
+                if applies(*args) and not raised:
+                    raised.append(True)
+                    raise KeyboardInterrupt
+                return result
+            return then_ctrl_c
+        seams = {
+            "in the link": (gui_setup.os, "link", after(real_link, lambda source, to: to == self.path)),
+            "after publishing": (gui_setup, "publish_new", after(real_publish, lambda draft, to: to == self.path)),
+            "after removing the draft": (gui_setup, "_remove_staging", after(real_remove_staging)),
+            "before the caller has the result": (gui_setup, "create_gui_luggage", after(real_create))}
+        for moment, seam in seams.items():
+            with self.subTest(moment=moment):
+                with unittest.mock.patch.object(*seam):
+                    self.assertEqual(self.install(*NEW_GUI), 1)
+                self.assertIn("Interrupted", self.output.getvalue())
+                self.assert_fresh_machine()
+
     def test_interrupted_while_enabling_or_starting(self):
         def ctrl_c():
             raise KeyboardInterrupt

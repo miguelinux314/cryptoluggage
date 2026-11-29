@@ -328,6 +328,68 @@ class TestNothingIsOverwritten(SetupBase):
         self.assert_private_and_alone()
         self.opens_with(PASS)
 
+    def interruptions_once_published(self):
+        """Where a Ctrl+C can arrive when the luggage has its name already: name -> a patch that raises it there."""
+        real_link, real_publish, real_remove_staging = os.link, gui_setup.publish_new, gui_setup._remove_staging
+        real_create = gui_setup.create_gui_luggage
+
+        def after(real, applies=lambda *args: True):
+            raised = []
+
+            def then_ctrl_c(*args, **kwargs):
+                result = real(*args, **kwargs)
+                if applies(*args) and not raised:
+                    raised.append(True)
+                    raise KeyboardInterrupt
+                return result
+            return then_ctrl_c
+        return {
+            "in the link": lambda: unittest.mock.patch.object(
+                gui_setup.os, "link", after(real_link, lambda source, destination: destination == self.path)),
+            "after publishing": lambda: unittest.mock.patch.object(gui_setup, "publish_new", after(real_publish)),
+            "after removing the draft": lambda: unittest.mock.patch.object(gui_setup, "_remove_staging",
+                                                                           after(real_remove_staging)),
+            "as it returns": lambda: unittest.mock.patch.object(gui_setup, "create_gui_luggage", after(real_create))}
+
+    def test_an_interruption_once_it_is_published_leaves_nothing_as_it_says(self):
+        for moment, seam in self.interruptions_once_published().items():
+            with self.subTest(moment=moment):
+                with self.terminal(["password"], [PASS, PASS]), seam():
+                    self.assertFalse(gui_setup.set_up_new(self.path))
+                self.assertIn("NOT set up (interrupted)", self.output.getvalue())
+                self.assert_directory_and_records_empty()
+
+    def assert_directory_and_records_empty(self):
+        """assert_nothing_left for this class, whose set-up made the (empty) directory itself."""
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), [])
+        self.assertEqual(os.listdir(self.anchor) if os.path.isdir(self.anchor) else [], [])
+
+    def test_whoever_may_have_to_undo_it_is_told_before_it_is_published(self):
+        seen = []
+        with self.terminal(["password"], [PASS, PASS]):
+            created = gui_setup.create_gui_luggage(
+                self.path, record=lambda made: seen.append((made, os.path.lexists(self.path))))
+        self.assertEqual(seen, [(created, False)])
+        created.undo()
+        created.undo()                                                  # a second time does nothing
+        self.assert_directory_and_records_empty()
+
+    def test_undo_never_reads_or_removes_what_is_not_a_regular_file(self):
+        created = self.create(["password"], [PASS, PASS])
+        moved = os.path.join(self.dir, "moved.lug")
+        os.rename(self.path, moved)
+        os.symlink(moved, self.path)                                    # leads to the same luggage_id
+        created.undo()
+        self.assertTrue(os.path.islink(self.path) and os.path.isfile(moved))
+        os.remove(self.path)
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        os.mkfifo(self.path)
+        with unittest.mock.patch.object(gui_setup, "public_luggage_id",
+                                        side_effect=AssertionError("a FIFO was read")) as read:
+            created.undo()
+        read.assert_not_called()
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.path).st_mode))
+
     def test_leftover_side_files_are_refused_and_kept(self):
         for suffix in ("-journal", "-wal", "-shm"):
             with self.subTest(suffix=suffix):
@@ -522,9 +584,9 @@ class TestFirstClGui(SetupBase):
         order = []
         real_create = gui_setup.create_gui_luggage
 
-        def create(path):
+        def create(path, **kwargs):
             order.append("setup")
-            return real_create(path)
+            return real_create(path, **kwargs)
 
         class Server:
             def __init__(self, app):

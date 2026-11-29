@@ -54,7 +54,8 @@
   `/api/gate/reset` is now accepted only with the current session token (401 otherwise, and nothing changes).
 - **The GUI is set up in a terminal only.** The web server can no longer create or replace its luggage:
   `/api/gate/first_run`, `/api/gate/strength` and the first-run screen are gone. New `cl gui setup` (password, security
-  key, TPM or no passphrase; never overwrites; leaves nothing behind when it fails or is interrupted). A plain `cl gui`
+  key, TPM or no passphrase; never overwrites; leaves nothing behind when it fails or is interrupted, also by a Ctrl+C
+  just as the finished file gets its name). A plain `cl gui`
   asks the same questions before it opens the port; without a terminal it exits with status 78. A browser passkey cannot
   be chosen there; existing passkey GUI luggages unlock as before.
 - On the locked page "Reset GUI" is now a link that copies one command, which removes the GUI's luggage and sets up a new

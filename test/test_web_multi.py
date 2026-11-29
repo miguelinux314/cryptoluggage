@@ -663,6 +663,25 @@ class TestFilesOfHeldLuggagesAreNotTouched(Multi):
         self.call("luggage.close", id_b)
         self.assertEqual(self.stored(b), {"whose": "B"})
 
+    def test_no_luggage_is_created_under_a_side_file_name_of_a_held_one(self):
+        b, id_b = self.open_new("b.lug", secret="B")
+        linked = os.path.join(self.dir, "linked folder")
+        os.symlink(os.path.dirname(b), linked)
+        for suffix in ("-journal", "-wal", "-shm"):
+            targets = [b + suffix, os.path.join(linked, "b.lug" + suffix), self.webui_path + suffix]
+            with self.writing(id_b):
+                held = posix_locks_on(b)
+                present = [os.path.lexists(target) for target in targets]       # SQLite's own, while it writes
+                self.assert_refused([("luggage.create", None, {"path": target, "kind": "password", "passphrase": tw.PASS})
+                                     for target, there in zip(targets, present) if not there])
+                self.assertEqual(posix_locks_on(b), held)
+                self.assertEqual([os.path.lexists(target) for target in targets], present)
+        self.assertEqual(self.listed(), [id_b])
+        # a name that only looks like one, with nothing held beside it, is an ordinary name
+        free = os.path.join(self.dir, "free.lug-journal")
+        self.ok("/api/luggage.create", {"path": free, "kind": "password", "passphrase": tw.PASS})
+        self.assertEqual(self.call("secrets.get", id_b, name="whose"), "B")
+
     def test_the_gui_luggage_is_neither_read_written_nor_opened(self):
         _, id_a = self.open_new("a.lug")
         before = raw_bytes(self.webui_path)

@@ -775,6 +775,14 @@ class App:
             raise ServeError("open_luggage", f"{path}: that file is an open Luggage; lock it first{still}.")
         return identity
 
+    def _refuse_held_side_name(self, path: str) -> None:
+        """ServeError when `path` is the name of a SQLite side file (journal, -wal, -shm) of a held file, present or not:
+        SQLite applies a luggage's journal to it, or deletes it, so nothing is written or made under such a name."""
+        real = os.path.realpath(path)
+        for suffix in _SQLITE_SIDE_SUFFIXES:
+            if real.endswith(suffix):
+                self._refuse_held(real[:-len(suffix)])
+
     @contextlib.contextmanager
     def _disk_access(self, path, writing: bool = False):
         """Around every read or write of a file of this machine that a request names (or finds in a folder it names),
@@ -785,11 +793,8 @@ class App:
         path = os.fsdecode(path)
         with self._state_lock:
             identity = self._refuse_held(path)
-            if writing:                             # sqlite applies a luggage's journal to it: not to be written either
-                real = os.path.realpath(path)
-                for suffix in _SQLITE_SIDE_SUFFIXES:
-                    if real.endswith(suffix):
-                        self._refuse_held(real[:-len(suffix)])
+            if writing:
+                self._refuse_held_side_name(path)
             if identity is not None:
                 self._disk_use[identity] += 1
         try:
@@ -1410,6 +1415,8 @@ class App:
             raise ServeError("busy", "Another Luggage is still being opened. Try again in a moment.")
         try:
             path = params.get("path")
+            if method == "luggage.create" and isinstance(path, str) and path:
+                self._refuse_held_side_name(os.path.expanduser(path))     # under _open_busy: nothing gets opened now
             if method == "luggage.open" and isinstance(path, str) and path:
                 path = os.path.expanduser(path)
                 entry = self._entry_of_file(session, path)

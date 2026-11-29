@@ -9,6 +9,8 @@
 - `cl sign` and `cl verify`, also at the prompt, no longer wait for ever on a FIFO. The file to sign or verify and the
   signature record to verify must be regular files (links are followed); anything else is refused, so a pipe, such as
   a shell's `<(command)`, is no longer accepted. How `sign` writes its record, with or without `--force`, is unchanged.
+- `cl gui`: creating a luggage under the name of a SQLite side file (`-journal`, `-wal`, `-shm`) of an open luggage, or
+  of the GUI's own, is refused (`open_luggage`), as writing such a file already was.
 
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small

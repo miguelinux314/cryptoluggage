@@ -35,6 +35,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import string
 import subprocess
 import sys
@@ -57,7 +58,7 @@ from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
                                    KeyslotError, PassphraseFactor, NotRegularFileError,
-                                   CentralIndex, _walk_node_chain)
+                                   CentralIndex, _walk_node_chain, public_luggage_id)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -2256,7 +2257,14 @@ class Main:
             return False
         rows_to_write = [(n, v) for n, v in sorted(self.luggage.secrets.items())
                          if only_secret is None or n == only_secret]
-        fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Without force the file is created exclusively: what appears after the look above (or a dangling link, which
+        # it does not see) is neither truncated nor written through.
+        try:
+            fd = os.open(csv_path, os.O_WRONLY | os.O_CREAT
+                         | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL), 0o600)
+        except FileExistsError:
+            print(f"{csv_path!r} already exists; it is not overwritten. Nothing was exported.")
+            return False
         with os.fdopen(fd, "w", newline="") as secrets_file:
             writer = csv.writer(secrets_file)
             for name, value in rows_to_write:
@@ -3425,6 +3433,28 @@ class Main:
             return ex.code in (None, 0)
         return True
 
+    @autofire.method("tray-install", category="keyslots", surfaces="shell", hidden=True)
+    def tray_install(self, print_only: bool = False) -> bool:
+        """Run `cl gui` with its tray icon from login on, as a systemd user service (never sudo).
+
+        Sets up the GUI first (in the terminal) if it is not set up, or checks that the existing setup opens; then
+        writes, enables and starts the unit. On any failure it undoes what it did. Pass print_only=true to only
+        show what would be written and run.
+
+        :return: True if it succeeded (or was only printed); False otherwise.
+        """
+        from cryptoluggage import tray_service
+        return tray_service.install(print_only=parse_bool_flag(print_only)) == 0
+
+    @autofire.method("tray-uninstall", category="keyslots", surfaces="shell", hidden=True)
+    def tray_uninstall(self, print_only: bool = False) -> bool:
+        """Stop, disable and remove the user service that `tray install` made; the GUI's setup is kept.
+
+        :return: True if it succeeded (or was only printed); False otherwise.
+        """
+        from cryptoluggage import tray_service
+        return tray_service.uninstall(print_only=parse_bool_flag(print_only)) == 0
+
     @autofire.method("tpm-info", category="keyslots", surfaces="shell", hidden=True)
     def tpm_status(self):
         """Report which TPM access route this machine currently has (read-only).
@@ -3460,9 +3490,15 @@ class Main:
             print(str(ex))
             return False
         try:
-            with open(signature_path, "w") as f:
+            # without force, created exclusively (see secret export)
+            flags = (os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+                     | (os.O_TRUNC if parse_bool_flag(force) else os.O_EXCL))
+            with os.fdopen(os.open(signature_path, flags, 0o666), "w") as f:
                 json.dump(record, f, indent=2)
                 f.write("\n")
+        except FileExistsError:
+            print(f"{signature!r} already exists. Use --force to overwrite it.")
+            return False
         except OSError as ex:
             print(f"Cannot write {signature!r}: {ex.strerror or ex}.")
             return False
@@ -3988,20 +4024,37 @@ class _HardwareCreateFailed(Exception):
     pass
 
 
-def _remove_failed_creation(path: str) -> None:
-    """Delete a half-made Luggage file and its sqlite side files, best effort. Only what this creation can have made:
-    never a "<path>.bak", which this version does not write and versions up to 4.0.0 wrote as the user's backup."""
-    for suffix in ("", "-journal", "-wal", "-shm"):
+def _remove_failed_creation(path: str, luggage_id: "str | None") -> str:
+    """Delete the half-made Luggage a failed hardware-only (or passkey-only) creation made at `path`, and its sqlite
+    side files, best effort. `luggage_id` is the new file's; None when create_new did not succeed, which leaves nothing
+    behind. Only that file goes: not what else is at `path` (it was there before, or has been put there since), not a
+    link, and never "<path>.bak", which this version does not write and versions up to 4.0.0 wrote as the user's backup.
+
+    :return: a sentence that says what became of the new file."""
+    if luggage_id is None:
+        return "No file was created."
+    try:
+        ours = stat.S_ISREG(os.lstat(path).st_mode) and public_luggage_id(path) == luggage_id
+    except FileNotFoundError:
+        return "There is no new file left."
+    except Exception:
+        ours = False
+    if not ours:
+        return (f"What is at {path} now was left as it is: it could not be shown to be the file this creation made "
+                f"(was it replaced meanwhile?).")
+    problems = []
+    for suffix in ("-journal", "-wal", "-shm", ""):
         try:
             os.remove(path + suffix)
         except FileNotFoundError:
             pass
         except OSError as ex:
-            print(f"Could not delete {path + suffix}: {ex}. Delete it by hand.")
+            problems.append(f"Could not delete {path + suffix}: {ex}. Delete it by hand.")
+    return " ".join(problems) or "The new file was deleted."
 
 
 def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | None",
-                                  no_auth: bool):
+                                  no_auth: bool, warning: str = None, created_ids: list = None):
     """`cl create <path> --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os`: a Luggage whose
     ONLY keyslot is a hardware one (for "fido", mode is "nopin" or "pin").
 
@@ -4012,6 +4065,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     prove it works, and only then revoke the throw-away passphrase slot. Any failure at any step
     deletes the new file and exits non-zero, so no unopenable or half-made file is left behind.
 
+    :param warning: shown instead of the box about a Luggage's data (the GUI's own setup says what is at stake there).
+    :param created_ids: gets the new file's luggage_id as soon as there is one.
     :return: the Luggage, opened through the hardware factor, with exactly one keyslot.
     """
     if keyslot not in ("fido", "tpm"):
@@ -4043,9 +4098,9 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
               if keyslot == "fido" else
               "anyone who can run commands as you on this machine can open it, unattended")
     _print_message_box(
-        f"NO passphrase: only {what} will open this Luggage.\n"
-        f"• {access[0].upper() + access[1:]}.\n"
-        f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.",
+        warning or (f"NO passphrase: only {what} will open this Luggage.\n"
+                    f"• {access[0].upper() + access[1:]}.\n"
+                    f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good."),
         style="", title="Warning")
     if keyslot == "fido":
         pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
@@ -4057,13 +4112,16 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             sys.exit(-1)
 
     throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
-    luggage = None
+    luggage = new_id = None
     try:
         try:
             luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
         except FileExistsError as ex:
             print(str(ex))
             sys.exit(-1)
+        new_id = luggage.params.luggage_id
+        if created_ids is not None:
+            created_ids.append(new_id)
         passphrase_slot = luggage.list_keyslots()[0]["slot_id"]
         main = Main(luggage=luggage)
         touch_interaction = CliFido2Interaction()      # one object for the whole flow
@@ -4100,6 +4158,8 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
             raise _HardwareCreateFailed(f"reopening with only the new keyslot failed: {ex}")
         if luggage is None:
             raise _HardwareCreateFailed("reopening with only the new keyslot failed")
+        if luggage.params.luggage_id != new_id:
+            raise _HardwareCreateFailed("another file has taken the new one's place")
         if getattr(luggage, "_unlocked_slot_id", new_slot_id) != new_slot_id:
             raise _HardwareCreateFailed("the Luggage was not opened by the new keyslot")
 
@@ -4118,10 +4178,10 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                 luggage.close()
             except Exception:
                 pass
-        _remove_failed_creation(create_path)
+        outcome = _remove_failed_creation(create_path, new_id)
         reason = str(ex) if isinstance(ex, _HardwareCreateFailed) else (
             f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__)
-        print(f"Hardware-only Luggage NOT created ({reason}). The new file was deleted.")
+        print(f"Hardware-only Luggage NOT created ({reason}). {outcome}")
         sys.exit(-1)
     finally:
         zero_bytearray(throwaway)
@@ -4787,9 +4847,10 @@ def _main_rows() -> list:
               for name in _MAIN_GROUPS_ORDER]
     last = [("tpm", groups["tpm"].purpose[0].upper() + groups["tpm"].purpose[1:]),
             ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"])]
+    interface = [("gui", "Open the web interface in your browser"), ("tray", "Run it in the background, with a tray icon")]
     return ([_box_header_row("Luggages")] + first + [_BOX_BLANK_ROW, _box_header_row("Secrets and files")]
             + middle + [_BOX_BLANK_ROW, _box_header_row("System")] + last
-            + [_BOX_BLANK_ROW, _box_header_row("Interface"), ("gui", "Open the web interface in your browser")])
+            + [_BOX_BLANK_ROW, _box_header_row("Interface")] + interface)
 
 
 def _logo_above_box(width: int) -> None:
@@ -4945,7 +5006,7 @@ def _print_overview(fire: autofire.AutoFire, surface: str, verbose: bool) -> Non
             return (group.name, group.purpose[0].upper() + group.purpose[1:])
         rows = ([_box_header_row("Luggages"), _row("luggage"), _row("key"), _BOX_BLANK_ROW,
                  _box_header_row("Secrets and files")] + [_row(n) for n in _MAIN_GROUPS_ORDER]
-                + [_BOX_BLANK_ROW, _box_header_row("System"), _row("tpm"),
+                + [_BOX_BLANK_ROW, _box_header_row("System"), _row("tpm"), _row("tray"),
                                               ("help", _CLI_HANDWRITTEN_TOPLEVEL["help"]),
                                               ("quit", "Close the luggage and leave the prompt")])
         sections_subheader = ""
@@ -5298,12 +5359,24 @@ def _build_invocation_parser():
     tpm_uninstall_parser.add_argument(
         "--print-only", action="store_true", default=False, dest="print_only",
         help="Print the script and do nothing else.")
+    tray_parsers = {}
+    for name, words, description in (
+            ("tray-install", "install", "Run cl gui with its tray icon from login on, as a systemd user service (no "
+             "sudo). Sets up the GUI first if needed, or checks that its setup opens; on any failure it undoes what it "
+             "did."),
+            ("tray-uninstall", "uninstall", "Stop, disable and remove the user service made by cl tray install. The "
+             "GUI's setup is kept.")):
+        tray_parsers[name] = invocation_subparsers.add_parser(name, prog=f"cl tray {words}", description=description)
+        tray_parsers[name].add_argument(
+            "--print-only", action="store_true", default=False, dest="print_only",
+            help="Show what would be written and run, and change nothing.")
     autofire.raise_usage_errors(invocation_parser)
     return invocation_parser, {
         "open": open_parser, "create": create_parser, "info": info_parser,
         "sign-verify": sign_verify_parser,
         "tpm-install": tpm_install_parser, "tpm-info": tpm_status_parser,
         "tpm-uninstall": tpm_uninstall_parser,
+        **tray_parsers,
     }
 
 
@@ -5387,10 +5460,18 @@ def __main__():
     if argv and argv[0] == "gui":            # the browser interface (cryptoluggage/web.py)
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
+            if argv[1] == "setup":
+                _print_command_help_box(
+                    "cl gui setup [--config-home <directory>]",
+                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites.",
+                    [("--config-home", "The configuration directory to use instead of XDG_CONFIG_HOME or ~/.config.")])
+                sys.exit(0)
             _print_command_help_box(
-                "cl gui [--no-browser] [--no-tray] [<luggage_path>]",
-                "Open the web interface in your browser.",
+                "cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]",
+                "Open the web interface in your browser. The first time, it is set up here in the terminal "
+                "(also: cl gui setup).",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
+                 ("--no-idle-exit", "Do not stop after 30 minutes without use (the tray service does this)."),
                  ("--no-browser", "Only print the address; do not open the browser."),
                  ("--no-tray", "No tray icon (green padlock: GUI closed, orange: open; a click opens the page). "
                                "Also off when CRYPTOLUGGAGE_NO_TRAY is set.")])
@@ -5491,7 +5572,7 @@ def __main__():
         # confirmed one for nothing - a wasted, sensitive-input round trip for a mistake this
         # cheap to catch upfront.
         create_path = os.path.expanduser(options.luggage_path)
-        if os.path.exists(create_path):
+        if os.path.lexists(create_path):
             print(f"Luggage file {create_path} already exists. Refusing to overwrite it - "
                   f"delete it manually first if you want to proceed.")
             sys.exit(-1)
@@ -5629,6 +5710,10 @@ def __main__():
     elif options.command == "tpm-uninstall":
         _cli_tpm_uninstall(print_only=options.print_only)
         sys.exit(0)
+    elif options.command in ("tray-install", "tray-uninstall"):
+        from cryptoluggage import tray_service
+        run = tray_service.install if options.command == "tray-install" else tray_service.uninstall
+        sys.exit(run(print_only=options.print_only))
     else:
         raise RuntimeError(f"Unrecognized command {options.command}")
     del options

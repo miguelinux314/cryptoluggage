@@ -156,6 +156,174 @@ def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
         output_file.write(data)
 
 
+# --- new Luggage files: nothing that exists is ever replaced -------------------------------------
+
+# the files sqlite keeps next to a database, and applies to (or deletes for) whatever database has that name
+_SQLITE_SIDE_SUFFIXES = ("-journal", "-wal", "-shm")
+
+
+def _occupied_for_a_new_file(path: str) -> "str | None":
+    """What is in the way of a new Luggage at `path`: the path itself (a file, a directory, a FIFO, a symbolic link,
+    also one that leads nowhere) or a leftover sqlite side file of it. None when the place is free."""
+    for suffix in ("",) + _SQLITE_SIDE_SUFFIXES:
+        if os.path.lexists(path + suffix):
+            return path + suffix
+    return None
+
+
+def _refuse_occupied_for_new_luggage(path: str) -> None:
+    taken = _occupied_for_a_new_file(path)
+    if taken is None:
+        return
+    if taken == path:
+        raise FileExistsError(f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
+                              f"manually first if you want to proceed.")
+    raise FileExistsError(f"{taken} exists: a leftover of an earlier file at that place, which sqlite would apply "
+                          f"to a new one. Nothing was created. Remove it first, after making sure no program uses it.")
+
+
+def _replace_with_finished_copy(draft: str, path: str, aside: str, keep: str) -> None:
+    """The forced move of a finished database to `path`, replacing what is there. A journal, -wal or -shm left at that
+    name belongs to what is being replaced, and sqlite would apply it to the new file, so it goes too: moved into the
+    directory `aside` (the caller removes it afterwards) before the replacement, and put back if that fails.
+
+    :raises ValueError: if a side file's name is taken by a directory, or by the file `keep`. Nothing is changed."""
+    moved = []
+    try:
+        for suffix in _SQLITE_SIDE_SUFFIXES:
+            side = path + suffix
+            try:
+                info = os.lstat(side)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"{side} is a directory, in the way of a sqlite file of {path}.")
+            if os.path.exists(side) and os.path.samefile(side, keep):
+                raise ValueError(f"{side} is this Luggage's own file.")
+            away = os.path.join(aside, "replaced" + suffix)
+            moved.append((away, side))          # noted first, so that an interruption cannot lose track of it
+            os.rename(side, away)
+        os.replace(draft, path)
+    except BaseException:
+        if os.path.lexists(draft):              # nothing was replaced: what was moved belongs where it was
+            for away, side in moved:
+                if os.path.lexists(away):
+                    os.rename(away, side)
+        raise
+
+
+class _PublishedFile:
+    """What publish_new_file is making, filled in before that file can get its name, so that a clean-up covers an
+    interruption at any later point. It holds a descriptor to the file: while that is open no other file can get the
+    same (device, inode), so `identity` cannot come to stand for a file another program made after removing ours.
+    (Not on Windows, where an open descriptor would keep the draft's directory from being removed.)"""
+
+    def __init__(self):
+        self.identity = None                    # (device, inode)
+        self._descriptor = None
+
+    def hold(self, descriptor: int) -> None:
+        """Takes the descriptor over, in place of any held before."""
+        self.close()
+        self._descriptor = descriptor
+        info = os.fstat(descriptor)
+        self.identity = (info.st_dev, info.st_ino)
+        if os.name != "posix":
+            self._descriptor = None
+            os.close(descriptor)
+
+    def close(self) -> None:
+        """Only after the last clean-up decision: `identity` proves nothing any more."""
+        descriptor, self._descriptor, self.identity = self._descriptor, None, None
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def publish_new_file(draft: str, path: str, record: "_PublishedFile | None" = None) -> tuple:
+    """Give the finished file `draft` (on the same file system) the name `path`, never replacing anything: a hard link
+    fails when the name is taken, in one step. Where that is not possible (no hard links on this file system) the
+    content is copied into a file created exclusively (0600).
+
+    :param record: told which file is being made before that one can be at `path` (see _PublishedFile).
+    :return: (device, inode) of the file made at `path`.
+    :raises FileExistsError: if anything is at `path`; it is left as it is."""
+    if record is not None:
+        record.hold(os.open(draft, os.O_RDONLY))            # a hard link is this same file
+    try:
+        os.link(draft, path)
+    except FileExistsError:
+        raise FileExistsError(f"{path} already exists; it is never overwritten.") from None
+    except OSError:
+        pass
+    else:
+        made = os.lstat(draft)
+        return made.st_dev, made.st_ino
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    except FileExistsError:
+        raise FileExistsError(f"{path} already exists; it is never overwritten.") from None
+    made = None
+    try:
+        made = os.fstat(descriptor)
+        if record is not None:
+            record.hold(os.dup(descriptor))
+        with open(draft, "rb") as source, os.fdopen(descriptor, "wb", closefd=False) as target:
+            shutil.copyfileobj(source, target)
+        os.fsync(descriptor)
+    except BaseException:
+        if made is not None:                    # `descriptor` is still open: the inode number is still this file's
+            _remove_if_same_file(path, (made.st_dev, made.st_ino), lambda: _is_start_of(path, draft))
+        raise
+    finally:
+        os.close(descriptor)
+    return made.st_dev, made.st_ino
+
+
+def _is_start_of(path: str, whole: str) -> bool:
+    """Whether what `path` holds is the beginning of `whole` (or all of it): what an unfinished copy of it holds."""
+    with open(path, "rb") as part, open(whole, "rb") as source:
+        while True:
+            chunk = part.read(1024 * 1024)
+            if not chunk:
+                return True
+            if source.read(len(chunk)) != chunk:
+                return False
+
+
+def _remove_if_same_file(path: str, identity: "tuple | None", content_is_ours) -> None:
+    """Remove `path` only while it is still the regular file `identity` (device, inode) stands for AND
+    content_is_ours() says it holds what was put there. The caller must hold a descriptor to that file, else the inode
+    number may since have been given to another one. The content is asked too because another program can write into
+    the same file, and not every file system has dependable inode numbers. What cannot be shown to be ours stays."""
+    try:
+        there = os.lstat(path)
+        if not stat.S_ISREG(there.st_mode) or (there.st_dev, there.st_ino) != identity:
+            return
+        try:
+            ours = content_is_ours()
+        except Exception:
+            ours = False
+        if ours:
+            os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def public_luggage_id(path: str, ignore_side_files: bool = False) -> "str | None":
+    """The luggage_id in the file's public parameters (no passphrase needed), read only; None for a format that has
+    none. Raises when the file cannot be read as a Luggage.
+
+    :param ignore_side_files: read the file by itself, without locks and whatever journal or -wal lies next to it
+      (for a file that nothing is supposed to be writing)."""
+    uri = _readonly_sqlite_uri(path) + ("&immutable=1" if ignore_side_files else "")
+    conn = sqlite3.connect(uri, uri=True, timeout=1)
+    try:
+        row = conn.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
+    finally:
+        conn.close()
+    return LuggageParams.loads(row[0], legacy=False).luggage_id
+
+
 class InvalidLuggageParamsError(Exception):
     """Raised when a Luggage's stored KDF parameters (salt, iteration count) are missing,
     malformed, or out of the accepted range."""
@@ -1194,7 +1362,11 @@ def _file_sha256(path: str) -> str:
     against a later inspect()'s own "sha256" without either side needing to know how the
     other computed it."""
     hasher = hashlib.sha256()
-    with open(path, "rb") as f:
+    # Without blocking, and regular files only: a FIFO put at an open Luggage's path would hang its close().
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(descriptor, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file.")
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             hasher.update(chunk)
     return hasher.hexdigest()
@@ -3067,10 +3239,13 @@ class Luggage:
         # VACUUM refuses to run inside a transaction; make sure nothing is pending first.
         self.db_conn.commit()
 
-        parent_dir = os.path.dirname(os.path.abspath(self.path))
+        # Of a Luggage opened through a symbolic link, the file it leads to is rewritten: the link stays a link.
+        target = os.path.realpath(self.path) if os.path.islink(self.path) else self.path
+        self._refuse_to_replace_another_file(target)
+        parent_dir = os.path.dirname(os.path.abspath(target))
         tmp_dir = tempfile.mkdtemp(prefix=".cryptoluggage-compact-", dir=parent_dir)
         try:
-            tmp_path = os.path.join(tmp_dir, os.path.basename(self.path))
+            tmp_path = os.path.join(tmp_dir, os.path.basename(target))
             self.db_conn.execute("VACUUM INTO ?", (tmp_path,))
 
             check_conn = sqlite3.connect(tmp_path)
@@ -3092,8 +3267,9 @@ class Luggage:
 
             # Carry the original's permission bits over rather than whatever mkdtemp's 0700
             # parent plus sqlite's own umask handling happened to produce.
-            os.chmod(tmp_path, stat.S_IMODE(os.stat(self.path).st_mode))
-            os.replace(tmp_path, self.path)
+            os.chmod(tmp_path, stat.S_IMODE(os.stat(target).st_mode))
+            self._refuse_to_replace_another_file(target)
+            os.replace(tmp_path, target)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -3112,6 +3288,19 @@ class Luggage:
         return {"compacted": True, "size_before": size_before,
                 "size_after": os.path.getsize(self.path),
                 "reclaimable_before": reclaimable_before}
+
+    def _refuse_to_replace_another_file(self, target: str) -> None:
+        """compact() swaps its copy in for `target`: only while that is still the file this Luggage has open. Another
+        one put there meanwhile (a synchronisation client, a restore) is not ours to replace."""
+        opened = os.fstat(self.lock.fh.fileno())
+        try:
+            there = os.lstat(target)
+        except FileNotFoundError:
+            there = None
+        if there is None or (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino):
+            raise LuggageIntegrityError(
+                f"{target} is no longer the file this Luggage has open (it was moved, removed or replaced). It was "
+                f"not compacted and nothing was replaced. Close this Luggage and open it again.")
 
     def _reconnect_after_swap(self) -> None:
         """Replace self.db_conn (and the advisory lock) with fresh ones against whatever file
@@ -4473,86 +4662,122 @@ class Luggage:
         if format_version == 2:
             return cls._create_new_v2_file(path, passphrase, kdf, argon2_memory_cost_kib,
                                            argon2_time_cost, argon2_parallelism)
-        # Pre-create the file with 0o600 so it is never briefly world/group-readable under the
-        # process umask before sqlite3.connect() opens it. O_EXCL also refuses to overwrite an
-        # existing file, atomically (no separate exists-check/create TOCTOU race).
-        try:
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        except FileExistsError:
-            raise FileExistsError(
-                f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
-                f"manually first if you want to proceed.") from None
-
         # format_version 1 only - format_version 2 already dispatched away above, and any
         # other value raises cleanly from LuggageParams' own validation below
         # (supported_format_versions is (1, 2) - nothing else was ever a valid target).
-        conn = sqlite3.connect(path)
-        c = conn.cursor()
-        c.execute("PRAGMA secure_delete = ON")
-        c.execute(r"CREATE TABLE token_store ("
-                  r"    id INTEGER PRIMARY KEY, "
-                  r"    token BLOB)")
-        c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
+        def write(draft):
+            conn = sqlite3.connect(draft)
+            try:
+                c = conn.cursor()
+                c.execute("PRAGMA secure_delete = ON")
+                c.execute(r"CREATE TABLE token_store ("
+                          r"    id INTEGER PRIMARY KEY, "
+                          r"    token BLOB)")
+                c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
 
-        # Parameters are public - no password
-        luggage_params = LuggageParams(
-            format_version=format_version, kdf=kdf,
-            argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
-            argon2_parallelism=argon2_parallelism)
+                # Parameters are public - no password
+                luggage_params = LuggageParams(
+                    format_version=format_version, kdf=kdf,
+                    argon2_memory_cost_kib=argon2_memory_cost_kib, argon2_time_cost=argon2_time_cost,
+                    argon2_parallelism=argon2_parallelism)
 
-        cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
+                cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
-        # format_version 1's master key is derived straight from the passphrase, exactly as
-        # it always has been - no envelope, no keyslots.
-        master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
-            password=passphrase, luggage_params=luggage_params))
+                # format_version 1's master key is derived straight from the passphrase, exactly as
+                # it always has been - no envelope, no keyslots.
+                master_fernet = LuggageFernet(key=LuggageFernet.key_from_password(
+                    password=passphrase, luggage_params=luggage_params))
 
-        empty_root = model.Dir(name="__root__")
-        for db_id, plaintext in ((cls.root_folder_id, pickle.dumps(empty_root)),
-                                 (cls.secrets_id, pickle.dumps({}))):
-            token = cls._crypto_encrypt(1, master_fernet, None, db_id, plaintext, nonce=None)
-            c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
+                empty_root = model.Dir(name="__root__")
+                for db_id, plaintext in ((cls.root_folder_id, pickle.dumps(empty_root)),
+                                         (cls.secrets_id, pickle.dumps({}))):
+                    token = cls._crypto_encrypt(1, master_fernet, None, db_id, plaintext, nonce=None)
+                    c.execute(r"INSERT INTO token_store (id, token) VALUES (?, ?)", (db_id, token))
 
-        conn.commit()
-        conn.close()
-        return Luggage(path=path, passphrase=passphrase)
+                conn.commit()
+            finally:
+                conn.close()
+            return luggage_params.luggage_id
+
+        return cls._create_new_published(path, passphrase, write)
+
+    @classmethod
+    def _create_new_published(cls, path, passphrase: "Passphrase", write_draft) -> "Luggage":
+        """Make a new Luggage file at `path` without replacing, deleting or writing into anything that is there.
+
+        write_draft(draft) writes the database in a new private directory next to `path` and returns its luggage_id.
+        Only the finished file is then given the name `path` (publish_new_file, which cannot replace anything). So
+        what sqlite does while writing - it follows links, and deletes journals it finds - never happens at `path`.
+        A failure leaves nothing behind; only a file proven to be the one made here is ever removed.
+
+        :raises FileExistsError: if anything is at `path`, or a sqlite side file of it, or appears there meanwhile.
+        """
+        name = os.fspath(path)
+        _refuse_occupied_for_new_luggage(name)
+        staging = tempfile.mkdtemp(prefix=".cryptoluggage-new-", dir=os.path.dirname(name) or ".")
+        made, luggage_id, luggage = _PublishedFile(), None, None
+        try:
+            draft = os.path.join(staging, os.path.basename(name))
+            # 0600 from the start, so it is never briefly readable by others under the process umask
+            os.close(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            luggage_id = write_draft(draft)
+            _refuse_occupied_for_new_luggage(name)
+            publish_new_file(draft, name, record=made)
+            shutil.rmtree(staging, ignore_errors=True)       # a directory made just above, with only the draft
+            for suffix in _SQLITE_SIDE_SUFFIXES:     # opening would apply (or delete) one that appeared just now
+                if os.path.lexists(name + suffix):
+                    raise FileExistsError(f"{name + suffix} appeared while the Luggage was being created. Nothing "
+                                          f"was created.")
+            luggage = Luggage(path=path, passphrase=passphrase)
+            if luggage.params.luggage_id != luggage_id:
+                raise FileExistsError(f"{name} was replaced by another file while being created; that file is left "
+                                      f"as it is.")
+        except BaseException:
+            if luggage is not None:
+                luggage.close()
+            # covers an interruption right after publication too; does nothing when the name was never given
+            _remove_if_same_file(name, made.identity,
+                                 lambda: public_luggage_id(name, ignore_side_files=True) == luggage_id)
+            raise
+        finally:
+            made.close()
+            shutil.rmtree(staging, ignore_errors=True)
+        return luggage
 
     @classmethod
     def _create_new_v2_file(cls, path, passphrase: "Passphrase", kdf: str = None,
                             argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
                             argon2_parallelism: int = None) -> "Luggage":
-        """format_version 2's create_new()/_create_new_impl dispatch target: pre-creates the
-        file/table exactly like format_version 1 (see _create_new_impl just above), then
-        bootstraps the node/block state via _create_new_v2_bootstrap and saves the plaintext
-        params row. kdf is always None or "argon2id" here - create_new()'s own guard already
+        """format_version 2's create_new()/_create_new_impl dispatch target: writes the
+        file/table like format_version 1 (see _create_new_impl just above), bootstrapping
+        the node/block state via _create_new_v2_bootstrap and saving the plaintext
+        params row, through _create_new_published. kdf is always None or "argon2id" here - create_new()'s own guard already
         refuses kdf="pbkdf2" for every format_version before this is ever reached."""
-        try:
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        except FileExistsError:
-            raise FileExistsError(
-                f"Luggage file {path} already exists. Refusing to overwrite it - delete it "
-                f"manually first if you want to proceed.") from None
+        def write(draft):
+            conn = sqlite3.connect(draft)
+            try:
+                c = conn.cursor()
+                c.execute("PRAGMA secure_delete = ON")
+                c.execute(r"CREATE TABLE token_store ("
+                          r"    id INTEGER PRIMARY KEY, "
+                          r"    token BLOB)")
+                c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
 
-        conn = sqlite3.connect(path)
-        c = conn.cursor()
-        c.execute("PRAGMA secure_delete = ON")
-        c.execute(r"CREATE TABLE token_store ("
-                  r"    id INTEGER PRIMARY KEY, "
-                  r"    token BLOB)")
-        c.execute(r"CREATE UNIQUE INDEX index_token_store ON token_store (id)")
+                luggage_id = cls._create_new_v2_bootstrap(
+                    c, passphrase, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
 
-        luggage_id = cls._create_new_v2_bootstrap(
-            c, passphrase, argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
+                luggage_params = LuggageParams(
+                    format_version=2, kdf=kdf, argon2_memory_cost_kib=argon2_memory_cost_kib,
+                    argon2_time_cost=argon2_time_cost, argon2_parallelism=argon2_parallelism,
+                    luggage_id=luggage_id, generation=0)
+                cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
 
-        luggage_params = LuggageParams(
-            format_version=2, kdf=kdf, argon2_memory_cost_kib=argon2_memory_cost_kib,
-            argon2_time_cost=argon2_time_cost, argon2_parallelism=argon2_parallelism,
-            luggage_id=luggage_id, generation=0)
-        cls._save_params(luggage_params, db_conn=conn, db_cursor=c)
+                conn.commit()
+            finally:
+                conn.close()
+            return luggage_id
 
-        conn.commit()
-        conn.close()
-        luggage = Luggage(path=path, passphrase=passphrase)
+        luggage = cls._create_new_published(path, passphrase, write)
         # A brand-new Luggage has no history: the local record the constructor has just written for it
         # IS the first witness of its current generation, so report the rollback check as what it is -
         # valid - instead of the "not present" an ordinary first open of someone else's file shows.
@@ -5457,24 +5682,48 @@ class Luggage:
         during the copy). The backup API is built specifically to produce a correct,
         point-in-time-consistent snapshot of a live connection.
 
-        :param overwrite: if False (the default), refuse to overwrite an existing file at
-          dest_path.
-        :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
+        :param overwrite: if False (the default), refuse when anything is at dest_path (a
+          file, a directory, a FIFO, a symbolic link, also a dangling one) or a sqlite side
+          file of it is. If True, the file at dest_path is removed first and the copy is then
+          written in its place (of a symbolic link the link itself is removed, never what it
+          points at), so a copy that fails leaves no good file there.
+        :raises OverwriteRefuseError: if something is there and overwrite is False.
         """
-        if not overwrite and os.path.exists(dest_path):
-            raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
+        dest_path = os.fspath(dest_path)
+        if overwrite:
+            try:
+                os.remove(dest_path)
+            except FileNotFoundError:
+                pass
+            # 0600 from the start, as create_new: never briefly readable by others under the process umask
+            os.close(os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            # sqlite opens an EMPTY database here, and so discards a journal or -wal left over at that name
+            # instead of applying it to the copy (as it would to a finished file given the name afterwards)
+            dest_conn = sqlite3.connect(dest_path)
+            try:
+                self.db_conn.backup(dest_conn)
+            finally:
+                dest_conn.close()
+            return
+        taken = _occupied_for_a_new_file(dest_path)
+        if taken is not None:
+            raise OverwriteRefuseError(os.path.basename(taken), taken)
+        staging = tempfile.mkdtemp(prefix=".cryptoluggage-backup-", dir=os.path.dirname(dest_path) or ".")
         try:
-            os.remove(dest_path)
-        except FileNotFoundError:
-            pass
-        # Pre-create with 0o600 for the same reason create_new does: never briefly world/
-        # group-readable under the process umask before sqlite3.connect() opens it.
-        os.close(os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        dest_conn = sqlite3.connect(dest_path)
-        try:
-            self.db_conn.backup(dest_conn)
+            draft = os.path.join(staging, "backup.lug")
+            # 0600 from the start, as create_new: never briefly readable by others under the process umask
+            os.close(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            dest_conn = sqlite3.connect(draft)
+            try:
+                self.db_conn.backup(dest_conn)
+            finally:
+                dest_conn.close()
+            try:
+                publish_new_file(draft, dest_path)
+            except FileExistsError:
+                raise OverwriteRefuseError(os.path.basename(dest_path), dest_path) from None
         finally:
-            dest_conn.close()
+            shutil.rmtree(staging, ignore_errors=True)
 
     def clone_to(self, dest_path: str, new_passphrase: "Passphrase", overwrite: bool = False) -> None:
         """Write an INDEPENDENT copy of this Luggage's contents (every secret and every stored
@@ -5486,21 +5735,26 @@ class Luggage:
         do not exist on the copy (enroll them again there), and this machine's rollback and
         signing records belong to this Luggage only. The copy is built in a temporary sibling
         file and moved into place only once complete, so a failure never leaves a half-written
-        file (or destroys an existing one) at dest_path.
+        file (or destroys an existing one) at dest_path. With overwrite=True, a
+        dest_path-journal, -wal or -shm goes with the file that is replaced: sqlite would apply
+        it to the copy.
 
-        :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
-        :raises ValueError: if dest_path is this Luggage's own file.
+        :raises OverwriteRefuseError: if overwrite is False and anything is at dest_path (a
+          symbolic link included, also a dangling one), or a sqlite side file of it is, or
+          something appears there while the copy is being made.
+        :raises ValueError: if dest_path is this Luggage's own file, or overwrite is True and a
+          directory has the name of one of dest_path's sqlite side files.
         """
         dest_path = os.path.abspath(dest_path)
-        if os.path.exists(dest_path):
-            if os.path.samefile(dest_path, self.path):
-                raise ValueError("The destination is this Luggage's own file.")
-            if not overwrite:
-                raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
-        fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(dest_path) or ".",
-                                         prefix=".clone-", suffix=".tmp")
-        os.close(fd)
-        os.remove(temp_path)
+        if os.path.exists(dest_path) and os.path.samefile(dest_path, self.path):
+            raise ValueError("The destination is this Luggage's own file.")
+        if not overwrite:
+            taken = _occupied_for_a_new_file(dest_path)
+            if taken is not None:
+                raise OverwriteRefuseError(os.path.basename(taken), taken)
+        # The copy is made inside a directory of its own, the only thing removed on failure.
+        staging = tempfile.mkdtemp(dir=os.path.dirname(dest_path) or ".", prefix=".clone-")
+        temp_path = os.path.join(staging, "clone.lug")
         try:
             # format_version is explicitly carried over from THIS Luggage, never left to
             # create_new()'s own default: omitting it would silently clone a format_version
@@ -5532,12 +5786,15 @@ class Luggage:
                             node.path, io.BytesIO(self.encrypted_fs[node.path]))
                 copy.encrypted_fs._replace_root_dumps(
                     cursor=copy.db_conn.cursor(), commit=True)
-            os.replace(temp_path, dest_path)
-        except BaseException:
-            for leftover in (temp_path, temp_path + "-journal"):
-                if os.path.exists(leftover):
-                    os.remove(leftover)
-            raise
+            if overwrite:
+                _replace_with_finished_copy(temp_path, dest_path, staging, keep=self.path)
+            else:
+                try:
+                    publish_new_file(temp_path, dest_path)
+                except FileExistsError:
+                    raise OverwriteRefuseError(os.path.basename(dest_path), dest_path) from None
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     @classmethod
     def inspect(cls, path: str) -> dict:

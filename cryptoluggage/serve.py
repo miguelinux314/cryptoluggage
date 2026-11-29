@@ -714,13 +714,13 @@ class Server:
         self.emit({"event": "info", "text": gate[1]})
         return None
 
-    def luggage_create(self, path, kind, passphrase=None, confirm=None, gui_config=False, pin=None, passkey=None):
+    def luggage_create(self, path, kind, passphrase=None, confirm=None, pin=None, passkey=None):
         if self._luggage is not None:
             raise ServeError("already_open", "A Luggage is already open in this process; close it first.")
         if kind not in CREATE_KINDS:
             raise ServeError("bad_params", f"kind must be one of {list(CREATE_KINDS)}.")
         path = self._expand(path)
-        if os.path.exists(path):
+        if os.path.lexists(path):
             raise FileExistsError(f"Luggage file {path} already exists. Refusing to overwrite it.")
         if kind == "password":
             buf = _as_bytearray(passphrase)
@@ -736,7 +736,7 @@ class Server:
             # An EMPTY passphrase: the file opens for anyone who can read it (the page tries it by itself).
             if confirm != "OPEN":
                 raise ServeError("confirmation_required", "Type OPEN to confirm.", word="OPEN",
-                                 warning=self._hardware_create_warning("none", gui_config))
+                                 warning=self._hardware_create_warning("none"))
             empty = bytearray()
             self._luggage = Luggage.create_new(path=path, passphrase=empty)
             self._opened_with = "passphrase"
@@ -750,7 +750,7 @@ class Server:
                 # this API it guards the user against a mistake, not against a script that calls the API.
                 if not factor.uv and confirm != self._PASSKEY_WORD:
                     raise ServeError("confirmation_required", f"Type {self._PASSKEY_WORD} to confirm.",
-                                     word=self._PASSKEY_WORD, warning=self._hardware_create_warning(kind, gui_config))
+                                     word=self._PASSKEY_WORD, warning=self._hardware_create_warning(kind))
                 self._luggage = self._create_passkey_only(path, factor)
             finally:
                 factor.clear()
@@ -761,7 +761,7 @@ class Server:
         # CLI's for the TPM; a FIDO2 key's touch is the confirmation.
         if kind.startswith("tpm") and confirm != "HARDWARE":
             raise ServeError("confirmation_required", "Type HARDWARE to confirm.", word="HARDWARE",
-                             warning=self._hardware_create_warning(kind, gui_config))
+                             warning=self._hardware_create_warning(kind))
         self._luggage = self._create_hardware_only(path, kind, pin=pin if isinstance(pin, str) and pin else None)
         self._opened_with = self._luggage._unlocked_slot_type
         return self._open_summary()
@@ -778,39 +778,14 @@ class Server:
     _PASSKEY_WORD = "PASSKEY"
 
     @staticmethod
-    def _hardware_create_warning(kind, gui_config=False) -> str:
+    def _hardware_create_warning(kind) -> str:
         if kind == "passkey":
-            if gui_config:
-                return ("The GUI will be unlocked with a passkey, in the browser page of this machine.\n"
-                        "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open the GUI.\n"
-                        "• If the passkey is lost or deleted, the GUI cannot be unlocked: set it up again (\"Reset GUI\" "
-                        "on the unlock page). Your luggages are not affected.\n" + PASSKEY_COPY_NOTE)
             return ("NO passphrase: only this passkey will open this Luggage.\n"
                     "• This passkey did not ask for a PIN or fingerprint: anyone who can use it can open this Luggage.\n"
                     "• If the passkey is lost or deleted (a security key lost or reset; an account or device whose "
                     "synced passkeys are gone) the data is gone for good.\n"
                     "• It opens only in the browser page, on this machine (localhost); a passkey in your device or "
                     "account cannot be used from the command line.\n" + PASSKEY_COPY_NOTE)
-        if gui_config:
-            # The GUI's own configuration holds only its list of recent luggages: losing the way in costs nothing but
-            # setting it up again, so the wording is calm (the CLI's wording for a real luggage is not).
-            if kind == "none":
-                return ("The GUI will open by itself, with no passphrase.\n"
-                        "• Anyone who can use this account can open it and see which luggages you have opened, but not "
-                        "their content.")
-            fido = kind.startswith("fido2")
-            if fido:
-                who = ("Anyone who can touch the plugged-in key can open the GUI (no PIN)." if kind == "fido2-nopin"
-                       else "Anyone with the plugged-in key and its PIN can open the GUI.")
-                lapse = "If the key is lost or reset"
-            else:
-                who = "Anyone who can run commands as you on this machine can open the GUI, unattended."
-                lapse = ("If the TPM is reset or the firmware changes" if kind == "tpm-machine"
-                         else "If the TPM is reset or the boot chain (bootloader, Secure Boot) changes")
-            return (f"The GUI will be unlocked with {'this security key' if fido else chr(0x74) + 'his machine' + chr(0x27) + 's TPM'}.\n"
-                    f"• {who}\n"
-                    f"• {lapse}, the GUI cannot be unlocked: set it up again (\"Reset GUI\" on the unlock page). "
-                    "Your luggages are not affected.")
         if kind == "none":
             return ("NO passphrase: this Luggage opens by itself, for anyone who can read the file.\n"
                     "• It protects nothing against another person using this account or copying the file.\n"
@@ -843,9 +818,10 @@ class Server:
             if gate is not None and kind == "fido2-pin":
                 raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {gate[1]}")
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
-        lug = None
+        lug = new_id = None
         try:
             lug = Luggage.create_new(path=path, passphrase=throwaway)
+            new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             main = self._luggage_main(lug)
             if fido:
@@ -872,6 +848,8 @@ class Server:
                 interaction.acknowledge_touch()
             else:
                 lug = Luggage(path=path, passphrase=None, try_tpm=True, try_fido2=False)
+            if lug.params.luggage_id != new_id:
+                raise ServeError("create_failed", "Another file has taken the new one's place.")
             if getattr(lug, "_unlocked_slot_id", new_slot_id) != new_slot_id:
                 raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
             lug.revoke_keyslot(passphrase_slot)
@@ -886,14 +864,15 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            _remove_failed_creation(path)
+            outcome = _remove_failed_creation(path, new_id)
             if interaction.pin_was_needed:      # a touch-only enrolment that turned out to need the PIN
-                raise self._pin_retries_error(
-                    gate, f"Hardware-only Luggage NOT created. The new file was deleted. {gate[1]}")
+                raise self._pin_retries_error(gate, f"Hardware-only Luggage NOT created. {outcome} {gate[1]}")
+            if new_id is None and isinstance(ex, FileExistsError):
+                raise                               # "exists": something is at that place, and stays
             if isinstance(ex, ServeError):
-                raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). The new file was deleted.")
+                raise ServeError(ex.code, f"Hardware-only Luggage NOT created ({ex.message}). {outcome}")
             raise ServeError("create_failed", f"Hardware-only Luggage NOT created "
-                             f"({type(ex).__name__}: {ex}). The new file was deleted.")
+                             f"({type(ex).__name__}: {ex}). {outcome}")
         finally:
             _zero(throwaway)
 
@@ -904,14 +883,17 @@ class Server:
         import secrets as _secrets
         from cryptoluggage.__main__ import _remove_failed_creation
         throwaway = bytearray(_secrets.token_urlsafe(32).encode("ascii"))
-        lug = None
+        lug = new_id = None
         try:
             lug = Luggage.create_new(path=path, passphrase=throwaway)
+            new_id = lug.params.luggage_id
             passphrase_slot = lug.list_keyslots()[0]["slot_id"]
             new_slot = lug.enroll_keyslot(factor)
             lug.close()
             lug = None
             lug = Luggage(path=path, passphrase=None, try_fido2=False, try_tpm=False, extra_factors=[factor])
+            if lug.params.luggage_id != new_id:
+                raise ServeError("create_failed", "Another file has taken the new one's place.")
             if getattr(lug, "_unlocked_slot_id", new_slot) != new_slot:
                 raise ServeError("create_failed", "The Luggage was not opened by the new keyslot.")
             lug.revoke_keyslot(passphrase_slot)
@@ -926,10 +908,12 @@ class Server:
                     lug.close()
                 except Exception:
                     pass
-            _remove_failed_creation(path)
+            outcome = _remove_failed_creation(path, new_id)
+            if new_id is None and isinstance(ex, FileExistsError):
+                raise                               # "exists": something is at that place, and stays
             if isinstance(ex, ServeError):
-                raise ServeError(ex.code, f"Luggage NOT created ({ex.message}). The new file was deleted.")
-            raise ServeError("create_failed", f"Luggage NOT created ({type(ex).__name__}: {ex}). The new file was deleted.")
+                raise ServeError(ex.code, f"Luggage NOT created ({ex.message}). {outcome}")
+            raise ServeError("create_failed", f"Luggage NOT created ({type(ex).__name__}: {ex}). {outcome}")
         finally:
             _zero(throwaway)
 

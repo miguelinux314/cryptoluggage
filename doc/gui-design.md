@@ -17,6 +17,8 @@ cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptol
 | Frontend | Plain JavaScript (no framework, no `innerHTML`), four screens | Tiny dependency surface; strict CSP possible. |
 | Link | `fetch` to `/api/<method>` with JSON; prompts as long-polled events | Same method names as the protocol below. |
 | Gate | A **web UI luggage** unlocks the page | A vault page reachable by any local program or web page must not be open by default. |
+| Set-up and reset | **The terminal only** sets the web UI luggage up; the server resets it only for the unlocked session (owner, 2026-11-28) | Whoever reaches the port is not thereby the owner; whoever can write to the disk is, for this purpose. No separate set-up code. |
+| A GUI that opens by itself (no passphrase, TPM) | **Kept automatic for everyone who can reach the port, with a plain warning** (owner, 2026-11-28) | See rule 4. No launch secret. |
 
 ## 2. Architecture
 
@@ -30,18 +32,39 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   method call and its reply. Prompts (touch, PIN, passphrase) are events in a numbered ring (`GET /api/events?after=N&wait=S`,
   `GET /api/gate/events` before unlock) and are answered with `luggage.provide` (`/api/gate/provide` before unlock).
 - **Web UI luggage**: `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` honoured; an older `manager.lug` is
-  renamed to it), file `0600` in a `0700` directory, never overwritten, and not created in a directory that belongs to
-  another user. It holds the page's own data only: `recents`, a JSON list of `{path, pinned, last_used, empty}`, and
-  `settings`. First run: the page offers password, fido2-nopin, fido2-pin, tpm-machine, tpm-os, none (an empty
-  passphrase) and passkey (the `luggage.create` kinds).
+  renamed to it), file `0600` in a `0700` directory. It holds the page's own data only: `recents`, a JSON list of
+  `{path, pinned, last_used, empty}`, and `settings`.
+- **Set-up** (`cryptoluggage/gui_setup.py`): only in a terminal, by `cl gui setup`, by a `cl gui` that finds no web UI
+  luggage (before it opens the port) and by `cl tray install`. **No request to the server creates or replaces the file.**
+  Kinds: password, fido2-nopin, fido2-pin, tpm-machine, tpm-os, none (an empty passphrase, also what an empty password
+  means); typed `OPEN` (none) or `HARDWARE` (TPM), the touch for a security key. A browser passkey cannot be made in a
+  terminal and is not offered; existing passkey web UI luggages unlock as before. The file is built as a draft in a
+  private directory and published with a hard link, which cannot replace anything, so the server never sees a half-made
+  one; a failure or interrupt removes the draft and the machine's local records of it, and nothing else. Never created
+  in a directory of another user. Without a terminal, `cl gui` exits with status 78 (`EXIT_NO_GUI`).
+- **Changed on disk**: the server tells web UI luggages apart by their public `luggage_id` (re-read only when the file's
+  inode, size or times change). When the file is gone or is another one, the session ends, its luggages are closed, and
+  the throttle and the memory of the empty passphrase are cleared; a running unlock that succeeds meanwhile gives no
+  session (`gui_changed`). So `rm` + `cl gui setup` takes effect in a running server.
 - **Endpoints**: public (before unlock): the eight static files of `STATIC_FILES` (page, four scripts and style sheet,
   favicon, the two pdf.js files), `GET /api/gate/state` and `GET /api/gate/events`, and `POST /api/gate/unlock`,
-  `first_run`, `strength`, `try_empty`, `auto`, `reset` and `provide` (all under `/api/gate/`). Everything else needs the
-  session token (`Authorization: Bearer ...`) and is 401 without it: `POST /api/<method>` for every method below, plus
-  `session.lock`, `session.state`, `session.fresh`, `browser.list` (recents and the `*.lug` found under the working
-  directory, bounded, no symlink escapes), `recents.add`, `recents.pin`, `recents.delete`, `settings.get`,
-  `settings.set`, `disk.read_text` (regular files only), `disk.write_text` (0600, no overwrite unless asked),
-  `disk.choose_file`, `disk.choose_files`, `disk.choose_folder`, `disk.stat_paths` and `disk.check_new`.
+  `try_empty`, `auto` and `provide` (all under `/api/gate/`). Everything else needs the
+  session token (`Authorization: Bearer ...`) and is 401 without it: `POST /api/gate/reset`, `POST /api/<method>` for
+  every method below, plus `session.lock`, `session.state`, `session.fresh`, `browser.list` (recents and the `*.lug`
+  found under the working directory, bounded, no symlink escapes), `recents.add`, `recents.pin`, `recents.delete`,
+  `settings.get`, `settings.set`, `disk.read_text` (regular files only), `disk.write_text` (0600, no overwrite unless
+  asked), `disk.choose_file`, `disk.choose_files`, `disk.choose_folder`, `disk.stat_paths` and `disk.check_new`.
+- **`gate/state`** is `locked` or `no_gui`. It carries a shell command the page offers to copy, built once at start from
+  the server's own paths (nothing a client sends goes into it), quoted with `shlex.quote`, with `~/` in place of the home
+  directory so that this public reply does not name the user. `~` is expanded by the pasting shell with ITS `HOME`, so it
+  is written only when the server's `HOME` is the account's home directory (password database); a server started with
+  another `HOME` names every path in full, the user name included. `no_gui` gives `setup_command`
+  (`<cl> gui setup --config-home <dir>`), `locked` gives `reset_command` (`rm -- <file> && <setup_command>`). `<cl>` is
+  the `cl` script the server was started with, else `<python> -P -m cryptoluggage`. `--config-home` makes the user's
+  shell write the file, and the TPM keyslot's local record, where this server looks. A configuration directory outside
+  the home directory is named in full.
+- **`gate/reset`** (`{"confirm": true}`) deletes the web UI luggage and ends the session. It needs the current session
+  token, checked again once no new session can start; without it nothing changes.
 - **`gate/unlock`** takes exactly one of: a `passphrase`; a `passkey` `{credential_id, prf}`; `"method": "fido2"` (with
   an optional `pin`); or `"method": "tpm"`. A `method` that does not match what is sent, and a request naming none of
   these, are `bad_params`. The gate opens with `allow_prompt: false`: it never asks for a passphrase through events.
@@ -121,6 +144,22 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 - **Signature**: sign a file (from disk or inside the Luggage) and save the record; verify a file against a record and a public key or the Luggage; export the public identity.
 - **Rollback check**: run the check, show ok / unknown / invalid with the explanation the CLI gives, and the local record's generation.
 
+## 3.3 The user service (`cl tray`)
+
+`cl tray install` / `uninstall` (`cryptoluggage/tray_service.py`; the unit text is part of the package) manage a systemd
+**user** unit, `cryptoluggage-gui.service`; refused as root. It runs the `cl` in use as
+`cl gui --no-browser --no-idle-exit`, with `XDG_CONFIG_HOME` set to the installing shell's configuration home, and is
+`PartOf` / `WantedBy` `graphical-session.target`, `Restart=always`, `RestartPreventExitStatus=78` (no set-up: no loop).
+`--no-idle-exit` keeps the process, and so the tray icon, alive; sessions expire as ever.
+
+Install: set up the web UI luggage, or check that the existing one opens (never made again; a passkey-only one cannot be
+checked in a terminal and is reported as such), **before** the unit is enabled or started; then write, `daemon-reload`,
+`enable`, `restart`, and require the service to stay `active/running` for 4 s. Any failure or interrupt (SIGINT,
+SIGTERM, SIGHUP) undoes what this run did and only that: a web UI luggage it made, the unit (or the earlier unit comes
+back, with its earlier enabled and active state). A unit not written by this command (or by the former
+`systemd/install.sh`), a link or a masked unit is neither replaced nor removed. Uninstall: `disable --now`, remove the
+unit, keep the web UI luggage. Both have `--print-only`.
+
 ## 4. Security rules
 
 1. **Binding**: the two loopback addresses only (`127.0.0.1` and `[::1]`), port 10099 only. Both are held while the
@@ -130,6 +169,11 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 2. **Headers**: `Content-Security-Policy: default-src 'self'; ...` (no inline script, no remote content, no frames: `frame-src 'none'`, `frame-ancestors 'none'`; `worker-src 'self'` for pdf.js), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
 3. **Static files**: a fixed allowlist (`STATIC_FILES` in `web.py`, eight paths); no directory listing, no path joined from the request.
 4. **Gate**: until the web UI luggage is unlocked every other endpoint is 401. Unlock attempts are throttled server-wide (not per client value): the k-th consecutive wrong attempt delays the next by min(2^(k-1), 30) s; the 10th starts a 15 min lockout (doubling per further lockout, at most 1 h). A throttled attempt is not even tried. What is sent decides what is tried, and every wrong passphrase, passkey or security-key attempt counts; only the TPM button and attempts that tested nothing (no key, no touch in time, PIN withheld) do not. The clock is injectable for tests.
+   **A web UI luggage that opens by itself** (no passphrase, or a TPM keyslot) is opened by `gate/auto` and
+   `gate/try_empty` for any client, so **anyone who can reach the port gets in without typing: also other accounts on the
+   machine and sandboxed applications with network access. A session reads and overwrites the user's files and opens
+   luggages that need no typing.** This is a decision (finding F6), and the set-up warning says it in these words
+   (`gui_setup.AUTOMATIC_ACCESS`).
 5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count; a request that is still running does, and the time starts again when it ends) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
 6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens. What the client chose (path, method name) is logged as bounded printable ASCII.
 7. Secrets and file content are never written to disk by the page (no temp files for preview; extraction only to the typed path, mode 0600, never overwriting unless confirmed). The editor buffer is cleared on lock and after 5 min idle in the page; clipboard copies are cleared after 20 s (best effort: the browser may refuse).
@@ -137,13 +181,23 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 9. The server is the **same library**: its rollback record, locking and `check()` behave as in the CLI; the same luggage opened from the CLI at once is refused by the library's lock.
 10. **Bounds on clients**: a request has 30 s in all to arrive; at most 64 connections at a time (503 beyond that), of which at most 16 may be public event polls that wait. This bounds threads and memory; it does not stop a local program from keeping the server busy.
 
-Known limits: any local program running as the same user can read the user's files anyway, and a program that races the first run can choose the web UI luggage's password (it only protects the recents list); the page's JavaScript memory cannot be zeroed like a `bytearray`.
+11. **New Luggage files replace nothing** (library, so the CLI, `cl serve` and the page alike): `create_new` writes a
+    draft in a new private directory next to the target and gives it the name with a hard link (or an exclusively
+    created copy where there are no hard links). Anything at the target, a dangling link included, or a leftover sqlite
+    side file of it, is refused and left as it is; the clean-up of a failed hardware-only or passkey-only creation
+    removes only the file with the new `luggage_id`.
+
+Known limits: any local program running as the same user can read the user's files anyway; a session can write any file
+of the user (`disk.write_text`, `files.extract` and `sign.sign`, each replacing only with `overwrite`), the web UI
+luggage's path included, although no route creates or replaces that luggage as such; whoever can reach the port can try
+the public ways to unlock and can answer or cancel a pending prompt; the page's JavaScript memory cannot be zeroed like a
+`bytearray`.
 
 ### 4.1 Passkeys
 
 `passkey.js` (`window.PasskeyUI`) runs the WebAuthn ceremonies; the rest of the page only calls `PasskeyUI.enrol()` and `PasskeyUI.getSecret()`.
 - **Origin**: relying party id `localhost`, so the page must be served at `http://localhost:<port>/`; the server's Host/Origin checks stay exact.
-- **Enrol** (Keys tab, create flow, first run): `navigator.credentials.create` with `prf.eval.first = salt` (32 random bytes, per slot), then
+- **Enrol** (Keys tab, create flow): `navigator.credentials.create` with `prf.eval.first = salt` (32 random bytes, per slot), then
   one assertion for the secret (or the creation result if the browser gives it) and one more as a check. The page sends
   `{credential_id, salt, prf, uv, prf_check, uv_check, attachment}` (base64); the server requires the two outputs to be equal and the two
   user-verification flags to be equal, 32 bytes each, a 32-byte salt, a credential id of 16 to 1023 bytes; else nothing is enrolled.
@@ -162,13 +216,21 @@ needed no design decision is fixed (CHANGELOG, v4.0.1, "Security review fixes"; 
 both loopback addresses, one PIN retry per wrong PIN and the retry gate, the unlock throttle, session expiry and locking,
 bounds on stalled clients, the recents value, the log, the CSP and smaller defects.
 
+Decided since:
+
+- **F1** (anyone who reached the port could reset the web UI luggage, set it up again and get a session): reset needs the
+  session token, and set-up is possible in a terminal only (section 2).
+- **F6** (a GUI that opens by itself gives a session to any local client; the warning understated it): accepted, with a
+  warning that says so (rule 4).
+
 **This does not clear the interface for release.** These findings need a decision and are unchanged:
 
-- what a local client that is not the user's browser may do through the public gate endpoints (set-up and reset, the
-  automatic ways to unlock, answering a pending prompt), and how the set-up warnings and "Known limits" above describe it;
+- what a local client that is not the user's browser may still do through the public gate endpoints: try to unlock
+  (with a security-key keyslot, offering the plugged-in key a PIN, throttled and behind the retry gate) and answer or
+  cancel a pending unlock prompt;
 - the port while `cl gui` is not running;
 - the passkey relying party `localhost` being shared by every local port, and what the public gate state lists;
-- the throttle's state not surviving a restart;
+- the throttle's state not surviving a restart (the user service no longer restarts the server for being idle);
 - the "pause the idle timer" setting;
 - no check at browser enrolment that a PIN or biometric changes the passkey's secret;
 - whether the page should ever offer to send a PIN to a key that is almost out of attempts.

@@ -2,7 +2,8 @@
 
 `cl gui [<luggage_path>]` starts a small web server inside the `cl` process and opens your browser at
 `http://localhost:10099/`. Nothing else is installed: only Python and cryptoluggage. `--no-browser` only prints the address.
-Ctrl+C stops it and closes everything. The server also stops after 30 minutes without use.
+Ctrl+C stops it and closes everything. The server also stops after 30 minutes without use (`--no-idle-exit`, which the
+[background service](#tray-icon-and-background-service) uses, keeps it running).
 
 ## What it listens on
 
@@ -11,22 +12,68 @@ Ctrl+C stops it and closes everything. The server also stops after 30 minutes wi
   that same origin in `Origin`. No CORS headers are ever sent, so other web pages cannot talk to it.
 - Strict content-security policy, no framing, no caching, no referrer. Only a fixed list of packaged files is served.
 
+## Setting it up
+
+The page itself is protected by the **web UI luggage**, `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` is
+honoured; file `0600`, directory `0700`). It holds the page's own data: the list of recent luggages (path, pinned, last
+used) and its settings, no secrets.
+
+It is **set up in a terminal only**. The web server never creates or replaces it, so nobody who merely reaches its port
+can choose how it opens. The first `cl gui` asks, before it opens the port; so do `cl gui setup` and
+`cl tray install`. You choose one of: password, security key (touch, or touch + PIN), TPM (machine or OS), or no
+passphrase. An empty password is the same as "no passphrase". The TPM kinds need the typed word `HARDWARE`, "no
+passphrase" the typed word `OPEN`; for a security key the touch is the confirmation. A set-up that fails or is
+interrupted leaves nothing behind, and an existing set-up is never overwritten. Without a terminal (under a service,
+say) `cl gui` prints what to run and exits with status 78.
+
+A page opened while there is no set-up stays locked: it only shows the command to run in a terminal.
+
+```cl-example
+$ cl gui setup -h
+```
+
+### What a GUI that opens by itself gives away
+
+With **no passphrase** or a **TPM** nothing is typed, and the page opens by itself for whoever asks. That is meant, but
+know what it means:
+
+!!! warning
+    Anyone who can reach the GUI's port gets in without typing: not just your account, but also **other accounts on the
+    same machine** and **sandboxed apps that have network access**. Whoever gets in can **read and overwrite your files**
+    as you, and open luggages that need no typing.
+
+The set-up says so and asks for the typed word. If that is more than you want to give away, choose a password or a
+security key.
+
 ## Unlocking
 
-The page itself is protected by the **web UI luggage**, `~/.config/cryptoluggage/webui.lug` (file `0600`, directory
-`0700`, never overwritten). It holds the list of recent luggages (path, pinned, last used) and no secrets. On first run
-you choose how it opens: password, security key (touch or touch + PIN) or TPM, the same kinds as `cl create`, a passkey
-(see below), or no passphrase.
-
-Until it is unlocked every endpoint except the unlock page answers 401. Wrong attempts are throttled for the whole
+Until the GUI is unlocked every endpoint except the unlock page answers 401. Wrong attempts are throttled for the whole
 server: 1, 2, 4, 8, 16, 30 s between attempts, and 15 min after ten wrong ones in a row. A successful unlock gives
 one session (one at a time) with a random token that the page keeps for this tab only and sends in a header, never in
 a URL or cookie. It ends after 5 minutes without use, or with **Lock**, and closes the open luggage.
 
+## Starting over
+
+Resetting deletes only the GUI's own set-up (recent luggages, pins, settings). Your luggages and their keys are not
+affected.
+
+- **While the GUI is unlocked**, **Reset GUI** deletes the set-up and ends the session. The server accepts this only from
+  the unlocked page. Then set it up again in a terminal.
+- **While it is locked** (a forgotten passphrase, a lost key, a damaged file), the server resets nothing for anybody.
+  Being able to write to the disk is what shows that it is you: **Reset GUI** is a link that copies a one-line command,
+  which removes the file this server uses and sets up a new one. It has the form
+  `rm -- ~/.config/cryptoluggage/webui.lug && <cl> gui setup --config-home ~/.config` (with the paths written in full
+  when the server runs with a `HOME` other than your account's home directory). Paste it into a terminal on the
+  machine, answer the questions, then reload the page. A running `cl gui` uses the new set-up at once: no restart, and
+  nothing of the old one (a session, the waiting time after wrong attempts) carries over. If the browser refuses the
+  clipboard, the page shows the command so you can select it.
+
 ## Passkeys
 
 The page can use a WebAuthn **passkey** (a security key, this device's authenticator, or a synced passkey) as a keyslot:
-in the Keys tab ("Add key", "passkey"), to unlock any luggage ("Use passkey"), and to unlock the web UI luggage.
+in the Keys tab ("Add key", "passkey") and to unlock any luggage ("Use passkey"). The terminal set-up of the GUI cannot
+create a passkey in the browser, so it does not offer one; a web UI luggage that already has a passkey keyslot still
+unlocks with it.
 It needs the page to be open as `http://localhost:10099/` (a passkey belongs to a domain, not an IP address): `cl gui` opens
 that address, and says so if you opened another. The server receives the 32-byte PRF output over the loopback connection, uses it
 once, and never logs it. See [Keyslots](keyslots.md#passkeys-webauthn) for what each kind of passkey can and cannot do.
@@ -46,18 +93,36 @@ passphrase without asking for the current one (see [Keyslots](keyslots.md)).
 
 `cl gui` shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
 green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on
-`http://localhost:10099/`. The icon is drawn by a small helper process that `cl gui` starts and feeds; it needs `python3-gi`
-and `librsvg` for `/usr/bin/python3` and quits when `cl gui` does. Without them (or without a tray) there is just no icon, and
-`cl gui` runs as before. `--no-tray`, or the environment variable `CRYPTOLUGGAGE_NO_TRAY`, turns it off.
+`http://localhost:10099/`. The icon is drawn by a small helper process that `cl gui` starts, feeds, and starts again if it
+stops; it needs `python3-gi` and `librsvg` for `/usr/bin/python3` and quits when `cl gui` does. Without them (or without
+a tray) there is just no icon, and `cl gui` runs as before. `--no-tray`, or the environment variable
+`CRYPTOLUGGAGE_NO_TRAY`, turns it off.
 
-To have `cl gui` always running, started at login and again whenever it exits, install the user service (no `sudo`):
+To have `cl gui` and its icon always there, install it as a **systemd user service** (no `sudo`; it is refused as root):
 
 ```
-$ sh systemd/install.sh
+$ cl tray install
 ```
 
-It writes `~/.config/systemd/user/cryptoluggage-gui.service` (running `cl gui --no-browser`, `Restart=always`) and enables it.
-Remove it with `systemctl --user disable --now cryptoluggage-gui.service`.
+It first sets up the GUI if there is no set-up yet (asking in the terminal); an existing one is kept as it is, and you are
+asked to unlock it once to check that it works. (One that opens with a passkey only cannot be checked in a terminal, and
+the command says so.) Then it writes `~/.config/systemd/user/cryptoluggage-gui.service`, enables it and starts it. If
+anything fails, or you press Ctrl+C, it undoes what it did and nothing else. Running it again updates the unit and
+restarts the service, which ends an open GUI session. It tells you if there is no systemd user session (it then does
+nothing), no graphical session, or no tray support.
+
+The service runs the `cl` you installed it with (`cl gui --no-browser --no-idle-exit`). It does not stop after 30 idle
+minutes, so the icon stays; sessions still end after 5 idle minutes. It starts with your graphical session
+(`graphical-session.target`), so the icon is back after you log out and in again; a desktop that never activates that
+target does not start it. It is restarted whenever it exits, except when the GUI has no set-up: after setting it up
+again, start it with `systemctl --user start cryptoluggage-gui.service` if it is not running.
+
+`cl tray uninstall` stops, disables and removes the service. The GUI's set-up is kept. Both commands take
+`--print-only`, which shows what would be written and run and changes nothing.
+
+```cl-example
+$ cl tray
+```
 
 ```cl-example
 $ cl gui -h

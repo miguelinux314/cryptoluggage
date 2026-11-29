@@ -39,7 +39,7 @@ class TestMigrateScriptEngineChoice(unittest.TestCase):
             bin_dir.mkdir()
             # PATH holds only the fake engines plus the few tools the script calls: a real podman or docker
             # on this machine must never be reachable from here.
-            for tool in ("cp", "dirname", "basename"):
+            for tool in ("dd", "touch", "dirname", "basename"):
                 (bin_dir / tool).symlink_to(shutil.which(tool))
             for name in available:
                 _fake_engine(bin_dir, name)

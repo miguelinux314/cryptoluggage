@@ -151,7 +151,7 @@
 - The bare `cl` screen (and `cl help`) lists `gui` in its own "Interface" block under the commands, aligned with them.
 
 ### Added: tray icon and user service for `cl gui`
-- `cl gui` shows a tray icon (the favicon padlock, sent at 16 to 256 px in whole multiples of its pixel grid, so it stays sharp on HiDPI screens): green while the GUI is closed (locked), orange while it is open
+- `cl gui` shows a tray icon (a rounded, solid padlock with a keyhole, drawn at 16 to 256 px; its shackle opens with the GUI): green while the GUI is closed (locked), orange while it is open
   (unlocked); a click opens a new tab on `http://localhost:10099/`. It is a small helper process (`cryptoluggage/trayicon/`,
   run with `/usr/bin/python3`, needs python3-gi) started and fed by `cl gui`; no helper or no tray means no icon, nothing else
   changes. `--no-tray` / `CRYPTOLUGGAGE_NO_TRAY` turn it off.

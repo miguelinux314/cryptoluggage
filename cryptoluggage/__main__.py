@@ -5503,15 +5503,16 @@ def __main__():
     # passphrase, no open Luggage, stay clean/quiet by design), which print their own output
     # only. For a command whose stdout is a document (`cl file cat ... > out`) the
     # banner goes to stderr, like the boxes its resource prints (see
-    # _open_luggage_resource_boxes_to_stderr).
-    banner_printed = name not in ("info", "sign-verify")
+    # _open_luggage_resource_boxes_to_stderr). `cl tpm install` has no banner (`cl info` shows
+    # that), and nor has `cl tpm uninstall --print-only`: what --print-only prints is saved and
+    # checked against the announced SHA-256, so stdout must be the script alone.
     cli_command = next((cmd for cmd in cli_fire.commands(surface="cli") if name in cmd.names), None)
     # Wrong arguments are reported before anything else is printed: no logo, no System info.
     try:
         if cli_command is not None:
             cli_fire.build_argparser(prog="cl").parse_args([name, *args])
         else:
-            _build_invocation_parser()[0].parse_args([name, *args])
+            parsed = _build_invocation_parser()[0].parse_args([name, *args])
     except autofire.UsageError as ex:
         if cli_command is not None:
             positionals = [p.name for p in (*cli_command.resource_params, *cli_command.params)
@@ -5521,6 +5522,8 @@ def __main__():
             positionals = [a.dest for a in (parser._actions if parser else ())
                            if not a.option_strings and a.nargs is None]
         _exit_with_usage_error(words, ex.message, positionals, args)
+    banner_printed = name not in ("info", "sign-verify", "tpm-install") and not (
+        name == "tpm-uninstall" and parsed.print_only)       # parsed: also an abbreviated --print-only
     banner_to_stderr = (cli_command is not None
                         and cli_command.resource is _open_luggage_resource_boxes_to_stderr)
     if name in ("open", "create") or (name == "info" and not {"--json", "--keyslots", "--identity"} & set(args)):

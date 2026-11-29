@@ -513,6 +513,69 @@ class TestCliTpmInstallMocksSubprocess(unittest.TestCase):
         self.assertIn("#!/bin/sh", buf.getvalue())
 
 
+class TestPrintOnlyStdoutIsTheScript(unittest.TestCase):
+    """`cl tpm (un)install --print-only > script`: the file is the script and nothing else, so it parses and has the
+    SHA-256 that `cl tpm install` announces. The whole `cl` command runs in a process of its own; the script is only
+    parsed (`sh -n`), never run."""
+
+    # the one way to run the script goes through build_root_bootstrap: it raises here
+    _CL = """
+import sys
+import prompt_toolkit
+from cryptoluggage import __main__ as cli
+from cryptoluggage.tpmd import units
+def never(*args, **kwargs):
+    raise AssertionError("the script was about to be run")
+units.build_root_bootstrap = never
+units.invoking_username = lambda: "testuser"
+units.device_group_name = lambda *args: "tss"
+units.tpm_tools_missing = lambda *args: []
+cli._installer_unsupported_reason = lambda group: None
+prompt_toolkit.prompt = lambda *args, **kwargs: "no"
+sys.argv = ["cl"] + sys.argv[1:]
+cli.__main__()
+"""
+
+    def cl(self, *words):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        environment = dict(os.environ, CRYPTOLUGGAGE_NO_UPDATE_CHECK="1", COLUMNS="200",
+                           PYTHONPATH=isolated_env.child_pythonpath(
+                               *os.environ.get("PYTHONPATH", "").split(os.pathsep), root))
+        return subprocess.run([sys.executable, "-c", self._CL, *words], env=environment, capture_output=True,
+                              timeout=300)
+
+    def assert_parses(self, script: bytes):
+        done = subprocess.run([shutil.which("sh"), "-n"], input=script, capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode())
+
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_install_has_the_announced_hash_and_no_system_info(self):
+        printed = self.cl("tpm", "install", "--print-only")
+        self.assertEqual(printed.returncode, 0, printed.stderr.decode())
+        self.assertTrue(printed.stdout.startswith(b"#!/bin/sh\n"), printed.stdout[:300])
+        self.assert_parses(printed.stdout)
+        asked = self.cl("tpm", "install")
+        announced = re.search(r"SHA-256 ([0-9a-f]{64})", asked.stdout.decode())
+        self.assertIsNotNone(announced, asked.stdout.decode())
+        self.assertIn("Nothing was installed", asked.stdout.decode())
+        self.assertEqual(hashlib.sha256(printed.stdout).hexdigest(), announced.group(1))
+        for done in (printed, asked):                           # the box is gone, not moved to stderr
+            self.assertNotIn("System info", done.stdout.decode() + done.stderr.decode())
+
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_uninstall_print_only_is_the_script_and_without_it_nothing_changed(self):
+        script = (units.build_uninstall_script() + "\n").encode()
+        for option in ("--print-only", "--print"):              # argparse takes an abbreviation too
+            with self.subTest(option=option):
+                printed = self.cl("tpm", "uninstall", option)
+                self.assertEqual((printed.returncode, printed.stdout), (0, script), printed.stderr.decode())
+                self.assertNotIn("System info", printed.stderr.decode())
+        self.assert_parses(script)
+        asked = self.cl("tpm", "uninstall")
+        self.assertIn("Nothing was uninstalled", asked.stdout.decode())
+        self.assertIn("System info", asked.stdout.decode())
+
+
 # --- server.py -----------------------------------------------------------------------------
 
 class TestServer(unittest.TestCase):

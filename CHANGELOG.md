@@ -2,6 +2,11 @@
 
 ## v4.0.1 - Under development
 
+### Fixes
+- `cl tpm install` no longer prints the System info box (`cl info` shows it). With `--print-only`, standard output of
+  `cl tpm install` and `cl tpm uninstall` is the script alone, so a saved script parses and `sha256sum` gives the hash
+  that `cl tpm install` announces.
+
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small
   triangle: it opens, upwards, the list of open luggages (the one on screen marked; a click switches) and the entry "Open

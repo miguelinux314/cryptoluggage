@@ -14,9 +14,15 @@ Ctrl+C stops it and closes everything. The server also stops after 30 minutes wi
 
 ## Setting it up
 
-The page itself is protected by the **web UI luggage**, `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` is
-honoured; file `0600`, directory `0700`). It holds the page's own data: the list of recent luggages (path, pinned, last
-used) and its settings, no secrets.
+The page itself is protected by the **web UI luggage** (file `0600`, directory `0700`). It holds the page's own data:
+the list of recent luggages (path, pinned, last used) and its settings, no secrets.
+
+It has **one place**: `.config/cryptoluggage/webui.lug` in your account's home directory, the one the system's account
+database gives, normally `~/.config/cryptoluggage/webui.lug`. No environment variable moves it, `HOME` and
+`XDG_CONFIG_HOME` included, so `cl gui`, its background service, `cl gui setup` and `cl gui reset` always mean the same
+file. This machine's records about that luggage (its [rollback record](../security/rollback.md) and, with a TPM, the
+keyslot's local secret) are kept in the same directory. If you had set up the GUI somewhere else (with
+`XDG_CONFIG_HOME` pointing there), that set-up is no longer used; it is left where it is.
 
 It is **set up in a terminal only**. The web server never creates or replaces it, so nobody who merely reaches its port
 can choose how it opens. The first `cl gui` asks, before it opens the port; so do `cl gui setup` and
@@ -71,18 +77,14 @@ $ cl gui reset -h
 ```
 
 You can type `cl gui reset` from **any directory and any terminal** of your user, also one whose `XDG_CONFIG_HOME`,
-`HOME` or virtual environment differ from the server's. You give no path and set no variable: `cl gui` keeps a note of
-the file it uses, in `.config/cryptoluggage/gui-location.json` in your account's home directory, and `cl gui reset` and
-`cl gui setup` read it.
+`HOME` or virtual environment differ from the server's. You give no path and set no variable: the set-up has its
+[one place](#setting-it-up).
 
 - It needs a terminal, shows the **exact path** of what it is about to remove, and asks for the word `RESET`.
-- If the noted set-up and the one your shell would use by itself are two different ones, or the note is out of date
-  (no file there, or another file than before), it lists the full paths and you choose. It does not guess.
 - The old set-up is removed **only once the new one is ready**. If you cancel, or the new one cannot be made, the old one
   is still in place, and the command says so.
 - It removes only a regular file of yours that reads as a luggage. A symbolic link, or a file too damaged to read as a
   luggage, is left alone: if it is your broken set-up, move it away yourself, then run `cl gui setup`.
-- `--config-home <directory>` names the configuration directory by hand instead.
 
 ## Passkeys
 

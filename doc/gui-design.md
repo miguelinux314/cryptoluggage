@@ -36,8 +36,8 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   method call and its reply. Prompts (touch, PIN, passphrase) are events in a numbered ring (`GET /api/events?after=N&wait=S`,
   `GET /api/gate/events` before unlock) and are answered with `luggage.provide` (`/api/gate/provide` before unlock).
 - **Several luggages** (section 2.1): a session holds any number of them, each in a `Backend` of its own.
-- **Web UI luggage**: `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` honoured; an older `manager.lug` is
-  renamed to it), file `0600` in a `0700` directory. It holds the page's own data only: `recents`, a JSON list of
+- **Web UI luggage**: `<home>/.config/cryptoluggage/webui.lug`, at one fixed place (see below; an older `manager.lug`
+  there is renamed to it), file `0600` in a `0700` directory. It holds the page's own data only: `recents`, a JSON list of
   `{path, pinned, last_used, empty}`, and `settings`.
 - **Set-up** (`cryptoluggage/gui_setup.py`): only in a terminal, by `cl gui setup`, by a `cl gui` that finds no web UI
   luggage (before it opens the port) and by `cl tray install`. **No request to the server creates or replaces the file.**
@@ -67,34 +67,31 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
 - **The page puts no command on the clipboard.** `cl gui reset` (locked screen) and `cl gui setup` (no set-up) are
   constants of the page, shown as text to type. A page served by another program on the port cannot be stopped from
   showing something else, but the user then types what he reads instead of pasting what he cannot check.
-- **Where the GUI is** (`cryptoluggage/gui_record.py`): the GUI's place follows `XDG_CONFIG_HOME` / `HOME`, which a
-  service and a terminal need not share. So one record per user, `<home>/.config/cryptoluggage/gui-location.json`, with
-  `<home>` from the **password database** (no environment variable moves it): `{"version": 1, "webui_path",
-  "anchor_dir", "luggage_id"}`, `0600`, written atomically, only when it changes. `anchor_dir` is the writer's
-  `CRYPTOLUGGAGE_ANCHOR_DIR` (normally null). Written by: a `cl gui` once it has its port, and again whenever its
-  `gate/state` is asked (so the server whose page is on screen is the one on record); `cl gui setup` and `cl gui reset`
-  after success. A `cl gui` without a port yet (first-run set-up, or exit 78 with no terminal) writes it only if no
-  record names another file that exists. It is read only if it is a regular file of the user, not writable by others,
-  and names an absolute, printable `<dir>/cryptoluggage/webui.lug`. It is a hint, never an authority.
-- **`cl gui reset`** (`gui_setup.reset_main`) needs a terminal for input and output. The places considered are the
-  record's and this shell's default (without a usable record also the account's default); `--config-home` names the only
-  one. One is used without asking when both agree, or when the record's file is the recorded one and the shell's default
-  does not exist. Otherwise (two set-ups, a record whose file is missing or replaced, an unusable record) the full paths
-  are listed and the user picks one. It then shows the exact path (and where it really leads when a directory is a
-  link) and asks for `RESET`. Only a regular file (not a symbolic link) of this user, in a directory of this user, that
-  reads as a luggage is removed; anything else is left, with a note to move it by hand. A GUI luggage cannot be told from
-  another luggage without unlocking it: what makes it one is its place. A `-journal`, `-wal` or `-shm` beside it stops
-  the reset. Order: the new luggage is made as a draft and proven to open; the old file is moved into the private draft
-  directory; what was moved is checked again (inode and `luggage_id`); the draft is published with a hard link, which
-  cannot replace anything; only then is the old one deleted. Any failure or interrupt before that puts the old one back
-  the same way (never over anything); if that is impossible it stays in the draft directory and its path is printed.
-  Ctrl+C, SIGTERM and SIGHUP do not cut that roll-back short (a SIGTERM or SIGHUP takes effect after it). A reset
-  that is killed (SIGKILL) can leave the old one in its `.gui-setup-*/previous-webui.lug`: `cl gui setup` and
-  `cl gui reset` look for one in the directory of every place considered and print its path; they never move or delete
-  it. The
-  set-up runs with `XDG_CONFIG_HOME` of the chosen place (and the record's `anchor_dir`), so the machine's records about
-  the new luggage, the TPM keyslot's among them, are where that server looks.
-- `cl gui setup` finds the place the same way; if a set-up is there it says so and suggests `cl gui reset`.
+- **Where the GUI is** (`cryptoluggage/gui_place.py`; owner, 2026-11-29): one place per account,
+  `<home>/.config/cryptoluggage/webui.lug`, with `<home>` from the **password database**. No environment variable moves
+  it (`HOME` and `XDG_CONFIG_HOME` included), for the server, the user service, `cl gui`, `cl gui setup` and `cl gui
+  reset` alike. An account with no home directory there is told so and nothing else is used in its place (without a
+  password database, on Windows, `<home>` is `expanduser("~")`). The machine's local records about **that** luggage, the
+  rollback record and the TPM keyslot's persistent local secret, are kept in the same directory, whatever
+  `CRYPTOLUGGAGE_ANCHOR_DIR` or `XDG_CONFIG_HOME` say: the library takes a luggage for the GUI's when it opens or
+  inspects it at that path (or at the draft's, `.gui-setup-*/webui.lug` beside it), and from then on in that process by
+  its `luggage_id`. Every other luggage's records follow the general rule. A TPM session secret stays in the runtime
+  directory, as for any luggage. An install that ran with `XDG_CONFIG_HOME` unset has its records there already.
+  Earlier versions followed `XDG_CONFIG_HOME` and kept a note of the place in `gui-location.json`: neither that file nor
+  a set-up elsewhere is read, moved or deleted.
+- **`cl gui reset`** (`gui_setup.reset_main`) needs a terminal for input and output. It shows the exact path (and where
+  it really leads when a directory is a link) and asks for `RESET`. Only a regular file (not a symbolic link) of this
+  user, in a directory of this user, that reads as a luggage is removed; anything else is left, with a note to move it by
+  hand. A GUI luggage cannot be told from another luggage without unlocking it: what makes it one is its place. A
+  `-journal`, `-wal` or `-shm` beside it stops the reset. Order: the new luggage is made as a draft and proven to open;
+  the old file is moved into the private draft directory; what was moved is checked again (inode and `luggage_id`); the
+  draft is published with a hard link, which cannot replace anything; only then is the old one deleted. Any failure or
+  interrupt before that puts the old one back the same way (never over anything); if that is impossible it stays in the
+  draft directory and its path is printed. Ctrl+C, SIGTERM and SIGHUP do not cut that roll-back short (a SIGTERM or
+  SIGHUP takes effect after it). A reset that is killed (SIGKILL) can leave the old one in its
+  `.gui-setup-*/previous-webui.lug`: `cl gui setup` and `cl gui reset` look for one and print its path; they never move
+  or delete it.
+- `cl gui setup` refuses when a set-up is there, and suggests `cl gui reset`. Neither command takes an argument.
 - **`gate/reset`** (`{"confirm": true}`) deletes the web UI luggage and ends the session. It needs the current session
   token, checked again once no new session can start; without it nothing changes.
 - **`gate/unlock`** takes exactly one of: a `passphrase`; a `passkey` `{credential_id, prf}`; `"method": "fido2"` (with
@@ -242,7 +239,9 @@ question as when changing tabs); locking another one asks nothing. A luggage com
 
 `cl tray install` / `uninstall` (`cryptoluggage/tray_service.py`; the unit text is part of the package) manage a systemd
 **user** unit, `cryptoluggage-gui.service`; refused as root. It runs the `cl` in use as
-`cl gui --no-browser --no-idle-exit`, with `XDG_CONFIG_HOME` set to the installing shell's configuration home, and is
+`cl gui --no-browser --no-idle-exit`. The GUI's set-up needs no environment variable (section 2). The unit still sets
+`XDG_CONFIG_HOME` to the installing shell's configuration home, only so that the records about **other** luggages
+opened in the page are where that shell keeps them. It is
 `PartOf` / `WantedBy` `graphical-session.target`, `Restart=always`, `RestartPreventExitStatus=78` (no set-up: no loop).
 `--no-idle-exit` keeps the process, and so the tray icon, alive; sessions expire as ever.
 

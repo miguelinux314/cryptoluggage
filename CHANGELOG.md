@@ -17,6 +17,17 @@
   was moved no longer closes the Luggage.
 - `make dist`: the release image makes its build script executable, whatever mode the checkout has.
 
+### `cl gui`: the GUI's setup has one place
+- The GUI's luggage is always `.config/cryptoluggage/webui.lug` in the home directory that the password database gives
+  your account, for `cl gui`, the background service, `cl gui setup` and `cl gui reset`. `XDG_CONFIG_HOME`, `HOME` and
+  every other environment variable no longer move it. The machine's records about it (the rollback record, the TPM
+  keyslot's local secret) are kept in the same directory; other luggages' records follow the same rules as before. An
+  older `manager.lug` there is still renamed. An install that ran with `XDG_CONFIG_HOME` unset needs nothing.
+- If your GUI was set up somewhere else (`XDG_CONFIG_HOME` pointing there), that set-up is no longer used: `cl gui` asks
+  you to set up a new one. The old file is not moved or deleted.
+- Gone: the note of the GUI's place (`gui-location.json`; an existing one is left alone), the choice between several
+  places, and `--config-home` of `cl gui setup` and `cl gui reset`.
+
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small
   triangle: it opens, upwards, the list of open luggages (the one on screen marked; a click switches) and the entry "Open
@@ -203,13 +214,10 @@
   be chosen there; existing passkey GUI luggages unlock as before.
 - New `cl gui reset` removes the GUI's luggage and sets up a new one. It works from any directory and any terminal of
   your user, also one whose `XDG_CONFIG_HOME`, `HOME` or virtual environment differ from the server's: no path or
-  variable to give. The server and the set-up put the file they use on record in
-  `.config/cryptoluggage/gui-location.json` under the home directory your account has in the password database (no
-  environment variable moves it); `cl gui reset` and `cl gui setup` read it. When the record and the shell's own default
-  are two different set-ups, or the record is out of date, you see the full paths and choose. Before anything is removed
-  it shows the exact path and asks for the word `RESET`, in a terminal only. It removes only a regular file of yours at a
-  GUI's place (never a symbolic link) that reads as a luggage. The old set-up goes only once the new one is ready:
-  cancel or fail at any point before that and it is where it was. `--config-home` still names a place by hand.
+  variable to give (see "the GUI's setup has one place" above). Before anything is removed it shows the exact path and
+  asks for the word `RESET`, in a terminal only. It removes only a regular file of yours at the GUI's place (never a
+  symbolic link) that reads as a luggage. The old set-up goes only once the new one is ready: cancel or fail at any
+  point before that and it is where it was.
 - On the locked page "Reset GUI" shows `cl gui reset` for you to type, and the not-set-up page shows `cl gui setup`.
   Nothing from the page goes to the clipboard: whatever else got hold of the port could otherwise put a command of its
   own there. Where plain `cl` is likely not found (a virtual environment, a source tree), the full program is shown too,
@@ -220,8 +228,7 @@
   you and open luggages that need no typing. The behaviour is unchanged.
 - A further SIGTERM or SIGHUP no longer cuts short the roll-back of an interrupted set-up or reset. `cl gui setup` and
   `cl gui reset`, and a reset that fails, say where an old set-up that a reset set aside is still there (after a killed
-  reset, say); it is never moved or deleted for you. A server that cannot record where the GUI is says so once for each
-  distinct error, not at every request.
+  reset, say); it is never moved or deleted for you.
 
 ### `cl tray install` / `cl tray uninstall`
 - `cl gui` with its tray icon as a systemd user service, from any installation (replaces `systemd/install.sh`, which only

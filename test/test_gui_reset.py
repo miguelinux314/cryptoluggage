@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`cl gui reset`, and how it and `cl gui setup` find the GUI from any directory and terminal (cryptoluggage/gui_setup.py,
-cryptoluggage/gui_record.py).
+"""`cl gui reset`, and the one place of the GUI's setup, which `cl gui`, its service, `cl gui setup` and
+`cl gui reset` share from any directory and terminal (cryptoluggage/gui_setup.py, cryptoluggage/gui_place.py).
 
 The terminal is played by patched prompts (and once by a real pseudo-terminal), the TPM by test/fake_tpm2: no real
-hardware. The record's place follows the account's home directory, which the tests replace
-(test/account_home_isolation.py), so every file here is in a scratch directory.
+hardware. The place follows the account's home directory, which the tests replace (test/account_home_isolation.py, which
+also refuses the real one), so every file here is in a scratch directory.
 """
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import contextlib
@@ -28,9 +28,12 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import account_home_isolation
 import test_gui_setup as tg
 import test_web as tw
-from cryptoluggage import Luggage, gui_record, gui_setup, web
+from cryptoluggage import Luggage, gui_place, gui_setup, web
+from cryptoluggage import __main__ as cli
+from cryptoluggage import luggage as library
 
 PASS = tg.PASS
 snapshot = tg.snapshot
@@ -45,14 +48,15 @@ def contents(path):
         return handle.read()
 
 
-class TestTheTestsStayAwayFromTheRealRecord(unittest.TestCase):
-    def test_the_record_is_under_the_scratch_account_home(self):
+class TestTheTestsStayAwayFromTheRealGui(unittest.TestCase):
+    def test_the_gui_place_is_under_the_scratch_account_home(self):
         scratch = os.environ["CRYPTOLUGGAGE_TEST_ACCOUNT_HOME"]
-        self.assertEqual(gui_record.record_path(),
-                         os.path.join(scratch, ".config", "cryptoluggage", "gui-location.json"))
+        self.assertEqual(gui_place.luggage_path(), os.path.join(scratch, ".config", "cryptoluggage", "webui.lug"))
+        self.assertEqual(web.default_webui_path(), gui_place.luggage_path())
+        self.assertNotEqual(gui_place.directory(), account_home_isolation.real_folder)
 
     def test_also_in_the_processes_the_tests_start(self):
-        code = "from cryptoluggage import gui_record; print(gui_record.record_path())"
+        code = "from cryptoluggage import gui_place; print(gui_place.luggage_path())"       # a name, nothing looked at
         environment = dict(os.environ, PYTHONPATH=isolated_env.child_pythonpath(
             *os.environ["PYTHONPATH"].split(os.pathsep), ROOT))
         for scratch in (environment["CRYPTOLUGGAGE_TEST_ACCOUNT_HOME"], None):
@@ -61,56 +65,94 @@ class TestTheTestsStayAwayFromTheRealRecord(unittest.TestCase):
             done = subprocess.run([sys.executable, "-c", code], env=environment, cwd=ROOT, capture_output=True,
                                   text=True, timeout=120, check=True)
             expected = scratch or "/nonexistent/cryptoluggage-test-account-home"
-            self.assertEqual(done.stdout.strip(),
-                             os.path.join(expected, ".config", "cryptoluggage", "gui-location.json"))
+            self.assertEqual(done.stdout.strip(), os.path.join(expected, ".config", "cryptoluggage", "webui.lug"))
 
-    def test_no_environment_variable_of_the_library_moves_the_record(self):
-        before = gui_record.record_path()
-        with unittest.mock.patch.dict(os.environ, {"HOME": "/elsewhere", "XDG_CONFIG_HOME": "/elsewhere/x",
-                                                   "CRYPTOLUGGAGE_ANCHOR_DIR": "/elsewhere/a"}):
-            self.assertEqual(gui_record.record_path(), before)
+
+class TestTheOnePlace(tg.SetupBase):
+    def test_no_environment_variable_and_no_directory_moves_it(self):
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        os.makedirs(elsewhere)
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(elsewhere)
+        for name in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CRYPTOLUGGAGE_ANCHOR_DIR"):
+            with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: elsewhere}):
+                self.assertEqual(web.default_webui_path(), self.path)
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("HOME", None)
+            os.environ.pop("XDG_CONFIG_HOME")
+            self.assertEqual(web.default_webui_path(), self.path)
+
+    def test_which_files_are_the_guis(self):
+        os.makedirs(self.gui_dir)
+        linked = os.path.join(self.dir, "linked")
+        os.symlink(self.gui_dir, linked)
+        for path in (self.path, os.path.join(linked, "webui.lug"),
+                     os.path.join(self.gui_dir, ".gui-setup-x1", "webui.lug")):
+            self.assertTrue(gui_place.holds(path), path)
+        for path in (os.path.join(self.gui_dir, "manager.lug"), os.path.join(self.gui_dir, "other", "webui.lug"),
+                     os.path.join(self.dir, "webui.lug"), os.path.join(self.config, "cryptoluggage", "webui.lug"),
+                     os.path.join(self.dir, ".gui-setup-x1", "webui.lug")):
+            self.assertFalse(gui_place.holds(path), path)
+
+    def test_only_the_records_about_the_guis_own_luggage_are_beside_it(self):
+        """Every other luggage keeps its records where the environment says, one named webui.lug elsewhere too."""
+        self.create(["none", "OPEN"])
+        mine = self.gui_records()
+        self.assertEqual(len(mine), 1, mine)                                        # its rollback record
+        for path in (os.path.join(self.dir, "vault.lug"), os.path.join(self.dir, "webui.lug")):
+            before = set(os.listdir(self.anchor)) if os.path.isdir(self.anchor) else set()
+            tg.cheap_create_new(path, bytearray(b"a vault passphrase 1 2")).close()
+            self.assertEqual(len(set(os.listdir(self.anchor)) - before), 1, path)
+            self.assertEqual(self.gui_records(), mine)
+
+    def test_without_an_account_home_nothing_is_put_anywhere_else(self):
+        def unknown(uid):
+            raise KeyError(uid)
+        with unittest.mock.patch.object(pwd, "getpwuid", unknown):
+            with self.assertRaises(gui_place.NoAccountHome):
+                web.default_webui_path()
+            self.assertFalse(gui_place.holds(self.path))
+            errors = io.StringIO()
+            with self.terminal(), contextlib.redirect_stderr(errors):
+                self.assertEqual(web.main(["--no-browser", "--no-tray"], port=tw.free_port()), gui_setup.EXIT_NO_GUI)
+            self.assertIn("no home directory in the password database", errors.getvalue())
+            for command, words in ((gui_setup.main, "NOT set up"), (gui_setup.reset_main, "NOT reset")):
+                with self.terminal(), unittest.mock.patch.object(gui_setup, "_output_is_terminal", return_value=True):
+                    self.assertEqual(command([]), 1)
+                self.assertIn(words, self.output.getvalue())
+        self.assert_nothing_left()
 
 
 class ResetBase(tg.SetupBase):
-    """self.path: the GUI of "the server" (XDG_CONFIG_HOME = self.config, as SetupBase sets the environment)."""
-
     def setUp(self):
         super().setUp()
         self.other = os.path.join(self.dir, "other shell")
-        self.other_path = os.path.join(self.other, "xdg", "cryptoluggage", "webui.lug")
         os.makedirs(os.path.join(self.other, "cwd"))
 
-    def make_gui(self, path=None, record=True) -> str:
-        path = path or self.path
+    def make_gui(self) -> str:
         with self.terminal(["none", "OPEN"]):
-            gui_setup.create_gui_luggage(path)
-            if record:
-                gui_setup.record_location(path, identity(path))
-        return identity(path)
-
-    def put_record(self, content):
-        path = gui_record.record_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as handle:
-            handle.write(content if isinstance(content, str) else json.dumps(content))
-        os.chmod(path, 0o600)
+            gui_setup.create_gui_luggage(self.path)
+        return identity(self.path)
 
     @contextlib.contextmanager
-    def other_shell(self, anchor=None):
-        """Another terminal of the same user: another directory, HOME, XDG_CONFIG_HOME and virtual environment, and
-        none of the server's other settings."""
+    def other_shell(self):
+        """Another terminal of the same user: another directory, HOME, XDG_CONFIG_HOME, virtual environment and place
+        for the local records of luggages."""
         old = os.getcwd()
         with unittest.mock.patch.dict(os.environ, {
                 "HOME": os.path.join(self.other, "home"), "XDG_CONFIG_HOME": os.path.join(self.other, "xdg"),
+                "CRYPTOLUGGAGE_ANCHOR_DIR": os.path.join(self.other, "anchor"),
                 "VIRTUAL_ENV": os.path.join(self.other, "venv")}):
-            del os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"]
-            if anchor is not None:
-                os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = anchor
             os.chdir(os.path.join(self.other, "cwd"))
             try:
                 yield
             finally:
                 os.chdir(old)
+
+    def assert_the_other_shells_places_unused(self):
+        self.assertEqual(sorted(os.listdir(self.other)), ["cwd"])
+        self.assertEqual(os.listdir(os.path.join(self.other, "cwd")), [])
 
     def run_command(self, entry, lines=(), secrets=(), argv=(), interactive=True, terminal_output=True) -> int:
         with self.terminal(lines, secrets, interactive), \
@@ -128,6 +170,9 @@ class ResetBase(tg.SetupBase):
     def said(self):
         return self.output.getvalue()
 
+    def staging_directories(self):
+        return [name for name in os.listdir(self.gui_dir) if name.startswith(".gui-setup-")]
+
     def assert_unchanged(self, path, before_id, before_bytes=None):
         self.assertEqual(identity(path), before_id, self.said())
         if before_bytes is not None:
@@ -144,7 +189,6 @@ class TestReset(ResetBase):
         self.assertEqual(os.listdir(os.path.dirname(self.path)).count("webui.lug"), 1)
         self.assert_unchanged(self.path, identity(self.path))
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
-        self.assertEqual(gui_record.read().luggage_id, identity(self.path))
         self.opens_with(PASS)
 
     def test_anything_but_the_word_changes_nothing(self):
@@ -192,6 +236,7 @@ class TestReset(ResetBase):
     def test_an_interruption_or_failure_while_the_new_one_takes_over_puts_the_old_one_back(self):
         old = self.make_gui()
         before = contents(self.path)
+        records = self.gui_records()
         real_publish, real_rename, real_remove = gui_setup.publish_new, os.rename, os.remove
         is_aside = lambda path: os.path.basename(path) == "previous-webui.lug"      # noqa: E731
 
@@ -231,7 +276,8 @@ class TestReset(ResetBase):
                     self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 1, self.said())
                 self.assertIn("still in place, unchanged", self.said())
                 self.assert_unchanged(self.path, old, before)
-                self.assertEqual(sorted(os.listdir(os.path.dirname(self.path))), ["webui.lug"])
+                self.assertEqual(self.gui_listing(), ["webui.lug"])
+                self.assertEqual(self.gui_records(), records)          # nothing of the new one is left
 
     def test_an_interruption_after_the_old_one_is_deleted_keeps_the_new_one(self):
         real_remove, real_staging = os.remove, gui_setup._remove_staging
@@ -252,7 +298,6 @@ class TestReset(ResetBase):
                     self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 0, self.said())
                 self.assertIn("The NEW GUI setup is in place", self.said())
                 self.assertNotEqual(identity(self.path), old)
-                self.assertEqual(gui_record.read().luggage_id, identity(self.path))
                 Luggage(path=self.path, passphrase=bytearray(), try_fido2=False, try_tpm=False).close()
                 os.remove(self.path)
 
@@ -286,7 +331,7 @@ class TestReset(ResetBase):
             self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 1)
         self.assertIn("COULD NOT BE PUT BACK", self.said())
         self.assertIn("There is NO GUI setup at", self.said())
-        (staging,) = os.listdir(os.path.dirname(self.path))
+        (staging,) = self.gui_listing()
         kept = os.path.join(os.path.dirname(self.path), staging, "previous-webui.lug")
         self.assertIn(kept, self.said())
         self.assertEqual(contents(kept), before)
@@ -323,7 +368,7 @@ class TestReset(ResetBase):
             self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 1)
         self.assertIn("changed meanwhile", self.said())
         self.assertEqual(contents(self.path), before)
-        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["webui.lug"])
+        self.assertEqual(self.gui_listing(), ["webui.lug"])
 
     def test_a_journal_that_appears_during_the_set_up_leaves_the_old_one_and_says_so(self):
         self.make_gui()
@@ -337,7 +382,7 @@ class TestReset(ResetBase):
         self.assertIn(self.path + "-journal is there", self.said())
         self.assertIn("Your old GUI setup is still in place, unchanged", self.said())
         self.assertEqual((contents(self.path), contents(self.path + "-journal")), (before, b"being written"))
-        self.assertEqual(sorted(os.listdir(os.path.dirname(self.path))), ["webui.lug", "webui.lug-journal"])
+        self.assertEqual(self.gui_listing(), ["webui.lug", "webui.lug-journal"])
 
     def test_a_side_file_stops_it_before_anything_is_asked(self):
         self.make_gui()
@@ -359,22 +404,22 @@ class TestReset(ResetBase):
         for message, make in list(makers.items()) + [("not a regular file", lambda: os.mkdir(self.path))]:
             with self.subTest(message):
                 make()
-                listing = snapshot(self.config) if message != "not a regular file" else None
+                listing = snapshot(self.gui_dir) if message != "not a regular file" else None
                 self.assertEqual(self.reset(), 1)
                 self.assertIn(message, self.said())
                 self.assertIn("removes nothing here", self.said())
                 self.assertIn(self.path, self.said())
                 self.assertTrue(os.path.lexists(self.path))
                 if listing is not None:
-                    self.assertEqual(snapshot(self.config), listing)
+                    self.assertEqual(snapshot(self.gui_dir), listing)
                 self.assertEqual(contents(vault), before)
                 os.rmdir(self.path) if os.path.isdir(self.path) else os.remove(self.path)
 
     def test_another_users_file_is_not_removed(self):
         self.make_gui()
         before = contents(self.path)
-        with unittest.mock.patch.object(gui_setup.os, "getuid", return_value=os.getuid() + 1), \
-                unittest.mock.patch.object(gui_record, "read", return_value=None):
+        with unittest.mock.patch.object(gui_place, "account_home", return_value=self.account), \
+                unittest.mock.patch.object(gui_setup.os, "getuid", return_value=os.getuid() + 1):
             self.assertEqual(self.reset(), 1)
         self.assertIn("another user", self.said())
         self.assertEqual(contents(self.path), before)
@@ -382,20 +427,14 @@ class TestReset(ResetBase):
     def test_with_nothing_there_it_just_sets_one_up(self):
         self.assertEqual(self.reset(["none", "OPEN"]), 0, self.said())
         self.assertIn("nothing to remove", self.said())
-        self.assertEqual(gui_record.read().webui_path, self.path)
-
-    def test_config_home_names_the_place_and_the_record_is_not_asked(self):
-        recorded = self.make_gui()
-        named = self.make_gui(self.other_path, record=False)
-        self.assertEqual(self.reset(["RESET", "none", "OPEN"],
-                                    argv=["--config-home", os.path.join(self.other, "xdg")]), 0, self.said())
-        self.assertNotEqual(identity(self.other_path), named)
-        self.assertEqual(identity(self.path), recorded)
+        self.opens_with("")
 
     def test_bad_arguments(self):
-        for argv in (["--force"], ["--config-home"], ["--config-home="], ["somewhere"], ["--yes"]):
+        for argv in (["--force"], ["--config-home", self.config], [f"--config-home={self.config}"], ["somewhere"],
+                     ["--yes"]):
             with self.subTest(argv=argv):
                 self.assertEqual(self.reset(argv=argv), 2)
+        self.assert_nothing_left()
 
     def test_cl_gui_reset_reaches_it(self):
         with unittest.mock.patch.object(gui_setup, "reset_main", return_value=7) as main:
@@ -552,22 +591,19 @@ class TestASetAsideOldOne(ResetBase):
                 ("reset", False, ["none", "OPEN"], 0), ("reset", True, ["RESET", "none", "OPEN"], 0),
                 ("reset", True, [""], 1)):
             with self.subTest(command=command, published=published, lines=lines):
-                shutil.rmtree(self.config, True)
+                shutil.rmtree(self.account, True)
                 aside = self.left_by_a_killed_reset(published)
                 before = contents(aside)
                 self.assertEqual(getattr(self, command)(lines), status, self.said())
                 self.assert_told_and_untouched(aside, before)
 
-    def test_from_another_terminal_and_with_config_home(self):
+    def test_from_another_terminal(self):
         aside = self.left_by_a_killed_reset(published=False)
         before = contents(aside)
         with self.other_shell():
-            for command, argv in (("set_up", []), ("reset", []),
-                                  ("set_up", ["--config-home", self.config]),
-                                  ("reset", ["--config-home", self.config])):
-                with self.subTest(command=command, argv=argv):
-                    lines = [""] if not argv or command == "set_up" else ["none", ""]
-                    self.assertEqual(getattr(self, command)(lines, argv=argv), 1, self.said())
+            for command, lines in (("set_up", [""]), ("reset", [""])):
+                with self.subTest(command=command):
+                    self.assertEqual(getattr(self, command)(lines), 1, self.said())
                     self.assert_told_and_untouched(aside, before)
 
     def test_nothing_is_said_when_there_is_none(self):
@@ -611,119 +647,104 @@ class TestASetAsideOldOne(ResetBase):
 class TestFromAnotherTerminal(ResetBase):
     """The user never passes a path or sets a variable."""
 
-    def test_the_recorded_gui_is_reset_with_its_own_settings(self):
+    def test_it_is_reset_and_the_new_ones_records_are_beside_it(self):
         old = self.make_gui()
+        old_records = self.gui_records()
         with self.other_shell():
             environment = dict(os.environ)
             self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 0, self.said())
-            self.assertEqual(dict(os.environ), environment)                       # and the shell's own are back
+            self.assertEqual(dict(os.environ), environment)
         self.assertIn(self.path, self.said())
         self.assertNotEqual(identity(self.path), old)
-        self.assertFalse(os.path.exists(os.path.join(self.other, "xdg")))
-        self.assertFalse(os.path.exists(os.path.join(self.other, "home")))
-        self.assertEqual(gui_record.read(), (self.path, self.anchor, identity(self.path)))
-        # the machine's record about the new luggage is where the server looks
+        self.assert_the_other_shells_places_unused()
+        self.assertFalse(os.path.lexists(self.anchor))
+        self.assertEqual(len(self.gui_records()), len(old_records) + 1)             # the old one's and the new one's
         self.assertTrue(os.path.exists(gui_setup._rollback_detector_path_for(identity(self.path))))
 
-    def test_the_shells_own_settings_do_not_decide_where_local_records_go(self):
-        with unittest.mock.patch.dict(os.environ):
-            del os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"]                            # a server with no such setting
-            self.make_gui()
-        shells_anchor = os.path.join(self.other, "anchor")
-        with self.other_shell(anchor=shells_anchor):
-            self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 0, self.said())
-        self.assertFalse(os.path.exists(shells_anchor))
-        local = [name for name in os.listdir(os.path.dirname(self.path)) if name.startswith("rollback-detector-")]
-        self.assertEqual(len(local), 2, local)                                    # the old one's and the new one's
-
     def test_a_tpm_gui_set_up_from_there_opens_for_the_server(self):
-        with unittest.mock.patch.dict(os.environ):
-            del os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"]
-            self.make_gui()
         with self.other_shell():
-            self.assertEqual(self.reset(["RESET", "tpm-machine", "HARDWARE"]), 0, self.said())
-        with unittest.mock.patch.dict(os.environ):
-            del os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"]                            # the server's environment
+            self.assertEqual(self.set_up(["tpm-machine", "HARDWARE"]), 0, self.said())
+        self.assertTrue([name for name in self.gui_records() if name.startswith("tpm-slot-")])
+        self.assert_the_other_shells_places_unused()
+        with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_ANCHOR_DIR": os.path.join(self.dir, "server's")}):
             Luggage(path=self.path, passphrase=None, try_tpm=True, try_fido2=False).close()
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "server's")))
 
-    def test_two_different_guis_are_both_shown_and_the_human_chooses(self):
-        recorded, own = self.make_gui(), self.make_gui(self.other_path, record=False)
-        for answer in ("", "0", "3", "yes", KeyboardInterrupt()):
-            with self.subTest(answer=answer), self.other_shell():
-                self.assertEqual(self.reset([answer]), 1)
-                self.assertIn(self.path, self.said())
-                self.assertIn(self.other_path, self.said())
-                self.assertIn("two different GUI setups", self.said())
-                self.assertEqual((identity(self.path), identity(self.other_path)), (recorded, own))
+    def install_made_before(self) -> str:
+        """A TPM GUI as an install with nothing out of the ordinary left it before the GUI had its own rule: the records
+        where every luggage's go with HOME the account's home directory and no XDG_CONFIG_HOME, which is the GUI's own
+        directory. It is made under another name and moved, so that only that general rule places them."""
+        draft = os.path.join(self.dir, "made elsewhere.lug")
+        with unittest.mock.patch.dict(os.environ, {"HOME": self.account}):
+            del os.environ["XDG_CONFIG_HOME"], os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"]
+            os.makedirs(self.gui_dir, mode=0o700)
+            with self.terminal(["HARDWARE"]):
+                cli._create_hardware_only_luggage(draft, "tpm", "machine", False).close()
+        self.assertNotIn(identity(draft), library._gui_luggage_ids)
+        os.rename(draft, self.path)
+        os.chmod(self.path, 0o600)
+        return identity(self.path)
+
+    def test_the_records_of_an_install_made_before_are_used_as_they_are(self):
+        self.install_made_before()
+        records = self.gui_records()
+        self.assertEqual(sorted(name.rsplit("-", 1)[0] for name in records if name.endswith(".json")),
+                         ["rollback-detector", "tpm-slot"])
+        record = os.path.join(self.gui_dir, "gui-location.json")           # what that version also left there
+        with open(record, "w") as handle:
+            handle.write('{"version": 1, "webui_path": "/elsewhere/cryptoluggage/webui.lug"}')
+        left = contents(record)
         with self.other_shell():
-            self.assertEqual(self.reset(["2", "RESET", "none", "OPEN"]), 0, self.said())
-        self.assertEqual(identity(self.path), recorded)
-        self.assertNotEqual(identity(self.other_path), own)
-        self.assertEqual(gui_record.read().webui_path, self.other_path)
+            with Luggage(path=self.path, passphrase=None, try_tpm=True, try_fido2=False) as luggage:
+                self.assertIsNotNone(luggage.rollback_check_at_open["recorded_generation"])
+                self.assertFalse(luggage.rollback_check_at_open["rollback_detected"])
+            self.assertTrue(Luggage.inspect(self.path)["rollback_record_present"])
+            with self.terminal():                                           # asks nothing
+                self.assertIn("checked: it opens", gui_setup.check_gui_opens(self.path))
+            app = web.App(port=0, root=self.dir, log=io.StringIO())
+            self.addCleanup(app.shutdown)
+            status, reply = app.gate_auto()
+            self.assertEqual((status, reply["result"]["opened"]), (200, True), reply)
+            app.shutdown()
+        self.assert_the_other_shells_places_unused()
+        self.assertEqual(sorted(self.gui_records()), records)
+        self.assertEqual(contents(record), left)
 
-    def test_a_record_with_no_file_any_more_makes_the_human_choose(self):
-        self.make_gui()
-        own = self.make_gui(self.other_path, record=False)
-        os.remove(self.path)
+    def test_a_setup_elsewhere_and_an_old_record_naming_it_are_never_touched(self):
+        elsewhere = os.path.join(self.config, "cryptoluggage")             # where this shell's settings once led
+        os.makedirs(elsewhere)
+        for name in ("webui.lug", "manager.lug"):
+            with open(os.path.join(elsewhere, name), "wb") as handle:
+                handle.write(b"another setup: " + name.encode())
+        os.makedirs(self.gui_dir, mode=0o700)
+        record = os.path.join(self.gui_dir, "gui-location.json")
+        with open(record, "w") as handle:
+            json.dump({"version": 1, "webui_path": os.path.join(elsewhere, "webui.lug")}, handle)
+        before, left = snapshot(elsewhere), contents(record)
+        self.assertEqual(self.set_up(["none", "OPEN"]), 0, self.said())
+        self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 0, self.said())
+        app = web.App(port=0, root=self.dir, log=io.StringIO())
+        self.addCleanup(app.shutdown)
+        app.gate_state()
+        self.assertEqual(app.webui_path, self.path)
+        self.assertEqual((snapshot(elsewhere), contents(record)), (before, left))
+
+    def test_an_old_manager_lug_at_the_place_is_renamed_and_then_is_the_setup(self):
+        old_id = self.make_gui()
+        os.rename(self.path, os.path.join(self.gui_dir, "manager.lug"))
         with self.other_shell():
-            self.assertEqual(self.reset([""]), 1)
-        self.assertIn("out of date", self.said())
-        self.assertIn(self.path, self.said())
-        self.assertIn("there is no file there", self.said())
-        self.assertIn(self.other_path, self.said())
-        self.assertEqual(identity(self.other_path), own)
-
-    def test_with_no_file_anywhere_the_human_still_chooses_where(self):
-        gui_setup.record_location(self.path, None)              # as the server leaves it after "Reset GUI" in the page
-        os.makedirs(os.path.dirname(self.path))
-        with self.other_shell():
-            self.assertEqual(self.reset(["1", "none", "OPEN"]), 0, self.said())
-        self.assertTrue(os.path.exists(self.path))
-        self.assertFalse(os.path.exists(self.other_path))
-
-    def test_a_replaced_file_on_record_is_pointed_out(self):
-        self.make_gui()
-        os.remove(self.path)
-        replaced = self.make_gui(record=False)
-        self.assertEqual(self.reset([""]), 1)
-        self.assertIn("it has been replaced since", self.said())
-        self.assertEqual(identity(self.path), replaced)
-        with self.other_shell():                                    # and with a second place: the human chooses
-            self.assertEqual(self.reset([""]), 1)
-        self.assertIn("out of date", self.said())
-        self.assertIn("not the one that was recorded", self.said())
-        self.assertEqual(identity(self.path), replaced)
-
-    def test_without_a_record_the_accounts_default_is_found_and_two_are_a_choice(self):
-        account_path = os.path.join(self.account, ".config", "cryptoluggage", "webui.lug")
-        old = self.make_gui(account_path, record=False)
-        with self.other_shell():
-            self.assertEqual(self.reset(["no"]), 1)
-        self.assertIn(account_path, self.said())
-        own = self.make_gui(self.other_path, record=False)
-        with self.other_shell():
-            self.assertEqual(self.reset([""]), 1)
-        self.assertIn("no record", self.said())
-        self.assertIn(account_path, self.said())
-        self.assertIn(self.other_path, self.said())
-        self.assertEqual((identity(account_path), identity(self.other_path)), (old, own))
-
-    def test_a_linked_configuration_directory_is_the_same_place_and_its_real_name_is_shown(self):
-        self.make_gui()
-        link = os.path.join(self.dir, "link")
-        os.symlink(self.config, link)
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": link}):
-            self.assertEqual(self.reset([""]), 1)
-        self.assertNotIn("Which one", " ".join(self.asked))
-        gui_setup.record_location(os.path.join(link, "cryptoluggage", "webui.lug"), identity(self.path))
-        with self.other_shell():
-            self.assertEqual(self.reset([""]), 1)
-        self.assertIn(f"which is really {self.path}", self.said())
+            self.assertEqual(self.set_up(), 1)
+            self.assertIn("set up already", self.said())
+            self.assertEqual((identity(self.path), self.gui_listing()), (old_id, ["webui.lug"]))
+            os.rename(self.path, os.path.join(self.gui_dir, "manager.lug"))
+            self.assertEqual(self.reset(["RESET", "none", "OPEN"]), 0, self.said())
+        self.assertNotEqual(identity(self.path), old_id)
+        self.assertEqual(self.gui_listing(), ["webui.lug"])
 
 
-class TestATamperedRecord(ResetBase):
-    """The record is a hint: whatever it says, only a file at a GUI's place that reads as a Luggage can be removed, after
-    its full path was shown and the word typed."""
+class TestWhatIsAtThePlace(ResetBase):
+    """Only a file at the GUI's place that reads as a Luggage can be removed, after its full path was shown and the word
+    typed."""
 
     def setUp(self):
         super().setUp()
@@ -731,243 +752,46 @@ class TestATamperedRecord(ResetBase):
         Luggage.create_new(path=self.vault, passphrase=bytearray(b"a vault passphrase 1 2")).close()
         self.vault_bytes = contents(self.vault)
 
-    def record(self, **changes):
-        content = {"version": 1, "webui_path": self.path, "anchor_dir": None, "luggage_id": None}
-        content.update(changes)
-        self.put_record(content)
-
-    def assert_unusable(self):
-        with self.assertRaises(gui_record.RecordError):
-            gui_record.read()
-        old = self.make_gui(record=False)
-        self.assertEqual(self.reset([""]), 1)                       # the shell's own, after the typed word only
-        self.assertIn("cannot be used", self.said())
-        self.assertIn(f"\n  {self.path}\n", self.said())
-        self.assertEqual(identity(self.path), old)
-        self.assertEqual(contents(self.vault), self.vault_bytes)
-
-    def test_a_path_that_is_no_gui_place(self):
-        for bad in (self.vault, "cryptoluggage/webui.lug", "/x/other/webui.lug", "/x/cryptoluggage/vault.lug",
-                    "/x/cryptoluggage/webui.lug/..", "/x/\x1b[2Jcryptoluggage/cryptoluggage/webui.lug", 7, None, ""):
-            with self.subTest(bad=bad):
-                self.record(webui_path=bad)
-                with self.assertRaises(gui_record.RecordError):
-                    gui_record.read()
-        self.record(webui_path=self.vault)
-        self.assert_unusable()
-
-    def test_other_bad_content(self):
-        for content in ("", "not json", "[]", "{}", json.dumps({"version": 2}), "[" * 100000,
-                        json.dumps({"version": 1, "webui_path": self.path, "anchor_dir": "relative"}),
-                        json.dumps({"version": 1, "webui_path": self.path, "luggage_id": ["x"]}),
-                        json.dumps({"version": 1, "webui_path": self.path, "pad": "x" * 70000})):
-            with self.subTest(content=content[:60]):
-                self.put_record(content)
-                with self.assertRaises(gui_record.RecordError):
-                    gui_record.read()
-
-    def test_a_record_that_others_may_write_to_or_that_is_a_link(self):
-        self.record()
-        os.chmod(gui_record.record_path(), 0o620)
-        with self.assertRaisesRegex(gui_record.RecordError, "others may write"):
-            gui_record.read()
-        os.remove(gui_record.record_path())
-        elsewhere = os.path.join(self.dir, "elsewhere.json")
-        with open(elsewhere, "w") as handle:
-            json.dump({"version": 1, "webui_path": self.path}, handle)
-        os.symlink(elsewhere, gui_record.record_path())
-        with self.assertRaisesRegex(gui_record.RecordError, "not a regular file"):
-            gui_record.read()
-        # writing replaces the link, and never writes through it
-        before = contents(elsewhere)
-        gui_setup.record_location(self.path, None)
-        self.assertEqual(contents(elsewhere), before)
-        self.assertFalse(os.path.islink(gui_record.record_path()))
-        self.assertEqual(stat.S_IMODE(os.stat(gui_record.record_path()).st_mode), 0o600)
-
-    def test_a_fifo_as_the_record_does_not_block(self):
-        os.makedirs(os.path.dirname(gui_record.record_path()))
-        os.mkfifo(gui_record.record_path())
-        self.assert_unusable()
-
-    def test_a_gui_place_that_is_a_link_to_a_vault(self):
-        planted = os.path.join(self.dir, "planted", "cryptoluggage", "webui.lug")
-        os.makedirs(os.path.dirname(planted))
-        os.symlink(self.vault, planted)
-        self.record(webui_path=planted)
+    def test_a_link_to_a_vault_is_left(self):
+        os.makedirs(self.gui_dir)
+        os.symlink(self.vault, self.path)
         with self.other_shell():
             self.assertEqual(self.reset(), 1)
-        self.assertIn(f"removes nothing here: {planted} is a symbolic link", self.said())
-        self.assertTrue(os.path.islink(planted))
+        self.assertIn(f"removes nothing here: {self.path} is a symbolic link", self.said())
+        self.assertTrue(os.path.islink(self.path))
         self.assertEqual(contents(self.vault), self.vault_bytes)
-        own = self.make_gui(record=False)                           # and with a second one: the human chooses
-        self.assertEqual(self.reset([""]), 1)
-        self.assertIn("what is there is a symbolic link", self.said())
-        self.assertEqual(self.reset(["1"]), 1)
-        self.assertIn("removes nothing here", self.said())
-        self.assertTrue(os.path.islink(planted))
-        self.assertEqual((contents(self.vault), identity(self.path)), (self.vault_bytes, own))
 
-    def test_a_gui_place_reached_through_a_linked_directory_shows_where_it_leads(self):
+    def test_reached_through_a_linked_directory_it_shows_where_that_leads_and_needs_the_word(self):
         real = os.path.join(self.dir, "documents")
         os.makedirs(real)
         shutil.copyfile(self.vault, os.path.join(real, "webui.lug"))
-        planted = os.path.join(self.dir, "planted", "cryptoluggage")
-        os.makedirs(os.path.dirname(planted))
-        os.symlink(real, planted)
-        self.record(webui_path=os.path.join(planted, "webui.lug"))
-        with self.other_shell():
-            self.assertEqual(self.reset([""]), 1)                   # the word is not typed
+        os.makedirs(os.path.dirname(self.gui_dir))
+        os.symlink(real, self.gui_dir)
+        self.assertEqual(self.reset([""]), 1)                       # the word is not typed
         self.assertIn(f"(which is really {os.path.join(real, 'webui.lug')})", self.said())
         self.assertEqual(contents(os.path.join(real, "webui.lug")), self.vault_bytes)
 
-    def test_the_record_cannot_choose_without_the_word(self):
-        other = self.make_gui(self.other_path, record=False)
-        self.record(webui_path=self.other_path, luggage_id=other)
-        self.assertEqual(self.reset([""]), 1)                       # the shell's default does not exist: still asks
-        self.assertIn(f"\n  {self.other_path}\n", self.said())
-        self.assertEqual(identity(self.other_path), other)
-
-
-class TestSetUpFindsTheGui(ResetBase):
-    def test_an_existing_one_elsewhere_is_named_and_reset_is_suggested(self):
-        old = self.make_gui()
+    def test_a_linked_directory_is_the_same_place_for_the_records(self):
+        real = os.path.join(self.dir, "dotfiles")
+        os.makedirs(real, mode=0o700)
+        os.makedirs(os.path.dirname(self.gui_dir))
+        os.symlink(real, self.gui_dir)
         with self.other_shell():
-            self.assertEqual(self.set_up(), 1)
-        self.assertIn(self.path, self.said())
-        self.assertIn("cl gui reset", self.said())
-        self.assertEqual(identity(self.path), old)
-        self.assertFalse(os.path.exists(self.other_path))
-
-    def test_two_existing_ones_are_both_named_and_nothing_is_asked(self):
-        self.make_gui()
-        self.make_gui(self.other_path, record=False)
-        with self.other_shell():
-            self.assertEqual(self.set_up(), 1)
-        self.assertIn(self.path, self.said())
-        self.assertIn(self.other_path, self.said())
-
-    def test_after_the_page_reset_it_from_another_terminal_the_human_chooses_where(self):
-        gui_setup.record_location(self.path, None)
-        with self.other_shell():
-            self.assertEqual(self.set_up([""]), 1)
-            self.assertIn(self.path, self.said())
-            self.assertIn(self.other_path, self.said())
-            self.assertFalse(os.path.exists(self.path) or os.path.exists(self.other_path))
-            self.assertEqual(self.set_up(["1", "none", "OPEN"]), 0, self.said())
-        self.assertTrue(os.path.exists(self.path))
-        self.assertFalse(os.path.exists(self.other_path))
-
-    def test_where_the_record_and_the_shell_agree_nothing_is_asked(self):
-        gui_setup.record_location(self.path, None)
-        self.assertEqual(self.set_up(["none", "OPEN"]), 0, self.said())
-        self.assertEqual(gui_record.read().luggage_id, identity(self.path))
-
-    def test_a_record_that_cannot_be_written_is_said_and_nothing_else_fails(self):
-        with unittest.mock.patch.object(gui_record.tempfile, "mkstemp", side_effect=PermissionError(13, "no")), \
-                contextlib.redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.set_up(["none", "OPEN"]), 0, self.said())
-        self.assertIn("could not be put on record", errors.getvalue())
-        self.assertTrue(os.path.exists(self.path))
-
-
-class TestWhatTheServerPutsOnRecord(ResetBase):
-    def app(self, path=None):
-        app = web.App(port=0, webui_path=path or self.path, root=self.dir, log=io.StringIO())
-        self.addCleanup(app.shutdown)
-        return app
-
-    def test_an_app_without_a_port_records_nothing(self):
-        self.make_gui(record=False)
-        self.app().gate_state()
-        self.assertIsNone(gui_record.read())
-
-    def test_a_serving_one_keeps_the_record_current(self):
-        first = self.make_gui(record=False)
-        app = self.app()
-        app.records_location = True
-        app.gate_state()
-        self.assertEqual(gui_record.read(), (self.path, self.anchor, first))
-        written = os.stat(gui_record.record_path()).st_ino
-        app.gate_state()
-        self.assertEqual(os.stat(gui_record.record_path()).st_ino, written)      # unchanged: not written again
-        os.remove(self.path)
-        app.gate_state()
-        self.assertEqual(gui_record.read(), (self.path, self.anchor, None))
-        second = self.make_gui(record=False)
-        app.gate_state()
-        self.assertEqual(gui_record.read().luggage_id, second)
-        gui_setup.record_location(self.other_path, None)                          # another one ran meanwhile
-        app.gate_state()                                                          # this one's page is looked at
-        self.assertEqual(gui_record.read().webui_path, self.path)
-
-    def test_a_record_that_cannot_be_written_is_said_once_for_each_error_not_at_every_request(self):
-        self.make_gui(record=False)
-        apps = [self.app(), self.app()]
-        for app in apps:
-            app.records_location = True
-
-        def requests(app, error) -> int:
-            """How many notes five requests print when writing the record fails with `error`."""
-            def failing(**kwargs):                          # as the real one: with the new name of this draft
-                raise OSError(error.errno, error.strerror, os.path.join(kwargs["dir"], os.urandom(8).hex()))
-            errors = io.StringIO()
-            with unittest.mock.patch.object(gui_record.tempfile, "mkstemp", failing), \
-                    contextlib.redirect_stderr(errors):
-                for _ in range(5):
-                    app.gate_state()
-            return errors.getvalue().count("could not be put on record")
-        denied, full = PermissionError(13, "no"), OSError(28, "No space left")
-        self.assertEqual(requests(apps[0], denied), 1)
-        self.assertEqual(requests(apps[0], full), 1)
-        self.assertEqual(requests(apps[0], denied), 0)
-        self.assertEqual(requests(apps[1], denied), 1)              # another server says it itself
-
-    def run_gui(self, server_error=None, interactive=False):
-        class Server:
-            def __init__(self, app):
-                if server_error is not None:
-                    raise server_error
-                self.app = app
-
-            def serve_forever(self):
-                raise KeyboardInterrupt
-
-            def server_close(self):
-                pass
-        with self.terminal(interactive=interactive), contextlib.redirect_stderr(io.StringIO()), \
-                unittest.mock.patch.object(web, "WebServer", Server):
-            return web.main(["--no-browser", "--no-tray"], port=tw.free_port())
-
-    def test_cl_gui_records_what_it_serves(self):
-        old = self.make_gui(record=False)
-        self.assertEqual(self.run_gui(), 0)
-        self.assertEqual(gui_record.read(), (self.path, self.anchor, old))
-
-    def test_a_cl_gui_that_gets_no_port_records_nothing_over_the_running_ones(self):
-        other = self.make_gui(self.other_path)                        # the one that is running
-        self.make_gui(record=False)
-        self.assertEqual(self.run_gui(OSError(98, "in use")), 1)
-        self.assertEqual(gui_record.read().luggage_id, other)
-
-    def test_a_service_with_nothing_set_up_records_where_it_looks(self):
-        self.assertEqual(self.run_gui(), gui_setup.EXIT_NO_GUI)
-        self.assertEqual(gui_record.read(), (self.path, self.anchor, None))
-
-    def test_but_not_over_a_record_of_a_gui_that_is_there(self):
-        other = self.make_gui(self.other_path)
-        self.assertEqual(self.run_gui(), gui_setup.EXIT_NO_GUI)
-        self.assertEqual(gui_record.read().luggage_id, other)
+            self.assertEqual(self.set_up(["tpm-machine", "HARDWARE"]), 0, self.said())
+            Luggage(path=os.path.join(real, "webui.lug"), passphrase=None, try_tpm=True, try_fido2=False).close()
+        self.assert_the_other_shells_places_unused()
 
 
 class TestAgainstARunningServer(tw.Base):
     """The real command in a real pseudo-terminal, while the server runs: from another directory, with another HOME,
     XDG_CONFIG_HOME and virtual environment than the server's, and no path or variable given."""
 
-    # `cl gui reset` as typed, with the smallest Argon2id cost (the default takes 2 GiB)
+    # `cl gui reset` as typed, with the smallest Argon2id cost (the default takes 2 GiB). It first makes sure that the
+    # GUI it is about to remove is the scratch one.
     RUNNER = """
-import sys
-from cryptoluggage import Luggage
+import os, sys
+from cryptoluggage import Luggage, gui_place
+assert gui_place.luggage_path() == os.environ["CL_TEST_EXPECTED_GUI"], "not the scratch GUI: nothing is run"
 Luggage.create_new = classmethod(lambda cls, path, passphrase, **kw: cls._create_new_for_tests(
     path=path, passphrase=passphrase, argon2_memory_cost_kib=8192, argon2_time_cost=1, argon2_parallelism=1))
 sys.argv = ["cl", "gui", "reset"]
@@ -976,20 +800,16 @@ __main__()
 """
 
     def setUp(self):
-        account = unittest.mock.patch.dict(os.environ, {})
-        account.start()
-        self.addCleanup(account.stop)
-        super().setUp()
-        os.environ["CRYPTOLUGGAGE_TEST_ACCOUNT_HOME"] = os.path.join(self.dir, "account")
-        self.app.records_location = True
+        super().setUp()                 # its GUI is at the one place of its own scratch account home
         self.other = os.path.join(self.dir, "other")
         os.makedirs(os.path.join(self.other, "cwd"))
 
     def environment(self):
-        environment = {key: value for key, value in os.environ.items()
-                       if key not in ("CRYPTOLUGGAGE_ANCHOR_DIR", "CRYPTOLUGGAGE_RUNTIME_DIR")}
+        environment = {key: value for key, value in os.environ.items() if key != "CRYPTOLUGGAGE_RUNTIME_DIR"}
         environment.update(
+            CL_TEST_EXPECTED_GUI=self.webui_path,
             HOME=os.path.join(self.other, "home"), XDG_CONFIG_HOME=os.path.join(self.other, "xdg"),
+            CRYPTOLUGGAGE_ANCHOR_DIR=os.path.join(self.other, "anchor"),
             VIRTUAL_ENV=os.path.join(self.other, "venv"), CRYPTOLUGGAGE_NO_UPDATE_CHECK="1",
             PROMPT_TOOLKIT_NO_CPR="1", TERM="xterm", COLUMNS="200",
             PYTHONPATH=isolated_env.child_pythonpath(*os.environ["PYTHONPATH"].split(os.pathsep),
@@ -1045,8 +865,7 @@ __main__()
         self.assertEqual((status, unanswered), (0, []), output)
         self.assertIn(self.webui_path, output.replace("\r\n", ""))
         self.assertNotEqual(identity(self.webui_path), old)
-        self.assertFalse(os.path.exists(os.path.join(self.other, "xdg")))
-        self.assertEqual(os.listdir(os.path.join(self.other, "cwd")), [])
+        self.assertEqual((os.listdir(self.other), os.listdir(os.path.join(self.other, "cwd"))), (["cwd"], []))
         state = self.get("/api/gate/state")[1]["result"]
         self.assertEqual((state["state"], state["retry_after"]), ("locked", 0))
         reply = self.post("/api/gate/try_empty", {}, token=None)[1]

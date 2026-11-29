@@ -77,13 +77,16 @@ class Base(unittest.TestCase):
         patch = unittest.mock.patch.object(Luggage, "create_new", side_effect=_fast_create_new)
         patch.start()
         self.addCleanup(patch.stop)
+        account = os.path.join(self.dir, "account")                # the account's home directory: scratch
         env = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_TEST_ACCOUNT_HOME": account,
             "CRYPTOLUGGAGE_RUNTIME_DIR": self.dir, "CRYPTOLUGGAGE_NO_TPM": "1",
             "XDG_STATE_HOME": os.path.join(self.dir, "state"), "XDG_DATA_HOME": os.path.join(self.dir, "data")})
         env.start()
         self.addCleanup(env.stop)
         self.clock = FakeClock()
-        self.webui_path = os.path.join(self.dir, "cfg", "cryptoluggage", "webui.lug")
+        self.webui_path = os.path.join(account, ".config", "cryptoluggage", "webui.lug")
+        self.assertEqual(web.default_webui_path(), self.webui_path)    # before anything is made there
         self.root = os.path.join(self.dir, "work")
         os.makedirs(self.root)
         self.start()
@@ -756,18 +759,18 @@ class TestSessionAndRecents(Base):
         self.assertEqual(open(victim).read(), "keep me")
 
     def test_an_old_manager_lug_is_renamed_to_webui_lug(self):
-        config = os.path.join(self.dir, "oldcfg")
-        os.makedirs(os.path.join(config, "cryptoluggage"))
-        old = os.path.join(config, "cryptoluggage", "manager.lug")
+        old = os.path.join(os.path.dirname(self.webui_path), "manager.lug")
+        self.ok("/api/session.lock")
+        os.remove(self.webui_path)                  # an install from before the rename has only the old name
         with open(old, "wb") as f:
             f.write(b"stand-in for an existing luggage")
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": config}):
+        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.dir, "elsewhere")}):
             app = web.App(port=free_port(), root=self.root, clock=self.clock, log=io.StringIO())
             self.addCleanup(app.shutdown)
-        new = os.path.join(config, "cryptoluggage", "webui.lug")
-        self.assertEqual(app.webui_path, new)
+        self.assertEqual(app.webui_path, self.webui_path)
         self.assertFalse(os.path.exists(old))
-        self.assertEqual(open(new, "rb").read(), b"stand-in for an existing luggage")
+        with open(self.webui_path, "rb") as f:
+            self.assertEqual(f.read(), b"stand-in for an existing luggage")
 
     def test_choose_file_uses_the_system_chooser_and_reports_cancel(self):
         chosen = os.path.join(self.root, "a.lug")

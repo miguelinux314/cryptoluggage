@@ -53,6 +53,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hmac import HMAC
 from portalocker.exceptions import AlreadyLocked
 
+from . import gui_place
 from . import model
 
 # A passphrase can be a plain str (as always), or an already-bytes-like buffer (bytes/
@@ -1353,11 +1354,27 @@ class LuggageParams:
 # wants it there anyway; nothing above still assumes it is unreachable to a sync-capable
 # attacker, only that it is never written by cryptoluggage itself over a network/roaming path.
 
-def _local_state_dir() -> str:
-    """Honors CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a
-    non-default location) don't read/write the real per-user state directory."""
-    path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_config_dir(
-        "cryptoluggage", appauthor=False, roaming=False)
+# The identities of the web UI luggage of `cl gui` that this process has seen at its place (see gui_place): the local
+# records about it are kept beside it, whatever the environment says.
+_gui_luggage_ids = set()
+
+
+def _note_gui_luggage(path, luggage_id: "str | None") -> None:
+    """Called with a file's path and public identity before any local record about it is looked for."""
+    if luggage_id and gui_place.holds(path):
+        _gui_luggage_ids.add(luggage_id)
+
+
+def _local_state_dir(luggage_id: str = None) -> str:
+    """The directory of the local records about the luggage `luggage_id`. For the web UI luggage it is that luggage's
+    own directory (see gui_place), which no environment variable moves. For every other one it honors
+    CRYPTOLUGGAGE_ANCHOR_DIR when set, so tests (and anyone who deliberately wants a non-default location) don't
+    read/write the real per-user state directory."""
+    if luggage_id in _gui_luggage_ids:
+        path = gui_place.directory()
+    else:
+        path = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or platformdirs.user_config_dir(
+            "cryptoluggage", appauthor=False, roaming=False)
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -1456,7 +1473,7 @@ def _rollback_detector_path_for(luggage_id: str) -> str:
     # unauthenticated plaintext params - hashed via _luggage_id_filename_token regardless,
     # since a 5184-char format_version 2 luggage_id would overflow a filename raw.
     return os.path.join(
-        _local_state_dir(), f"rollback-detector-{_luggage_id_filename_token(luggage_id)}.json")
+        _local_state_dir(luggage_id), f"rollback-detector-{_luggage_id_filename_token(luggage_id)}.json")
 
 
 def _file_sha256(path: str) -> str:
@@ -6865,6 +6882,7 @@ class Luggage:
                 info["argon2_parallelism"] = params.argon2_parallelism
             if params.format_version >= 2:
                 info["luggage_id"] = params.luggage_id
+                _note_gui_luggage(path, params.luggage_id)
                 info["rollback_record_present"] = (
                     params.luggage_id is not None
                     and os.path.exists(_rollback_detector_path_for(params.luggage_id)))
@@ -7176,6 +7194,7 @@ class Luggage:
         self._unlocked_slot_type = None
         if self.params.format_version == 2:
             _refuse_non_identity_luggage_id(self.params)
+            _note_gui_luggage(self.path, self.params.luggage_id)
             factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
             # Order: passphrase first when supplied (an API caller who typed one never pays for a
             # TPM subprocess/RPC or a blocking hardware touch unless it turns out to be wrong),

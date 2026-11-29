@@ -292,7 +292,7 @@ def _auth_secret_path(luggage_id: str, session: bool, create: bool):
         if base is None:
             return None
     else:
-        base = _local_state_dir()
+        base = _local_state_dir(luggage_id)
     return os.path.join(base, f"tpm-slot-{_luggage_id_filename_token(luggage_id)}.json")
 
 

@@ -30,7 +30,9 @@ flowchart TD
 | `invalid` | the record verifies and reports a **higher** generation than the file | stops; type `ACCEPT` (API: `accept_rollback=True`) |
 
 - **Where**: your OS's local per-user config directory (`$XDG_CONFIG_HOME` on Linux), keyed by `luggage_id`, never
-  by path. *Local*, not roaming: a synced record could itself be rolled back.
+  by path. *Local*, not roaming: a synced record could itself be rolled back. The one exception is the
+  [web interface's own luggage](../using/gui.md#setting-it-up): its records stay beside it, whatever the environment
+  says.
 - **Updated** at open time and after a re-key, not on every write.
 - **Honest scope**: a local trust anchor, not a cryptographic guarantee. It can only warn if *this machine* has seen
   a newer generation, and it needs the state directory to be outside whatever storage the attacker reaches.

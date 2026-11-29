@@ -31,6 +31,7 @@ from cryptoluggage.fido2_keyslot import Fido2Factor
 
 PASS = "a gui passphrase 1 two three"
 PIN = "1234"
+LOCAL_RECORDS = ("rollback-detector-", "tpm-slot-")        # the machine's records: for the GUI, beside its luggage
 
 
 def cheap_create_new(path, passphrase, **kwargs):
@@ -63,17 +64,19 @@ class SetupBase(test_tpmd.FakeTpmTestCase):
         super().setUp()
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-gui-setup-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.config = os.path.join(self.dir, "con fig's")
-        self.path = os.path.join(self.config, "cryptoluggage", "webui.lug")
-        self.anchor = os.path.join(self.dir, "anchor")
+        self.account = os.path.join(self.dir, "account")          # the account's home directory: the GUI is under it
+        self.gui_dir = os.path.join(self.account, ".config", "cryptoluggage")
+        self.path = os.path.join(self.gui_dir, "webui.lug")
+        self.config = os.path.join(self.dir, "con fig's")         # this shell's XDG_CONFIG_HOME: the GUI ignores it
+        self.anchor = os.path.join(self.dir, "anchor")            # where the records about other luggages go
         os.makedirs(os.path.join(self.dir, "run"), mode=0o700)
-        self.account = os.path.join(self.dir, "account")          # where the record of the GUI's place goes
         env = unittest.mock.patch.dict(os.environ, {
             "CRYPTOLUGGAGE_TEST_ACCOUNT_HOME": self.account,
             "XDG_CONFIG_HOME": self.config, "CRYPTOLUGGAGE_ANCHOR_DIR": self.anchor,
             "CRYPTOLUGGAGE_RUNTIME_DIR": os.path.join(self.dir, "run"), "CRYPTOLUGGAGE_NO_TPM": ""})
         env.start()
         self.addCleanup(env.stop)
+        self.assertEqual(web.default_webui_path(), self.path)       # the scratch one, before anything is made
         patch = unittest.mock.patch.object(Luggage, "create_new", side_effect=cheap_create_new)
         patch.start()
         self.addCleanup(patch.stop)
@@ -118,9 +121,16 @@ class SetupBase(test_tpmd.FakeTpmTestCase):
         with self.terminal(lines, secrets):
             return gui_setup.create_gui_luggage(self.path)
 
+    def gui_listing(self):
+        """What is in the GUI's directory, apart from the machine's records."""
+        return sorted(name for name in os.listdir(self.gui_dir) if not name.startswith(LOCAL_RECORDS))
+
+    def gui_records(self):
+        return sorted(name for name in os.listdir(self.gui_dir) if name.startswith(LOCAL_RECORDS))
+
     def assert_nothing_left(self):
-        self.assertFalse(os.path.lexists(self.config), snapshot(self.dir))
-        self.assertEqual(os.listdir(self.anchor) if os.path.isdir(self.anchor) else [], [])
+        for place in (self.account, self.config, self.anchor):
+            self.assertFalse(os.path.lexists(place), snapshot(self.dir))
 
     def opens_with(self, passphrase):
         Luggage(path=self.path, passphrase=bytearray(passphrase.encode()), try_fido2=False, try_tpm=False).close()
@@ -128,8 +138,9 @@ class SetupBase(test_tpmd.FakeTpmTestCase):
     def assert_private_and_alone(self):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.path)).st_mode), 0o700)
-        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["webui.lug"])       # no draft left over
+        self.assertEqual(self.gui_listing(), ["webui.lug"])                           # no draft left over
         self.assertEqual(os.lstat(self.path).st_nlink, 1)
+        self.assertFalse(os.path.lexists(self.anchor))                # its records are beside it, nowhere else
 
 
 class TestKinds(SetupBase):
@@ -300,8 +311,8 @@ class TestNothingIsOverwritten(SetupBase):
                         with unittest.mock.patch.object(gui_setup, "publish_new", side_effect=publish):
                             with self.assertRaisesRegex(gui_setup.SetupError, "never overwritten"):
                                 self.create(["password"], [PASS, PASS])
-                    self.assertEqual(self.place()[1], planted["is"])
-                    self.assertEqual(os.listdir(self.anchor), [])
+                    self.assertEqual(self.place()[1], planted["is"])  # (it also finds no record left beside it)
+                    self.assertFalse(os.path.lexists(self.anchor))
                     self.clear()
 
     def test_without_hard_links_the_file_is_created_exclusively(self):
@@ -363,7 +374,7 @@ class TestNothingIsOverwritten(SetupBase):
     def assert_directory_and_records_empty(self):
         """assert_nothing_left for this class, whose set-up made the (empty) directory itself."""
         self.assertEqual(os.listdir(os.path.dirname(self.path)), [])
-        self.assertEqual(os.listdir(self.anchor) if os.path.isdir(self.anchor) else [], [])
+        self.assertFalse(os.path.lexists(self.anchor))
 
     def test_whoever_may_have_to_undo_it_is_told_before_it_is_published(self):
         seen = []
@@ -396,10 +407,10 @@ class TestNothingIsOverwritten(SetupBase):
             with self.subTest(suffix=suffix):
                 with open(self.path + suffix, "wb") as handle:
                     handle.write(b"left over")
-                before = snapshot(self.config)
+                before = snapshot(self.gui_dir)
                 with self.assertRaisesRegex(gui_setup.SetupError, "left over"):
                     self.create([])
-                self.assertEqual(snapshot(self.config), before)
+                self.assertEqual(snapshot(self.gui_dir), before)
                 os.remove(self.path + suffix)
 
     def test_a_backup_next_to_it_is_not_touched(self):
@@ -415,9 +426,10 @@ class TestNothingIsOverwritten(SetupBase):
         created = self.create(["password"], [PASS, PASS])
         os.remove(self.path)
         tw._fast_create_new(self.path, bytearray(b"someone else's")).close()
-        before = snapshot(self.config)
+        mine = gui_setup._rollback_detector_path_for(created.luggage_id)
+        before = {name: found for name, found in snapshot(self.gui_dir).items() if name != os.path.basename(mine)}
         created.undo()
-        self.assertEqual(snapshot(self.config), before)
+        self.assertEqual(snapshot(self.gui_dir), before)               # only the records of the one it made went
 
     def test_a_loose_directory_is_tightened_and_one_of_another_user_refused(self):
         directory = os.path.dirname(self.path)
@@ -507,15 +519,13 @@ class TestGuiSetupCommand(SetupBase):
         with self.terminal(lines, secrets, interactive):
             return gui_setup.main(argv)
 
-    def test_it_sets_up_at_the_configuration_home_it_is_given(self):
+    def test_it_sets_up_at_the_one_place_whatever_the_environment_says(self):
         other = os.path.join(self.dir, "the user's other shell")
-        for argv in (["--config-home", self.config], [f"--config-home={self.config}"]):
-            with self.subTest(argv=argv):
-                with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": other}):
-                    self.assertEqual(self.run_main(argv, ["password"], [PASS, PASS]), 0, self.output.getvalue())
-                self.opens_with(PASS)
-                self.assertFalse(os.path.exists(other))
-                os.remove(self.path)
+        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": other, "HOME": other,
+                                                   "CRYPTOLUGGAGE_ANCHOR_DIR": os.path.join(other, "anchor")}):
+            self.assertEqual(self.run_main([], ["password"], [PASS, PASS]), 0, self.output.getvalue())
+        self.opens_with(PASS)
+        self.assertFalse(os.path.exists(other))
 
     def test_without_a_terminal_it_does_nothing(self):
         self.assertEqual(self.run_main([], interactive=False), 1)
@@ -524,16 +534,16 @@ class TestGuiSetupCommand(SetupBase):
 
     def test_an_existing_setup_is_never_replaced(self):
         self.create(["password"], [PASS, PASS])
-        before = snapshot(self.config)
+        before = snapshot(self.gui_dir)
         self.assertEqual(self.run_main([]), 1)
         self.assertIn("never overwritten", self.output.getvalue())
         self.assertIn("cl gui reset", self.output.getvalue())
         self.assertIn(self.path, self.output.getvalue())
         self.assertNotIn("rm ", self.output.getvalue())
-        self.assertEqual(snapshot(self.config), before)
+        self.assertEqual(snapshot(self.gui_dir), before)
 
     def test_bad_arguments(self):
-        for argv in (["--force"], ["--config-home"], ["--config-home="], ["somewhere"]):
+        for argv in (["--force"], ["--config-home", self.config], [f"--config-home={self.config}"], ["somewhere"]):
             with self.subTest(argv=argv):
                 self.assertEqual(self.run_main(argv), 2)
         self.assert_nothing_left()
@@ -638,10 +648,10 @@ class TestCheckExisting(SetupBase):
         os.makedirs(os.path.dirname(self.path))
         with open(self.path, "wb") as handle:
             handle.write(b"garbage" * 100)
-        before = snapshot(self.config)
+        before = snapshot(self.gui_dir)
         with self.assertRaises(gui_setup.SetupError):
             self.check()
-        self.assertEqual(snapshot(self.config), before)
+        self.assertEqual(snapshot(self.gui_dir), before)
 
     def test_a_passkey_only_one_is_kept_and_said_to_be_unchecked(self):
         from cryptoluggage import serve

@@ -8,10 +8,10 @@ method layer of `cl serve` (cryptoluggage/serve.py): each request becomes one `S
 Layers, outermost first:
   1. Request defences (every request): exact Host, Origin on POST, JSON content type, bounded body, fixed
      static allowlist, security headers, no CORS, no logging of bodies/params.
-  2. Gate: until the *web UI luggage* (the server's own config, `~/.config/cryptoluggage/webui.lug`, no
-     secrets in it: only the recent-luggages list) is unlocked, every endpoint except the unlock page and its API
-     answers 401. Unlock attempts are throttled server-wide. This server never creates or replaces that luggage:
-     it is set up in a terminal (cryptoluggage/gui_setup.py).
+  2. Gate: until the *web UI luggage* (the server's own config, `~/.config/cryptoluggage/webui.lug` under the account's
+     home directory, see gui_place.py; no secrets in it: only the recent-luggages list) is unlocked, every endpoint
+     except the unlock page and its API answers 401. Unlock attempts are throttled server-wide. This server never creates
+     or replaces that luggage: it is set up in a terminal (cryptoluggage/gui_setup.py).
   3. Session: one at a time, one random token (header only, never cookie/URL), idle expiry, explicit lock.
 
 A session can hold several luggages open. Each one has an opaque id that the server issues when it opens it, and every
@@ -44,7 +44,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
-from cryptoluggage import gui_setup
+from cryptoluggage import gui_place, gui_setup
 from cryptoluggage.luggage import (OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
                                    publish_new_file, _SQLITE_SIDE_SUFFIXES)
 from cryptoluggage.serve import Server, ServeError, _symlink_error
@@ -509,8 +509,10 @@ def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int =
 
 
 def default_webui_path() -> str:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "cryptoluggage", "webui.lug")
+    """The web UI luggage's one place (see gui_place), whatever the environment says.
+
+    :raises gui_place.NoAccountHome: when that cannot be told."""
+    return gui_place.luggage_path()
 
 
 def _migrate_old_name(path: str) -> None:
@@ -543,11 +545,6 @@ class App:
         # What the page shows to be typed in place of `cl`, where plain `cl` is not found. Fixed here: nothing a client
         # sends goes into it.
         self.program = gui_setup.program_to_type()
-        # True for the server of `cl gui` once it has its port: it then keeps the record of which GUI luggage it uses
-        # (see gui_record.py), which is what lets `cl gui reset` find it from any terminal.
-        self.records_location = False
-        self._record_lock = threading.Lock()
-        self._record_errors = set()      # why the record could not be written: each is said once, not per request
         self.root = os.path.abspath(root or os.getcwd())
         self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
         self.clock = clock
@@ -894,21 +891,9 @@ class App:
     def shutdown(self) -> None:
         self.lock()
 
-    def record_location(self) -> None:
-        """Puts on record that this server uses its webui_path (writes only when that would change the record)."""
-        identity = self._gui_identity
-        with self._record_lock:
-            try:
-                gui_setup.record_location(self.webui_path, identity if isinstance(identity, str) else None,
-                                          said=self._record_errors)
-            except Exception as ex:                    # never in the way of serving
-                self.debug(f"could not record where the GUI is: {type(ex).__name__}")
-
     # ---- gate ------------------------------------------------------------------------------------
     def gate_state(self) -> dict:
         self.sync_webui()
-        if self.records_location:           # also: the server whose page is being looked at is the one on record
-            self.record_location()
         exists = os.path.exists(self.webui_path)
         out = {"state": "locked" if exists else "no_gui", "version": cryptoluggage.__version__,
                "session_active": self.session_active,
@@ -2177,18 +2162,19 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     if len(paths) > 1:
         print(USAGE)
         return 2
-    app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None, server_idle=server_idle)
+    try:
+        app = App(port=port, webui_path=webui_path, initial_path=paths[0] if paths else None, server_idle=server_idle)
+    except gui_place.NoAccountHome as ex:
+        print(f"cl gui cannot start. {ex}", file=sys.stderr)
+        return gui_setup.EXIT_NO_GUI
     if not os.path.exists(app.webui_path):
         # The server never creates it, so it is set up here, before there is a port for anybody to reach.
         if not gui_setup.is_interactive():
-            # on record, so that `cl gui setup` typed in any terminal sets up the GUI where this one looks
-            gui_setup.record_location_unless_another(app.webui_path)
             print("cl gui: the GUI is not set up on this machine, and there is no terminal to set it up in. Type this "
                   f"in a terminal:\n{gui_setup.command_to_type('gui setup')}", file=sys.stderr)
             return gui_setup.EXIT_NO_GUI
         if not gui_setup.set_up_new(app.webui_path):
             return 1
-        gui_setup.record_location_unless_another(app.webui_path)
         app.sync_webui()
     try:
         httpd = WebServer(app)
@@ -2202,8 +2188,6 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
               "Close it first.")
         return 1
-    app.records_location = True                      # only now: a `cl gui` that gets no port serves no GUI
-    app.record_location()
     url = f"http://localhost:{port}/"
     print(f"cl gui listening on {url} (Ctrl+C to stop).")
     sys.stdout.flush()

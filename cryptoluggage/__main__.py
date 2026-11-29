@@ -5464,15 +5464,13 @@ def __main__():
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
             if argv[1] in ("setup", "reset"):
-                where = ("Not needed: only to name the GUI's configuration directory by hand. Without it the GUI in "
-                         "use is found by itself, also from a shell with other settings.")
                 _print_command_help_box(
-                    f"cl gui {argv[1]} [--config-home <directory>]",
+                    f"cl gui {argv[1]}",
                     "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites."
                     if argv[1] == "setup" else
                     "Remove the web interface's setup and set up a new one, from any directory. Shows what it "
                     "removes and asks for the word RESET; needs a terminal. Your luggages are not affected.",
-                    [("--config-home", where)])
+                    [])
                 sys.exit(0)
             _print_command_help_box(
                 "cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]",

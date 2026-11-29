@@ -16,7 +16,7 @@ import tempfile
 import time
 
 import cryptoluggage
-from cryptoluggage import gui_setup
+from cryptoluggage import gui_place, gui_setup
 
 UNIT_NAME = "cryptoluggage-gui.service"
 MARKER = "# Installed by `cl tray install`"
@@ -34,6 +34,8 @@ After=graphical-session.target
 
 [Service]
 Type=simple
+# not for the GUI's own setup, which has one fixed place under the account's home directory: it keeps the machine's
+# records about the other luggages the GUI opens where the shell that installed this keeps them
 Environment={environment}
 ExecStart={command}
 # it comes back whenever it exits (a crash, `kill`); it does not stop by itself when nobody uses it
@@ -89,7 +91,7 @@ def _systemctl_or_fail(*words) -> None:
 
 
 def config_home() -> str:
-    """This shell's configuration home, where the GUI's setup is."""
+    """This shell's configuration home (XDG_CONFIG_HOME)."""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.abspath(base)
 
@@ -329,6 +331,8 @@ def install(print_only: bool = False) -> int:
         if _as_root():
             raise InstallError(_ROOT_MESSAGE)
         command = service_command()
+        from cryptoluggage import web
+        gui_path = web.default_webui_path()
         path = unit_path(_manager_config_home(_user_systemd()))
         text = unit_text(command, config_home())
         run = _Installation(path)
@@ -337,12 +341,10 @@ def install(print_only: bool = False) -> int:
         run.active_before = _systemctl("is-active", UNIT_NAME).stdout.strip() == "active"
         for note in environment_notes():
             print(f"Note: {note}")
-    except InstallError as ex:
+    except (InstallError, gui_place.NoAccountHome) as ex:
         print(f"Nothing was installed. {ex}")
         return 1
 
-    from cryptoluggage import web
-    gui_path = web.default_webui_path()
     web._migrate_old_name(gui_path)
     try:
         with _Interruptible():
@@ -387,13 +389,13 @@ def install(print_only: bool = False) -> int:
 
 
 def _print_install() -> int:
+    from cryptoluggage import web
     try:
         command = service_command()
-    except InstallError as ex:
+        gui_path = web.default_webui_path()
+    except (InstallError, gui_place.NoAccountHome) as ex:
         print(f"`cl tray install` would refuse here. {ex}")
         return 1
-    from cryptoluggage import web
-    gui_path = web.default_webui_path()
     print("cl tray install would (nothing is changed now):\n"
           + (f"1. check that the GUI's setup {gui_path} opens (it is kept as it is)" if os.path.lexists(gui_path)
              else f"1. set up the GUI ({gui_path}), asking in the terminal how it is to be unlocked")
@@ -425,8 +427,11 @@ def uninstall(print_only: bool = False) -> int:
         print(f"The tray service was not uninstalled. {ex}")
         return 1
     from cryptoluggage import web
-    gui_path = web.default_webui_path()
     print(f"Stopped, disabled and removed {path}.")
+    try:
+        gui_path = web.default_webui_path()
+    except gui_place.NoAccountHome:
+        return 0
     if os.path.lexists(gui_path):
         print(f"The GUI's setup is kept ({gui_path}): `cl gui` uses it as before.")
     return 0

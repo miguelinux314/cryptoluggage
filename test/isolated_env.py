@@ -10,8 +10,9 @@ Without the second, a regular run talks to an installed cryptoluggage-tpmd and o
 security key among them. See hardware_isolation; PYTHONPATH carries it into the Python processes the tests start. A
 test that gives such a process its own PYTHONPATH must build it with child_pythonpath().
 
-Without the third, the record of where the GUI is (cryptoluggage/gui_record.py), whose place follows the account's home
-directory in the password database and not HOME, would be the developer's real one. See account_home_isolation."""
+Without the third, the web UI luggage of `cl gui` and the records about it, whose place (cryptoluggage/gui_place.py)
+follows the account's home directory in the password database and no environment variable, would be the developer's real
+ones. See account_home_isolation, which also refuses any access to the real folder."""
 import atexit
 import os
 import shutil

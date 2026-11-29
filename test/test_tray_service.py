@@ -226,7 +226,7 @@ class TestInstall(TrayBase):
         self.assert_nothing_left()
         self.assertFalse({"enable", "restart", "daemon-reload"} & set(self.systemd.verbs()))
 
-    def test_units_go_where_the_users_systemd_looks_and_the_service_finds_this_shells_setup(self):
+    def test_units_go_where_the_users_systemd_looks_and_the_gui_is_set_up_at_its_one_place(self):
         self.systemd.environment = f"HOME={self.home}\n"                     # the manager has no XDG_CONFIG_HOME
         self.assertEqual(self.install(*NEW_GUI), 0, self.output.getvalue())
         there = os.path.join(self.home, ".config", "systemd", "user", UNIT)

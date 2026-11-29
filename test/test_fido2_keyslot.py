@@ -26,6 +26,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 # Same isolation as test_hardening.py's own module-level setup: format_version 2 opens the
 # rollback detector, which writes to a real per-user config directory unless this is set -
@@ -519,7 +520,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
 
     def test_find_keyslot_for_factor_applies_the_same_postcheck(self):
         """A drifted key that _open would refuse must not be vouched for by
-        find_keyslot_for_factor either (keys --identify, the revocation re-auth guard) -
+        find_keyslot_for_factor either (keys --identify) -
         and, as a consequence, re-running key add fido on it must be able to enroll a fresh
         slot under the current state instead of refusing with 'already enrolled'."""
         password, path, luggage = self._create_luggage()

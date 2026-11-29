@@ -32,6 +32,7 @@
 
 - Structured secrets and an encrypted file tree, one file to back up.
 - Several independent ways in: passphrase, FIDO2 key, TPM. Any one unlocks.
+- An open vault allows key changes without re-authentication (add, remove, change the passphrase): do not leave one unattended.
 - Safe at rest: someone holding every copy of your vaults gets nothing of value, now or against a quantum computer.
 - Scriptable: every command also works one-shot, `cl secret cat vault.lug github`.
 

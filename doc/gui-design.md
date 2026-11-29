@@ -71,7 +71,7 @@ Over JSON lines (`cl serve`) a request is `{"id": 7, "method": "secrets.list", "
 | `keys.list` | | the `key list` rows (slot id, kind, created, device, difficulty), plus the same public facts `cl info` prints for the file (format, KDF, keyslot counts and uv hints, rollback status) |
 | `keys.add` | `kind` (the `key add` kinds), `passphrase?` | emits `touch` / `pin_required` events like `luggage.open`; the slot's confirmations are the CLI's |
 | `keys.remove` | `slot_id` | refuses the last slot and asks the GUI to confirm; the library's own checks apply |
-| `keys.change_passphrase` | `slot_id`, `old`, `new` | |
+| `keys.change_passphrase` | `new`, `slot_id?`, `allow_empty?` | the current passphrase is not asked for (an open luggage allows key changes without re-authentication). The library picks the slot: the one that unlocked the session if it is a passphrase slot, else the only one; a `slot_id` naming another is refused (`keyslot_error`) |
 | `sign.sign` | `virtual_path` or `disk_path` | the JSON record of `cl sign` (ML-DSA-87) |
 | `sign.verify` | `disk_path`, `record`, `public_key?` | boolean plus reason |
 | `sign.export_identity` | `disk_path` | writes the public key file |
@@ -115,7 +115,7 @@ A thin top bar: the file name, a **Lock** button (closes the Luggage and returns
 
 **Keys tab**
 - A table of the keyslots with the same columns as `key list` and, above it, the box `cl info` prints for the file (format, KDF, the public keyslot summary, rollback status), so what an outsider can see and what you see after unlocking sit together.
-- **Add key...** (password, security key without PIN or with PIN, TPM machine / OS / session): the CLI's wording and confirmations, with the touch and PIN prompts as dialogs. **Remove** (confirm; the last slot cannot be removed), **Change passphrase**, and **Identify** (touch a connected key and mark the slot it opens).
+- **Add key...** (password, security key without PIN or with PIN, TPM machine / OS / session): the CLI's wording and confirmations, with the touch and PIN prompts as dialogs. **Remove** (confirm; the last slot cannot be removed), **Change passphrase** (the new one, twice; the current one is not asked for), and **Identify** (touch a connected key and mark the slot it opens). As in the CLI, an open luggage allows key changes without re-authentication.
 
 **Utilities tab**
 - **Signature**: sign a file (from disk or inside the Luggage) and save the record; verify a file against a record and a public key or the Luggage; export the public identity.

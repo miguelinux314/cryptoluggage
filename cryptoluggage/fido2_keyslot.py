@@ -182,11 +182,16 @@ class Fido2Interaction:
     never prompts and never blocks: a library/API caller must never be silently blocked on
     an invisible PIN prompt. Only the CLI/TUI ever injects a real one.
 
-    One object is shared by every factor of one open (or of one enrolment), which is how `pin_rejected` stops all of them.
+    One object is used by every factor of one operation. An operation is one open of a Luggage, one enrolment
+    (enroll_or_reuse_credential, enrol_credential) or one look-up (Luggage.find_keyslot_for_factor; a factor made with
+    after= continues the look-up of that earlier factor). The same object may be used again for the next operation, but
+    not by two operations at the same time. What stops the factors of an operation from offering a rejected PIN again is
+    the PinAttempts they share, so it does not matter what this object can hold.
     """
 
-    # Set by any factor when the key rejects a PIN: from then on no factor sharing this object does anything that would
-    # offer a PIN again (each offer costs one of the key's few retries). Cleared when a new open or enrolment starts.
+    # Set by any factor when the key rejects a PIN, for callers to read; a factor that was made separately over the same
+    # object also obeys it (it would cost one of the key's few retries to offer a PIN again). It stays set after the
+    # operation ends, until the next one starts (start_pin_attempts).
     pin_rejected = False
 
     def prompt_up(self) -> None:
@@ -202,15 +207,37 @@ class Fido2Interaction:
         return False
 
 
+class PinAttempts:
+    """What one operation (see Fido2Interaction) knows about the security key's PIN: whether the key has rejected one.
+    Every factor of the operation holds the same instance, FIDO2 and passkey alike: whoever starts an open makes it and
+    hands it to them (Fido2Factor's pin_attempts=), and a factor made with after= takes that of the earlier one. It is
+    apart from the interaction, which is the caller's object and may not take attributes."""
+    __slots__ = ("rejected",)
+
+    def __init__(self):
+        self.rejected = False
+
+
 _Candidate = namedtuple("_Candidate", ["output1", "output2", "uv"])
 
 _PIN_REJECTION_CODES = ("PIN_INVALID", "PIN_AUTH_INVALID", "PIN_BLOCKED", "PIN_AUTH_BLOCKED")
 
 
+def _set_pin_rejected(interaction, rejected: bool) -> None:
+    """The only writer of Fido2Interaction.pin_rejected. An interaction is duck-typed: one that cannot take the attribute
+    must not turn the start of an operation, or the report of a rejected PIN, into an AttributeError. (The factors of
+    an operation do not depend on the attribute: they share a PinAttempts.)"""
+    try:
+        interaction.pin_rejected = rejected
+    except (AttributeError, TypeError):
+        pass
+
+
 def start_pin_attempts(interaction) -> None:
-    """A new open or enrolment begins with this interaction: forget a PIN rejection recorded by an earlier one."""
+    """A new operation (see Fido2Interaction) begins with this interaction: forget a PIN rejection recorded by an earlier
+    one."""
     if interaction is not None:
-        interaction.pin_rejected = False
+        _set_pin_rejected(interaction, False)
 
 
 class _Cancellation:
@@ -299,14 +326,15 @@ class Fido2Factor(AEADKeyslotFactor):
     Caching contract: this instance performs at most one getAssertion per luggage_id for
     its whole lifetime - every wrap()/unwrap() call, device_id(), and label_extra() for
     that luggage_id read the one cached result. A caller needing a genuinely fresh touch
-    (e.g. the revocation re-auth guard) must construct a NEW Fido2Factor instance.
+    must construct a NEW Fido2Factor instance.
     """
     slot_type = FIDO2_SLOT_TYPE
 
     def __init__(self, interaction: "Fido2Interaction" = None, device=None,
                  timeout_ms: int = None,
                  allow_low_pin_retries: bool = False, device_source=None,
-                 uv: str = "discouraged", after: "Fido2Factor" = None, race: bool = False):
+                 uv: str = "discouraged", after: "Fido2Factor" = None, race: bool = False,
+                 pin_attempts: "PinAttempts" = None):
         """
         :param interaction: a Fido2Interaction (or duck-type-compatible object). Defaults to
           a silent, refusing Fido2Interaction() - see its docstring.
@@ -330,11 +358,16 @@ class Fido2Factor(AEADKeyslotFactor):
         :param after: the factor tried before this one in the same open. If it ended on a PIN
           rejection, this one refuses to run, so a wrong PIN is never offered twice (each offer
           costs one of the key's few PIN retries).
+        :param pin_attempts: the PinAttempts of the operation this factor is part of, the same
+          instance for all its factors. None: that of `after`, else one of its own.
         """
         super().__init__()
         self._assertion_failures = {}    # (luggage_id, uv) -> (exception class, message): never asked twice
         self.after = after               # the earlier-mode factor of the same open (see below)
         self.pin_rejected = False        # the key rejected a PIN offered by this factor
+        if pin_attempts is None:
+            pin_attempts = after.pin_attempts if after is not None else PinAttempts()
+        self.pin_attempts = pin_attempts
         if uv not in ("discouraged", "required"):
             raise ValueError(f"uv must be 'discouraged' or 'required', got {uv!r}")
         self.uv = uv
@@ -457,18 +490,19 @@ class Fido2Factor(AEADKeyslotFactor):
 
     def _refuse_after_rejected_pin(self, uv: str) -> None:
         """Raise KeyslotError instead of offering a PIN to a key that has just rejected one, whichever factor of the same
-        open (they share `interaction`) offered it. A touch-only assertion may still go on."""
-        rejected = self.pin_rejected or getattr(self.interaction, "pin_rejected", False)
+        operation (they share `pin_attempts`) offered it. A touch-only assertion may still go on."""
+        rejected = self.pin_attempts.rejected or getattr(self.interaction, "pin_rejected", False)
         if (self.after is not None and self.after.pin_rejected) or (rejected and self._pin_may_be_offered(uv)):
             raise KeyslotError("The key rejected the PIN; not trying again.")
 
     def _note_pin_rejection(self, detail) -> None:
         """If `detail` (the text of a ClientError, see _describe_client_error) says the key rejected the PIN, record it
-        for every factor sharing the interaction and drop the interaction's remembered PIN."""
+        for every factor of the operation, show it on the interaction and drop the interaction's remembered PIN."""
         if not any(name in str(detail) for name in _PIN_REJECTION_CODES):
             return
         self.pin_rejected = True
-        self.interaction.pin_rejected = True
+        self.pin_attempts.rejected = True
+        _set_pin_rejected(self.interaction, True)
         forget_pin = getattr(self.interaction, "reject_pin", None)
         if forget_pin is not None:
             forget_pin()

@@ -2,11 +2,37 @@
 
 ## v4.0.1 - Under development
 
+### Tests: kept off this machine's security hardware
+- A regular test run can no longer reach the installed TPM broker (`/run/cryptoluggage-tpmd.sock`), the FIDO2 device nodes
+  (`/dev/hidraw*`) or the TPM (`/dev/tpm*`), in the test process or in the Python processes it starts; the software
+  stand-ins work as before (`test/hardware_isolation.py`). Before, a full run tried to connect to a real broker some 200
+  times and opened the HID devices. Only the opt-in tests (`CRYPTOLUGGAGE_HW_TESTS=1`, `CRYPTOLUGGAGE_SUDO_TESTS=1` as
+  root) lift this, and only while they run.
+
+### Changed: key changes ask for no re-authentication
+- The rule is now the same for every key change: **an open luggage allows key changes without re-authentication**.
+  Changing the passphrase no longer asks to prove anything again: `cl key pass` from a session opened by a TPM, security
+  key or passkey no longer asks for the current passphrase (or another touch of the key), and the web interface's "Change
+  passphrase" no longer asks for the current passphrase. `cl serve`'s `keys.change_passphrase` no longer takes `old`; a
+  `slot_id` given must name the slot the change would touch. Removing and adding keys already asked for nothing again.
+  What a change itself needs is still asked: the new passphrase twice, the typed word for a removal that cannot be
+  undone, and the touch (and PIN) of a security key being enrolled. The library's methods are unchanged.
+
 ### Security review fixes
+- Opening a format_version 2 Luggage now checks that its `luggage_id` is the public identity key derived from the master
+  key, and refuses the file otherwise (`LuggageIntegrityError`), also when the ID is missing or of another shape (such as
+  32 hex characters). The ID is in the unencrypted parameters row and a TPM keyslot bound to PCRs alone does not depend
+  on it, so an older copy of such a file with another ID opened without the rollback warning. A refused file is left byte
+  for byte as it was and no local rollback record is written. `cl open`, `cl info --check` and `cl gui` say what is
+  wrong. Files made by `create`, hardware-only creation, upgrades, passphrase changes, keyslot changes, backups and
+  compaction all pass the check.
 - Upgrading a format_version 1 Luggage that holds secrets which are not text (an int, a list, bytes, ... or a name that is
   not a string; only the 3.x library could store them) is now refused before anything is written, naming the secrets. It used
   to "succeed" and leave a file that no longer opened (a non-string name was silently turned into text). New test: luggages
-  written by the published 3.x releases upgrade intact.
+  written by the published 3.x releases upgrade intact. `cl open --legacy` now refuses a pre-3.1.0 file before writing to it
+  too: it no longer rewrites the pickled parameters as JSON ahead of the upgrade, which replaces them in its own
+  transaction, so an upgrade that is refused or fails leaves the file as it was. (`Luggage(path, ..., legacy=True)` in the
+  library rewrites them on opening, as before.)
 - `cl open --legacy`: a tampered pre-3.1.0 file could change settings of the library while its pickled parameters were
   being read, before any passphrase was checked (for example the Argon2id cost of the upgraded file's new keyslot, down to
   the minimum, without a word). That blob now only ever sees an empty stand-in class, from which two type-checked values
@@ -15,7 +41,19 @@
   keyslots and by further kinds of slot (two keys enrolled with a PIN lost two retries per typo, passkeys added more), and a
   key blocks after three wrong PINs in a row, for good after eight. A failed or cancelled request to the key is also no
   longer repeated for every keyslot. Library: `Fido2Interaction.pin_rejected` records a rejection for all factors sharing
-  the object, until the next open or enrolment.
+  the object during one operation: an open, an enrolment, or a `find_keyslot_for_factor` look-up (give the factor for the
+  other FIDO2 mode `after=` the first one, so that it belongs to the same look-up). The next operation may offer a PIN
+  again, also on a reused interaction object; one that cannot take the attribute no longer causes an `AttributeError`.
+  The factors of one operation do not rely on that attribute: they share a `PinAttempts` object (`Fido2Factor`'s new
+  `pin_attempts=`; `after=` hands it on), so a wrong PIN costs one retry also with an interaction that cannot hold it.
+- `cl gui` (and `cl serve`): checking a new hardware-only Luggage uses the security key that was enrolled, instead of
+  looking for connected keys again (a second key plugged in meanwhile made the creation fail and delete the new file).
+- `cl gui` (and `cl serve`): signing and verifying no longer hang on a FIFO. The file to sign or verify and the signature
+  file must be regular files (links to one are followed when reading).
+- Plaintext is only ever written over a regular file: extracting (`cl extract` and the GUI, a file or a folder) and the
+  GUI's text file writing refuse a FIFO, a device or anything else, with `NotRegularFileError`. With overwrite they used
+  to hang on a FIFO, or hand the plaintext to whatever was reading it; extracting one file onto a FIFO crashed
+  (`RuntimeError`). When a folder extraction is refused part-way, what was already extracted stays.
 - `cl gui` (and `cl serve`) now has the CLI's PIN-retry gate: with two or fewer PIN attempts left, or a key that wants to be
   replugged, no PIN is sent to it (unlocking, set-up, adding and identifying keys); the error `pin_retries_low` says why.
   Touch-only slots still work. The page has no "try anyway"; `cl open --fido2` remains the explicit way.
@@ -42,8 +80,10 @@
 - Luggages with `#`, `?` or `%` in their path: the looks at a file that need no passphrase now open the right file, read
   only. For such a name `cl open` did not try the TPM keyslot, and stray empty files were created next to it.
 - TPM broker installer: the generated root scripts and the sudo bootstrap set `PATH` to the system directories first, and
-  a reinstall now replaces a running broker (it stops socket and service and starts the socket again; `enable --now` left
-  the old daemon and units in place). Not yet run on a real system.
+  a reinstall now replaces a running broker (`enable --now` left the old daemon and units in place). The install script
+  stops socket and service before it changes any of their files, goes on only if neither is still active, and starts the
+  socket once the new files are in place. If a step fails after the stop, it says that the installation failed, starts the
+  socket again if it was running before, and says whether it is running now. Not yet run on a real system.
 - `cl tpm info` says when the installed broker differs from the one in this version of cryptoluggage (`run cl tpm install
   again`): the install records a hash of its code. Every broker installed before this version is reported as different.
 - Manual: the TPM page now warns that, without TPM parameter encryption (not implemented), a **discrete** TPM receives and

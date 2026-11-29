@@ -13,6 +13,12 @@ independent way in. **Any single keyslot opens the whole Luggage**; none is "pri
 
 Adding or removing one is **instant** (nothing is re-encrypted), and changing a passphrase rewraps one slot only.
 
+!!! warning "An open Luggage allows key changes without re-authentication"
+    Whoever has a Luggage open, in `cl` or in the browser page, can add and remove keyslots and change the passphrase.
+    Neither the current passphrase nor the key that opened it is asked for again, however it was opened. What is still
+    asked is what the change itself needs: the new passphrase twice, the typed word for an action that cannot be undone,
+    and a touch (and PIN) of a security key being enrolled. Do not leave an open Luggage unattended.
+
 ## Command group `key`
 
 ```cl-example
@@ -48,8 +54,8 @@ $ cl key add -h
 
 ### remove
 
-Use the 6-character id, or any unique prefix of 4+ characters. `rm` is short for `remove`. No passphrase is
-asked again: if you lost one way in, you must still be able to clean up its slot.
+Use the 6-character id, or any unique prefix of 4+ characters. `rm` is short for `remove`. As with every key
+change, nothing is asked to authenticate you again: if you lost one way in, you must still be able to clean up its slot.
 
 !!! warning "The last keyslot cannot be removed"
     A Luggage with no keyslot is unopenable for ever: the master key is random, there is nothing to fall back to.
@@ -71,7 +77,10 @@ $ cl key remove -h
 $ cl key pass vault.lug
 ```
 
-No `.bak` or other copy is written (the change is one all-or-nothing transaction); the new passphrase uses the current strongest KDF.
+The current passphrase is not asked for: the open Luggage is enough. It changes the passphrase keyslot that opened
+the Luggage; opened another way, the only passphrase keyslot there is (or it adds one if there is none, and refuses if
+there are several). No `.bak` or other copy is written (the change is one all-or-nothing transaction); the new
+passphrase uses the current strongest KDF.
 
 ```cl-example
 $ cl key pass -h

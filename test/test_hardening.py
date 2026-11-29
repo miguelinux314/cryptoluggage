@@ -52,6 +52,8 @@ import weakref
 import platformdirs
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 # Item 16 (rollback detector) reads/writes real files under the OS's per-user config directory
 # ($XDG_CONFIG_HOME/cryptoluggage, moved from $XDG_STATE_HOME on 2026-10-17) via platformdirs
@@ -1269,8 +1271,19 @@ class TestV2PublicAPI(unittest.TestCase):
         try:
             with Luggage.create_new(path=path, passphrase=password, format_version=2) as l:
                 l.secrets["k"] = _v2_secret("v")
+                # Something to reclaim, put there with sqlite alone so that it does not depend on what deleting from a
+                # Luggage leaves behind. compact() keeps the original unless the rebuilt copy is smaller, and on a file
+                # with nothing free whether it is smaller comes down to how VACUUM happens to lay out its pages.
+                l.db_conn.execute("CREATE TABLE test_filler (data BLOB)")
+                l.db_conn.execute("INSERT INTO test_filler VALUES (zeroblob(?))", (1024 * 1024,))
+                l.db_conn.commit()
+                l.db_conn.execute("DROP TABLE test_filler")
+                l.db_conn.commit()
+                self.assertGreaterEqual(l.reclaimable_bytes(), 1000 * 1000)
                 result = l.compact(force=True)
                 self.assertTrue(result["compacted"])
+                self.assertLess(result["size_after"], result["size_before"])
+                self.assertEqual(os.path.getsize(path), result["size_after"])
                 cursor = l.db_conn.cursor()
                 index = CentralIndex.read(cursor, l.master_aead, format_version=2)
                 self.assertEqual(index.last_compacted_generation, index.generation)

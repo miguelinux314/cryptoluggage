@@ -23,6 +23,7 @@ import json
 import os
 import queue
 import re
+import stat
 import sys
 import threading
 import traceback
@@ -865,7 +866,7 @@ class Server:
             self.emit({"event": "info", "text": "Verifying that it opens the Luggage on its own..."})
             if fido:
                 interaction.phase = "verify"
-                factor = self._fido2_factor(interaction)
+                factor = self._fido2_factor(interaction, device=device)     # the key that was checked and enrolled
                 lug = Luggage(path=path, passphrase=None, try_fido2=True, try_tpm=False,
                               fido2_interaction=interaction, fido2_device=factor.device())
                 interaction.acknowledge_touch()
@@ -1355,24 +1356,27 @@ class Server:
         "reclaimable_before"}."""
         return self._lug().compact(force=bool(force))
 
-    def keys_change_passphrase(self, slot_id=None, old=None, new=None, allow_empty=False):
-        """Changes the passphrase keyslot (the CLI's `key pass`): `old` must open this Luggage, no backup
-        copy is written (the change is one database transaction), and the KDF is reset to the current default."""
-        from cryptoluggage.__main__ import _short_slot_id
+    def keys_change_passphrase(self, slot_id=None, new=None, allow_empty=False):
+        """Changes the passphrase keyslot (the CLI's `key pass`). An open luggage allows key changes without
+        re-authentication: the current passphrase is not asked for. The library picks the slot (the one that unlocked
+        this session if it is a passphrase slot, else the only one); a `slot_id` given must name that one, or nothing is
+        changed. No backup copy is written (the change is one database transaction), and the KDF is reset to the current
+        default."""
         lug = self._lug()
-        old_buf, new_buf = _as_bytearray(old), _as_bytearray(new)
+        new_buf = _as_bytearray(new)
         try:
             if not new_buf and not allow_empty:
                 raise ServeError("bad_params", "The new passphrase is empty.")
-            found = lug.find_keyslot_for_factor(PassphraseFactor(old_buf))
-            if found is None:
-                raise ServeError("wrong_passphrase", "The current passphrase is not right.")
-            if slot_id and found != slot_id and not found.startswith(str(slot_id)):
-                raise ServeError("keyslot_error", "That passphrase belongs to a different keyslot.")
+            if slot_id:
+                passphrase_slots = [s["slot_id"] for s in lug.list_keyslots() if s.get("type") == "passphrase"]
+                changed = (lug._unlocked_slot_id if lug._unlocked_slot_id in passphrase_slots
+                           else passphrase_slots[0] if len(passphrase_slots) == 1 else None)
+                if changed is None or not changed.startswith(str(slot_id)):
+                    raise ServeError("keyslot_error", "That is not the keyslot a passphrase change would change: it "
+                                     "is the one that opened this Luggage, or else the only passphrase keyslot.")
             lug.change_passphrase(new_buf)
             lug.compact(force=True)
         finally:
-            _zero(old_buf)
             _zero(new_buf)
         return {"changed": True}
 
@@ -1382,9 +1386,10 @@ class Server:
         lug = self._lug()
         interaction = EventInteraction(self)
         _, device = self._gated_key(interaction)
-        found = None
+        found = factor = None
         for uv in ("discouraged", "required"):
-            found = lug.find_keyslot_for_factor(self._fido2_factor(interaction, device=device, uv=uv))
+            factor = self._fido2_factor(interaction, device=device, uv=uv, after=factor)    # one look-up, one wrong PIN
+            found = lug.find_keyslot_for_factor(factor)
             if found is not None:
                 break
         if found is None and interaction.pin_was_needed:
@@ -1394,8 +1399,16 @@ class Server:
     # ---- signing ---------------------------------------------------------------------------------
     @staticmethod
     def _read_bytes(path) -> bytes:
-        with open(os.path.expanduser(path), "rb") as f:
-            return f.read()
+        """A regular file's content. Links are followed. Anything else is refused: reading a FIFO would hold the request
+        until somebody wrote to it, so it is opened without blocking and looked at before reading."""
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ServeError("io_error", f"Cannot read {path!r}: it is not a regular file.")
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                return f.read()
+        finally:
+            os.close(fd)
 
     def sign_sign(self, virtual_path=None, disk_path=None, signature_path=None, overwrite=False):
         """Sign a file. With `signature_path` the record is also written there (JSON, like `cl sign`); an existing file is
@@ -1414,7 +1427,7 @@ class Server:
         if signature_path is not None:
             path = os.path.expanduser(signature_path)
             try:
-                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644)
+                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644, regular_only=True)
             except OverwriteRefuseError:
                 raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
             except SymlinkRefusedError as ex:
@@ -1468,7 +1481,7 @@ class Server:
     def rollback_check(self):
         lug = self._lug()
         verdict = lug.check_rollback_detector()
-        if lug.params.format_version < 2 or lug.params.luggage_id is None:
+        if lug.params.format_version < 2:
             status = "unknown"
             explanation = "This Luggage has no identity to check against (not format_version 2)."
         elif verdict["rollback_detected"]:

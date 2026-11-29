@@ -38,7 +38,9 @@ directory where `cl gui` was started, and a field for any path. Opening one asks
 `cl open` does. Four tabs: Secrets, Files, Keys, Utilities, with the same rules as the command line (a secret
 rename never overwrites, extraction never overwrites unless you confirm, files are written `0600`, nothing is
 written to temporary files for previews). Disk paths are typed, because a browser cannot name a file on the machine.
-Copying a password clears the clipboard after 20 s when the browser allows it.
+Copying a password clears the clipboard after 20 s when the browser allows it. As on the command line, an open
+luggage allows key changes without re-authentication: the Keys tab adds and removes keyslots and changes the
+passphrase without asking for the current one (see [Keyslots](keyslots.md)).
 
 ## Tray icon and background service
 

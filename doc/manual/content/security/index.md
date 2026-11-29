@@ -60,7 +60,9 @@ cost, halved for a quantum attacker.
 ## What is *not* covered
 
 Eve with your **unlocked session or memory**, a keylogger, or your **logged-in user on a machine with a TPM slot**
-is a different problem. So is someone who can **write** to the file: they cannot read it or forge a working keyslot,
+is a different problem. In particular, **an open Luggage allows key changes without re-authentication**: at your
+unlocked session she can add her own keyslot, remove yours or change the passphrase, and is not asked for the
+passphrase or your key again. So is someone who can **write** to the file: they cannot read it or forge a working keyslot,
 but they can delete it or roll it back (detected, not prevented: see [Rollback](rollback.md)). The list is in
 [Limits](limits.md).
 

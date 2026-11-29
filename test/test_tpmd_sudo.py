@@ -21,7 +21,11 @@ import os
 import pwd
 import shutil
 import subprocess
+import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: E402
 
 from cryptoluggage.tpmd import units, protocol
 
@@ -55,6 +59,10 @@ def _systemctl(*args) -> subprocess.CompletedProcess:
 class TestRealDaemonLifecycle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The other tests are kept off the real broker (isolated_env); these are here to use it.
+        hardware = isolated_env.real_hardware()
+        hardware.__enter__()
+        cls.addClassCleanup(hardware.__exit__, None, None, None)
         cls.user = os.environ.get("SUDO_USER", "")
         if not cls.user or cls.user == "root":
             raise unittest.SkipTest("SUDO_USER must name the (non-root) account to enrol")

@@ -26,6 +26,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: E402
 
 ENABLED = os.environ.get("CRYPTOLUGGAGE_HW_TESTS") == "1"
 SKIP_REASON = ("real-TPM tests skipped - run them with: "
@@ -60,6 +62,10 @@ def _paced_call(self, *args, **kwargs):
 class TestRealTpm(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The other tests are kept off the real TPM (isolated_env); these are here to use it.
+        hardware = isolated_env.real_hardware()
+        hardware.__enter__()
+        cls.addClassCleanup(hardware.__exit__, None, None, None)
         patcher = unittest.mock.patch.object(DaemonBackend, "_call", _paced_call)
         patcher.start()
         cls.addClassCleanup(patcher.stop)

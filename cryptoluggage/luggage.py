@@ -92,16 +92,43 @@ class SymlinkRefusedError(Exception):
         self.path, self.resolved = path, resolved
 
 
-def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600) -> int:
+class NotRegularFileError(OSError):
+    """Raised when plaintext would be written over something that is not a regular file (a FIFO, a device, a socket).
+    Nothing was written to it. `filename` is its path."""
+
+    def __init__(self, path, code: int = errno.EINVAL):
+        super().__init__(code, "not a regular file", path)
+
+
+def _refuse_special_file(path) -> None:
+    """NotRegularFileError if something that is neither a regular file nor a directory is at `path` (links followed)."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:                 # nothing there, or nothing to be learnt: what comes next reports it
+        return
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        raise NotRegularFileError(path)
+
+
+def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600, regular_only: bool = False) -> int:
     """Open `path` for writing plaintext and return the file descriptor. The file lands exactly at `path`, never where a
     symbolic link planted there points: a link as the LAST component is refused (SymlinkRefusedError), also when it
     appears between our check and the open (O_NOFOLLOW). Without `overwrite` the open is O_EXCL, so the existence check and
-    the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual."""
+    the creation are one step (OverwriteRefuseError if the path exists). A link in a parent directory is followed as usual.
+
+    With `regular_only`, writing over anything but a regular file is refused (NotRegularFileError) without waiting:
+    opening a FIFO for writing otherwise blocks until somebody reads it."""
     if os.path.islink(path):
         raise SymlinkRefusedError(path, os.path.realpath(path))
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | (os.O_TRUNC if overwrite else os.O_EXCL)
+    if regular_only:
+        flags |= getattr(os, "O_NONBLOCK", 0)              # no effect on a regular file
     try:
-        return os.open(path, flags, mode)
+        fd = os.open(path, flags, mode)
+        if regular_only and not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise NotRegularFileError(path)
+        return fd
     except FileExistsError:
         try:
             planted = stat.S_ISLNK(os.lstat(path).st_mode)      # O_EXCL also fails on a link planted after the check
@@ -113,15 +140,18 @@ def open_plaintext_for_write(path, overwrite: bool = False, mode: int = 0o600) -
     except OSError as ex:
         if ex.errno == errno.ELOOP:
             raise SymlinkRefusedError(path, os.path.realpath(path))
+        if regular_only and ex.errno == errno.ENXIO:       # a FIFO that nobody is reading
+            raise NotRegularFileError(path, errno.ENXIO) from ex
         raise
 
 
 def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
     """Write data to path with 0o600 permissions (see open_plaintext_for_write for the symbolic link rule).
+    Only a regular file is ever written over (NotRegularFileError otherwise).
     :param overwrite: if False (the default) and path already exists, raise
       OverwriteRefuseError instead of overwriting it.
     """
-    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600)
+    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600, regular_only=True)
     with os.fdopen(fd, "wb") as output_file:
         output_file.write(data)
 
@@ -656,7 +686,8 @@ def _fresh_kdf_params_like(params: "LuggageParams") -> "LuggageParams":
 class LuggageIntegrityError(Exception):
     """Raised (format_version >= 2 only) when the authenticated manifest does not match the
     Luggage's actual on-disk rows - e.g. a row was deleted, or an extra row was injected,
-    by someone with write access to the file but not the passphrase."""
+    by someone with write access to the file but not the passphrase - or when the ID in the
+    unauthenticated parameters row is not the public identity key of the master key."""
     pass
 
 
@@ -809,10 +840,10 @@ class LuggageParams:
           "argon2id"; ignored otherwise.
         :param luggage_id: a stable identity for this Luggage, independent of its file path
           (item 16's rollback anchor: a file path alone isn't a stable identity across sync/
-          rename/multi-machine use). None for every Luggage predating this field, and for
-          every format_version 1 Luggage (the rollback anchor is v2-only) - assigned once,
-          automatically, by create_new (format_version >= 2) and by change_passphrase/
-          upgrade_format (which also preserve an existing one across a re-key). If not None,
+          rename/multi-machine use). None for every format_version 1 Luggage (the rollback
+          anchor is v2-only). A format_version 2 Luggage has the public identity key of its
+          master key, assigned by create_new and upgrade_format and preserved by
+          change_passphrase; opening refuses any other value, or none. If not None,
           must look like uuid.uuid4().hex (format_version 1) or be a hex-encoded ML-DSA-87
           public key (format_version 2, see luggage_id_is_identity_key) - see
           luggage_id_pattern.
@@ -1285,6 +1316,38 @@ def _identity_private_key(raw_master_key: bytes) -> "mldsa.MLDSA87PrivateKey":
     """Deterministically recompute this Luggage's ML-DSA-87 identity private key from its raw
     master key - never stored, always recomputed on demand (see the module comment above)."""
     return mldsa.MLDSA87PrivateKey.from_seed_bytes(_derive_identity_seed(raw_master_key))
+
+
+_REFUSED_ID_ADVICE = ("Its parameters row, which is neither encrypted nor authenticated, has been replaced or tampered "
+                      "with. Refusing to open it; the file was not changed. Restore a copy of the file from before.")
+
+
+def _refuse_non_identity_luggage_id(params: "LuggageParams") -> None:
+    """A format_version 2 Luggage always has an identity public key as its luggage_id. Looked at before anything is
+    unlocked: it needs no key.
+
+    :raises LuggageIntegrityError: if the ID is missing or is not shaped like one.
+    """
+    if params.luggage_id_is_identity_key:
+        return
+    found = ("it has no ID" if params.luggage_id is None else
+             f"its ID is {len(params.luggage_id)} characters long, not an identity key")
+    raise LuggageIntegrityError(
+        f"This is a format_version 2 Luggage, whose ID is the public key of its own identity, but {found}. "
+        f"{_REFUSED_ID_ADVICE}")
+
+
+def _check_luggage_id_belongs_to_key(luggage_id, raw_master_key: bytes) -> None:
+    """A format_version 2 luggage_id IS the public half of the identity derived from the master key; run after every
+    unlock. Not every keyslot depends on the stored value (a TPM slot bound to PCRs alone does not), and the rollback
+    detector looks its record up by it: an older copy of the file under another ID would open without a warning.
+
+    :raises LuggageIntegrityError: if luggage_id is not that key.
+    """
+    derived = _identity_private_key(raw_master_key).public_key().public_bytes_raw().hex()
+    if not hmac.compare_digest(derived.encode("ascii"), str(luggage_id).encode("utf-8")):
+        raise LuggageIntegrityError(
+            f"This Luggage's ID does not belong to its master key. {_REFUSED_ID_ADVICE}")
 
 
 def _identity_signature_payload(version: str, luggage_id: str, timestamp: str,
@@ -2379,6 +2442,8 @@ class EncryptedFS(model.Dir):
         """Export virtual_path (a file or directory) into output_path on disk.
         :param overwrite: if False (the default), refuse to overwrite any existing plaintext
           file this export would write to. Written files are created with mode 0o600.
+        :raises NotRegularFileError: where something that is neither a file nor a folder (a FIFO, a
+          device) is in the way. Nothing is written to it; what was extracted before it stays.
         """
         # abspath, not realpath: a symbolic link as the LAST component of the destination must stay visible, so that
         # open_plaintext_for_write can refuse it (a link in a parent directory is still followed as usual).
@@ -2390,10 +2455,12 @@ class EncryptedFS(model.Dir):
             contents = self[virtual_path]
             if hasattr(contents, "children"):
                 # Export a dir
+                _refuse_special_file(output_path)
                 if os.path.isfile(output_path):
                     raise ValueError(f"Cannot export directory {virtual_path} to existing file {output_path}")
                 else:
                     output_path = os.path.join(output_path, os.path.basename(virtual_path))
+                    _refuse_special_file(output_path)
                     os.makedirs(output_path, exist_ok=True)
 
                 os.makedirs(output_path, exist_ok=True)
@@ -2407,6 +2474,7 @@ class EncryptedFS(model.Dir):
                         for child in current_element.children.values():
                             remaining_elements.append(child)
                         target = os.path.join(output_path, current_path)
+                        _refuse_special_file(target)
                         os.makedirs(target, exist_ok=True)
                     except AttributeError:
                         target = os.path.join(output_path, current_path)
@@ -2414,14 +2482,12 @@ class EncryptedFS(model.Dir):
                         _write_new_plaintext_file(target, self[current_element.path], overwrite=overwrite)
             else:
                 # Export a file
-                if not os.path.exists(output_path) or os.path.isfile(output_path):
-                    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-                    _write_new_plaintext_file(output_path, contents, overwrite=overwrite)
-                elif os.path.isdir(output_path):
+                if os.path.isdir(output_path):
                     target = os.path.join(output_path, os.path.basename(virtual_path))
                     _write_new_plaintext_file(target, contents, overwrite=overwrite)
                 else:
-                    raise RuntimeError(f"Unexpected situation {virtual_path} -> {output_path}")
+                    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+                    _write_new_plaintext_file(output_path, contents, overwrite=overwrite)
 
         except KeyError:
             raise BadPathException(f"Virtual path {virtual_path} does not exist.")
@@ -3481,8 +3547,8 @@ class Luggage:
         """Decrypt slot's label with master_key (just unwrapped from that very slot by
         factor) and hand it to factor.verify_post_unlock(). Shared by _open and
         find_keyslot_for_factor, so "this factor opens this slot" means the same thing
-        wherever it is asked (unlock, `keys --identify`, the revocation re-auth guard, the
-        already-enrolled check) - a factor the post-check rejects opens nothing, anywhere.
+        wherever it is asked (unlock, `keys --identify`, the already-enrolled check) - a
+        factor the post-check rejects opens nothing, anywhere.
 
         A label that does not decrypt/parse (corrupted, or - if the manifest check that
         follows every open does not already catch it - tampered with) skips the check
@@ -3637,11 +3703,21 @@ class Luggage:
         physical device is the one behind slot N" without trusting any plaintext identifier.
         The unwrapped key is compared against this Luggage's actual master key in constant
         time, so this never leaks, by timing, how much of a candidate key matched.
+
+        For a security-key factor, one call is one operation of its PIN-rejection memory (see
+        Fido2Interaction): a rejection that an earlier open left on a reused interaction does not
+        refuse this call. A caller that tries a second factor for the same look-up (the other
+        FIDO2 mode) makes it with after=<the first factor>, and then a PIN the key has just
+        rejected is not offered again.
         """
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to match a factor "
                 "against.")
+        interaction = getattr(factor, "interaction", None)
+        if interaction is not None and getattr(factor, "after", None) is None:
+            from .fido2_keyslot import start_pin_attempts      # imports nothing of the fido2 package
+            start_pin_attempts(interaction)
         current = self._raw_master_key_bytes()
         has_post_check = self._factor_has_post_check(factor)
         slots = self._v2_read_keyslots()
@@ -3658,11 +3734,10 @@ class Luggage:
                 if has_post_check:
                     # The same post-check _open applies (see _run_post_unlock_check): a
                     # factor that would be refused at unlock time must not count as
-                    # "opening" this slot here either - otherwise `keys --identify` and the
-                    # revocation re-auth guard would vouch for a key that cannot actually
-                    # open the Luggage, and enroll_keyslot's already-enrolled check would
-                    # block re-enrolling a drifted key, the very fix the post-check's own
-                    # message prescribes.
+                    # "opening" this slot here either - otherwise `keys --identify` would
+                    # vouch for a key that cannot actually open the Luggage, and
+                    # enroll_keyslot's already-enrolled check would block re-enrolling a
+                    # drifted key, the very fix the post-check's own message prescribes.
                     try:
                         self._run_post_unlock_check(factor, slot, current)
                     except BadPasswordOrCorruptedException:
@@ -4025,10 +4100,10 @@ class Luggage:
           passphrase change since it was last written - all treated as "nothing to compare",
           never as a rollback signal by themselves) - "rollback_detected" is then always
           False too. Both generation fields are None, and rollback_detected is always False,
-          if this Luggage has no luggage_id (format_version 1, or a format_version 2 file
-          predating item 16) - there is nothing to check.
+          for format_version 1, which has no ID to keep a record under - there is nothing to
+          check.
         """
-        if self.params.format_version < 2 or self.params.luggage_id is None:
+        if self.params.format_version < 2:
             return {"rollback_detected": False, "current_generation": None,
                    "recorded_generation": None}
         verified, stored_info, current_generation = self._read_rollback_detector()
@@ -4040,12 +4115,9 @@ class Luggage:
                "recorded_generation": recorded_generation}
 
     def _check_rollback_detector_at_open(self, accept_rollback: bool = False) -> None:
-        """format_version 2 only - the only remaining format with a luggage_id at all now
-        that the original format_version 2 has been removed (format_version 1 never has
-        one, so the luggage_id-is-None guard right below is what actually gates this to
-        format_version 2 in practice; format_version 2 always has one, assigned at
-        create_new time). See PossibleRollbackDetected for exactly what this does and does
-        not guarantee.
+        """format_version 2 only (both callers see to that): the only format with a luggage_id,
+        which opening has checked against the master key. See PossibleRollbackDetected for
+        exactly what this does and does not guarantee.
 
         Only the READ-and-compare half of what used to be one method (still named
         _check_and_update_rollback_detector - see there): this raises (or not) but never
@@ -4071,9 +4143,6 @@ class Luggage:
         # cost tradeoff (avoids a local-state write on every secret/file mutation), fits the
         # "local trust anchor, not a cryptographic guarantee" framing, and is documented in
         # the README.
-        if self.params.luggage_id is None:
-            return
-
         verified, stored_info, current_generation = self._read_rollback_detector()
         recorded_generation = stored_info["generation"] if verified else None
         rollback_detected = (recorded_generation is not None
@@ -4123,10 +4192,10 @@ class Luggage:
         harmless - the second call just re-signs the same bytes again.
 
         No-op if this open never ran the rollback check in the first place (format_version 1,
-        no luggage_id yet, or update_rollback_detector=False) - gated on
-        self.rollback_check_at_open, which only _check_rollback_detector_at_open sets.
+        or update_rollback_detector=False) - gated on self.rollback_check_at_open, which only
+        _check_rollback_detector_at_open sets.
         """
-        if self.params.luggage_id is None or self.rollback_check_at_open is None:
+        if self.rollback_check_at_open is None:
             return
         current_generation = self._v2_current_generation()
         new_info = _rollback_detector_info(
@@ -4157,7 +4226,8 @@ class Luggage:
     def __init__(self, path: str, passphrase: "Passphrase" = None, legacy: bool = False,
                 accept_rollback: bool = False, update_rollback_detector: bool = True,
                 try_fido2: bool = True, fido2_interaction=None, fido2_device=None,
-                fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None):
+                fido2_device_source=None, try_tpm: bool = True, extra_factors: list = None,
+                _rewrite_legacy_params: bool = True):
         """Open a luggage for the given passphrase.
         :param path: path to the luggage file
         :param passphrase: master passphrasse for the luggage (utf8 string). None is only
@@ -4194,20 +4264,25 @@ class Luggage:
           tree tokens) and, on a successful open, the parameters are immediately rewritten as
           JSON so this flag is never needed again for that file. Passing legacy=True on an
           already-migrated (JSON) Luggage will raise. New code should not need this parameter.
-        :param accept_rollback: format_version >= 2, luggage_id-bearing Luggages only (item
+        :param accept_rollback: format_version >= 2 only (item
           16). If a possible rollback is detected (see PossibleRollbackDetected) and this is
           False (the default), the open raises. Pass True only once a human (or an
           equivalently informed caller) has explicitly confirmed an older generation is
           expected here - this then becomes the new locally-trusted baseline. Moot if
           update_rollback_detector is False.
-        :param update_rollback_detector: format_version >= 2, luggage_id-bearing Luggages
-          only. If False, skip the rollback detector's check-and-update entirely (no
+        :param update_rollback_detector: format_version >= 2 only. If False, skip the rollback detector's check-and-update entirely (no
           PossibleRollbackDetected can be raised, accept_rollback is moot, and nothing is
           written to the local record) - for callers that want to inspect it afterwards via
           check_rollback_detector() (a non-mutating, read-only primitive) without this open
           itself updating it, e.g. `cl info --check`, which is meant to stay read-only even
           when it asks for a passphrase.
+        :param _rewrite_legacy_params: internal, for `cl open --legacy`. False leaves the pickled parameters on disk
+          after a legacy open, for a caller that goes straight on to upgrade_format(): that replaces them in the same
+          transaction as everything else, so an upgrade that is refused or fails has changed nothing.
         :raises FileNotFoundError: if path does not exist. Use Luggage.create_new() to create a new luggage.
+        :raises LuggageIntegrityError: among other integrity failures, if a format_version 2 Luggage's ID (in its
+          unauthenticated parameters row) is not the public identity key derived from the master key, be it missing,
+          of another shape or another key's. Checked after every unlock; the file is left as it was.
         :raises PossibleRollbackDetected: see accept_rollback above.
         """
         if legacy:
@@ -4220,8 +4295,8 @@ class Luggage:
         self.path = path
         # Populated by _check_rollback_detector_at_open (format_version >= 2,
         # update_rollback_detector=True only) with the check as observed at open time, before
-        # any self-heal write - see its docstring. None otherwise (format_version 1, no
-        # luggage_id yet, or update_rollback_detector=False).
+        # any self-heal write - see its docstring. None otherwise (format_version 1, or
+        # update_rollback_detector=False).
         self.rollback_check_at_open = None
         # Guards close()'s own call to _finalize_rollback_detector_record (see there) - stays
         # False (so close() never finalizes anything) unless the rollback check above is
@@ -4290,7 +4365,7 @@ class Luggage:
             self.tpm_os_incompatible_slot_ids = self._check_tpm_os_compatibility()
 
         # If opened in legacy mode, immediately save to upgrade to the new format
-        if legacy:
+        if legacy and _rewrite_legacy_params:
             self._save_params(self.params, self.db_conn, db_cursor=None)
             print("The Luggage has been updated to use the non-legacy format. "
                   "You won't need to use the --legacy option again for this Luggage.")
@@ -4584,7 +4659,9 @@ class Luggage:
           know exactly which slot was actually unlocked, not just that unlocking succeeded.
         """
         slots = cls._v2_read_keyslots_via_cursor(cursor)
-        return cls._master_key_from_keyslots(slots, factors, luggage_id)
+        unlocked = cls._master_key_from_keyslots(slots, factors, luggage_id)
+        _check_luggage_id_belongs_to_key(luggage_id, unlocked[0])
+        return unlocked
 
     @classmethod
     def _v2_read_item_payload(cls, cursor: sqlite3.Cursor, master_aead: "LuggageAEAD",
@@ -4955,20 +5032,13 @@ class Luggage:
                 "format_version as the current Luggage, to re-key without changing format.")
 
         # luggage_id (item 16's rollback anchor identity, and format_version 2's ML-DSA-87
-        # identity public key - Change A) is always preserved across a re-key, regardless of
-        # whether params was passed in explicitly - losing it would silently break
-        # rollback-anchor continuity (and, for format_version 2, change the Luggage's
-        # externally-verified identity entirely). Opportunistically assign a fresh one if
-        # this format_version >= 2 Luggage never had one (predates item 16); force None for
-        # format_version 1 (the anchor feature is v2-only). The uuid4().hex fallback below is
-        # format_version 1 only in practice: a format_version 2 Luggage's master key never
-        # changes on a passphrase change (only its wrapping keyslot is rewrapped - see
-        # _rewrap_keyslot_for_new_passphrase below), so self.params.luggage_id is always
-        # already truthy and this `or` chain short-circuits before ever reaching uuid4() -
-        # the identity keypair, derived from the unchanged master key, is never regenerated
-        # by a passphrase change.
+        # identity public key - Change A) is always preserved across a re-key, whatever a
+        # passed-in params says: a format_version 2 Luggage's master key never changes on a
+        # passphrase change (only its wrapping keyslot is rewrapped - see
+        # _rewrap_keyslot_for_new_passphrase below), and opening it has already checked that
+        # the ID is that key's own. format_version 1 has none (the anchor feature is v2-only).
         if params.format_version >= 2:
-            params.luggage_id = self.params.luggage_id or params.luggage_id or uuid.uuid4().hex
+            params.luggage_id = self.params.luggage_id
         else:
             params.luggage_id = None
 
@@ -5888,6 +5958,7 @@ class Luggage:
         self._unlocked_slot_id = None
         self._unlocked_slot_type = None
         if self.params.format_version == 2:
+            _refuse_non_identity_luggage_id(self.params)
             factors = [PassphraseFactor(passphrase)] if passphrase is not None else []
             # Order: passphrase first when supplied (an API caller who typed one never pays for a
             # TPM subprocess/RPC or a blocking hardware touch unless it turns out to be wrong),
@@ -5913,9 +5984,10 @@ class Luggage:
             # regardless of what the interaction object would have returned.
             if (try_fido2 and fido2_interaction is not None
                     and not os.environ.get("CRYPTOLUGGAGE_NO_FIDO2")):
-                from .fido2_keyslot import Fido2Factor, start_pin_attempts
-                # A rejected PIN stops every factor of THIS open (they share the interaction).
+                from .fido2_keyslot import Fido2Factor, PinAttempts, start_pin_attempts
+                # A rejected PIN stops every factor of THIS open: they all hold this one record of it.
                 start_pin_attempts(fido2_interaction)
+                pin_attempts = PinAttempts()
                 # Unlock cannot know a slot's mode (labels are encrypted): touch-only first,
                 # then - only if no slot opened - the PIN mode (PIN prompt + another touch).
                 # The public `uv` hints can reorder this: when every FIDO2 slot says "required", the PIN mode goes
@@ -5928,17 +6000,17 @@ class Luggage:
                 if not passkey_slots or self.fido2_keyslots_present(self.path):
                     first = Fido2Factor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv=first_uv)
+                        device_source=fido2_device_source, uv=first_uv, pin_attempts=pin_attempts)
                     factors.append(first)
                     factors.append(Fido2Factor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv=second_uv, after=first))
+                        device_source=fido2_device_source, uv=second_uv, after=first, pin_attempts=pin_attempts))
                 # Passkey slots held on a roaming security key (the CLI path): the same key, the same touch rules.
                 if passkey_slots:
                     from .passkey_keyslot import PasskeyDeviceFactor
                     factors.append(PasskeyDeviceFactor(
                         interaction=fido2_interaction, device=fido2_device,
-                        device_source=fido2_device_source, uv="discouraged", after=first))
+                        device_source=fido2_device_source, uv="discouraged", after=first, pin_attempts=pin_attempts))
             if extra_factors:
                 factors.extend(extra_factors)
             if not factors:
@@ -5952,6 +6024,8 @@ class Luggage:
             master_key, self._unlocked_slot_id, self._unlocked_slot_type = \
                 self._master_key_from_keyslots(
                     slots=slots, factors=factors, luggage_id=self.params.luggage_id)
+            # Before the key is used for anything: the ID that came out of the parameters row must be this key's own.
+            _check_luggage_id_belongs_to_key(self.params.luggage_id, master_key)
             master_fernet = None
             master_aead = LuggageAEAD(key=master_key)
             # Mandatory post-check hook (see KeyslotFactor.verify_post_unlock's docstring -

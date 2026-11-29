@@ -32,6 +32,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_env  # noqa: F401, E402  (keeps the tests off the real hardware)
 
 _MODULE_ANCHOR_DIR = tempfile.mkdtemp(prefix="cryptoluggage-tpmd-test-anchors-")
 os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _MODULE_ANCHOR_DIR
@@ -845,28 +847,18 @@ class TestNonPassphraseSessionGuard(FakeTpmTestCase):
             if os.path.exists(path):
                 os.remove(path)
 
-    def test_change_password_requires_current_passphrase(self):
+    def test_change_password_from_a_tpm_session_does_not_ask_for_the_current_one(self):
+        """An open luggage allows key changes without re-authentication."""
         with self._v2_lug_with_tpm() as (password, path, lug):
             main = Main(luggage=lug)
+            calls = [bytearray(b"newpass123456"), bytearray(b"newpass123456")]
             with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     return_value=bytearray(b"totally wrong")):
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    result = main.change_password()
-                self.assertFalse(result)
-                self.assertIn("Incorrect passphrase", buf.getvalue())
-
-    def test_change_password_succeeds_with_correct_current_passphrase(self):
-        with self._v2_lug_with_tpm() as (password, path, lug):
-            main = Main(luggage=lug)
-            calls = [bytearray(password.encode()), bytearray(b"newpass123456"),
-                    bytearray(b"newpass123456")]
-            with unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                     side_effect=calls):
+                                     side_effect=calls) as mock_getpass:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     result = main.change_password()
                 self.assertTrue(result)
+                self.assertEqual(mock_getpass.call_count, 2)
 
     def test_revoke_passphrase_slot_from_a_tpm_session_needs_only_the_typed_confirmation(self):
         with self._v2_lug_with_tpm() as (password, path, lug):
@@ -908,7 +900,7 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
     """The user-visible `key add --tpm-<machine|os|session>`, `key remove [slot_id]` and `key
     pass`, driven through Main.dispatch_tokens exactly as the prompt does, over the fake tpm2
     tools. Every keyslot guard must still trigger through these front-ends (they only choose
-    WHICH slot; revoke_keyslot/_reauth_guard do the guarding)."""
+    WHICH slot; revoke_keyslot's confirmations do the guarding)."""
 
     def setUp(self):
         super().setUp()
@@ -1159,16 +1151,29 @@ class TestGroupedKeyCommandsWithFakeTpm(FakeTpmTestCase):
             self.assertNotIn("Incorrect passphrase", out)
             self.assertIn(f"Revoked keyslot {other}.", out)
 
-    def test_key_pass_reauth_guard_and_success_from_a_tpm_session(self):
+    def test_key_pass_from_a_tpm_session_asks_only_for_the_new_passphrase(self):
+        """An open luggage allows key changes without re-authentication."""
         with self._tpm_session() as (password, path, lug):
             main = Main(luggage=lug)
-            out, _ = self._run(main, "key pass", getpass=[bytearray(b"totally wrong")])
-            self.assertIn("Incorrect passphrase", out)
-            new = b"newpass123456"
-            out, _ = self._run(main, "key pass", getpass=[
-                bytearray(password.encode()), bytearray(new), bytearray(new)])
+            new = "newpass123456"
+            out, mocks = self._run(main, "key pass", getpass=[bytearray(new.encode()), bytearray(new.encode())])
+            self.assertEqual([call.kwargs["prompt"] for call in mocks[0].call_args_list],
+                             ["New passphrase: ", "Repeat new passphrase: "])
             self.assertIn("Passphrase changed successfully.", out)
             self.assertFalse(os.path.exists(path + ".bak"))
+            lug.close()
+            with Luggage(path=path, passphrase=new, try_tpm=False) as reopened:
+                self.assertEqual(reopened._unlocked_slot_type, "passphrase")
+            with self.assertRaises(BadPasswordOrCorruptedException):
+                Luggage(path=path, passphrase=password, try_tpm=False)
+
+    def test_key_pass_that_cannot_tell_which_passphrase_slot_says_so(self):
+        with self._tpm_session() as (password, path, lug):
+            main = Main(luggage=lug)
+            lug.enroll_keyslot(PassphraseFactor("a second passphrase 987"))
+            out, _ = self._run(main, "key pass", getpass=[bytearray(b"newpass123456"), bytearray(b"newpass123456")])
+            self.assertIn("several passphrase keyslots", " ".join(out.replace("│", " ").split()))
+            self.assertNotIn("changed successfully", out)
 
     # --- review additions ------------------------------------------------------------------------
 
@@ -1825,16 +1830,76 @@ class TestUnitsHardening(unittest.TestCase):
             self.assertEqual(script.splitlines().count(line), 1)
         self.assertTrue(units.build_root_bootstrap(install)[3].startswith(f"set -eu; {line}; "))
 
+    _STOP = "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service 2>/dev/null || true"
+
     def test_a_reinstall_replaces_a_running_daemon(self):
-        """Core F8: both units are stopped (together, so the socket cannot revive the old daemon) before the socket
-        is started again, after the new files and units are in place."""
+        """Core F8 and re-review R2: both units are stopped (together, so the socket cannot revive the old daemon)
+        before the first file is installed, and the socket is started once the new files and units are in place."""
         script = units.build_install_script("testuser", "tss").splitlines()
-        expected = ["systemctl daemon-reload", "systemctl enable cryptoluggage-tpmd.socket",
-                    "systemctl stop cryptoluggage-tpmd.socket cryptoluggage-tpmd.service",
-                    "systemctl start cryptoluggage-tpmd.socket"]
-        self.assertEqual([l for l in script if l.startswith("systemctl ")], expected)
-        last_install = max(i for i, l in enumerate(script) if l.startswith("install -m "))
-        self.assertGreater(script.index(expected[0]), last_install)
+        after = ["systemctl daemon-reload", "systemctl enable cryptoluggage-tpmd.socket",
+                 "systemctl start cryptoluggage-tpmd.socket"]
+        self.assertEqual([l for l in script if l.startswith("systemctl ")], [self._STOP] + after)
+        installs = [i for i, l in enumerate(script) if l.startswith("install -m ")]
+        self.assertLess(script.index(self._STOP), installs[0])
+        self.assertGreater(script.index(after[0]), installs[-1])
+
+    def test_nothing_is_installed_while_the_old_broker_is_still_active(self):
+        """Re-review R2: the stop may fail (a first install has nothing to stop), so what is checked is the result."""
+        script = units.build_install_script("testuser", "tss").splitlines()
+        stop = script.index(self._STOP)
+        self.assertEqual(
+            script[stop + 1],
+            "if systemctl is-active --quiet cryptoluggage-tpmd.socket cryptoluggage-tpmd.service; then")
+        self.assertEqual(script[stop + 3].strip(), "exit 1")
+        self.assertEqual(script[stop + 4], "fi")
+
+    def test_the_failure_report_says_one_thing_about_the_files(self):
+        """Second review F4: never both that no file was changed and that they may be partly old and partly new."""
+        script = units.build_install_script("testuser", "tss")
+        lines = script.splitlines()
+        # The flag goes up only once the broker is known to be stopped, right before the first file is replaced.
+        up = [i for i, l in enumerate(lines) if l.startswith("FILES_MAY_BE_MIXED=yes")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lines[up[0] - 1], "fi")
+        self.assertLess(lines.index(self._STOP), up[0])
+        self.assertLess(up[0], min(i for i, l in enumerate(lines) if l.startswith("install -m ")))
+        self.assertLess(lines.index("FILES_MAY_BE_MIXED=no"), lines.index("trap report_failure EXIT"))
+        # The two statements are the two branches of one test of that flag, and nothing else says either.
+        handler = [l.strip() for l in lines[lines.index("report_failure() {"):lines.index("trap report_failure EXIT")]]
+        test = handler.index('if [ "$FILES_MAY_BE_MIXED" = yes ]; then')
+        self.assertIn("partly old and partly new", handler[test + 1])
+        self.assertEqual(handler[test + 2], "else")
+        self.assertIn("None of the broker's files were changed.", handler[test + 3])
+        self.assertEqual(handler[test + 4], "fi")
+        own_text = "\n".join(l for l in lines if l.strip().startswith("echo \""))
+        self.assertEqual(own_text.lower().count("were changed"), 1)
+        self.assertEqual(own_text.count("partly old and partly new"), 1)
+
+    def test_a_failure_after_the_stop_does_not_leave_the_socket_down_silently(self):
+        """Re-review R2. The script is never run here: this pins where the handler is armed and what it does."""
+        script = units.build_install_script("testuser", "tss", ["apt-get", "install", "-y", "tpm2-tools"])
+        lines = script.splitlines()
+        # Asked before the stop, and the handler is armed before it too.
+        was_active = "if systemctl is-active --quiet cryptoluggage-tpmd.socket; then SOCKET_WAS_ACTIVE=yes; fi"
+        for earlier in ("SOCKET_WAS_ACTIVE=no", was_active, "trap report_failure EXIT"):
+            self.assertLess(lines.index(earlier), lines.index(self._STOP), earlier)
+        # A failing package installation happens while the broker is still untouched.
+        self.assertLess(lines.index("apt-get install -y tpm2-tools"), lines.index("SOCKET_WAS_ACTIVE=no"))
+        # An interrupted run goes through the same handler.
+        for signal_line in ("trap 'exit 129' HUP", "trap 'exit 130' INT", "trap 'exit 143' TERM"):
+            self.assertIn(signal_line, lines)
+        handler = script[script.index("report_failure() {"):script.index("\n}\n")]
+        # Nothing in the handler, not even a message that cannot be written, may stop it before the socket is restarted.
+        self.assertLess(handler.index("set +e"), handler.index("echo "))
+        self.assertLess(handler.index('if [ "$SOCKET_WAS_ACTIVE" = yes ]'),
+                        handler.index("systemctl start cryptoluggage-tpmd.socket || true"))
+        self.assertLess(handler.index("systemctl start cryptoluggage-tpmd.socket || true"),
+                        handler.index("WARNING: the broker socket is NOT running"))
+        for text in ("installation FAILED", "run 'cl tpm install' again", 'exit "$status"'):
+            self.assertIn(text, handler)
+        # Nothing later replaces or removes the handler.
+        self.assertEqual([l.strip() for l in lines if l.strip().startswith("trap ") and "EXIT" in l],
+                         ["trap - EXIT", "trap report_failure EXIT"])
 
     def test_the_unit_carries_the_hash_of_the_embedded_payload(self):
         """Core F9."""

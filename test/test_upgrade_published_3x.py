@@ -9,6 +9,7 @@ import hashlib
 import io
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 import warnings
@@ -209,6 +210,17 @@ class TestUpgradePublished3x(unittest.TestCase):
             luggage.secrets[name] = value
         return path
 
+    def _with_secret_keeping_the_format(self, fixture, name, value):
+        """As _with_secret, but a pickled fixture keeps its pickled parameters (writing the secret rewrote them)."""
+        path = self._with_secret(fixture, name, value)
+        if FIXTURES[fixture]:
+            query = "SELECT token FROM token_store WHERE id=?"
+            with contextlib.closing(sqlite3.connect(os.path.join(FIXTURES_DIR, fixture))) as original:
+                params, = original.execute(query, (Luggage.params_id,)).fetchone()
+            with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute("UPDATE token_store SET token=? WHERE id=?", (params, Luggage.params_id))
+        return path
+
     def test_upgrade_refuses_secrets_that_are_not_text_and_changes_nothing(self):
         for label, (name, value) in self.NOT_TEXT.items():
             with self.subTest(label):
@@ -244,6 +256,47 @@ class TestUpgradePublished3x(unittest.TestCase):
                 with Luggage(path, PASSPHRASE) as still_old:
                     self.assertEqual(still_old.params.format_version, 1)
                     self.assertEqual(still_old.secrets["k"], 42)
+
+    def test_cl_open_legacy_refuses_before_writing_anything(self):
+        """"Nothing was changed" must be true: for a pre-3.1.0 file too, whose parameters the library otherwise rewrites
+        as JSON as soon as it is open."""
+        for fixture in FIXTURES:
+            with self.subTest(fixture=fixture):
+                path = self._with_secret_keeping_the_format(fixture, "k", 42)
+                before = _sha256_file(path)
+                luggage, code, output = self._cli_open(path, legacy=True)
+                self.assertIsNone(luggage)
+                self.assertNotEqual(code, 0)
+                self.assertIn("Cannot upgrade", output)
+                self.assertIn("Nothing was changed", output)
+                self.assertNotIn("has been updated", output)
+                self.assertEqual(_sha256_file(path), before)
+                if FIXTURES[fixture]:
+                    with self.assertRaises(InvalidLuggageParamsError):       # still the pickled format
+                        Luggage(path, PASSPHRASE)
+
+    def test_cl_open_legacy_upgrade_that_fails_half_way_changes_nothing(self):
+        """The parameters are replaced in the upgrade's own transaction: whatever stops it leaves the old file."""
+        for fixture in FIXTURES:
+            with self.subTest(fixture=fixture):
+                path = self._copy(fixture)
+                before = _sha256_file(path)
+                with mock.patch("cryptoluggage.luggage._write_node_or_chain",
+                                side_effect=cryptoluggage.BadPasswordOrCorruptedException("broken half-way")):
+                    luggage, code, output = self._cli_open(path, legacy=True)
+                self.assertIsNone(luggage)
+                self.assertNotEqual(code, 0)
+                self.assertIn("broken half-way. Nothing was changed.", output)
+                self.assertEqual(_sha256_file(path), before)
+
+    def test_the_library_still_rewrites_pickled_parameters_on_a_legacy_open(self):
+        path = self._copy("published_3.0.3_pickled.lug")
+        before = _sha256_file(path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            Luggage(path, PASSPHRASE, legacy=True).close()
+        self.assertNotEqual(_sha256_file(path), before)
+        with Luggage(path, PASSPHRASE) as luggage:                    # no flag needed any more
+            self.assertEqual(luggage.params.format_version, 1)
 
 
 if __name__ == "__main__":

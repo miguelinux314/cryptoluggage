@@ -1929,15 +1929,14 @@ function keysTab(leftRoot, rightRoot) {
     }, { what: 'Removing the key' });
   }
   async function changePass() {
-    const old = await promptText('Current passphrase', '', { password: true, title: 'Change passphrase', yes: 'Next' });
-    if (old === null) return;
+    // An open luggage allows key changes without re-authentication: the current passphrase is not asked for.
     const first = await promptText('New passphrase', '', { password: true, title: 'Change passphrase', yes: 'Next', acceptEmpty: true });
     if (first === null) return;
     const second = await promptText('Repeat the new passphrase', '', { password: true, title: 'Change passphrase', yes: 'Change' });
     if (second !== first) { await messageDialog('Passphrases do not match. Nothing was changed.'); return; }
     if (first === '' && !(await confirmDialog('The new passphrase is empty: anyone who has the file can open this luggage. Use it anyway?', { yes: 'Use it', danger: true }))) return;
     await guarded(async () => {
-      await api.call('keys.change_passphrase', { old, new: first, allow_empty: first === '' });
+      await api.call('keys.change_passphrase', { new: first, allow_empty: first === '' });
       await refresh(); note('Passphrase changed.');
     }, { what: 'Changing the passphrase' });
   }

@@ -4,6 +4,7 @@ import isolated_env  # noqa: F401
 
 import io
 import os
+import shutil
 import tempfile
 import unittest
 import warnings
@@ -13,6 +14,7 @@ from cryptoluggage import Luggage
 from cryptoluggage import luggage as L
 
 PASS = "a passphrase for this test only"
+REFUSED = (OSError, L.LuggageIntegrityError)
 
 
 def create(path):
@@ -70,6 +72,104 @@ class TestCompactionDirectory(unittest.TestCase):
         made = self.make_dir("work", ["copy.lug", ".compaction-record"])
         L._remove_own_compaction_dir(self.path("work"), made)
         self.assertFalse(os.path.lexists(self.path("work")))
+
+    def due_for_compaction(self, name="vault.lug"):
+        lug = create(self.path(name))
+        self.addCleanup(lug.close)
+        for i in range(20):
+            lug.encrypted_fs[f"/f{i}"] = io.BytesIO(os.urandom(9000))
+        for i in range(20):
+            del lug.encrypted_fs[f"/f{i}"]
+        return lug
+
+    def assert_still_usable(self, lug):
+        self.assertIsNotNone(lug.db_conn, "the Luggage was closed")
+        lug.secrets["after"] = "written afterwards"
+        lug.close()
+        with Luggage(lug.path, PASS, try_tpm=False) as again:
+            self.assertEqual(again.secrets["after"], "written afterwards")
+
+    def test_what_takes_the_new_directorys_name_at_once_is_not_taken_for_it(self):
+        """Between mkdtemp and the first look at the directory, something else is put under its name."""
+        def a_directory_with_files(name):
+            self.make_dir("victim", ["a.txt", "b.txt"])
+            os.rename(self.path("victim"), name)
+            return name
+
+        def a_link_to_a_directory(name):
+            self.make_dir("victim", [])
+            os.symlink(self.path("victim"), name)
+            return self.path("victim")
+
+        def a_directory_others_can_read(name):
+            os.mkdir(name)
+            os.chmod(name, 0o755)
+            return name
+
+        def contents(directory):
+            found = {}
+            for each in os.listdir(directory):
+                with open(os.path.join(directory, each)) as handle:
+                    found[each] = handle.read()
+            return found
+        for number, plant in enumerate((a_directory_with_files, a_link_to_a_directory, a_directory_others_can_read)):
+            with self.subTest(plant.__name__):
+                lug = self.due_for_compaction(f"{number}.lug")
+                real_mkdtemp, planted = L.tempfile.mkdtemp, []
+
+                def mkdtemp(*args, **kwargs):
+                    made = real_mkdtemp(*args, **kwargs)
+                    if kwargs.get("prefix") == L._COMPACT_DIR_PREFIX:
+                        os.rename(made, self.path(f"moved away {number}"))
+                        where = plant(made)
+                        planted.append((made, where, contents(where), os.lstat(where).st_mode))
+                    return made
+                before = os.stat(lug.path).st_ino
+                with mock.patch.object(L.tempfile, "mkdtemp", mkdtemp), self.assertRaises(REFUSED):
+                    lug.compact(force=True)
+                ((made, where, held, mode),) = planted
+                self.assertTrue(os.path.lexists(made))
+                self.assertEqual((contents(where), os.lstat(where).st_mode), (held, mode))
+                self.assertEqual(os.stat(lug.path).st_ino, before)
+                self.assert_still_usable(lug)
+                shutil.rmtree(self.path("victim"), True)
+
+    def test_a_directory_of_another_user_is_not_taken_for_the_new_one(self):
+        made = self.path("work")
+        os.mkdir(made, 0o700)
+        with mock.patch.object(L.os, "geteuid", return_value=os.geteuid() + 1), self.assertRaises(REFUSED):
+            L._claim_new_compaction_dir(made)
+        self.assertEqual(L._claim_new_compaction_dir(made).st_ino, os.stat(made).st_ino)
+
+    def test_a_swap_that_fails_because_the_directory_was_moved_leaves_the_luggage_open(self):
+        lug = self.due_for_compaction()
+        before = os.stat(lug.path).st_ino
+        real_replace, moved = os.replace, []
+
+        def replace(source, target, *args, **kwargs):
+            if target == lug.path and not moved:
+                moved.append(self.path("moved away"))
+                os.rename(os.path.dirname(source), moved[0])
+            return real_replace(source, target, *args, **kwargs)
+        with mock.patch.object(L.os, "replace", replace), self.assertRaises(FileNotFoundError):
+            lug.compact(force=True)
+        self.assertTrue(moved)
+        self.assertEqual(os.stat(lug.path).st_ino, before)
+        self.assert_still_usable(lug)
+
+    def test_an_interruption_just_after_the_swap_moves_on_to_the_new_file(self):
+        lug = self.due_for_compaction()
+        before = os.stat(lug.path).st_ino
+        real_replace = os.replace
+
+        def replace(source, target, *args, **kwargs):
+            real_replace(source, target, *args, **kwargs)
+            if target == lug.path:
+                raise KeyboardInterrupt
+        with mock.patch.object(L.os, "replace", replace), self.assertRaises(KeyboardInterrupt):
+            lug.compact(force=True)
+        self.assertNotEqual(os.stat(lug.path).st_ino, before)
+        self.assert_still_usable(lug)
 
     def test_leftovers_of_a_luggage_used_through_a_link_are_found_by_either_name(self):
         os.mkdir(self.path("real"))

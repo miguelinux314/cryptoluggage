@@ -2562,8 +2562,33 @@ class _HeldDirectory:
             self.fd = None
 
 
+def _claim_new_compaction_dir(directory: str) -> os.stat_result:
+    """What compact() records as the directory that mkdtemp has just made for it, and may later empty and remove. Whoever
+    can write to the parent can put something else under the name at once: so the directory is opened right away, never
+    through a link, and accepted only if it is empty and, where the system keeps owners and modes, this user's with mode
+    0700.
+
+    :return: the stat result of what was opened.
+    :raises LuggageIntegrityError: otherwise (OSError when it cannot even be opened so); nothing there is touched."""
+    descriptor = None
+    if _HeldDirectory._BY_DESCRIPTOR:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        found = os.lstat(directory) if descriptor is None else os.fstat(descriptor)
+        private = os.name != "posix" or (found.st_uid == os.geteuid() and found.st_mode & 0o777 == 0o700)
+        if not (stat.S_ISDIR(found.st_mode) and private
+                and not os.listdir(directory if descriptor is None else descriptor)):
+            raise LuggageIntegrityError(
+                f"{directory}, just made for the compacted copy, is not an empty private directory of this user (mode "
+                f"0700). Nothing was compacted, and nothing there was touched.")
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    return found
+
+
 def _remove_own_compaction_dir(directory: str, made: os.stat_result) -> None:
-    """Remove the directory compact() has just made (`made` is its lstat result from then), the record last, so that
+    """Remove the directory compact() has just made (`made` is from _claim_new_compaction_dir), the record last, so that
     what is left if this is cut short can still be recognised. Nothing is touched if another one has taken its name.
     Errors are ignored."""
     try:
@@ -3791,10 +3816,11 @@ class Luggage:
         self._refuse_to_replace_another_file(target)
         parent_dir = os.path.dirname(os.path.abspath(target))
         tmp_dir = tempfile.mkdtemp(prefix=_COMPACT_DIR_PREFIX, dir=parent_dir)
-        made = os.lstat(tmp_dir)
+        made = _claim_new_compaction_dir(tmp_dir)
         tmp_path = os.path.join(tmp_dir, os.path.basename(target))
         record = None
-        swapping = False
+        copy = None                 # (device, inode) of the finished copy, once it is about to be swapped in
+        swapped = False
         try:
             record = self._write_compaction_record(tmp_dir)
             self.db_conn.execute("VACUUM INTO ?", (tmp_path,))
@@ -3820,11 +3846,19 @@ class Luggage:
             # parent plus sqlite's own umask handling happened to produce.
             os.chmod(tmp_path, stat.S_IMODE(os.stat(target).st_mode))
             self._refuse_to_replace_another_file(target)
-            swapping = True
+            finished = os.lstat(tmp_path)
+            copy = (finished.st_dev, finished.st_ino)
             os.replace(tmp_path, target)
+            swapped = True
         finally:
-            # An interrupt can arrive just after the rename: what counts is whether the copy has gone.
-            swapped = swapping and not os.path.lexists(tmp_path)
+            # An interrupt can arrive just after the rename: what counts is whether the copy is the file at the target
+            # now. (That it left its own name proves nothing: a rename can fail because its directory was moved.)
+            if not swapped and copy is not None:
+                try:
+                    there = os.lstat(target)
+                    swapped = (there.st_dev, there.st_ino) == copy
+                except OSError:             # cannot be told: reconnect, which closes the Luggage if it cannot
+                    swapped = True
             try:
                 _remove_own_compaction_dir(tmp_dir, made)
             finally:

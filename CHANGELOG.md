@@ -11,6 +11,10 @@
   a shell's `<(command)`, is no longer accepted. How `sign` writes its record, with or without `--force`, is unchanged.
 - `cl gui`: creating a luggage under the name of a SQLite side file (`-journal`, `-wal`, `-shm`) of an open luggage, or
   of the GUI's own, is refused (`open_luggage`), as writing such a file already was.
+- Compaction: the directory made for the compacted copy is opened at once and used only if it is empty and this user's
+  with mode 0700, so what takes its name at that instant is left alone. On a file system that does not keep modes or
+  owners, so that a new directory does not show these, compaction is refused. A swap that fails because that directory
+  was moved no longer closes the Luggage.
 
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small

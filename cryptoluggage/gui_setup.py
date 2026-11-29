@@ -445,6 +445,12 @@ def _refuse_occupied(path: str) -> None:
                          "nothing uses it), then try again.")
 
 
+def _say(text: str) -> None:
+    """print() for a clean-up: a terminal that has gone away (SIGHUP) makes printing fail, which must not cut it short."""
+    with contextlib.suppress(OSError, ValueError):
+        print(text)
+
+
 def _remove_staging(staging: str) -> None:
     """Remove the draft's directory, one of our own made just before; says so when that is not possible."""
     if not os.path.lexists(staging):
@@ -452,7 +458,7 @@ def _remove_staging(staging: str) -> None:
     try:
         shutil.rmtree(staging)
     except OSError as ex:
-        print(f"Could not remove {staging} ({ex.strerror or ex}): delete it by hand.")
+        _say(f"Could not remove {staging} ({ex.strerror or ex}): delete it by hand.")
 
 
 def ask_kind() -> str:
@@ -599,7 +605,7 @@ def _roll_back(path, created, ids, made, staging, aside) -> None:
             created.undo()                      # removes `path` only if it is the luggage made here
         except OSError as ex:
             kept = created.luggage_id           # still there: its local records stay with it
-            print(f"Could not remove {path} ({ex.strerror or ex}): delete it by hand.")
+            _say(f"Could not remove {path} ({ex.strerror or ex}): delete it by hand.")
     stranded = aside is not None and os.path.lexists(aside) and not _put_back(aside, path)
     for luggage_id in set(ids) - {kept}:
         _forget_local_state(luggage_id)
@@ -608,8 +614,8 @@ def _roll_back(path, created, ids, made, staging, aside) -> None:
         for suffix in ("",) + _SQLITE_SIDE_SUFFIXES:
             with contextlib.suppress(OSError):
                 os.remove(draft + suffix)
-        print(f"YOUR OLD GUI SETUP COULD NOT BE PUT BACK. It is kept, unchanged, at:\n  {_shown(aside)}\n"
-              f"Move it back to {_shown(path)} yourself, after looking at what is there now.")
+        _say(f"YOUR OLD GUI SETUP COULD NOT BE PUT BACK. It is kept, unchanged, at:\n  {_shown(aside)}\n"
+             f"Move it back to {_shown(path)} yourself, after looking at what is there now.")
     elif staging is not None:
         _remove_staging(staging)
     _remove_empty(made)

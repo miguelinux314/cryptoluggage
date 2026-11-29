@@ -453,6 +453,32 @@ class TestSignalsDuringTheRollBack(ResetBase):
                     self.assertNotIn("set aside", self.said())
                     self.assert_unchanged(self.path, old, before)
 
+    def test_a_message_that_cannot_be_printed_does_not_stop_the_roll_back(self):
+        """After SIGHUP the terminal may be gone, and then print() raises."""
+        old = self.make_gui()
+        before = contents(self.path)
+        gone, tried = [], []
+
+        def printing(*args, **kwargs):
+            if gone:
+                tried.append(args)
+                raise OSError(5, "Input/output error")
+            print(*args, **kwargs)
+
+        def publish(draft, path):
+            gone.append(True)
+            raise KeyboardInterrupt
+        found = gui_setup.examine(self.path)
+        with self.terminal(["none", "OPEN"]), \
+                unittest.mock.patch.object(gui_setup, "print", printing, create=True), \
+                unittest.mock.patch.object(gui_setup, "publish_new", publish), \
+                unittest.mock.patch.object(gui_setup, "_forget_local_state",
+                                           side_effect=[PermissionError(13, "no"), None, None]):
+            with self.assertRaises(KeyboardInterrupt):
+                gui_setup.create_gui_luggage(self.path, replacing=found)
+        self.assertTrue(tried)                              # the message was due, and failed
+        self.assert_unchanged(self.path, old, before)
+
     def test_a_held_signal_is_delivered_afterwards_to_what_handled_it_before(self):
         cleaned = []
         with gui_setup._uninterrupted():

@@ -4,9 +4,11 @@
 another. Same harness as test_web.py: a real server on a free loopback port (never 10099), a fake clock and the software
 FIDO2 authenticator."""
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
+import contextlib
 import io
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import unittest
@@ -373,6 +375,22 @@ class TestLockingOneAndAll(Multi):
         self.assertFalse(stopping.is_alive())
         self.assert_released(*paths)
 
+    def test_lock_gui_also_waits_for_one_locked_just_before(self):
+        paths, ids = self.open_three()
+        entered, release = self.hold(self.backend(ids[0]), "secrets.list")
+        running, _ = self.in_thread(lambda: self.reply("secrets.list", ids[0]))
+        self.assertTrue(entered.wait(10))
+        with unittest.mock.patch.object(web, "BACKEND_CLOSE_SECONDS", 0.2):
+            self.assertEqual(self.call("luggage.close", ids[0]), {"closed": False})
+        locking, locked = self.in_thread(lambda: self.reply("session.lock"))
+        time.sleep(0.5)
+        self.assertTrue(locking.is_alive())                  # "locked" is not said while a file is still held
+        release.set()
+        locking.join(30)
+        self.assertEqual(locked["value"][0], 200, locked)
+        self.assert_released(*paths)
+        running.join(30)
+
     def test_a_reloaded_page_closes_every_one_and_keeps_the_session(self):
         paths, ids = self.open_three()
         self.ok("/api/session.fresh", {})
@@ -437,10 +455,28 @@ class TestOpeningTwice(Multi):
         path, lid = self.open_new("a.lug", secret="A")
         copy = os.path.join(self.root, "copy.lug")
         shutil.copyfile(path, copy)
-        with unittest.mock.patch.object(web, "_public_id_of", return_value=None):
+        with unittest.mock.patch.object(web, "_public_id_of", return_value=""):       # (it said: none to compare)
             self.assertEqual(self.error("luggage.open", path=copy, passphrase=tw.PASS), (409, "copy_open"))
         self.assertEqual(self.listed(), [lid])
         self.assert_released(copy)
+
+    def test_while_another_is_open_a_file_whose_identity_cannot_be_read_is_not_opened(self):
+        """Opening a copy of an open one, only to close it again, may already move this machine's rollback record."""
+        path, lid = self.open_new("a.lug", secret="A")
+        other = self.make_luggage("other.lug")
+        with unittest.mock.patch.object(web.gui_setup, "public_luggage_id",
+                                        side_effect=sqlite3.OperationalError("database is locked")), \
+                unittest.mock.patch.object(serve.Server, "luggage_open", side_effect=AssertionError("opened")):
+            status, reply = self.reply("luggage.open", path=other, passphrase=tw.PASS)
+        self.assertEqual((status, reply["error"]["code"]), (409, "busy"), reply)
+        self.assertEqual(self.listed(), [lid])
+        self.assert_released(other)
+        with unittest.mock.patch.object(web.gui_setup, "public_luggage_id", return_value=None):   # a format with none
+            second = self.open_luggage(other)["luggage"]
+        self.call("luggage.close", second)
+        self.call("luggage.close", lid)
+        with unittest.mock.patch.object(web, "_public_id_of", return_value=None):     # none open: the open says what
+            self.assertFalse(self.open_luggage(other)["already_open"])
 
     def test_another_file_put_at_an_open_luggages_path_is_not_taken_for_it(self):
         path, lid = self.open_new("a.lug", secret="A")
@@ -460,6 +496,254 @@ class TestOpeningTwice(Multi):
         self.assertEqual([status for status, _ in replies], [200] * 4, replies)
         self.assertEqual(len({reply["result"]["luggage"] for _, reply in replies}), 1)
         self.assertEqual(len(self.listed()), 1)
+
+
+def posix_locks_on(path):
+    """The POSIX (fcntl) locks this process holds on the file at `path`: SQLite's. None where the system cannot tell."""
+    if not os.path.exists("/proc/locks"):
+        return None
+    inode = os.stat(path).st_ino
+    with open("/proc/locks") as handle:
+        rows = [line.split() for line in handle]
+    return sorted(" ".join(row[1:]) for row in rows
+                  if "POSIX" in row and row[-3].endswith(":%d" % inode) and int(row[-4]) == os.getpid())
+
+
+def raw_bytes(path):
+    """Only for a file nothing holds, or after the test's last use of it."""
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+class TestFilesOfHeldLuggagesAreNotTouched(Multi):
+    """Closing any descriptor of a file drops the process's POSIX locks on it, which are SQLite's; writing over it
+    destroys it. So no request reads or writes a file that a luggage worker, or the GUI, holds."""
+
+    def readers(self, lid, target):
+        """Every request that would read `target`, with the luggage `lid` doing it where one is needed."""
+        self.call("files.mkdir", lid, virtual_path="/in")
+        record = self.call("sign.sign", lid, disk_path=self.plain("signed.txt"))
+        return [("files.import", lid, {"disk_path": target, "virtual_path": "/taken"}),
+                ("files.import_many", lid, {"disk_paths": [self.plain("ok.txt"), target], "virtual_path": "/in"}),
+                ("sign.sign", lid, {"disk_path": target}),
+                ("sign.verify", lid, {"disk_path": target, "record": record}),
+                ("sign.verify", lid, {"disk_path": self.plain("signed.txt"), "signature_path": target}),
+                ("disk.read_text", None, {"path": target})]
+
+    def plain(self, name, text="plain"):
+        path = os.path.join(self.dir, name)
+        if not os.path.exists(path):
+            with open(path, "w") as handle:
+                handle.write(text)
+        return path
+
+    def assert_nothing_imported(self, lid):
+        self.assertEqual([row["path"] for row in self.call("files.tree", lid)], ["/in"])
+
+    def assert_refused(self, requests):
+        for method, lid, params in requests:
+            with self.subTest(method, params=sorted(params)):
+                status, reply = self.reply(method, lid, **params)
+                self.assertEqual((status, reply.get("ok"), (reply.get("error") or {}).get("code")),
+                                 (409, False, "open_luggage"), reply)
+
+    @contextlib.contextmanager
+    def writing(self, lid):
+        """The worker of `lid` is inside a write transaction of its database, so it holds SQLite's locks."""
+        server = self.backend(lid).server
+        entered, release = threading.Event(), threading.Event()
+        handlers = server._handlers
+
+        def patched():
+            table = handlers()
+
+            def in_write():
+                connection = server._luggage.db_conn
+                connection.execute("BEGIN IMMEDIATE")
+                entered.set()
+                release.wait(60)
+                connection.rollback()
+                return []
+            table["secrets.list"] = in_write
+            return table
+        server._handlers = patched
+        thread, _ = self.in_thread(lambda: self.reply("secrets.list", lid))
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(20))
+        try:
+            yield
+        finally:
+            release.set()
+            thread.join(30)
+            server._handlers = handlers
+
+    def test_another_open_luggage_is_not_read_by_any_path_and_keeps_its_locks(self):
+        _, id_a = self.open_new("a.lug")
+        b, id_b = self.open_new("b.lug", secret="B")
+        link = os.path.join(self.dir, "link-to-b")
+        os.symlink(b, link)
+        hard = os.path.join(self.dir, "hard-b")
+        os.link(b, hard)
+        record = self.call("sign.sign", id_a, disk_path=self.plain("signed.txt"))
+        self.call("files.mkdir", id_a, virtual_path="/in")
+        with self.writing(id_b):
+            held = posix_locks_on(b)
+            if held is not None:
+                self.assertTrue(held)
+            for target in (b, link, hard):
+                self.assert_refused([
+                    ("files.import", id_a, {"disk_path": target, "virtual_path": "/taken"}),
+                    ("files.import_many", id_a, {"disk_paths": [self.plain("ok.txt"), target], "virtual_path": "/in"}),
+                    ("sign.sign", id_a, {"disk_path": target}),
+                    ("sign.verify", id_a, {"disk_path": target, "record": record}),
+                    ("sign.verify", id_a, {"disk_path": self.plain("signed.txt"), "signature_path": target}),
+                    ("disk.read_text", None, {"path": target})])
+            self.assertEqual(posix_locks_on(b), held)
+        self.assert_nothing_imported(id_a)
+        message = self.reply("disk.read_text", path=b)[1]["error"]["message"]
+        self.assertIn("that file is an open Luggage; lock it first", message)
+
+    def test_its_own_file_is_not_read_either(self):
+        a, id_a = self.open_new("a.lug")
+        self.assert_refused(self.readers(id_a, a))
+
+    def test_a_folder_that_holds_one_is_not_imported_at_all(self):
+        _, id_a = self.open_new("a.lug")
+        b, _ = self.open_new("b.lug")
+        folder = os.path.join(self.dir, "folder")
+        os.makedirs(os.path.join(folder, "deeper"))
+        with open(os.path.join(folder, "first.txt"), "w") as handle:
+            handle.write("first")
+        os.symlink(b, os.path.join(folder, "deeper", "innocent.txt"))
+        around = os.path.join(self.dir, "around")                    # also reached through a linked folder
+        os.makedirs(around)
+        os.symlink(folder, os.path.join(around, "linked"))
+        self.call("files.mkdir", id_a, virtual_path="/in")
+        for source in (folder, around):
+            self.assert_refused([("files.import", id_a, {"disk_path": source, "virtual_path": "/taken"}),
+                                 ("files.import_many", id_a, {"disk_paths": [source], "virtual_path": "/in"})])
+        self.assert_nothing_imported(id_a)
+
+    def test_also_when_it_gets_there_after_the_first_look(self):
+        """Each actual read is checked too, and an import of several then adds nothing."""
+        _, id_a = self.open_new("a.lug")
+        b, _ = self.open_new("b.lug")
+        before = posix_locks_on(b)
+        with unittest.mock.patch.object(web.App, "_refuse_held_params"):
+            self.assert_refused([item for item in self.readers(id_a, b) if item[0] != "disk.read_text"])
+        self.assert_nothing_imported(id_a)
+        self.assertEqual(posix_locks_on(b), before)
+
+    def test_it_is_not_written_over_by_any_way_out(self):
+        _, id_a = self.open_new("a.lug")
+        b, id_b = self.open_new("b.lug", secret="B")
+        out = os.path.join(self.dir, "out")
+        os.makedirs(os.path.join(out, "tree"))
+        os.link(b, os.path.join(out, "tree", "x.txt"))               # where exporting the folder would write
+        self.call("files.import", id_a, disk_path=self.plain("x.txt"), virtual_path="/tree/x.txt")
+        size = os.path.getsize(b)
+        inside = os.path.join(out, "tree", "x.txt")
+        requests = [
+            ("files.extract", id_a, {"virtual_path": "/tree/x.txt", "disk_path": b, "overwrite": True}),
+            ("files.extract", id_a, {"virtual_path": "/tree/x.txt", "disk_path": inside, "overwrite": True}),
+            ("sign.sign", id_a, {"virtual_path": "/tree/x.txt", "signature_path": b, "overwrite": True}),
+            ("sign.export_identity", id_a, {"disk_path": b}),
+            ("disk.write_text", None, {"path": b, "text": "gone", "overwrite": True}),
+            ("disk.write_text", None, {"path": b + "-journal", "text": "not a journal"}),
+            ("files.extract", id_a, {"virtual_path": "/tree/x.txt", "disk_path": b + "-journal"})]
+        self.assert_refused(requests)
+        # a folder written over it: only the export itself knows where it writes
+        status, reply = self.reply("files.extract", id_a, virtual_path="/tree", disk_path=out, overwrite=True)
+        self.assertEqual((status, reply["error"]["code"]), (409, "open_luggage"), reply)
+        self.assertEqual(os.path.getsize(b), size)
+        self.assertFalse(os.path.lexists(b + "-journal"))
+        self.assertEqual(self.call("secrets.get", id_b, name="whose"), "B")
+        self.call("luggage.close", id_b)
+        self.assertEqual(self.stored(b), {"whose": "B"})
+
+    def test_the_gui_luggage_is_neither_read_written_nor_opened(self):
+        _, id_a = self.open_new("a.lug")
+        before = raw_bytes(self.webui_path)
+        self.assert_refused(self.readers(id_a, self.webui_path) + [
+            ("disk.write_text", None, {"path": self.webui_path, "text": "gone", "overwrite": True}),
+            ("luggage.info", None, {"path": self.webui_path}),
+            ("luggage.open", None, {"path": self.webui_path, "passphrase": tw.WEBUI_PASS})])
+        self.assertEqual(raw_bytes(self.webui_path), before)
+
+    def test_one_that_is_locked_but_still_finishing_is_not_touched(self):
+        _, id_a = self.open_new("a.lug")
+        b, id_b = self.open_new("b.lug")
+        entered, release = self.hold(self.backend(id_b), "secrets.list")
+        running, _ = self.in_thread(lambda: self.reply("secrets.list", id_b))
+        self.assertTrue(entered.wait(10))
+        with unittest.mock.patch.object(web, "BACKEND_CLOSE_SECONDS", 0.2):
+            self.assertEqual(self.call("luggage.close", id_b), {"closed": False})
+            before = posix_locks_on(b)
+            self.assert_refused(self.readers(id_a, b) + [
+                ("luggage.info", None, {"path": b}),
+                ("luggage.open", None, {"path": b, "passphrase": tw.PASS})])     # a try would open and close it
+        self.assertEqual(posix_locks_on(b), before)
+        release.set()
+        running.join(30)
+        self.assertTrue(web.App._join(list(self.app._closing)))
+        self.call("files.import", id_a, disk_path=b, virtual_path="/b.lug")      # released: an ordinary file
+
+    def test_one_that_is_still_being_opened_is_not_touched(self):
+        _, id_a = self.open_new("a.lug")
+        b = self.make_luggage("b.lug")
+        requests = self.readers(id_a, b)
+        thread, result, release = TestOpenInProgress.start_held_open(self, b)
+        self.assert_refused(requests + [("luggage.info", None, {"path": b})])
+        TestOpenInProgress.finish(self, thread, release)
+        self.assertEqual(result["value"][0], 200, result)
+
+    def test_the_new_file_that_compaction_is_swapping_in_is_not_touched(self):
+        _, id_a = self.open_new("a.lug")
+        b, id_b = self.open_new("b.lug", secret="B" * 100000)
+        self.call("secrets.delete", id_b, name="whose")
+        requests = self.readers(id_a, b)
+        old = os.stat(b).st_ino
+        entered, release = threading.Event(), threading.Event()
+        real = Luggage._reconnect_after_swap
+
+        def slow(luggage):
+            entered.set()
+            release.wait(60)
+            return real(luggage)
+        self.addCleanup(release.set)
+        with unittest.mock.patch.object(Luggage, "_reconnect_after_swap", slow):
+            thread, result = self.in_thread(lambda: self.reply("luggage.compact", id_b, force=True))
+            self.assertTrue(entered.wait(30))
+            self.assertNotEqual(os.stat(b).st_ino, old)             # at the path already, in nobody's `open_file` yet
+            self.assert_refused(requests)
+            self.assertEqual(self.ok("/api/luggage.info", {"path": b}), {"name": "b.lug", "open_luggage": id_b})
+            release.set()
+            thread.join(30)
+        self.assertEqual(result["value"][0], 200, result)
+
+    def test_an_open_waits_for_whoever_is_reading_the_file(self):
+        b = self.make_luggage("b.lug")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(path):
+            entered.set()
+            release.wait(60)
+            return {"text": ""}
+        self.addCleanup(release.set)
+        with unittest.mock.patch.object(web, "read_text", slow):
+            reading, _ = self.in_thread(lambda: self.reply("disk.read_text", path=b))
+            self.assertTrue(entered.wait(20))
+            with unittest.mock.patch.object(web, "DISK_WAIT_SECONDS", 0.2):
+                self.assertEqual(self.error("luggage.open", path=b, passphrase=tw.PASS), (409, "busy"))
+            self.assertEqual(self.listed(), [])
+            opening, opened = self.in_thread(lambda: self.reply("luggage.open", path=b, passphrase=tw.PASS))
+            time.sleep(0.5)
+            self.assertTrue(opening.is_alive())
+            release.set()
+            reading.join(30)
+            opening.join(30)
+        self.assertEqual(opened["value"][0], 200, opened)
+        self.assertEqual(dict(self.app._disk_use), {})
 
 
 class TestOpenInProgress(Multi):

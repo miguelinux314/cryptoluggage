@@ -154,9 +154,32 @@ def _write_new_plaintext_file(path, data: bytes, overwrite: bool = False):
     :param overwrite: if False (the default) and path already exists, raise
       OverwriteRefuseError instead of overwriting it.
     """
-    fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600, regular_only=True)
-    with os.fdopen(fd, "wb") as output_file:
-        output_file.write(data)
+    with _disk_file(path, writing=True):
+        fd = open_plaintext_for_write(path, overwrite=overwrite, mode=0o600, regular_only=True)
+        with os.fdopen(fd, "wb") as output_file:
+            output_file.write(data)
+
+
+# what this thread asks before it reads or writes a file of the user's choice (see _guard_disk_files)
+_disk_guards = threading.local()
+
+
+@contextlib.contextmanager
+def _guard_disk_files(guard):
+    """While this is entered, `guard(path, writing)`, a context manager, is held around every file of the disk that this
+    thread reads to import it, or writes plaintext into. It raises for a file that must not be touched. For a caller that
+    knows of such files (`cl gui`: the ones its threads hold open as Luggages). None: no guard."""
+    previous = getattr(_disk_guards, "guard", None)
+    _disk_guards.guard = guard
+    try:
+        yield
+    finally:
+        _disk_guards.guard = previous
+
+
+def _disk_file(path, writing: bool = False):
+    guard = getattr(_disk_guards, "guard", None)
+    return contextlib.nullcontext() if guard is None else guard(path, writing)
 
 
 # --- new Luggage files: nothing that exists is ever replaced -------------------------------------
@@ -2688,7 +2711,7 @@ class EncryptedFS(model.Dir):
 
         # Get file contents
         try:
-            with open(file_or_path, "rb") as f:
+            with _disk_file(file_or_path), open(file_or_path, "rb") as f:
                 contents = f.read()
         except (TypeError, FileNotFoundError):
             try:

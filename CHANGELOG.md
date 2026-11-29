@@ -25,6 +25,18 @@
   `luggage.list`. For a file that is open, `luggage.info` answers only `name` and `open_luggage`. Events carry `luggage` and the request's
   `tag`; a PIN or passphrase prompt also carries `prompt`, which `luggage.provide` must send back. `session.fresh`
   closes all. `cl serve` (JSON lines on stdin / stdout) is unchanged: one luggage per process.
+- No request reads or writes a file that this server holds as a luggage: one that is open (the requester's own
+  included), being opened, locked but still finishing, or being compacted, and the GUI's own. This covers importing
+  (also from inside an imported folder, and then nothing is imported), extracting, signing, verifying, loading or saving
+  a text file and `luggage.info`; the error is `open_luggage` ("that file is an open Luggage; lock it first"). Reading
+  such a file dropped the locks of its open database, and extracting or saving with "overwrite" could destroy it. An open
+  waits a moment for a request that is reading that file, then says `busy`.
+- **Lock GUI** (and whatever else ends the session) also waits for a luggage that was locked on its own just before and
+  is still finishing.
+- While another luggage is open, a file whose public identity cannot be read is not opened (`busy`): a copy is never
+  opened just to be refused, which could move this machine's rollback record.
+- `cl gui reset`: a message that cannot be printed (the terminal has gone away) no longer stops the roll-back before the
+  old set-up is back.
 
 ### Deleting removes the data; big Luggages stay usable
 - Deleting files and folders in a format_version 2 Luggage now removes their rows from the file, in the same

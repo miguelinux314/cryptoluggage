@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cryptoluggage
 from cryptoluggage import gui_setup
 from cryptoluggage.luggage import (OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
-                                   publish_new_file)
+                                   publish_new_file, _SQLITE_SIDE_SUFFIXES)
 from cryptoluggage.serve import Server, ServeError, _symlink_error
 
 DEFAULT_PORT = 10099
@@ -66,6 +66,7 @@ SESSION_IDLE_SECONDS = 300
 SERVER_IDLE_SECONDS = 30 * 60
 EVENT_WAIT_MAX_SECONDS = 25
 BACKEND_CLOSE_SECONDS = 60      # how long locking waits for a worker that is still busy
+DISK_WAIT_SECONDS = 5           # how long an open waits for another request that is reading or writing that very file
 # Each connection has its own thread, so what a client can hold is bounded:
 REQUEST_DEADLINE_SECONDS = 30    # for all of a request's line, headers and body, however slowly it trickles in
 MAX_CONNECTIONS = 64             # at a time, on both loopback addresses together; more are answered 503 and closed
@@ -135,7 +136,7 @@ _UNKNOWN = object()        # what the web UI luggage file is cannot be told righ
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
                   "throttled": 429, "locked_out": 429, "unknown_method": 404, "unknown_luggage": 404,
-                  "copy_open": 409}
+                  "copy_open": 409, "open_luggage": 409}
 
 # The methods of cryptoluggage.serve that act on no open luggage (they read at most a file's public header): they run on
 # the session's own worker and take no `luggage`.
@@ -239,8 +240,10 @@ class _WebServer(Server):
     (`prompt`): an answer that names another prompt than the one now waiting is refused, so a PIN typed for an earlier
     question can never answer a later one."""
 
-    def __init__(self, hub: EventHub, log, origin: str = None, **kwargs):
+    def __init__(self, hub: EventHub, log, origin: str = None, disk_guard=None, **kwargs):
         super().__init__(stdin=None, stdout=None, log=log, **kwargs)
+        self.disk_guard = disk_guard
+        self.claimed_path = None            # of the luggage it was asked to open or create, set before it is asked
         self.capture_stdout = False
         self.hub = hub
         self.origin = origin
@@ -307,7 +310,7 @@ class Backend:
     """One `Server` with its worker thread; `call` runs a method and returns the reply dict."""
 
     def __init__(self, hub: EventHub, log, origin: str = None, **server_kwargs):
-        self.server = _WebServer(hub, log, origin=origin, **server_kwargs)
+        self.server = _WebServer(hub, log, origin=origin, **server_kwargs)       # server_kwargs: also disk_guard
         self._next = 0
         self._id_lock = threading.Lock()
         self._closed = False                      # guarded by server.pending_lock
@@ -380,6 +383,17 @@ class Backend:
     def running(self) -> bool:
         return self._thread.is_alive()
 
+    def holds(self, identity: tuple) -> bool:
+        """Whether the file `identity` (device, inode) may be one this worker has open. While it runs a request, opens or
+        closes, the file now at its luggage's path counts too: it may be opening it, or compaction may just have put a
+        new file there, which `open_file` only tells once the request ends."""
+        server = self.server
+        if server.open_file == identity:
+            return True
+        if server.open_file is not None and not server.closing and not server.pending:
+            return False                    # settled: another file put at its path is not its own
+        return server.claimed_path is not None and _file_identity_of(server.claimed_path) == identity
+
     def close(self) -> None:
         self.stop()
         self.join(BACKEND_CLOSE_SECONDS)
@@ -432,10 +446,27 @@ def _file_identity_of(path: str) -> "tuple | None":
 
 
 def _public_id_of(path: str) -> "str | None":
+    """The file's public identity; "" for a format that has none, None when it cannot be read (not a luggage, or busy)."""
     try:
-        return gui_setup.public_luggage_id(path)
-    except Exception:           # not a luggage, or busy: what opens it says so
+        return gui_setup.public_luggage_id(path) or ""
+    except Exception:
         return None
+
+
+def _files_under(top: str):
+    """The files that importing the folder `top` reads: the library's own walk, links followed and no folder twice."""
+    top = os.path.abspath(top)
+    seen = {os.path.realpath(top)}
+    for here, dirs, names in os.walk(top, followlinks=True):
+        kept = []
+        for name in dirs:
+            real = os.path.realpath(os.path.join(here, name))
+            if real not in seen:
+                seen.add(real)
+                kept.append(name)
+        dirs[:] = kept
+        for name in names:
+            yield os.path.join(here, name)
 
 
 def _copy_error(entry: _OpenLuggage) -> dict:
@@ -531,6 +562,8 @@ class App:
         self._open_busy = threading.Lock()           # one open / create of a luggage at a time
         self._hardware_busy = threading.Lock()       # one operation with a security key or the TPM at a time
         self._closing = []                           # backends told to end whose workers may still hold a file
+        self._disk_use = collections.Counter()       # (st_dev, st_ino) -> reads / writes of that file in progress
+        self._disk_free = threading.Condition(self._state_lock)      # ... and told when one ends
         self._recents_lock = threading.Lock()
         self.token = None
         self.last_activity = clock()
@@ -682,7 +715,7 @@ class App:
                 pass
 
     def _new_backend(self, origin: str = None) -> Backend:
-        return Backend(self.session_hub, self._log, origin=origin, **self._server_kwargs)
+        return Backend(self.session_hub, self._log, origin=origin, disk_guard=self._disk_access, **self._server_kwargs)
 
     def _retire(self, backend: Backend, closed_error: tuple = None) -> None:
         """Tell a backend of the session to end (the caller holds _state_lock and has taken it out of the session)."""
@@ -701,15 +734,97 @@ class App:
         if wanted is None:
             return
         with self._state_lock:
-            holding = [b for b in self._closing if b.running and b.server.open_file == wanted]
+            holding = [b for b in self._closing if b.running and b.holds(wanted)]
         self._join(holding)
+
+    # ---- files that a worker holds ----------------------------------------------------------------
+    # SQLite locks a database with POSIX locks, and closing ANY descriptor of a file drops all of this process's locks on
+    # it. So no thread may open a file that a worker of this process holds (and writing over one would destroy it).
+    def _holder_of(self, identity: "tuple | None") -> "str | None":
+        """Who holds the file `identity`: "open" (an open luggage), "gui" (the GUI's own luggage), "passing" (one being
+        opened, or locked and still finishing), None. The caller holds _state_lock."""
+        if identity is None:
+            return None
+        session = self._session
+        passing = list(self._closing)
+        if session is not None:
+            if any(entry.backend.holds(identity) for entry in session.luggages.values()):
+                return "open"
+            if session.opening is not None:
+                passing.append(session.opening)
+        if identity == _file_identity_of(self.webui_path) or (self._webui is not None and self._webui.holds(identity)):
+            return "gui"
+        if any(backend.running and backend.holds(identity) for backend in passing):
+            return "passing"
+        return None
+
+    def _refuse_held(self, path: str) -> "tuple | None":
+        """ServeError when the file at `path` (links followed) is held; else its identity (None: no regular file)."""
+        with self._state_lock:
+            while True:
+                identity = _file_identity_of(path)
+                holder = self._holder_of(identity)
+                # looked at again: a compaction may have ended in between and put another file at the path
+                if holder is not None or _file_identity_of(path) == identity:
+                    break
+        if holder == "gui":
+            raise ServeError("open_luggage", f"{path}: that file is the GUI's own Luggage, which `cl gui` uses. It "
+                             "cannot be read, written or opened here.")
+        if holder is not None:
+            still = " (it is still being opened or locked: try again in a moment)" if holder == "passing" else ""
+            raise ServeError("open_luggage", f"{path}: that file is an open Luggage; lock it first{still}.")
+        return identity
+
+    @contextlib.contextmanager
+    def _disk_access(self, path, writing: bool = False):
+        """Around every read or write of a file of this machine that a request names (or finds in a folder it names),
+        on whatever thread: refused for a held file, and while it lasts nothing opens that file as a luggage."""
+        if not isinstance(path, (str, bytes, os.PathLike)):        # a file object: opened by whoever made it
+            yield
+            return
+        path = os.fsdecode(path)
+        with self._state_lock:
+            identity = self._refuse_held(path)
+            if writing:                             # sqlite applies a luggage's journal to it: not to be written either
+                real = os.path.realpath(path)
+                for suffix in _SQLITE_SIDE_SUFFIXES:
+                    if real.endswith(suffix):
+                        self._refuse_held(real[:-len(suffix)])
+            if identity is not None:
+                self._disk_use[identity] += 1
+        try:
+            yield
+        finally:
+            if identity is not None:
+                with self._state_lock:
+                    self._disk_use[identity] -= 1
+                    if not self._disk_use[identity]:
+                        del self._disk_use[identity]
+                    self._disk_free.notify_all()
+
+    def _refuse_held_params(self, method: str, params: dict) -> None:
+        """Before a method starts: none of the disk paths it names, nor anything in a folder it is to import, is held
+        (so that a refused import adds nothing). _disk_access checks again at each actual read and write."""
+        named = [params.get("disk_path"), params.get("signature_path")]
+        if isinstance(params.get("disk_paths"), list):
+            named += params["disk_paths"]
+        for raw in named:
+            if not isinstance(raw, str) or not raw:
+                continue                            # the method says what is wrong with it
+            path = os.path.expanduser(raw)
+            self._refuse_held(path)
+            if method in ("files.import", "files.import_many") and os.path.isdir(path):
+                for inner in _files_under(path):
+                    self._refuse_held(inner)
 
     def _end_session(self) -> list:
         """Take every backend of the session out of the state and tell all of them to end (the caller holds _state_lock
-        and joins them afterwards, outside it)."""
+        and joins them afterwards, outside it). The result also has those told to end earlier that are still running (a
+        luggage locked on its own): ending the session waits for them too, all under one deadline (see _join)."""
+        earlier = [backend for backend in self._closing if backend.running]
         session, self._session = self._session, None
         if session is None:
-            return []
+            return earlier
         session.closed = True
         backends = [entry.backend for entry in session.luggages.values()]
         if session.opening is not None:
@@ -718,7 +833,7 @@ class App:
         session.luggages, session.opening = {}, None
         for backend in backends:
             self._retire(backend)
-        return backends
+        return earlier + backends
 
     def _start_session(self) -> dict:
         with self._state_lock:
@@ -773,9 +888,6 @@ class App:
 
     def shutdown(self) -> None:
         self.lock()
-        with self._state_lock:
-            still = list(self._closing)           # also one that was locked on its own just before
-        self._join(still)
 
     def record_location(self) -> None:
         """Puts on record that this server uses its webui_path (writes only when that would change the record)."""
@@ -1142,8 +1254,10 @@ class App:
             elif method == "recents.delete":
                 return 200, {"ok": True, "result": self.recents_delete(_str(params, "path"))}
             elif method == "disk.write_text":
-                return 200, {"ok": True, "result": write_text(_str(params, "path"), params.get("text"),
-                                                                bool(params.get("overwrite")))}
+                path = _str(params, "path")
+                with self._disk_access(os.path.expanduser(path), writing=True):
+                    result = write_text(path, params.get("text"), bool(params.get("overwrite")))
+                return 200, {"ok": True, "result": result}
             elif method == "disk.choose_file":
                 return 200, {"ok": True, "result": choose_file(params.get("start"), any_file=bool(params.get("any")),
                                                               save_name=params.get("save_name") or None, title=params.get("title") or None)}
@@ -1157,7 +1271,10 @@ class App:
             elif method == "disk.check_new":
                 return 200, {"ok": True, "result": check_new_luggage(params.get("folder"), params.get("name"))}
             elif method == "disk.read_text":
-                return 200, {"ok": True, "result": read_text(_str(params, "path"))}
+                path = _str(params, "path")
+                with self._disk_access(os.path.expanduser(path)):
+                    result = read_text(path)
+                return 200, {"ok": True, "result": result}
             elif method == "luggage.list":
                 with self._state_lock:
                     return 200, {"ok": True, "result": [entry.describe() for entry in session.luggages.values()]}
@@ -1199,7 +1316,10 @@ class App:
                 # that may be writing it: closing any descriptor of a file drops the process's POSIX locks on it, which
                 # are the ones SQLite takes.
                 return {"ok": True, "result": {"name": entry.describe()["name"], "open_luggage": entry.id}}
-        reply = session.lobby.call(method, params, tag)
+        read = (os.path.expanduser(params["path"])
+                if method == "luggage.info" and isinstance(params.get("path"), str) else None)
+        with self._disk_access(read):
+            reply = session.lobby.call(method, params, tag)
         if reply["ok"] and method == "luggage.info" and isinstance(reply.get("result"), dict):
             try:
                 reply["result"]["empty_passphrase"] = self.recents_empty(params["path"])
@@ -1228,6 +1348,7 @@ class App:
             if params:
                 raise ServeError("bad_params", "luggage.close takes only `luggage`.")
             return self._close_one(session, ident)
+        self._refuse_held_params(method, params)
         with self._hardware(method, params):
             return backend.call(method, params, tag)
 
@@ -1260,7 +1381,7 @@ class App:
         if wanted is None:
             return None
         with self._state_lock:
-            return next((e for e in session.luggages.values() if e.backend.server.open_file == wanted), None)
+            return next((e for e in session.luggages.values() if e.backend.holds(wanted)), None)
 
     def _entry_of_identity(self, session: _Session, luggage_id) -> "_OpenLuggage | None":
         if not luggage_id:
@@ -1292,8 +1413,17 @@ class App:
                 entry = self._entry_of_file(session, path)
                 if entry is not None:
                     return {"ok": True, "result": {**entry.describe(), "already_open": True}}
+                self._wait_for_closing(path)
+                self._refuse_held(path)         # trying to open it would open and close the file
                 if _file_identity_of(path) is not None:
-                    entry = self._entry_of_identity(session, _public_id_of(path))
+                    luggage_id = _public_id_of(path)
+                    # Without it a copy of an open one cannot be told before it is opened, and opening a copy may move
+                    # this machine's rollback record. (A file that cannot be read at all fails to open without that.)
+                    if luggage_id is None and session.luggages and os.access(path, os.R_OK):
+                        raise ServeError("busy", "That file's public identity cannot be read (it may be in use right "
+                                         "now, or it is not a Luggage), so it cannot be told from a copy of an open "
+                                         "one. Try again in a moment, or lock the open ones first.")
+                    entry = self._entry_of_identity(session, luggage_id)
                     if entry is not None:
                         return _copy_error(entry)
             with self._hardware(method, params):
@@ -1303,13 +1433,17 @@ class App:
 
     def _open_new(self, session: _Session, method: str, params: dict, tag: str) -> dict:
         path = params.get("path")
-        if isinstance(path, str) and path:
-            self._wait_for_closing(os.path.expanduser(path))
+        claimed = os.path.abspath(os.path.expanduser(path)) if isinstance(path, str) and path else None
         ident = _secrets.token_urlsafe(16)              # random, so never the id of an earlier luggage
         with self._state_lock:
+            # Under the one lock with _disk_access: from the claim below on, that file is not read or written here.
+            if claimed is not None and not self._disk_free.wait_for(
+                    lambda: not self._disk_use[_file_identity_of(claimed)], DISK_WAIT_SECONDS):
+                raise ServeError("busy", "That file is being read or written right now. Try again in a moment.")
             if session.closed:
                 return _error("unauthorized", "The session was locked.")
             backend = session.opening = self._new_backend(origin=ident)
+            backend.server.claimed_path = claimed
         kept = False
         try:
             reply = backend.call(method, params, tag)

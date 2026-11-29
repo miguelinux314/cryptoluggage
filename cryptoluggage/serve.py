@@ -191,6 +191,9 @@ class Server:
         self._opened_with = None
         self._fido2_failure = None
         self.capture_stdout = True      # False for the web layer (several workers share one process)
+        # None, or (the web layer) a context manager (path, writing=False) held around every file of this machine that
+        # a method reads or writes; it raises for one that must not be touched (see luggage._guard_disk_files).
+        self.disk_guard = None
 
     # ---- transport -------------------------------------------------------------------------------
     def emit(self, obj: dict) -> None:
@@ -290,7 +293,7 @@ class Server:
                 if not isinstance(params, dict):
                     raise ServeError("bad_params", "params must be an object.")
                 with (contextlib.redirect_stdout(captured) if self.capture_stdout
-                      else contextlib.nullcontext()):
+                      else contextlib.nullcontext()), _luggage_module._guard_disk_files(self.disk_guard):
                     result = handler(**params)
                 self._debug(f"{method} ok")
                 self.emit({"id": rid, "ok": True, "result": result})
@@ -1385,14 +1388,15 @@ class Server:
     def _read_bytes(path) -> bytes:
         """A regular file's content. Links are followed. Anything else is refused: reading a FIFO would hold the request
         until somebody wrote to it, so it is opened without blocking and looked at before reading."""
-        fd = os.open(os.path.expanduser(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ServeError("io_error", f"Cannot read {path!r}: it is not a regular file.")
-            with os.fdopen(fd, "rb", closefd=False) as f:
-                return f.read()
-        finally:
-            os.close(fd)
+        with _luggage_module._disk_file(os.path.expanduser(path)):
+            fd = os.open(os.path.expanduser(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ServeError("io_error", f"Cannot read {path!r}: it is not a regular file.")
+                with os.fdopen(fd, "rb", closefd=False) as f:
+                    return f.read()
+            finally:
+                os.close(fd)
 
     def sign_sign(self, virtual_path=None, disk_path=None, signature_path=None, overwrite=False):
         """Sign a file. With `signature_path` the record is also written there (JSON, like `cl sign`); an existing file is
@@ -1410,17 +1414,18 @@ class Server:
         record = lug.sign_identity(message)
         if signature_path is not None:
             path = os.path.expanduser(signature_path)
-            try:
-                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644, regular_only=True)
-            except OverwriteRefuseError:
-                raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
-            except SymlinkRefusedError as ex:
-                raise _symlink_error(ex)
-            except OSError as ex:
-                raise ServeError("io_error", f"Cannot write {signature_path!r}: {ex.strerror or ex}.")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, indent=2)
-                handle.write("\n")
+            with _luggage_module._disk_file(path, writing=True):
+                try:
+                    fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o644, regular_only=True)
+                except OverwriteRefuseError:
+                    raise ServeError("exists", f"{signature_path!r} already exists; it is not overwritten.")
+                except SymlinkRefusedError as ex:
+                    raise _symlink_error(ex)
+                except OSError as ex:
+                    raise ServeError("io_error", f"Cannot write {signature_path!r}: {ex.strerror or ex}.")
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(record, handle, indent=2)
+                    handle.write("\n")
         return record
 
     def sign_verify(self, disk_path, record=None, public_key=None, signature_path=None):
@@ -1452,14 +1457,15 @@ class Server:
         if not lug.params.luggage_id_is_identity_key:
             raise ServeError("no_identity", "This Luggage has no ML-DSA-87 identity to export (not format_version 2).")
         target = os.path.expanduser(disk_path)
-        try:
-            fd = open_plaintext_for_write(target, overwrite=False, mode=0o644)
-        except SymlinkRefusedError as ex:
-            raise _symlink_error(ex)
-        except OverwriteRefuseError:
-            raise ServeError("exists", f"{disk_path!r} already exists; it is not overwritten.")
-        with os.fdopen(fd, "w") as f:
-            f.write(lug.params.luggage_id)
+        with _luggage_module._disk_file(target, writing=True):
+            try:
+                fd = open_plaintext_for_write(target, overwrite=False, mode=0o644)
+            except SymlinkRefusedError as ex:
+                raise _symlink_error(ex)
+            except OverwriteRefuseError:
+                raise ServeError("exists", f"{disk_path!r} already exists; it is not overwritten.")
+            with os.fdopen(fd, "w") as f:
+                f.write(lug.params.luggage_id)
         return {"written": target}
 
     def rollback_check(self):

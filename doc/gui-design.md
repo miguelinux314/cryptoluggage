@@ -121,6 +121,13 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   open in progress, and keeps the session.
 - `luggage.info` for a file that is open answers `{name, open_luggage}` without reading it: closing any descriptor of a
   file drops the process's POSIX locks on it, which SQLite takes, and the file's own worker may be writing.
+- **Files a worker holds** (`open_luggage`, 409): no request reads or writes, on any thread, a file held by an open,
+  opening, or closing worker, nor the GUI's own luggage; writing also covers their SQLite side files. The disk paths a
+  request names (and every file of a folder to import) are looked at before it starts, and again around each actual read
+  or write (`Server.disk_guard`). While a worker runs a request, opens or closes, the file now at its luggage's path
+  counts as held too (compaction puts a new one there). An open claims its path under the same lock, after waiting up to
+  5 s for a read or write of that file (`busy`). While any luggage is open, a file whose public id cannot be read is
+  not opened (`busy`).
 - **Opening what is open**: a path whose file is the very file one of the workers holds (device and inode of the locked
   descriptor, looked at again after every request, because compaction puts a new file at the path) returns that id with
   `already_open: true` and tries no secret. Another file with the same `luggage_id` (a copy) is `copy_open`, checked

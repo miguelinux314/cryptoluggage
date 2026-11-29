@@ -32,6 +32,7 @@ import stat
 import struct
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -187,9 +188,12 @@ def _refuse_occupied_for_new_luggage(path: str) -> None:
 def _replace_with_finished_copy(draft: str, path: str, aside: str, keep: str) -> None:
     """The forced move of a finished database to `path`, replacing what is there. A journal, -wal or -shm left at that
     name belongs to what is being replaced, and sqlite would apply it to the new file, so it goes too: moved into the
-    directory `aside` (the caller removes it afterwards) before the replacement, and put back if that fails.
+    directory `aside` before the replacement, and put back if that fails. The caller then disposes of `aside` with
+    _discard_replacement_directory, never otherwise: it may be what still holds a side file that could not be put back.
 
-    :raises ValueError: if a side file's name is taken by a directory, or by the file `keep`. Nothing is changed."""
+    :raises ValueError: if a side file's name is taken by a directory, or by the file `keep`. Nothing is changed.
+    :raises SideFilesNotRestoredError: if the replacement failed and not every side file could be put back; it says
+        where each of those is."""
     moved = []
     try:
         for suffix in _SQLITE_SIDE_SUFFIXES:
@@ -202,16 +206,69 @@ def _replace_with_finished_copy(draft: str, path: str, aside: str, keep: str) ->
                 raise ValueError(f"{side} is a directory, in the way of a sqlite file of {path}.")
             if os.path.exists(side) and os.path.samefile(side, keep):
                 raise ValueError(f"{side} is this Luggage's own file.")
-            away = os.path.join(aside, "replaced" + suffix)
+            away = os.path.join(aside, _REPLACED_NAME + suffix)
             moved.append((away, side))          # noted first, so that an interruption cannot lose track of it
             os.rename(side, away)
         os.replace(draft, path)
-    except BaseException:
+    except BaseException as ex:
         if os.path.lexists(draft):              # nothing was replaced: what was moved belongs where it was
-            for away, side in moved:
-                if os.path.lexists(away):
-                    os.rename(away, side)
+            stranded, interruption = _restore_side_files(moved)
+            if stranded:
+                error = SideFilesNotRestoredError(path, stranded)
+                if interruption is None and isinstance(ex, Exception):
+                    raise error from ex
+                print(str(error), file=sys.stderr)      # an interruption goes on, so this is said here
+            if interruption is not None:
+                raise interruption
         raise
+
+
+_REPLACED_NAME = "replaced"
+
+
+def _restore_side_files(moved: list) -> tuple:
+    """Move each (where it is now, where it was) back, each by itself: one that cannot go back must not keep the others
+    from going. Nothing is written over. Returns (those still away, an interruption that came meanwhile or None)."""
+    stranded, interruption = [], None
+    for away, side in moved:
+        try:
+            if os.path.lexists(away):
+                if os.path.lexists(side):
+                    raise FileExistsError(f"another {side} is there now")
+                os.rename(away, side)
+        except OSError:
+            stranded.append((away, side))
+        except BaseException as ex:
+            interruption = ex
+            if os.path.lexists(away):
+                stranded.append((away, side))
+    return stranded, interruption
+
+
+class SideFilesNotRestoredError(OSError):
+    """A forced replacement failed, and not every sqlite side file of the file that was to be replaced could be put
+    back. Nothing was deleted: `kept` is a list of (where it is now, where it was)."""
+
+    def __init__(self, path, kept):
+        self.path, self.kept = path, list(kept)
+        where = "".join(f"\n  {away}  (was {side})" for away, side in self.kept)
+        super().__init__(f"{path} was not replaced, and these files that belong to it could not be put back. They are "
+                         f"kept here; move each back by hand before using {path}:{where}")
+
+
+def _discard_replacement_directory(directory: str, draft: str) -> None:
+    """Remove the private directory of a forced move (see _replace_with_finished_copy) - unless nothing was replaced
+    and it still holds a side file that belongs at the destination: then only the unused copy goes, and it stays."""
+    stranded = os.path.lexists(draft) and any(
+        os.path.lexists(os.path.join(directory, _REPLACED_NAME + suffix)) for suffix in _SQLITE_SIDE_SUFFIXES)
+    if not stranded:
+        shutil.rmtree(directory, ignore_errors=True)
+        return
+    for suffix in ("",) + _SQLITE_SIDE_SUFFIXES:
+        try:
+            os.remove(draft + suffix)
+        except OSError:
+            pass
 
 
 class _PublishedFile:
@@ -309,6 +366,23 @@ def _remove_if_same_file(path: str, identity: "tuple | None", content_is_ours) -
             os.remove(path)
     except FileNotFoundError:
         pass
+
+
+# who wants to know the luggage_id of a Luggage this thread is about to publish (see _witness_new_luggage_ids)
+_new_luggage_witnesses = threading.local()
+
+
+@contextlib.contextmanager
+def _witness_new_luggage_ids(ids: list):
+    """While this is entered, every new Luggage this thread makes has its luggage_id appended to `ids` BEFORE its file
+    can exist at its path. A caller that must clean up after an interruption then knows which file is its own at any
+    point, also between the creation's last step and the moment the new Luggage object is in the caller's hands."""
+    previous = getattr(_new_luggage_witnesses, "lists", ())
+    _new_luggage_witnesses.lists = previous + (ids,)
+    try:
+        yield ids
+    finally:
+        _new_luggage_witnesses.lists = previous
 
 
 def public_luggage_id(path: str, ignore_side_files: bool = False) -> "str | None":
@@ -5305,13 +5379,14 @@ class Luggage:
         return cls._create_new_published(path, passphrase, write)
 
     @classmethod
-    def _create_new_published(cls, path, passphrase: "Passphrase", write_draft) -> "Luggage":
+    def _create_new_published(cls, path, passphrase: "Passphrase", write_draft, finish=None) -> "Luggage":
         """Make a new Luggage file at `path` without replacing, deleting or writing into anything that is there.
 
         write_draft(draft) writes the database in a new private directory next to `path` and returns its luggage_id.
         Only the finished file is then given the name `path` (publish_new_file, which cannot replace anything). So
         what sqlite does while writing - it follows links, and deletes journals it finds - never happens at `path`.
-        A failure leaves nothing behind; only a file proven to be the one made here is ever removed.
+        A failure leaves nothing behind; only a file proven to be the one made here is ever removed. That includes a
+        failure of finish(luggage), the caller's last step on the opened new Luggage.
 
         :raises FileExistsError: if anything is at `path`, or a sqlite side file of it, or appears there meanwhile.
         """
@@ -5324,6 +5399,8 @@ class Luggage:
             # 0600 from the start, so it is never briefly readable by others under the process umask
             os.close(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             luggage_id = write_draft(draft)
+            for ids in getattr(_new_luggage_witnesses, "lists", ()):
+                ids.append(luggage_id)
             _refuse_occupied_for_new_luggage(name)
             publish_new_file(draft, name, record=made)
             shutil.rmtree(staging, ignore_errors=True)       # a directory made just above, with only the draft
@@ -5335,12 +5412,16 @@ class Luggage:
             if luggage.params.luggage_id != luggage_id:
                 raise FileExistsError(f"{name} was replaced by another file while being created; that file is left "
                                       f"as it is.")
+            if finish is not None:
+                finish(luggage)
         except BaseException:
-            if luggage is not None:
-                luggage.close()
-            # covers an interruption right after publication too; does nothing when the name was never given
-            _remove_if_same_file(name, made.identity,
-                                 lambda: public_luggage_id(name, ignore_side_files=True) == luggage_id)
+            try:
+                if luggage is not None:
+                    luggage.close()
+            finally:        # also when closing fails too (a second Ctrl+C): the file must not stay behind
+                # covers an interruption right after publication too; does nothing when the name was never given
+                _remove_if_same_file(name, made.identity,
+                                     lambda: public_luggage_id(name, ignore_side_files=True) == luggage_id)
             raise
         finally:
             made.close()
@@ -5380,14 +5461,15 @@ class Luggage:
                 conn.close()
             return luggage_id
 
-        luggage = cls._create_new_published(path, passphrase, write)
-        # A brand-new Luggage has no history: the local record the constructor has just written for it
-        # IS the first witness of its current generation, so report the rollback check as what it is -
-        # valid - instead of the "not present" an ordinary first open of someone else's file shows.
-        generation = luggage._v2_current_generation()
-        luggage.rollback_check_at_open = {
-            "rollback_detected": False, "current_generation": generation, "recorded_generation": generation}
-        return luggage
+        def report_first_witness(luggage):
+            # A brand-new Luggage has no history: the local record the constructor has just written for it
+            # IS the first witness of its current generation, so report the rollback check as what it is -
+            # valid - instead of the "not present" an ordinary first open of someone else's file shows.
+            generation = luggage._v2_current_generation()
+            luggage.rollback_check_at_open = {
+                "rollback_detected": False, "current_generation": generation, "recorded_generation": generation}
+
+        return cls._create_new_published(path, passphrase, write, finish=report_first_witness)
 
     @classmethod
     def _create_new_v2_bootstrap(cls, cursor: sqlite3.Cursor, passphrase: "Passphrase",
@@ -6547,6 +6629,8 @@ class Luggage:
           something appears there while the copy is being made.
         :raises ValueError: if dest_path is this Luggage's own file, or overwrite is True and a
           directory has the name of one of dest_path's sqlite side files.
+        :raises SideFilesNotRestoredError: if a forced replacement failed and not every side
+          file of dest_path could be put back; the error says where they are kept.
         """
         self._refuse_unfinished_write()
         dest_path = os.path.abspath(dest_path)
@@ -6602,7 +6686,7 @@ class Luggage:
                 except FileExistsError:
                     raise OverwriteRefuseError(os.path.basename(dest_path), dest_path) from None
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
+            _discard_replacement_directory(staging, temp_path)
 
     @classmethod
     def inspect(cls, path: str) -> dict:

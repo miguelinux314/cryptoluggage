@@ -369,9 +369,13 @@ class App:
         self.webui_path = webui_path or default_webui_path()
         if webui_path is None:
             _migrate_old_name(self.webui_path)
-        # What the page offers to copy. Fixed here: nothing a client sends goes into them.
-        self.reset_command = gui_setup.reset_command(self.webui_path)
-        self.setup_command = gui_setup.setup_command(self.webui_path)
+        # What the page shows to be typed in place of `cl`, where plain `cl` is not found. Fixed here: nothing a client
+        # sends goes into it.
+        self.program = gui_setup.program_to_type()
+        # True for the server of `cl gui` once it has its port: it then keeps the record of which GUI luggage it uses
+        # (see gui_record.py), which is what lets `cl gui reset` find it from any terminal.
+        self.records_location = False
+        self._record_lock = threading.Lock()
         self.root = os.path.abspath(root or os.getcwd())
         self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
         self.clock = clock
@@ -583,17 +587,27 @@ class App:
     def shutdown(self) -> None:
         self.lock()
 
+    def record_location(self) -> None:
+        """Puts on record that this server uses its webui_path (writes only when that would change the record)."""
+        identity = self._gui_identity
+        with self._record_lock:
+            try:
+                gui_setup.record_location(self.webui_path, identity if isinstance(identity, str) else None)
+            except Exception as ex:                    # never in the way of serving
+                self.debug(f"could not record where the GUI is: {type(ex).__name__}")
+
     # ---- gate ------------------------------------------------------------------------------------
     def gate_state(self) -> dict:
         self.sync_webui()
+        if self.records_location:           # also: the server whose page is being looked at is the one on record
+            self.record_location()
         exists = os.path.exists(self.webui_path)
         out = {"state": "locked" if exists else "no_gui", "version": cryptoluggage.__version__,
                "session_active": self.session_active,
                "retry_after": self.throttle.retry_after(), "locked_out": self.throttle.locked_out}
-        if not exists:
-            out["setup_command"] = self.setup_command
-        else:
-            out["reset_command"] = self.reset_command
+        if self.program is not None:
+            out["program"] = self.program
+        if exists:
             try:
                 info = self._helper.luggage_info(self.webui_path)
                 out["webui"] = {k: info.get(k) for k in
@@ -701,8 +715,8 @@ class App:
         """"Reset GUI" of the unlocked page: delete the web UI luggage so the GUI can be set up again (in a terminal),
         which ends the session. It holds only the GUI's own list of recent luggages, pins and settings; luggages and
         their keys are untouched. Only for who holds the CURRENT session token (401 otherwise, and nothing changes):
-        while the GUI is locked this server resets for nobody, and its owner removes the file instead (see
-        gui_setup.reset_command). Needs an explicit confirm."""
+        while the GUI is locked this server resets for nobody, and its owner types `cl gui reset` in a terminal
+        instead (see gui_setup.reset_main). Needs an explicit confirm."""
         denied = 401, _error("unauthorized", "Unlock first.")
         if not self.authenticate(token):
             return denied
@@ -1641,13 +1655,15 @@ class TrayLink:
             process.kill()
 
 
-USAGE = "Usage: cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]  |  cl gui setup"
+USAGE = "Usage: cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]  |  cl gui setup  |  cl gui reset"
 
 
 def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     """Entry of `cl gui`."""
     if argv and argv[0] == "setup":
         return gui_setup.main(argv[1:])
+    if argv and argv[0] == "reset":
+        return gui_setup.reset_main(argv[1:])
     open_browser = True
     tray = True
     server_idle = SERVER_IDLE_SECONDS
@@ -1671,11 +1687,14 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     if not os.path.exists(app.webui_path):
         # The server never creates it, so it is set up here, before there is a port for anybody to reach.
         if not gui_setup.is_interactive():
-            print("cl gui: the GUI is not set up on this machine, and there is no terminal to set it up in. Run this "
-                  f"in a terminal:\n  {app.setup_command or 'cl gui setup'}", file=sys.stderr)
+            # on record, so that `cl gui setup` typed in any terminal sets up the GUI where this one looks
+            gui_setup.record_location_unless_another(app.webui_path)
+            print("cl gui: the GUI is not set up on this machine, and there is no terminal to set it up in. Type this "
+                  f"in a terminal:\n{gui_setup.command_to_type('gui setup')}", file=sys.stderr)
             return gui_setup.EXIT_NO_GUI
         if not gui_setup.set_up_new(app.webui_path):
             return 1
+        gui_setup.record_location_unless_another(app.webui_path)
         app.sync_webui()
     try:
         httpd = WebServer(app)
@@ -1689,6 +1708,8 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         print(f"Port {port} on {HOST} is not available ({ex.strerror or ex}); is `cl gui` already running? "
               "Close it first.")
         return 1
+    app.records_location = True                      # only now: a `cl gui` that gets no port serves no GUI
+    app.record_location()
     url = f"http://localhost:{port}/"
     print(f"cl gui listening on {url} (Ctrl+C to stop).")
     sys.stdout.flush()

@@ -143,11 +143,20 @@
   just as the finished file gets its name). A plain `cl gui`
   asks the same questions before it opens the port; without a terminal it exits with status 78. A browser passkey cannot
   be chosen there; existing passkey GUI luggages unlock as before.
-- On the locked page "Reset GUI" is now a link that copies one command, which removes the GUI's luggage and sets up a new
-  one (`rm -- ... && cl gui setup --config-home ...`); a running server uses the new one without a restart, and drops
-  the session, the throttle and what it remembered of the old one. The command writes `~` for the home directory only
-  when the server's `HOME` is your account's home directory, else the full path: the shell you paste into expands `~`
-  with its own `HOME`.
+- New `cl gui reset` removes the GUI's luggage and sets up a new one. It works from any directory and any terminal of
+  your user, also one whose `XDG_CONFIG_HOME`, `HOME` or virtual environment differ from the server's: no path or
+  variable to give. The server and the set-up put the file they use on record in
+  `.config/cryptoluggage/gui-location.json` under the home directory your account has in the password database (no
+  environment variable moves it); `cl gui reset` and `cl gui setup` read it. When the record and the shell's own default
+  are two different set-ups, or the record is out of date, you see the full paths and choose. Before anything is removed
+  it shows the exact path and asks for the word `RESET`, in a terminal only. It removes only a regular file of yours at a
+  GUI's place (never a symbolic link) that reads as a luggage. The old set-up goes only once the new one is ready:
+  cancel or fail at any point before that and it is where it was. `--config-home` still names a place by hand.
+- On the locked page "Reset GUI" shows `cl gui reset` for you to type, and the not-set-up page shows `cl gui setup`.
+  Nothing from the page goes to the clipboard: whatever else got hold of the port could otherwise put a command of its
+  own there. Where plain `cl` is likely not found (a virtual environment, a source tree), the full program is shown too,
+  as text. The public gate state no longer carries commands or the GUI's paths. A running server uses the new set-up
+  without a restart, and drops the session, the throttle and what it remembered of the old one.
 - The warning for a GUI that opens without typing (no passphrase, TPM) now says what that gives away: anyone who can
   reach the port, other accounts and sandboxed apps with network access included, can read and overwrite your files as
   you and open luggages that need no typing. The behaviour is unchanged.
@@ -160,6 +169,12 @@
   minutes; sessions still expire after 5. A tray helper that stops is started again.
 
 ### New Luggage files never replace anything
+- A forced `clone` whose replacement failed, and which then could not put one of the destination's `-journal`, `-wal` or
+  `-shm` files back, **deleted the ones it had moved** with its temporary directory. Each is now put back by itself;
+  what cannot go back stays where it was moved to, and the error (`SideFilesNotRestoredError`) says where that is.
+- An interruption just after a new luggage file got its name could leave it behind: in the creation's last step
+  (library), and in `cl create --fido2-*/--tpm-*` (which then said "No file was created." about a file it had made) and
+  the same flows of `cl gui`/`cl serve`.
 - `cl serve` and the web interface: a failed hardware-only or passkey-only creation **deleted whatever was at the path**,
   also when it failed because a file was already there (one that appeared after the first check, or a dangling link).
   The clean-up (the CLI's too) now removes only the file the failed creation made.

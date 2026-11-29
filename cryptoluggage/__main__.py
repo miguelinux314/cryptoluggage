@@ -57,7 +57,8 @@ from cryptoluggage import model
 from cryptoluggage import cli_groups
 from cryptoluggage.luggage import (BadPathException, OverwriteRefuseError,
                                    InvalidLuggageParamsError, LuggageParams,
-                                   KeyslotError, PassphraseFactor, NotRegularFileError, public_luggage_id)
+                                   KeyslotError, PassphraseFactor, NotRegularFileError, public_luggage_id,
+                                   _witness_new_luggage_ids, SideFilesNotRestoredError)
 # fido2_keyslot.py never imports the `fido2` package at module level (see its own
 # docstring), so importing these names costs nothing on a path that never touches FIDO2 -
 # only actually calling into a Fido2Factor does.
@@ -2645,6 +2646,9 @@ class Main:
             except (OverwriteRefuseError, ValueError) as ex:
                 print(f"{ex} Nothing was backed up.")
                 return False
+            except SideFilesNotRestoredError as ex:
+                print(f"Nothing was backed up. {ex}")       # last: it ends with where the kept files are
+                return False
         finally:
             zero_bytearray(password)
             zero_bytearray(confirmation)
@@ -4090,9 +4094,11 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
 
     throwaway = bytearray(secrets.token_urlsafe(32).encode("ascii"))
     luggage = new_id = None
+    witnessed = []      # the new file's id, known before the file exists (an interruption can come at any point)
     try:
         try:
-            luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
+            with _witness_new_luggage_ids(witnessed):
+                luggage = cryptoluggage.Luggage.create_new(path=create_path, passphrase=throwaway)
         except FileExistsError as ex:
             print(str(ex))
             sys.exit(-1)
@@ -4155,6 +4161,10 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                 luggage.close()
             except Exception:
                 pass
+        if new_id is None and witnessed:        # interrupted before the new Luggage was in our hands
+            new_id = witnessed[-1]
+            if created_ids is not None:
+                created_ids.append(new_id)
         outcome = _remove_failed_creation(create_path, new_id)
         reason = str(ex) if isinstance(ex, _HardwareCreateFailed) else (
             f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__)
@@ -5437,16 +5447,21 @@ def __main__():
     if argv and argv[0] == "gui":            # the browser interface (cryptoluggage/web.py)
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
-            if argv[1] == "setup":
+            if argv[1] in ("setup", "reset"):
+                where = ("Not needed: only to name the GUI's configuration directory by hand. Without it the GUI in "
+                         "use is found by itself, also from a shell with other settings.")
                 _print_command_help_box(
-                    "cl gui setup [--config-home <directory>]",
-                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites.",
-                    [("--config-home", "The configuration directory to use instead of XDG_CONFIG_HOME or ~/.config.")])
+                    f"cl gui {argv[1]} [--config-home <directory>]",
+                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites."
+                    if argv[1] == "setup" else
+                    "Remove the web interface's setup and set up a new one, from any directory. Shows what it "
+                    "removes and asks for the word RESET; needs a terminal. Your luggages are not affected.",
+                    [("--config-home", where)])
                 sys.exit(0)
             _print_command_help_box(
                 "cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]",
                 "Open the web interface in your browser. The first time, it is set up here in the terminal "
-                "(also: cl gui setup).",
+                "(also: cl gui setup; to start over: cl gui reset).",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
                  ("--no-idle-exit", "Do not stop after 30 minutes without use (the tray service does this)."),
                  ("--no-browser", "Only print the address; do not open the browser."),

@@ -45,7 +45,7 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
 - **Changed on disk**: the server tells web UI luggages apart by their public `luggage_id` (re-read only when the file's
   inode, size or times change). When the file is gone or is another one, the session ends, its luggages are closed, and
   the throttle and the memory of the empty passphrase are cleared; a running unlock that succeeds meanwhile gives no
-  session (`gui_changed`). So `rm` + `cl gui setup` takes effect in a running server.
+  session (`gui_changed`). So `cl gui reset` (or `rm` + `cl gui setup`) takes effect in a running server.
 - **Endpoints**: public (before unlock): the eight static files of `STATIC_FILES` (page, four scripts and style sheet,
   favicon, the two pdf.js files), `GET /api/gate/state` and `GET /api/gate/events`, and `POST /api/gate/unlock`,
   `try_empty`, `auto` and `provide` (all under `/api/gate/`). Everything else needs the
@@ -54,15 +54,38 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   found under the working directory, bounded, no symlink escapes), `recents.add`, `recents.pin`, `recents.delete`,
   `settings.get`, `settings.set`, `disk.read_text` (regular files only), `disk.write_text` (0600, no overwrite unless
   asked), `disk.choose_file`, `disk.choose_files`, `disk.choose_folder`, `disk.stat_paths` and `disk.check_new`.
-- **`gate/state`** is `locked` or `no_gui`. It carries a shell command the page offers to copy, built once at start from
-  the server's own paths (nothing a client sends goes into it), quoted with `shlex.quote`, with `~/` in place of the home
-  directory so that this public reply does not name the user. `~` is expanded by the pasting shell with ITS `HOME`, so it
-  is written only when the server's `HOME` is the account's home directory (password database); a server started with
-  another `HOME` names every path in full, the user name included. `no_gui` gives `setup_command`
-  (`<cl> gui setup --config-home <dir>`), `locked` gives `reset_command` (`rm -- <file> && <setup_command>`). `<cl>` is
-  the `cl` script the server was started with, else `<python> -P -m cryptoluggage`. `--config-home` makes the user's
-  shell write the file, and the TPM keyslot's local record, where this server looks. A configuration directory outside
-  the home directory is named in full.
+- **`gate/state`** is `locked` or `no_gui`. It carries no command and no path of the GUI. Its one addition for set-up
+  and reset is `program`, present only when plain `cl` is likely not found in the user's terminal: the shell words to
+  type instead (the `cl` script the server was started with, else `<python> -P -m cryptoluggage`), computed once at
+  start, `~/` for the account's home directory. The server cannot see the user's `PATH`, so "plain `cl` works" means
+  that `cl` found in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` or `/bin` is that very file.
+- **The page puts no command on the clipboard.** `cl gui reset` (locked screen) and `cl gui setup` (no set-up) are
+  constants of the page, shown as text to type. A page served by another program on the port cannot be stopped from
+  showing something else, but the user then types what he reads instead of pasting what he cannot check.
+- **Where the GUI is** (`cryptoluggage/gui_record.py`): the GUI's place follows `XDG_CONFIG_HOME` / `HOME`, which a
+  service and a terminal need not share. So one record per user, `<home>/.config/cryptoluggage/gui-location.json`, with
+  `<home>` from the **password database** (no environment variable moves it): `{"version": 1, "webui_path",
+  "anchor_dir", "luggage_id"}`, `0600`, written atomically, only when it changes. `anchor_dir` is the writer's
+  `CRYPTOLUGGAGE_ANCHOR_DIR` (normally null). Written by: a `cl gui` once it has its port, and again whenever its
+  `gate/state` is asked (so the server whose page is on screen is the one on record); `cl gui setup` and `cl gui reset`
+  after success. A `cl gui` without a port yet (first-run set-up, or exit 78 with no terminal) writes it only if no
+  record names another file that exists. It is read only if it is a regular file of the user, not writable by others,
+  and names an absolute, printable `<dir>/cryptoluggage/webui.lug`. It is a hint, never an authority.
+- **`cl gui reset`** (`gui_setup.reset_main`) needs a terminal for input and output. The places considered are the
+  record's and this shell's default (without a usable record also the account's default); `--config-home` names the only
+  one. One is used without asking when both agree, or when the record's file is the recorded one and the shell's default
+  does not exist. Otherwise (two set-ups, a record whose file is missing or replaced, an unusable record) the full paths
+  are listed and the user picks one. It then shows the exact path (and where it really leads when a directory is a
+  link) and asks for `RESET`. Only a regular file (not a symbolic link) of this user, in a directory of this user, that
+  reads as a luggage is removed; anything else is left, with a note to move it by hand. A GUI luggage cannot be told from
+  another luggage without unlocking it: what makes it one is its place. A `-journal`, `-wal` or `-shm` beside it stops
+  the reset. Order: the new luggage is made as a draft and proven to open; the old file is moved into the private draft
+  directory; what was moved is checked again (inode and `luggage_id`); the draft is published with a hard link, which
+  cannot replace anything; only then is the old one deleted. Any failure or interrupt before that puts the old one back
+  the same way (never over anything); if that is impossible it stays in the draft directory and its path is printed. The
+  set-up runs with `XDG_CONFIG_HOME` of the chosen place (and the record's `anchor_dir`), so the machine's records about
+  the new luggage, the TPM keyslot's among them, are where that server looks.
+- `cl gui setup` finds the place the same way; if a set-up is there it says so and suggests `cl gui reset`.
 - **`gate/reset`** (`{"confirm": true}`) deletes the web UI luggage and ends the session. It needs the current session
   token, checked again once no new session can start; without it nothing changes.
 - **`gate/unlock`** takes exactly one of: a `passphrase`; a `passkey` `{credential_id, prf}`; `"method": "fido2"` (with

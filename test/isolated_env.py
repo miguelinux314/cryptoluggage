@@ -8,12 +8,16 @@ set one (test_hardening and others set their own per-test directories).
 
 Without the second, a regular run talks to an installed cryptoluggage-tpmd and opens the HID devices, a plugged-in
 security key among them. See hardware_isolation; PYTHONPATH carries it into the Python processes the tests start. A
-test that gives such a process its own PYTHONPATH must build it with child_pythonpath()."""
+test that gives such a process its own PYTHONPATH must build it with child_pythonpath().
+
+Without the third, the record of where the GUI is (cryptoluggage/gui_record.py), whose place follows the account's home
+directory in the password database and not HOME, would be the developer's real one. See account_home_isolation."""
 import atexit
 import os
 import shutil
 import tempfile
 
+import account_home_isolation
 import hardware_isolation
 from hardware_isolation import real_hardware  # noqa: F401  (for the opt-in hardware tests)
 
@@ -30,5 +34,11 @@ if not os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR"):
     os.environ["CRYPTOLUGGAGE_ANCHOR_DIR"] = _DIR
     atexit.register(shutil.rmtree, _DIR, True)
 
+if not os.environ.get(account_home_isolation.VARIABLE):
+    _ACCOUNT_HOME = tempfile.mkdtemp(prefix="cl-test-account-home-")
+    os.environ[account_home_isolation.VARIABLE] = _ACCOUNT_HOME
+    atexit.register(shutil.rmtree, _ACCOUNT_HOME, True)
+
+account_home_isolation.install()
 hardware_isolation.install()
 os.environ["PYTHONPATH"] = child_pythonpath(*os.environ.get("PYTHONPATH", "").split(os.pathsep))

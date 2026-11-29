@@ -78,7 +78,9 @@
 - `create_new` (every way of creating a Luggage) builds the file in a private directory and gives it its name in one
   step that cannot replace anything. Before, a file swapped for a link while it was being created was written through,
   and a `-journal` file or link already at the path was deleted by sqlite. New: a leftover `<path>-journal`, `-wal` or
-  `-shm` is refused; a creation that fails leaves no file.
+  `-shm` is refused; a creation that fails leaves no file, also one interrupted with Ctrl+C right after the file got
+  its name. The clean-up removes only a regular file that is still the same one (held open until then, so no other file
+  can have its identity) and still holds what was made.
 - `backup` and `luggage backup` (`clone_to`) without force: a dangling link at the destination was replaced (`backup`
   also deleted whatever appeared between its check and its write).
 - With force, `backup()` destroys what it did before: it removes the file at the destination, then writes the copy

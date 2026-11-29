@@ -296,6 +296,102 @@ class TestCreateNew(Base):
         with open(self.target, "rb") as handle:
             self.assertEqual(handle.read(), b"somebody else's file")
 
+    def read_target(self):
+        with open(self.target, "rb") as handle:
+            return handle.read()
+
+    def test_the_same_inode_with_other_content_is_not_ours(self):
+        """What a reused inode number looks like, and what another program writing into the same file leaves."""
+        def rewritten(*args, **kwargs):
+            with open(self.target, "wb") as handle:
+                handle.write(b"somebody else's content")
+            raise RuntimeError("the open fails")
+        with unittest.mock.patch.object(Luggage, "_open", side_effect=rewritten):
+            with self.assertRaises(RuntimeError):
+                cheap_create_new(self.target, pw())
+        self.assertEqual(self.read_target(), b"somebody else's content")
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc/self/fd")
+    def test_the_published_file_is_held_open_until_the_clean_up_has_decided(self):
+        """While it is open, its inode number cannot be given to a file made in its place."""
+        def holds(identity):
+            found = 0
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    info = os.fstat(int(name))
+                except OSError:
+                    continue
+                found += (info.st_dev, info.st_ino) == identity
+            return found
+        for links in ("hard links", "no hard links"):
+            with self.subTest(links=links):
+                seen = {}
+
+                def replaced(*args, **kwargs):
+                    info = os.lstat(self.target)
+                    seen["identity"] = (info.st_dev, info.st_ino)
+                    os.remove(self.target)                           # nothing of the library's has it open now ...
+                    seen["held"] = holds(seen["identity"])           # ... but for the record of the publication
+                    with open(self.target, "wb") as handle:
+                        handle.write(b"somebody else's file")
+                    seen["newcomer"] = os.lstat(self.target).st_ino
+                    raise RuntimeError("the open fails")
+                linking = (contextlib.nullcontext() if links == "hard links" else
+                           unittest.mock.patch.object(library.os, "link",
+                                                      side_effect=PermissionError(1, "no hard links")))
+                with linking, unittest.mock.patch.object(Luggage, "_open", side_effect=replaced):
+                    with self.assertRaises(RuntimeError):
+                        cheap_create_new(self.target, pw())
+                self.assertEqual(seen["held"], 1)
+                self.assertNotEqual(seen["newcomer"], seen["identity"][1])
+                self.assertEqual(self.read_target(), b"somebody else's file")
+                self.assertEqual(holds(seen["identity"]), 0)         # and let go afterwards
+
+    def test_a_copy_without_hard_links_removes_only_what_it_wrote(self):
+        no_links = unittest.mock.patch.object(library.os, "link", side_effect=PermissionError(1, "no hard links"))
+
+        def half_then_fails(source, target, *args):
+            target.write(source.read(1000))
+            raise OSError(28, "No space left on device")
+
+        def another_writes_then_fails(source, target, *args):
+            with open(self.target, "wb") as handle:                  # the same file, no longer our content
+                handle.write(b"somebody else's content")
+            raise OSError(28, "No space left on device")
+        for name, behaviour, left in (("our half", half_then_fails, False),
+                                      ("another's content", another_writes_then_fails, True)):
+            with self.subTest(what=name):
+                with no_links, unittest.mock.patch.object(library.shutil, "copyfileobj", side_effect=behaviour):
+                    with self.assertRaises(OSError):
+                        cheap_create_new(self.target, pw())
+                if left:
+                    self.assertEqual(self.read_target(), b"somebody else's content")
+                else:
+                    self.assert_only()
+
+    def test_an_interruption_right_after_publication_leaves_nothing(self):
+        real_link, real_rmtree = os.link, shutil.rmtree
+
+        def link_then_ctrl_c(source, destination, **kwargs):
+            real_link(source, destination, **kwargs)
+            raise KeyboardInterrupt
+
+        def ctrl_c_while_removing_the_draft():
+            calls = []
+
+            def rmtree(path, *args, **kwargs):
+                calls.append(path)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt
+                return real_rmtree(path, *args, **kwargs)
+            return unittest.mock.patch.object(library.shutil, "rmtree", rmtree)
+        for moment, seam in (("linking", lambda: unittest.mock.patch.object(library.os, "link", link_then_ctrl_c)),
+                             ("removing the draft", ctrl_c_while_removing_the_draft)):
+            with self.subTest(moment=moment):
+                with seam(), self.assertRaises(KeyboardInterrupt):
+                    cheap_create_new(self.target, pw())
+                self.assert_only()
+
 
 class TestServeAndWebCreate(Base):
     """`cl serve` luggage.create, which the web session calls."""

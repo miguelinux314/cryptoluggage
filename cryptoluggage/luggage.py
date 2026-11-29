@@ -182,13 +182,43 @@ def _replace_with_finished_copy(draft: str, path: str, aside: str, keep: str) ->
         raise
 
 
-def publish_new_file(draft: str, path: str) -> tuple:
+class _PublishedFile:
+    """What publish_new_file is making, filled in before that file can get its name, so that a clean-up covers an
+    interruption at any later point. It holds a descriptor to the file: while that is open no other file can get the
+    same (device, inode), so `identity` cannot come to stand for a file another program made after removing ours.
+    (Not on Windows, where an open descriptor would keep the draft's directory from being removed.)"""
+
+    def __init__(self):
+        self.identity = None                    # (device, inode)
+        self._descriptor = None
+
+    def hold(self, descriptor: int) -> None:
+        """Takes the descriptor over, in place of any held before."""
+        self.close()
+        self._descriptor = descriptor
+        info = os.fstat(descriptor)
+        self.identity = (info.st_dev, info.st_ino)
+        if os.name != "posix":
+            self._descriptor = None
+            os.close(descriptor)
+
+    def close(self) -> None:
+        """Only after the last clean-up decision: `identity` proves nothing any more."""
+        descriptor, self._descriptor, self.identity = self._descriptor, None, None
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def publish_new_file(draft: str, path: str, record: "_PublishedFile | None" = None) -> tuple:
     """Give the finished file `draft` (on the same file system) the name `path`, never replacing anything: a hard link
     fails when the name is taken, in one step. Where that is not possible (no hard links on this file system) the
     content is copied into a file created exclusively (0600).
 
+    :param record: told which file is being made before that one can be at `path` (see _PublishedFile).
     :return: (device, inode) of the file made at `path`.
     :raises FileExistsError: if anything is at `path`; it is left as it is."""
+    if record is not None:
+        record.hold(os.open(draft, os.O_RDONLY))            # a hard link is this same file
     try:
         os.link(draft, path)
     except FileExistsError:
@@ -202,33 +232,61 @@ def publish_new_file(draft: str, path: str) -> tuple:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError:
         raise FileExistsError(f"{path} already exists; it is never overwritten.") from None
-    made = os.fstat(descriptor)
+    made = None
     try:
+        made = os.fstat(descriptor)
+        if record is not None:
+            record.hold(os.dup(descriptor))
         with open(draft, "rb") as source, os.fdopen(descriptor, "wb", closefd=False) as target:
             shutil.copyfileobj(source, target)
         os.fsync(descriptor)
     except BaseException:
-        _remove_if_same_file(path, (made.st_dev, made.st_ino))
+        if made is not None:                    # `descriptor` is still open: the inode number is still this file's
+            _remove_if_same_file(path, (made.st_dev, made.st_ino), lambda: _is_start_of(path, draft))
         raise
     finally:
         os.close(descriptor)
     return made.st_dev, made.st_ino
 
 
-def _remove_if_same_file(path: str, identity: tuple) -> None:
-    """Remove `path` only while it is still the very file `identity` (device, inode) stands for."""
+def _is_start_of(path: str, whole: str) -> bool:
+    """Whether what `path` holds is the beginning of `whole` (or all of it): what an unfinished copy of it holds."""
+    with open(path, "rb") as part, open(whole, "rb") as source:
+        while True:
+            chunk = part.read(1024 * 1024)
+            if not chunk:
+                return True
+            if source.read(len(chunk)) != chunk:
+                return False
+
+
+def _remove_if_same_file(path: str, identity: "tuple | None", content_is_ours) -> None:
+    """Remove `path` only while it is still the regular file `identity` (device, inode) stands for AND
+    content_is_ours() says it holds what was put there. The caller must hold a descriptor to that file, else the inode
+    number may since have been given to another one. The content is asked too because another program can write into
+    the same file, and not every file system has dependable inode numbers. What cannot be shown to be ours stays."""
     try:
         there = os.lstat(path)
-        if (there.st_dev, there.st_ino) == identity:
+        if not stat.S_ISREG(there.st_mode) or (there.st_dev, there.st_ino) != identity:
+            return
+        try:
+            ours = content_is_ours()
+        except Exception:
+            ours = False
+        if ours:
             os.remove(path)
     except FileNotFoundError:
         pass
 
 
-def public_luggage_id(path: str) -> "str | None":
+def public_luggage_id(path: str, ignore_side_files: bool = False) -> "str | None":
     """The luggage_id in the file's public parameters (no passphrase needed), read only; None for a format that has
-    none. Raises when the file cannot be read as a Luggage."""
-    conn = sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=1)
+    none. Raises when the file cannot be read as a Luggage.
+
+    :param ignore_side_files: read the file by itself, without locks and whatever journal or -wal lies next to it
+      (for a file that nothing is supposed to be writing)."""
+    uri = _readonly_sqlite_uri(path) + ("&immutable=1" if ignore_side_files else "")
+    conn = sqlite3.connect(uri, uri=True, timeout=1)
     try:
         row = conn.execute("SELECT token FROM token_store WHERE id=?", (Luggage.params_id,)).fetchone()
     finally:
@@ -4582,17 +4640,15 @@ class Luggage:
         name = os.fspath(path)
         _refuse_occupied_for_new_luggage(name)
         staging = tempfile.mkdtemp(prefix=".cryptoluggage-new-", dir=os.path.dirname(name) or ".")
+        made, luggage_id, luggage = _PublishedFile(), None, None
         try:
             draft = os.path.join(staging, os.path.basename(name))
             # 0600 from the start, so it is never briefly readable by others under the process umask
             os.close(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             luggage_id = write_draft(draft)
             _refuse_occupied_for_new_luggage(name)
-            made = publish_new_file(draft, name)
-        finally:
+            publish_new_file(draft, name, record=made)
             shutil.rmtree(staging, ignore_errors=True)       # a directory made just above, with only the draft
-        luggage = None
-        try:
             for suffix in _SQLITE_SIDE_SUFFIXES:     # opening would apply (or delete) one that appeared just now
                 if os.path.lexists(name + suffix):
                     raise FileExistsError(f"{name + suffix} appeared while the Luggage was being created. Nothing "
@@ -4604,8 +4660,13 @@ class Luggage:
         except BaseException:
             if luggage is not None:
                 luggage.close()
-            _remove_if_same_file(name, made)
+            # covers an interruption right after publication too; does nothing when the name was never given
+            _remove_if_same_file(name, made.identity,
+                                 lambda: public_luggage_id(name, ignore_side_files=True) == luggage_id)
             raise
+        finally:
+            made.close()
+            shutil.rmtree(staging, ignore_errors=True)
         return luggage
 
     @classmethod

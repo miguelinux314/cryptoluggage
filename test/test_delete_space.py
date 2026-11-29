@@ -99,6 +99,13 @@ class Base(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="cl-delete-space-")
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "t.lug")
+        # Rollback records of its own: copies of the committed fixtures share one Luggage ID, so the newer generation
+        # one test reaches would make the fixture look rolled back to the next one.
+        anchors = tempfile.mkdtemp(prefix="cl-delete-space-anchors-")
+        self.addCleanup(shutil.rmtree, anchors, True)
+        patch = unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_ANCHOR_DIR": anchors})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def new(self):
         lug = Luggage.create_new(self.path, PASSWORD, **KDF)

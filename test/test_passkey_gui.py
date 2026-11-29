@@ -353,20 +353,20 @@ class TestGateWithPasskey(tw.Base):
         self.first_run()
         path = self.make_luggage()
         authenticator = FakeBrowserPasskeys()
-        self.ok("/api/luggage.open", {"path": path, "passphrase": tw.PASS})
-        self.ok("/api/secrets.set", {"name": "a", "text": "secret value"})
-        self.assertEqual(self.post("/api/keys.add", {"kind": "passkey", "passkey": authenticator.enrol_payload()})[1]["error"]["code"],
+        lug = {"luggage": self.open_id(path)}
+        self.ok("/api/secrets.set", dict(lug, name="a", text="secret value"))
+        self.assertEqual(self.post("/api/keys.add", dict(lug, kind="passkey", passkey=authenticator.enrol_payload()))[1]["error"]["code"],
                          "confirmation_required")
-        slot = self.ok("/api/keys.add", {"kind": "passkey", "passkey": authenticator.enrol_payload(), "confirm": "TRUST"})
-        listing = self.ok("/api/keys.list")
+        slot = self.ok("/api/keys.add", dict(lug, kind="passkey", passkey=authenticator.enrol_payload(), confirm="TRUST"))
+        listing = self.ok("/api/keys.list", lug)
         self.assertEqual(sorted(r["type"] for r in listing["slots"]), ["passkey", "passphrase"])
-        self.ok("/api/luggage.close")
+        self.ok("/api/luggage.close", lug)
         info = self.ok("/api/luggage.info", {"path": path})
         self.assertEqual(info["keyslot_counts_public"], {"passphrase": 1, "passkey": 1})
-        self.ok("/api/luggage.open", {"path": path, "passkey": authenticator.unlock_payload(info["passkeys"])})
-        self.assertEqual(self.ok("/api/secrets.get", {"name": "a"}), "secret value")
-        self.ok("/api/keys.remove", {"slot_id": slot["slot_id"]})
-        self.assertEqual(self.ok("/api/keys.list")["info"]["keyslot_counts_public"], {"passphrase": 1})
+        lug = {"luggage": self.ok("/api/luggage.open", {"path": path, "passkey": authenticator.unlock_payload(info["passkeys"])})["luggage"]}
+        self.assertEqual(self.ok("/api/secrets.get", dict(lug, name="a")), "secret value")
+        self.ok("/api/keys.remove", dict(lug, slot_id=slot["slot_id"]))
+        self.assertEqual(self.ok("/api/keys.list", lug)["info"]["keyslot_counts_public"], {"passphrase": 1})
 
     def test_localhost_host_is_accepted_exactly_and_lookalikes_are_not(self):
         host = f"localhost:{self.port}"

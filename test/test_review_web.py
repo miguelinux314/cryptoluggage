@@ -387,7 +387,7 @@ class TestSessionExpiryAndLocking(tw.Base):
         self.assertEqual(sum(self.app._running.values()), 0)
 
     def test_expiring_with_a_busy_worker_does_not_block_other_requests(self):
-        release, busy, _ = self.block_a_worker(self.app._session)
+        release, busy, _ = self.block_a_worker(self.app._session.lobby)
         self.clock.t += 301
         expiry, expired = self.in_thread(self.app.expire_if_idle)       # waits for the busy worker
         for _ in range(100):
@@ -408,7 +408,7 @@ class TestSessionExpiryAndLocking(tw.Base):
         self.assertEqual(expired, {"value": True})
 
     def test_calls_to_a_closed_backend_are_answered(self):
-        backend = self.app._session
+        backend = self.app._session.lobby
         self.app.lock()
         for call in (lambda: backend.call("app.version"), lambda: backend.provide({"kind": "pin", "value": "1"})):
             thread, result = self.in_thread(call)
@@ -417,7 +417,7 @@ class TestSessionExpiryAndLocking(tw.Base):
             self.assertEqual(result["value"]["error"]["code"], "unauthorized")
 
     def test_a_call_that_lands_behind_the_stop_marker_is_answered(self):
-        backend = self.app._session
+        backend = self.app._session.lobby
         release, busy, first = self.block_a_worker(backend)
         # As if close() had run between this caller's registration and its put.
         rid, waiter, send = backend._register()

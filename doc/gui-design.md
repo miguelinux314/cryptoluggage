@@ -25,12 +25,17 @@ cryptoluggage. **Built:** `cl gui` (cryptoluggage/web.py, static page in cryptol
 ```
 browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate, throttle, session)
                                                                         |-- web UI Backend (worker thread, webui.lug)
-                                                                        `-- session Backend (worker thread, the open Luggage)
+                                                                        `-- session
+                                                                              |-- lobby Backend (what needs no luggage)
+                                                                              |-- id 1 -> Backend (worker thread, a Luggage)
+                                                                              |-- id 2 -> Backend (worker thread, a Luggage)
+                                                                              `-- opening Backend (at most one)
 ```
 
 - Each `Backend` is a `serve.Server` with its own worker thread (sqlite connections are thread-bound); a request becomes one
   method call and its reply. Prompts (touch, PIN, passphrase) are events in a numbered ring (`GET /api/events?after=N&wait=S`,
   `GET /api/gate/events` before unlock) and are answered with `luggage.provide` (`/api/gate/provide` before unlock).
+- **Several luggages** (section 2.1): a session holds any number of them, each in a `Backend` of its own.
 - **Web UI luggage**: `~/.config/cryptoluggage/webui.lug` (`$XDG_CONFIG_HOME` honoured; an older `manager.lug` is
   renamed to it), file `0600` in a `0700` directory. It holds the page's own data only: `recents`, a JSON list of
   `{path, pinned, last_used, empty}`, and `settings`.
@@ -96,6 +101,50 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   an optional `pin`); or `"method": "tpm"`. A `method` that does not match what is sent, and a request naming none of
   these, are `bad_params`. The gate opens with `allow_prompt: false`: it never asks for a passphrase through events.
 
+### 2.1 Several open luggages: how a request is bound to one
+
+- **The server has no "current luggage".** A successful `luggage.open` / `luggage.create` gives the luggage an id
+  (`secrets.token_urlsafe(16)`, never reused) and returns it as `luggage`. Every method of `cryptoluggage/serve.py` acts
+  on one open luggage and **must carry that id**, except the two that open one (`OPEN_METHODS`) and those listed in
+  `NO_LUGGAGE_METHODS` (`app.version`, `luggage.info`, `luggage.strength`, `luggage.create_warning`, `secrets.generate`,
+  `keys.warning`), which refuse it. A method added later is bound to a luggage unless it is listed. No id: `bad_params`,
+  also when only one is open. Unknown, closed or from an earlier session: `unknown_luggage` (404). It is never answered
+  with 401, which means the whole session is gone. The web layer takes `luggage` (and `tag`) out of the parameters, so the
+  method layer, and `cl serve`, never see them.
+- **One worker per luggage.** A slow request of one blocks no other. Requests of one luggage run in order. Locking one
+  tells its worker to end: what was already queued runs first, in that luggage; later requests get `unknown_luggage`; the
+  reply waits up to 60 s for the file to be released and says `closed: false` if it is still busy. A new open of that
+  file waits for it.
+- **Lock all**: `session.lock`, idle expiry, a new session, `gate/reset`, a web UI luggage changed on disk and the
+  server's shutdown end every worker of the session (all are told first, then joined with one shared deadline), the one
+  still opening included; whatever an open achieves afterwards is discarded. `session.fresh` ends every luggage and the
+  open in progress, and keeps the session.
+- `luggage.info` for a file that is open answers `{name, open_luggage}` without reading it: closing any descriptor of a
+  file drops the process's POSIX locks on it, which SQLite takes, and the file's own worker may be writing.
+- **Opening what is open**: a path whose file is the very file one of the workers holds (device and inode of the locked
+  descriptor, looked at again after every request, because compaction puts a new file at the path) returns that id with
+  `already_open: true` and tries no secret. Another file with the same `luggage_id` (a copy) is `copy_open`, checked
+  before the open (public id) and again after it. Two copies open at once would share one rollback record, and closing
+  the older one last would lower it silently. Another file put at an open luggage's path is a different file.
+- **Prompts**: events carry `luggage` (also while it is still opening), the request's `tag` and, for a PIN or passphrase,
+  `prompt`, a random id. `luggage.provide` goes to the worker `luggage` names and an answer must repeat `prompt`, so a PIN
+  typed for one question cannot answer another. `luggage.provide` with the opening luggage's id is the only request that
+  reaches a luggage before it is open.
+- **What is shared between luggages**: one `open` / `create` at a time (a later one cancels the earlier one's pending
+  prompt, as at the gate, and is `busy` if that does not free it within 5 s); one operation that may use a security key
+  or the TPM at a time in the session (`busy`, not queued), so the PIN-retry gate cannot be passed twice on one count;
+  the event ring. The library's per-luggage local state is keyed by `luggage_id`, which no two open ones share.
+  `os.umask`, which is per process, is only changed by the terminal set-up, before the server listens.
+- **Threads**: only an authenticated session creates workers: one per open luggage, one for the lobby, at most one
+  opening; a failed open ends its own. There is **no limit on the number of open luggages**.
+- **In the page** (`app.js`): everything a luggage's screen does goes through a *view* made for that one id
+  (`makeView`): `view.call` adds the id, and once the view is left it sends nothing, hands no reply or error to the old
+  code, opens no dialog and writes no note. Leaving a screen (`leaveScreen`) cancels its questions and prompts, empties
+  its fields, drops previews, object URLs and the PDF document, and renumbers the screen; whatever was waiting for the
+  server checks that number before it draws. A change that fails after its view was left is kept with that luggage and
+  shown when the user is back. An open that succeeds after the user left its screen is locked again. The events a screen
+  shows are those with its own `tag`; a prompt for a screen this tab has left is cancelled, another tab's is ignored.
+
 ### Protocol
 
 Over JSON lines (`cl serve`) a request is `{"id": 7, "method": "secrets.list", "params": {...}}`; reply `{"id": 7, "ok": true, "result": ...}` or `{"id": 7, "ok": false, "error": {"code": "wrong_passphrase", "message": "..."}}`. Events have no id: `{"event": "touch", "text": "Touch your security key to unlock."}`. Over HTTP the body is the `params` object and the reply is `{"ok": true, "result": ...}` or `{"ok": false, "error": {...}}` with status 200 / 400 (404 not found, 409 exists or busy, 429 throttled, 401 unauthorized).
@@ -105,8 +154,8 @@ Over JSON lines (`cl serve`) a request is `{"id": 7, "method": "secrets.list", "
 | `luggage.info` | `path` | public info only (no passphrase): format, keyslot kinds, **uv hints** (to pick PIN vs touch UI) |
 | `luggage.create` | `path`, `kind`: `password` \| `fido2-nopin` \| `fido2-pin` \| `tpm-machine` \| `tpm-os` \| `none` \| `passkey`, `passphrase?`, `confirm?`, `pin?`, `passkey?` | reuses the hardware-only create flow; emits `touch` / `pin_required` events; refuses an existing path |
 | `luggage.open` | `path`, `passphrase?`, `passkey?`, `only?` (`tpm` \| `fido2`), `pin?`, `accept_rollback?`, `allow_prompt?` | tries the keyslots in the library's usual order (or only what was given); emits `touch`, `pin_required`, `passphrase_required` (not with `allow_prompt: false`); result `{secrets: n, files: n}` |
-| `luggage.provide` | `kind`: `pin` \| `passphrase`, `value` | answers a `*_required` event (below) |
-| `luggage.close` | | zeroes keys, closes the file; the process stays up |
+| `luggage.provide` | `kind`: `pin` \| `passphrase`, `value` | answers a `*_required` event (below). Over HTTP also `luggage` and `prompt` (2.1; the gate's takes an optional `prompt`) |
+| `luggage.close` | | zeroes keys, closes the file; the process stays up. Over HTTP: that one luggage |
 | `secrets.list` | | `[{index, name}]` sorted, names only |
 | `secrets.get` | `name` | text |
 | `secrets.set` | `name`, `text` | create or replace |
@@ -148,7 +197,17 @@ Clean: the ASCII logo (monospace, centred, the orange of the CLI), two buttons u
 - Recents live in the web UI luggage and store only paths, never names of secrets.
 
 ### 3.2 Inside a Luggage
-A thin top bar: the file name, a **Lock** button (closes the Luggage and returns to the front page), and four tabs, **Secrets**, **Files**, **Keys** and **Utilities**. No settings page.
+A thin top bar: the file name and four tabs, **Secrets**, **Files**, **Keys** and **Utilities**. No settings page.
+
+**Several luggages.** At the bottom left, the name of the luggage on screen is a button with a small triangle. It opens,
+upwards, the **open luggages**: each with its file name, its folder and a **padlock button** ("Lock <name>", the rounded
+solid padlock of the tray icon) that locks that one only; the one on screen is marked, a click on another switches to
+it. The last entry, **Open or create a luggage...**, goes to the front page and closes nothing; the front page shows the
+same control ("2 open luggages") while any is open. Escape or a click outside closes the list. When two open luggages
+have the same file name, the control and the padlock's name include the folder. **Lock GUI** locks everything. After
+locking the luggage on screen, the one shown before it takes its place, or the front page if none is left. Switching,
+locking the one on screen, going to the front page and Lock GUI ask first when there are unsaved edits (the same
+question as when changing tabs); locking another one asks nothing. A luggage comes back on its information view.
 
 **Secrets tab**
 - Search box on top (filters by name as you type, case-insensitive; same glob rule as `sls` if `*?[` is typed).
@@ -201,9 +260,9 @@ unit, keep the web UI luggage. Both have `--print-only`.
    machine and sandboxed applications with network access. A session reads and overwrites the user's files and opens
    luggages that need no typing.** This is a decision (finding F6), and the set-up warning says it in these words
    (`gui_setup.AUTOMATIC_ACCESS`).
-5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count; a request that is still running does, and the time starts again when it ends) and on **Lock**, which closes the open luggage and the web UI luggage and drops the event rings.
+5. **Session**: one at a time; token from `secrets.token_urlsafe(32)` (256 bits), compared with `hmac.compare_digest`, sent in a header, never a cookie or URL, kept by the page in `sessionStorage` (this tab). It expires after 5 min without a request (the events poll does not count; a request that is still running does, and the time starts again when it ends) and on **Lock GUI**, which closes every open luggage and the web UI luggage and drops the event rings.
 6. **No logging of bodies or params**: the server logs `METHOD path status` and method names with ok/error codes, never query strings, bodies or tokens. What the client chose (path, method name) is logged as bounded printable ASCII.
-7. Secrets and file content are never written to disk by the page (no temp files for preview; extraction only to the typed path, mode 0600, never overwriting unless confirmed). The editor buffer is cleared on lock and after 5 min idle in the page; clipboard copies are cleared after 20 s (best effort: the browser may refuse).
+7. Secrets and file content are never written to disk by the page (no temp files for preview; extraction only to the typed path, mode 0600, never overwriting unless confirmed). The editor buffer is cleared on lock, on switching to another luggage and after 5 min idle in the page (which locks every open luggage); clipboard copies are cleared after 20 s (best effort: the browser may refuse).
 8. Hardware events show what the touch is for; a PIN is requested only when needed and never remembered. A rejected PIN is not offered again within the operation, and with two or fewer PIN attempts left (or a key that wants to be replugged) no PIN is sent at all (`pin_retries_low`); the page has no way to override that.
 9. The server is the **same library**: its rollback record, locking and `check()` behave as in the CLI; the same luggage opened from the CLI at once is refused by the library's lock.
 10. **Bounds on clients**: a request has 30 s in all to arrive; at most 64 connections at a time (503 beyond that), of which at most 16 may be public event polls that wait. This bounds threads and memory; it does not stop a local program from keeping the server busy.

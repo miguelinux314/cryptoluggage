@@ -67,10 +67,18 @@ function status(text, ms = 4000, spinning = false) {
   if (ms) statusTimer = setTimeout(() => { box.className = slot ? 'framestatus' : ''; }, ms);
 }
 
+const openModals = new Set();                // how to cancel each pop-up that is up
+function closeModals() {
+  const box = document.getElementById('modals');
+  for (const field of box.querySelectorAll('input, textarea')) field.value = '';
+  for (const close of [...openModals]) close(null);
+  box.replaceChildren();
+}
 function modal(build) {
   return new Promise((resolve) => {
     const overlay = el('div', { class: 'overlay' });
-    const close = (value) => { overlay.remove(); resolve(value); };
+    const close = (value) => { openModals.delete(close); overlay.remove(); resolve(value); };
+    openModals.add(close);
     overlay.append(build(close));
     document.getElementById('modals').append(overlay);
     const focusable = overlay.querySelector('input, textarea, button.primary, button');
@@ -80,7 +88,6 @@ function modal(build) {
 // While the open luggage is shown, questions, confirmations and error messages appear in its right column (the selected
 // element is put back afterwards) instead of in a pop-up. Pop-ups remain for the other pages and for the Keys dialog.
 let mainRight = null;
-let mainRightSuspended = false;
 // The way to accept an EMPTY passphrase: a checkbox, unchecked, that must be ticked before an empty field is accepted. Typing
 // a passphrase makes the box irrelevant. `onChange` runs when the box changes.
 function emptyBox(onChange) {
@@ -90,7 +97,7 @@ function emptyBox(onChange) {
 }
 let rightPanelCancel = null;                 // closes the open question, if any (a click elsewhere in the view dismisses it)
 const dismissRightPanel = () => { if (rightPanelCancel) rightPanelCancel(); };
-const rightIsLive = () => mainRight !== null && document.body.contains(mainRight) && !mainRightSuspended && !mainRight.querySelector('.askpanel');
+const rightIsLive = () => mainRight !== null && document.body.contains(mainRight) && !mainRight.querySelector('.askpanel');
 function rightPanel({ title, text, label, note, input = false, initial = '', password = false, browse = null, yes = 'OK', no = 'Cancel', danger = false, kind, options = null, groups = null, word = null, acceptEmpty = false }) {
   return new Promise((resolve) => {
     const host = mainRight;
@@ -137,14 +144,14 @@ function rightPanel({ title, text, label, note, input = false, initial = '', pas
 // leads to. Say so and, if the user agrees, run the write again at that path (the server again refuses to follow a link
 // there). `attempt(path)` does one write (and may ask its own questions); it returns false when the user declined.
 // Resolves to the path finally written, or null when the user declined.
-async function writeFollowingLink(path, attempt) {
+async function writeFollowingLink(path, attempt, ask = confirmDialog) {
   for (;;) {
     try {
       if ((await attempt(path)) === false) return null;
       return path;
     } catch (err) {
       if (err.code !== 'symlink' || !err.resolved) throw err;
-      if (!(await confirmDialog(`${path} is a link to ${err.resolved}.\nWrite to ${err.resolved} instead?`, { yes: 'Write there' }))) return null;
+      if (!(await ask(`${path} is a link to ${err.resolved}.\nWrite to ${err.resolved} instead?`, { yes: 'Write there' }))) return null;
       path = err.resolved;
     }
   }
@@ -310,6 +317,7 @@ function framedBody(body) {
 }
 async function http(method, path, body, signal) {
   const headers = {};
+  const sentWith = token;
   if (token) headers.Authorization = 'Bearer ' + token;
   const framed = method === 'POST' ? framedBody(body) : null;
   if (method === 'POST') headers['Content-Type'] = framed ? 'application/vnd.cryptoluggage.framed' : 'application/json';
@@ -323,7 +331,8 @@ async function http(method, path, body, signal) {
   let data;
   try { data = await res.json(); } catch { data = { ok: false, error: { code: 'bad_reply', message: 'Bad reply from the server.' } }; }
   if (!data.ok) {
-    if (res.status === 401 && data.error && data.error.code === 'unauthorized' && token && !sessionLostShown) {
+    // (only the session this request was sent with: a late answer to an earlier one ends nothing)
+    if (res.status === 401 && data.error && data.error.code === 'unauthorized' && token && token === sentWith && !sessionLostShown) {
       sessionLostShown = true; setToken(null); endSession('The session ended. Unlock again.');
     }
     throw Object.assign(new Error(data.error.message), data.error);
@@ -364,8 +373,8 @@ const api = {
     ? http('POST', '/api/gate/provide', params || {}) : http('POST', '/api/' + method, params || {}),
   onEvent: startPolling,
   chooseNewLuggage: () => promptText('Path of the new luggage (.lug)', (state.root || '.') + '/new.lug', { title: 'Create a Luggage' }),
-  chooseImportFiles: async () => { const p = await promptText('Path of the file to import (on the machine running cl gui)', (state.root || '') + '/', { title: 'Import a file', browse: 'file', yes: 'Import' }); return p ? [p] : null; },
-  chooseImportFolder: () => promptText('Path of the folder to import', (state.root || '') + '/', { title: 'Import a folder', browse: 'dir', yes: 'Import' }),
+  chooseImportFiles: async (ask = promptText) => { const p = await ask('Path of the file to import (on the machine running cl gui)', (state.root || '') + '/', { title: 'Import a file', browse: 'file', yes: 'Import' }); return p ? [p] : null; },
+  chooseImportFolder: (ask = promptText) => ask('Path of the folder to import', (state.root || '') + '/', { title: 'Import a folder', browse: 'dir', yes: 'Import' }),
   chooseSaveFile: (name) => promptText('Save as (path)', (state.root || '.') + '/' + name, { title: 'Extract', browse: 'save', yes: 'Extract' }),
   chooseSaveFolder: () => promptText('Extract into (path of the folder)', (state.root || '.') + '/', { title: 'Extract', browse: 'dir', yes: 'Extract' }),
   chooseAnyFile: () => promptText('Path of the file', (state.root || '') + '/', { title: 'Choose a file', browse: 'file' }),
@@ -395,34 +404,303 @@ const api = {
 };
 
 // ---------------------------------------------------------------- global state
-const state = { path: null, name: '', tab: 'secrets', unlockContext: null, locking: false, root: '' };
+// Several luggages can be open. Each has an id the server issued, and every request that acts on a luggage carries it.
+// open: the session's open luggages, {id, name, path, notices}, in the order they were opened. view: the luggage on
+// screen (see makeView), null on the other screens. recent: ids in the order they were last shown, the latest first.
+// closing: ids whose lock has been asked for and not answered yet: for the page they are not open any more.
+const state = { tab: 'secrets', locking: false, root: '', open: [], view: null, recent: [], closing: new Set() };
 let tabCleanup = null;
 
-// Events from the process.
-const pending = { pinResolver: null };
+// ---------------------------------------------------------------- screens
+// Every change of screen gets a new number. Whatever waits for the server takes the number first and, when another screen
+// has come meanwhile, draws and asks nothing. The number also makes the screen's tag, which labels its requests: the
+// server copies it to the events they cause (touch, PIN), so a prompt only shows on the screen that asked for it.
+let screenNumber = 0;
+const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+const tagOf = (number) => `${TAB_ID}.${number}`;
+// Leaving a screen: whatever it was asking is cancelled and what it showed is wiped. Nothing of it carries over.
+function leaveScreen() {
+  screenNumber += 1;
+  if (state.view) state.view.alive = false;        // first: what the clean-up below resolves finds the view gone
+  state.view = null;
+  closeLuggageMenu();
+  cancelFramePrompt();
+  dismissRightPanel();
+  closeModals();
+  if (tabCleanup) { try { tabCleanup('force'); } catch { /* nothing to clean */ } tabCleanup = null; }
+  for (const field of $app().querySelectorAll('input:not([type=checkbox]), textarea')) field.value = '';
+  mainRight = null; noteSlot = null; clearTimeout(noteTimer);
+  status('');
+  return screenNumber;
+}
+// The unsaved-changes guard of the screen's tab; false: the user wants to stay.
+async function mayLeave() {
+  const cleanup = tabCleanup;
+  if (!cleanup) return true;
+  dismissRightPanel();                             // an open question gives way, so the guard can ask its own
+  if ((await cleanup()) === false) return false;
+  if (tabCleanup === cleanup) tabCleanup = null;
+  return true;
+}
+
+// ---------------------------------------------------------------- the open luggages
+const openById = (id) => state.open.find((l) => l.id === id);
+let openChanges = 0;                               // a list asked for before a change must not undo it
+function addOpen(summary) {
+  let entry = openById(summary.luggage);
+  if (!entry) { entry = { id: summary.luggage, name: summary.name, path: summary.path, notices: [] }; state.open.push(entry); openChanges += 1; }
+  return entry;
+}
+function forgetOpen(id) {
+  state.open = state.open.filter((l) => l.id !== id);
+  state.recent = state.recent.filter((x) => x !== id);
+  openChanges += 1;
+}
+function forgetAllOpen() { state.open = []; state.recent = []; openChanges += 1; }
+async function refreshOpen() {
+  const before = openChanges;
+  const list = await api.call('luggage.list');
+  if (before !== openChanges) return;
+  state.open = list.filter((x) => !state.closing.has(x.luggage))
+    .map((x) => openById(x.luggage) || { id: x.luggage, name: x.name, path: x.path, notices: [] });
+  state.recent = state.recent.filter(openById);
+}
+const lastShown = () => state.recent.map(openById).find(Boolean) || state.open[state.open.length - 1];
+// The file name; with its folder when another open luggage has the same one.
+const displayName = (entry) => (state.open.filter((o) => o.name === entry.name).length > 1
+  ? `${basename(dirname(entry.path))}/${entry.name}` : entry.name);
+
+// ---------------------------------------------------------------- a luggage on screen
+// Thrown at whatever a view that was left still wants to do: it ends there, quietly.
+class ViewGone extends Error { constructor() { super('That view was left.'); this.viewGone = true; } }
+window.addEventListener('unhandledrejection', (e) => { if (e.reason && e.reason.viewGone) e.preventDefault(); });
+// What changes something: if it fails after the user has left the view, he is told when he is back in that luggage.
+const CHANGES = { 'secrets.set': 'Saving a secret', 'secrets.rename': 'Renaming a secret', 'secrets.delete': 'Deleting a secret',
+  'files.import_many': 'The import', 'files.mkdir': 'Creating a folder', 'files.move': 'Moving', 'files.delete': 'Deleting',
+  'files.extract': 'The extraction', 'keys.add': 'Adding a keyslot', 'keys.remove': 'Removing a keyslot',
+  'keys.change_passphrase': 'Changing the passphrase', 'luggage.compact': 'Compacting', 'sign.sign': 'Signing' };
+
+// Everything the screen of ONE open luggage does goes through its view. The luggage's id is fixed when the view is made:
+// no request of this view can name another one. Once the view is left (another luggage, another screen, a lock) it sends
+// nothing more, receives nothing, asks nothing and writes no message: what was already sent finishes in its own luggage.
+function makeView(entry) {
+  const view = { id: entry.id, name: entry.name, path: entry.path, tag: tagOf(screenNumber), alive: true };
+  const check = () => { if (!view.alive) throw new ViewGone(); };
+  view.call = async (method, params) => {
+    if (!view.alive) {                    // (for example a passkey ceremony that ended after the luggage was left)
+      const kept = openById(view.id);
+      if (kept && CHANGES[method]) kept.notices.push(`${CHANGES[method]} did not happen: this luggage was left before it was asked for.`);
+      throw new ViewGone();
+    }
+    let result;
+    try { result = await api.call(method, { ...(params || {}), luggage: view.id, tag: view.tag }); } catch (err) {
+      if (!view.alive) {
+        const kept = openById(view.id);
+        if (kept && CHANGES[method] && err.code !== 'unknown_luggage') kept.notices.push(`${CHANGES[method]} did not happen: ${err.message}`);
+        throw new ViewGone();
+      }
+      if (err.code === 'unknown_luggage') { luggageGone(view); throw new ViewGone(); }
+      throw err;
+    }
+    check();
+    return result;
+  };
+  // For what is not about the luggage (a file chooser, a generated password): the answer is dropped once the view is left.
+  view.wait = async (promise) => { const result = await promise; check(); return result; };
+  const whileAlive = (ask, otherwise) => (...args) => (view.alive ? ask(...args) : Promise.resolve(otherwise));
+  const ui = {
+    confirmDialog: whileAlive(confirmDialog, false), messageDialog: whileAlive(messageDialog, true),
+    warningDialog: whileAlive(warningDialog, null), promptText: whileAlive(promptText, null),
+    rightPanel: whileAlive(rightPanel, null),
+    note: (...args) => { if (view.alive) note(...args); },
+    guarded: async (action, { what = 'The operation' } = {}) => {
+      try { return await action(); } catch (err) {
+        if (err.viewGone || !view.alive) return undefined;
+        status('');
+        await ui.messageDialog(`${err.message || err}`, `${what} failed`);
+        return undefined;
+      }
+    },
+  };
+  ui.writeFollowingLink = (path, attempt) => writeFollowingLink(path, attempt, ui.confirmDialog);
+  view.ui = ui;
+  return view;
+}
+// The server says the luggage on screen is not open (any more): its view and all it showed go.
+function luggageGone(view) {
+  if (!view.alive) return;
+  forgetOpen(view.id);
+  showFront(`${view.name} is not open any more.`);
+}
+
+// ---------------------------------------------------------------- the switcher (bottom left)
+function triangleIcon(down) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 10 10'); svg.setAttribute('class', 'triangle ' + (down ? 'down' : 'up')); svg.setAttribute('aria-hidden', 'true');
+  const shape = document.createElementNS(NS, 'path');
+  shape.setAttribute('d', down ? 'M1 2.5h8L5 8.5z' : 'M5 1.5l4 6H1z');
+  svg.append(shape);
+  return svg;
+}
+// The closed padlock of the tray icon (trayicon/icons/padlock-closed.svg): rounded and solid, the keyhole cut out.
+function padlockIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64'); svg.setAttribute('class', 'padlockicon'); svg.setAttribute('aria-hidden', 'true');
+  const add = (d, cls) => { const n = document.createElementNS(NS, 'path'); n.setAttribute('d', d); n.setAttribute('class', cls); svg.append(n); return n; };
+  add('M20 30V19a12 12 0 0 1 24 0v11', 'shackle');
+  add('M20 28H44A10 10 0 0 1 54 38V51A10 10 0 0 1 44 61H20A10 10 0 0 1 10 51V38A10 10 0 0 1 20 28Z'
+    + 'M29 45.61A5.5 5.5 0 1 1 35 45.61V50A3 3 0 0 1 29 50Z', 'body').setAttribute('fill-rule', 'evenodd');
+  return svg;
+}
+let luggageMenu = null;                            // the open popup: {close(refocus)}
+function closeLuggageMenu(refocus = false) { if (luggageMenu) luggageMenu.close(refocus); }
+// The control at the bottom left: the luggage on screen (on the front page, how many are open) and a triangle. It opens,
+// upwards, the list of open luggages (a click switches; the padlock locks that one) and, from a luggage, the way back to
+// the page that opens or creates one.
+function luggageSwitch() {
+  const label = el('span', { class: 'switchname' });
+  const arrow = el('span', { class: 'switcharrow' });
+  const toggle = el('button', { type: 'button', class: 'switchbtn', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, label, arrow);
+  const wrap = el('span', { class: 'switchwrap' }, toggle);
+  let popup = null;
+  const sync = () => {
+    const entry = state.view ? openById(state.view.id) || state.view : null;
+    label.textContent = entry ? displayName(entry) : `${state.open.length} open ${state.open.length === 1 ? 'luggage' : 'luggages'}`;
+    toggle.title = entry ? `${tilde(entry.path)}: the open luggages` : 'The open luggages';
+    arrow.replaceChildren(triangleIcon(!!popup));
+    toggle.setAttribute('aria-expanded', popup ? 'true' : 'false');
+    wrap.style.display = state.view || state.open.length ? '' : 'none';
+  };
+  function draw() {
+    if (!popup) return;
+    const rows = state.open.map((entry) => {
+      const current = !!state.view && state.view.id === entry.id;
+      const name = displayName(entry);
+      const padlock = el('button', { type: 'button', class: 'lockone', title: `Lock ${name}`, 'aria-label': `Lock ${name}`,
+        onclick: () => { padlock.disabled = true; lockLuggage(entry.id, redraw); } }, padlockIcon());
+      return el('div', { class: 'menurow' + (current ? ' current' : '') },
+        el('button', { type: 'button', class: 'menupick', 'aria-current': current ? 'true' : null, title: tilde(entry.path),
+          onclick: () => { close(); switchTo(entry.id); } },
+          el('span', { class: 'menumark', 'aria-hidden': 'true', text: current ? '●' : '' }),
+          el('span', { class: 'menutext' }, el('span', { class: 'menuname', text: entry.name }),
+            el('span', { class: 'menupath', text: tilde(dirname(entry.path)) }))),
+        padlock);
+    });
+    popup.replaceChildren(el('div', { class: 'menutitle', text: 'Open luggages' }),
+      el('div', { class: 'menulist' }, ...(rows.length ? rows : [el('div', { class: 'menupath', text: 'None.' })])),
+      ...(state.view ? [el('button', { type: 'button', class: 'menuother', text: 'Open or create a luggage...',
+        onclick: () => { close(); goToOpenOrCreate(); } })] : []));
+  }
+  const redraw = () => { if (!state.open.length && !state.view) close(); else draw(); sync(); };
+  const away = (e) => { if (!wrap.contains(e.target)) close(); };
+  const keys = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); } };
+  function close(refocus = false) {
+    if (!popup) return;
+    popup.remove(); popup = null; luggageMenu = null;
+    document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', keys, true);
+    sync();
+    if (refocus) toggle.focus();
+  }
+  function open() {
+    closeLuggageMenu();
+    popup = el('div', { class: 'luggagemenu', role: 'dialog', 'aria-label': 'Open luggages' });
+    wrap.append(popup);
+    luggageMenu = { close };
+    document.addEventListener('mousedown', away, true); document.addEventListener('keydown', keys, true);
+    redraw();
+    (popup.querySelector('.menurow.current .menupick') || popup.querySelector('button'))?.focus();
+    const here = screenNumber, mine = popup;
+    refreshOpen().then(() => {                      // the server's list is the truth
+      if (here !== screenNumber || popup !== mine) return;
+      const focused = mine.contains(document.activeElement);
+      redraw();
+      if (focused && popup) (popup.querySelector('.menurow.current .menupick') || popup.querySelector('button'))?.focus();
+    }).catch(() => {});
+  }
+  toggle.addEventListener('click', () => (popup ? close() : open()));
+  sync();
+  return { node: wrap, sync };
+}
+async function switchTo(id) {
+  if (!openById(id) || (state.view && state.view.id === id)) return;
+  const here = screenNumber;
+  if (!(await mayLeave()) || here !== screenNumber) return;
+  const entry = openById(id);
+  if (entry) await showMain(entry);
+}
+async function goToOpenOrCreate() {
+  const here = screenNumber;
+  if (!(await mayLeave()) || here !== screenNumber) return;
+  await showFront();
+}
+// Lock ONE luggage: the padlock of the popup. The others stay open. If it was the one on screen, the one shown before it
+// takes its place, or the front page when none is left.
+async function lockLuggage(id, redraw = () => {}) {
+  const entry = openById(id);
+  if (!entry) return;
+  const name = displayName(entry);
+  const current = !!state.view && state.view.id === id;
+  let here = screenNumber;
+  if (current) {
+    closeLuggageMenu();                             // the guard's question must be in sight
+    if (!(await mayLeave()) || here !== screenNumber) return;
+    here = leaveScreen();
+    render(el('div', { class: 'front' }, el('div', { class: 'muted', text: `Locking ${name}...` })));
+  }
+  const session = token;
+  let closed = true, failure = null;
+  // Gone from the list at once: while the server finishes (it may be a while), nothing can switch to it and show it.
+  state.closing.add(id);
+  forgetOpen(id);
+  if (!current) redraw();
+  try { closed = (await api.call('luggage.close', { luggage: id })).closed; } catch (err) {
+    if (err.code !== 'unknown_luggage') failure = err;
+  }
+  state.closing.delete(id);
+  if (!token || token !== session) return;          // the whole GUI was locked meanwhile
+  if (failure) addOpen({ luggage: id, name: entry.name, path: entry.path });
+  const said = failure ? `${name} was not locked: ${failure.message}`
+    : closed ? `Locked ${name}.` : `${name} is still finishing an operation; it closes when that ends.`;
+  if (current && here === screenNumber) {
+    const next = failure ? openById(id) : lastShown();
+    if (next) await showMain(next); else await showFront();
+  } else redraw();
+  status(said, failure || !closed ? 10000 : 4000);
+}
+
+// ---------------------------------------------------------------- events
+// Prompts and touch announcements. In a session each carries the id of its luggage and the tag of the screen that asked:
+// only that screen shows it. A prompt for a screen this tab has left is cancelled; another tab's are not ours.
+function answerPrompt(event, kind, value) {
+  const answer = value === null ? { kind: 'cancel' } : { kind, value };
+  if (event.luggage) answer.luggage = event.luggage;
+  if (event.prompt) answer.prompt = event.prompt;
+  return api.call('luggage.provide', answer);
+}
 api.onEvent(async (event) => {
+  if (event.luggage && event.tag !== tagOf(screenNumber)) {
+    if (event.prompt && String(event.tag).startsWith(TAB_ID + '.')) answerPrompt(event, null, null).catch(() => {});
+    return;
+  }
+  const here = screenNumber;
+  // The answer goes to the very prompt that was asked, in its own luggage; if the screen has gone, it is a cancel.
+  const reply = (kind, value) => answerPrompt(event, kind, here === screenNumber ? value : null)
+    .catch((err) => { if (here === screenNumber) status(err.message, 6000); });
   switch (event.event) {
     case 'touch': if (!setTouch('now')) status(event.text, 0); break;
     case 'touch_done': if (!setTouch('done')) status(event.text, 1500); break;
     case 'info': status(event.text, 6000); break;
     case 'pin_required': {
       status('');
-      const ctx = state.unlockContext;
-      let pin = ctx && ctx.pin ? ctx.pin : null;
-      if (ctx) ctx.pin = null;
-      if (pin === null) pin = await askSecret('Security key PIN', 'PIN needed', true);
-      try {
-        if (pin === null) await api.call('luggage.provide', { kind: 'cancel' });
-        else await api.call('luggage.provide', { kind: 'pin', value: pin });
-      } finally { pin = null; }
+      let pin = await askSecret('Security key PIN', 'PIN needed', true);
+      try { await reply('pin', pin); } finally { pin = null; }
       break;
     }
-    case 'passphrase_required': {
-      const value = await askSecret(event.retry ? 'Wrong passphrase. Passphrase' : 'Passphrase', 'Unlock');
-      if (value === null) await api.call('luggage.provide', { kind: 'cancel' });
-      else await api.call('luggage.provide', { kind: 'passphrase', value });
+    case 'passphrase_required':
+      await reply('passphrase', await askSecret(event.retry ? 'Wrong passphrase. Passphrase' : 'Passphrase', 'Unlock'));
       break;
-    }
     default: break;
   }
 });
@@ -454,12 +732,16 @@ function logoBlock(...controls) {
 // A question asked inside the framed logo (a PIN, a passphrase, a warning to confirm) instead of in a pop-up. `input` adds
 // a secret field; resolves to the typed text, `value` for a plain confirmation, or null when cancelled. Returns undefined
 // when the page has no frame, so the caller can fall back to a dialog.
+let framePromptCancel = null;                    // cancels the question asked inside the framed logo, if any
+const cancelFramePrompt = () => { if (framePromptCancel) framePromptCancel(); };
 function frameAsk({ text, input = false, password = true, confirmText = 'OK', cancelText = 'Cancel', value = true, touch = false }) {
   const slot = document.getElementById('frameprompt');
   if (!slot) return undefined;
+  cancelFramePrompt();
   return new Promise((resolve) => {
     const field = input ? el('input', { type: password ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' }) : null;
-    const done = (v) => { slot.replaceChildren(); resolve(v); };
+    const done = (v) => { framePromptCancel = null; if (field) field.value = ''; slot.replaceChildren(); resolve(v); };
+    framePromptCancel = () => done(null);
     const ok = el('button', { class: 'block', text: confirmText, onclick: () => done(field ? field.value : value) });
     const cancel = el('button', { class: 'block back', text: cancelText, onclick: () => done(null) });
     if (field) field.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') cancel.click(); });
@@ -511,9 +793,8 @@ new MutationObserver((records) => {
 }).observe(document.getElementById('app'), { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 
 function endSession(message) {
-  state.path = null; state.name = ''; state.unlockContext = null;
-  if (tabCleanup) { try { tabCleanup('force'); } catch { /* nothing to clean */ } tabCleanup = null; }
-  document.getElementById('modals').replaceChildren();
+  forgetAllOpen();
+  leaveScreen();
   sessionLostShown = false;
   showGate(message);
 }
@@ -522,13 +803,16 @@ function endSession(message) {
 // then set up again). The server does this only for the session's own token, and ends the session.
 async function resetGui() {
   const text = "Reset GUI\n• Deletes the GUI's setup: your list of recent luggages, pins and settings are lost.\n" +
-    "• Your luggages and their keys are not affected.\n• The GUI is then set up again from a terminal.";
+    "• Your luggages and their keys are not affected.\n• The GUI is then set up again from a terminal."
+    + (state.open.length ? '\n• Every open luggage is locked.' : '');
+  const here = screenNumber;
   const inFrame = frameAsk({ text, confirmText: 'Confirm' });
   const ok = inFrame === undefined ? await confirmDialog(text, { yes: 'Confirm', danger: true, title: 'Reset GUI' }) : await inFrame;
-  if (!ok) return;
+  if (!ok || here !== screenNumber) return;
   await guarded(async () => {
     await http('POST', '/api/gate/reset', { confirm: true });
     setToken(null);
+    forgetAllOpen();
     showGate();
   }, { what: 'Resetting the GUI' });
 }
@@ -569,10 +853,13 @@ function showNoGui(gate, message) {
 
 // The gate: unlocking the web UI luggage (the server's own config), or saying how to set it up when there is none.
 async function showGate(message) {
+  const here = leaveScreen();
   let gate;
   try { gate = await http('GET', '/api/gate/state'); } catch (err) {
+    if (here !== screenNumber) return undefined;
     return render(el('div', { class: 'panel' }, el('h2', { text: 'Cannot reach the server' }), el('div', { class: 'box error', text: err.message })));
   }
+  if (here !== screenNumber) return undefined;
   appVersion = gate.version || appVersion;
   if (gate.state === 'no_gui') return showNoGui(gate, message);
   let mgr = gate.webui || {};
@@ -588,9 +875,11 @@ async function showGate(message) {
       if (auto.opened) { status(''); setToken(auto.token); return enterSession(); }
       autoMessage = auto.tpm_error || '';
     } catch { /* the buttons below still work */ }
+    if (here !== screenNumber) return undefined;
     status('');
     try { mgr = (await http('GET', '/api/gate/state')).webui || mgr; } catch { /* keep what we know */ }
   }
+  if (here !== screenNumber) return undefined;
   showUnlockChoices(gate, mgr, message || autoMessage);
 }
 
@@ -633,6 +922,7 @@ function unlockMethodsView(cfg) {
   const box = logoBlock(el('div', { class: 'frametitle', text: cfg.title }), choices, group, errorLine, bottomNote, backToWays, bottom);
 
   async function attempt(params, pending) {
+    const here = screenNumber;
     errorLine.textContent = '';
     go.disabled = true;
     status(pending, 0, true);
@@ -645,9 +935,10 @@ function unlockMethodsView(cfg) {
         ? await Promise.race([reply, new Promise((_, reject) => setTimeout(() => reject(Object.assign(
             new Error('No answer from the server. Try again.'), { code: 'no_answer' })), 75000))])
         : await reply;
-      status('');
-      await cfg.done(result);
+      if (here === screenNumber) status('');
+      await cfg.done(result);                           // (it looks for itself whether its screen is still there)
     } catch (err) {
+      if (here !== screenNumber) return;
       status('');
       setTouch('idle');                                  // back to "Don't touch the key yet"
       go.disabled = false;
@@ -673,7 +964,12 @@ function unlockMethodsView(cfg) {
       errorLine.textContent = '';
       status('Use your passkey when the browser asks...', 0);
       let passkey;
-      try { passkey = await PasskeyUI.getSecret(mgr.passkeys); } catch (err) { status(''); errorLine.textContent = err.message; return; }
+      const here = screenNumber;
+      try { passkey = await PasskeyUI.getSecret(mgr.passkeys); } catch (err) {
+        if (here === screenNumber) { status(''); errorLine.textContent = err.message; }
+        return;
+      }
+      if (here !== screenNumber) { wipePasskey(passkey); return; }
       attempt({ method: 'passkey', passkey }, 'Unlocking...');
     } });
   if (mgr.has_tpm) methods.push({ name: 'TPM', tip: "Try this machine's TPM again.", action: 'Try the TPM again',
@@ -707,7 +1003,8 @@ function unlockMethodsView(cfg) {
     showMethod(methods[0]);
     // A passkey needs no typing: its ceremony starts by itself (the button stays for a retry after a cancel or an error).
     // Passphrase, FIDO2 and TPM behave as before (a field, or the touch / TPM attempt the page already makes by itself).
-    if (methods[0].auto && !message && !cfg.notice) setTimeout(() => methods[0].run(), 0);
+    const here = screenNumber;
+    if (methods[0].auto && !message && !cfg.notice) setTimeout(() => { if (here === screenNumber) methods[0].run(); }, 0);
   }
 }
 
@@ -840,6 +1137,7 @@ function unlockSetupView(cfg) {
   }
 
   async function submit() {
+    const here = screenNumber;
     errorLine.textContent = '';
     const params = { kind };
     if (cfg.pathField) params.path = pathValue;
@@ -854,8 +1152,9 @@ function unlockSetupView(cfg) {
       try {
         status('Create the passkey when the browser asks', 0);
         params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage', onStep: (n, total, text) => status(`Step ${n} of ${total}: ${text}`, 0) });
+        if (here !== screenNumber) { wipePasskey(params.passkey); return; }
         status('');
-      } catch (err) { status(''); errorLine.textContent = err.message; return; }
+      } catch (err) { if (here === screenNumber) { status(''); errorLine.textContent = err.message; } return; }
     }
     create.disabled = true;
     // A passkey that verified the user (PIN or fingerprint) needs no warning; the server asks for the typed word only when it did not.
@@ -864,16 +1163,18 @@ function unlockSetupView(cfg) {
     try {
       let result;
       try { result = await cfg.send(params); } catch (err) {
-        if (err.code !== 'confirmation_required') throw err;
+        if (err.code !== 'confirmation_required' || here !== screenNumber) throw err;
         status('');
         const typed = await askConfirm(err.warning, err.word);
+        if (here !== screenNumber) return;
         if (typed !== err.word) { create.disabled = false; return; }
         status('Creating...', 0, true);
         result = await cfg.send({ ...params, confirm: typed });
       }
-      status('');
+      if (here === screenNumber) status('');
       await cfg.done(result, params);
     } catch (err) {
+      if (here !== screenNumber) return;
       status(''); setTouch('idle'); create.disabled = false;
       errorLine.textContent = `${err.message.replace(/\.?\s*$/, '.')} ${cfg.failText}`;      // a failed attempt leaves nothing behind
     } finally { wipePasskey(params.passkey); }
@@ -900,18 +1201,22 @@ async function enterSession() {
   const info = await http('GET', '/api/session.state');
   state.root = info.root;
   appVersion = info.version || appVersion;
-  await showFront();
-  if (info.initial_path) showUnlock(info.initial_path);
+  forgetAllOpen();
+  const front = showFront();
+  const here = screenNumber;
+  await front;
+  if (info.initial_path && here === screenNumber) showUnlock(info.initial_path);
 }
 
 // The front page, in the framed logo. First group: a button "Open <the most recently used luggage>", and below it a combo
 // box of the recent luggages (most recently used first, the first one selected) with a Browse button that picks any
 // luggage on this machine. Second group: Create luggage. The recent list is kept in the GUI's own luggage.
 async function showFront(message, selectPath, asNote) {
-  state.path = null; state.name = ''; state.unlockContext = null;
-  if (tabCleanup) { tabCleanup('force'); tabCleanup = null; }
+  const here = leaveScreen();
   let listing = { recents: [], root: state.root };
   try { listing = await http('GET', '/api/browser.list'); } catch (err) { message = message || err.message; }
+  try { await refreshOpen(); } catch { /* keep what we know */ }
+  if (here !== screenNumber) return;
   state.root = listing.root; state.home = listing.home || '';
   const recents = [...listing.recents].sort((x, y) => y.last_used - x.last_used);      // the server leaves out vanished files
   const home = tilde;
@@ -932,9 +1237,9 @@ async function showFront(message, selectPath, asNote) {
   syncOpen();
   const browse = el('button', { text: 'Browse...', title: 'Choose a luggage on this machine', onclick: () => guarded(async () => {
     const r = await http('POST', '/api/disk.choose_file', { start: combo.value ? dirname(combo.value) : state.root });
-    if (r.path) {                                       // a browsed luggage joins the recent list at once
+    if (r.path && here === screenNumber) {              // a browsed luggage joins the recent list at once
       try { await http('POST', '/api/recents.add', { path: r.path }); } catch { /* it is still opened below */ }
-      showUnlock(r.path);
+      if (here === screenNumber) showUnlock(r.path);
     }
   }) });
   // Forgets the selected entry of the list (the file itself is not touched).
@@ -943,7 +1248,7 @@ async function showFront(message, selectPath, asNote) {
       if (!combo.value) return;
       const gone = combo.value;
       await http('POST', '/api/recents.delete', { path: gone });
-      showFront(`Forgot ${basename(gone)}.`, undefined, true);
+      if (here === screenNumber) showFront(`Forgot ${basename(gone)}.`, undefined, true);
     }, { what: 'Forgetting the luggage' }) });
   const lock = el('button', { class: 'block kind reset lockbtn', text: 'Lock GUI', title: 'Lock the GUI', onclick: () => lockGui() });
   const reset = el('button', { class: 'block kind reset', title: 'Set the GUI up again', onclick: () => resetGui() },
@@ -951,11 +1256,16 @@ async function showFront(message, selectPath, asNote) {
   render(el('div', { class: 'front' }, logoBlock(
     el('div', { class: 'blocks groups frontgroup first' }, el('div', { class: 'comborow' }, forget, combo, browse), openButton),
     el('div', { class: 'blocks groups frontgroup' }, el('button', { class: 'block', text: 'Create luggage', onclick: createFlow })),
-    errorLine, el('div', { class: 'bottomrow', 'data-footer': '1' },
-      el('span', { class: 'luggagebar' }, reset, idleBar(() => lockGui('Idle for 5 minutes'), 'Time left before the GUI locks itself')), lock))));
+    errorLine, el('div', { class: 'frontfooter', 'data-footer': '1' },
+      // With luggages open, the same control as in a luggage, to go back to one (or to lock it).
+      state.open.length ? el('div', { class: 'frontswitch' }, luggageSwitch().node) : null,
+      el('div', { class: 'bottomrow' },
+        el('span', { class: 'luggagebar' }, reset, idleBar(() => lockGui('Idle for 5 minutes'), 'Time left before the GUI locks itself')), lock)))));
 }
 
 async function lockGui(reason) {
+  leaveScreen();                                   // nothing on screen stays usable, or in sight, while it locks
+  render(el('div', { class: 'front' }, el('div', { class: 'muted', text: 'Locking...' })));
   try { await http('POST', '/api/session.lock', {}); } catch { /* already gone */ }
   setToken(null);
   endSession(reason ? `Locked (${reason.toLowerCase()}).` : 'Locked.');
@@ -963,12 +1273,21 @@ async function lockGui(reason) {
 
 // ---------------------------------------------------------------- unlock
 async function showUnlock(path) {
+  const here = leaveScreen();
+  const tag = tagOf(here);
   let info;
   try { info = await api.call('luggage.info', { path }); } catch (err) {
-    return showFront(`Cannot read ${path}: ${err.message}`);
+    return here === screenNumber ? showFront(`Cannot read ${path}: ${err.message}`) : undefined;
+  }
+  if (here !== screenNumber) return undefined;
+  if (info.open_luggage) {                         // that very file is open: show it, nothing to unlock
+    try { await refreshOpen(); } catch { /* keep what we know */ }
+    if (here !== screenNumber) return undefined;
+    const entry = openById(info.open_luggage);
+    return entry ? showMain(entry) : showUnlock(path);      // (locked just now: ask again, it is not open any more)
   }
   if (info.error || info.params_error) return showFront(`${basename(path)} is not a Luggage: ${info.error || info.params_error}`);
-  state.path = path;
+  const open = (extra) => api.call('luggage.open', { path, tag, ...extra });
   // The same idea as the GUI's unlock: the TPM (an automatic way) is tried first, with a spinner; if it does not open the
   // luggage, one button per way it has.
   let message = '';
@@ -976,40 +1295,33 @@ async function showUnlock(path) {
     render(el('div', { class: 'front' }, logoBlock(el('div', { class: 'frametitle', text: `Unlocking ${basename(path)}` }))));
     if (info.has_tpm) {
       status('Trying the TPM...', 0, true);
-      try {
-        const summary = await api.call('luggage.open', { path, only: 'tpm' });
-        status('');
-        state.name = summary.name;
-        return showMain();
-      } catch (err) { message = err.message; }
+      try { return await opened(await open({ only: 'tpm' }), here); } catch (err) { message = err.message; }
+      if (here !== screenNumber) return undefined;
     }
     if (info.empty_passphrase) {                       // made here without a passphrase: just open it
       status('Opening...', 0, true);
-      try {
-        const summary = await api.call('luggage.open', { path, passphrase: '' });
-        status('');
-        state.name = summary.name;
-        return showMain();
-      } catch (err) { if (err.code !== 'wrong_passphrase') message = err.message; }
+      try { return await opened(await open({ passphrase: '' }), here); } catch (err) { if (err.code !== 'wrong_passphrase') message = err.message; }
+      if (here !== screenNumber) return undefined;
     }
     status('');
   }
   let acceptWord = false;
-  unlockMethodsView({
+  return unlockMethodsView({
     title: `Unlock ${basename(path)}`, info, message,
     send: (params) => {
-      const call = { path };
+      const call = {};
       if (acceptWord) call.accept_rollback = 'ACCEPT';
       if (params.method === 'passphrase') call.passphrase = params.passphrase;
       else if (params.method === 'passkey') call.passkey = params.passkey;
       else { call.only = params.method; if (params.pin) call.pin = params.pin; }
-      return api.call('luggage.open', call);
+      return open(call);
     },
-    done: async (summary) => { state.name = summary.name; showMain(); },
+    done: (summary) => opened(summary, here),
     onError: async (err, retry) => {
       if (err.code === 'wrong_passphrase') { return false; }
       if (err.code === 'rollback_detected') {
         const word = await typedDialog(err.message + '\n\nIf this is intentional (for example you restored an old backup on purpose), this becomes the new locally-trusted baseline.', 'ACCEPT', 'Possible rollback');
+        if (here !== screenNumber) return true;
         if (word === 'ACCEPT') { acceptWord = true; retry(); return true; }
       }
       return false;
@@ -1017,10 +1329,23 @@ async function showUnlock(path) {
     bottom: { text: 'Back', title: 'Back to the list', back: true, onclick: () => showFront() },
   });
 }
+// An open or a create succeeded, asked for by the screen number `here`. If the user has gone elsewhere meanwhile, the
+// luggage is not left open behind his back, and his screen is not taken from him.
+async function opened(summary, here) {
+  if (here !== screenNumber) {
+    if (!summary.already_open) {
+      try { await api.call('luggage.close', { luggage: summary.luggage }); } catch { /* the session ended */ }
+      status(`${summary.name} was not left open: you left its screen while it was opening.`, 8000);
+    }
+    return undefined;
+  }
+  return showMain(addOpen(summary));
+}
 
 // ---------------------------------------------------------------- create
 // "Creating new luggage": with the privacy and data-loss warnings a real luggage needs, and a place to save it.
 function createFlow() {
+  const here = leaveScreen();
   unlockSetupView({
     title: 'Creating new luggage', hint: 'Unlock method', note: '(More unlock methods can be added after creation)', actionText: 'Create luggage',
     failText: 'Nothing was created.', allowEmpty: true, pathField: true,
@@ -1042,33 +1367,33 @@ function createFlow() {
         'A TPM reset or a bootloader / Secure Boot change makes the data gone for good.'],
     },
     strength: (passphrase) => api.call('luggage.strength', { passphrase }),
-    send: (params) => api.call('luggage.create', params),
+    send: (params) => api.call('luggage.create', { ...params, tag: tagOf(here) }),
     done: async (summary, params) => {
-      state.path = params.path; state.name = summary.name;
-      if (params.kind === 'none') return showMain();            // it opens by itself: nothing to confirm
+      if (params.kind === 'none') return opened(summary, here);  // it opens by itself: nothing to confirm
       // Do not stay in the new luggage: close it and have the user open it with the method just chosen, before any secret is
       // stored in it. A way in that cannot be reproduced is discovered now, not after the secrets are in. (The server has
       // already checked the new slot when it was created; this checks that the USER can use it.)
-      try { await api.call('luggage.close'); } catch { /* the GUI session stays either way */ }
-      showFront(`Created ${summary.name}. Open it now with the method you chose, to confirm it works - nothing is stored yet.`, params.path, true);
+      try { await api.call('luggage.close', { luggage: summary.luggage }); } catch { /* the GUI session stays either way */ }
+      if (here !== screenNumber) return undefined;
+      return showFront(`Created ${summary.name}. Open it now with the method you chose, to confirm it works - nothing is stored yet.`, params.path, true);
     },
     cancel: () => showFront(),
   });
 }
 
 // ---------------------------------------------------------------- lock + idle
-async function lock(reason) {
+// Lock every open luggage and go back to the front page; the GUI stays unlocked.
+async function lockAllLuggages(reason) {
   if (state.locking) return;
   state.locking = true;
-  if (tabCleanup) { try { await tabCleanup('force'); } catch { /* nothing to clean */ } tabCleanup = null; }
-  document.getElementById('modals').replaceChildren();
+  const here = leaveScreen();
   render(el('div', { class: 'front' }, el('div', { class: 'muted', text: 'Locking...' })));
-  try { await api.call('luggage.close'); } catch { /* the process may be gone */ }
+  try { await http('POST', '/api/session.fresh', {}); forgetAllOpen(); } catch { /* the front page lists what is still open */ }
   state.locking = false;
-  showFront(reason ? `Locked (${reason.toLowerCase()}).` : undefined);
+  if (here === screenNumber && token) showFront(reason ? `Locked (${reason.toLowerCase()}).` : undefined);
 }
 
-// The idle lock: after IDLE_LOCK_MS without activity the luggage locks. The bar at the bottom of the main view shows what
+// The idle lock: after IDLE_LOCK_MS without activity every open luggage locks. The bar at the bottom of the main view shows what
 // is left; the checkbox next to it pauses the countdown (a general setting, kept in the web UI luggage and shared).
 let idleTimer = null;
 let lastPing = 0;
@@ -1120,7 +1445,7 @@ setInterval(() => {
   if (idleBarEl) idleBarEl.style.width = idlePaused ? '100%' : Math.max(0, Math.min(100, (idleDeadline - Date.now()) / IDLE_LOCK_MS * 100)) + '%';
   if (idlePaused && token && idleBarLive() && Date.now() - lastPing > 60000) { lastPing = Date.now(); http('GET', '/api/session.state').catch(() => {}); }
 }, 500);
-function idleBar(action = () => lock('Idle for 5 minutes'), title = 'Time left before this luggage locks itself') {
+function idleBar(action = () => lockAllLuggages('Idle for 5 minutes'), title = 'Time left before the open luggages lock themselves') {
   const fill = el('div', { class: 'idlefill' });
   idleBarEl = fill; idleAction = action;
   const box = el('input', { type: 'checkbox', class: 'pausebox', title: 'Enable/disable automatic lock timer' });
@@ -1183,35 +1508,40 @@ function mainBody(left, right) {
   return body;
 }
 
-async function showMain() {
-  try { uiSettings = await api.call('settings.get'); } catch { uiSettings = {}; }
+async function showMain(entry) {
+  const here = leaveScreen();
+  let settings = {};
+  try { settings = await api.call('settings.get'); } catch { /* the defaults */ }
+  if (here !== screenNumber) return;
+  if (!openById(entry.id)) { await showFront(); return; }        // locked meanwhile
+  uiSettings = settings;
   idlePaused = !!uiSettings.idle_pause;
   state.tab = 'keys';                 // a luggage opens on its information (the Keyslots tab, nothing selected)
+  const view = state.view = makeView(entry);
+  state.recent = [entry.id, ...state.recent.filter((x) => x !== entry.id)];
   const left = el('div', { class: 'maincol' });
   const right = el('div', { class: 'maincol detail' });
-  mainRight = right; mainRightSuspended = false;
+  mainRight = right;
   const leftBody = el('div', { class: 'maincolbody' });
   const tabs = el('div', { class: 'tabs' });
   async function go(tab) {
+    if (!view.alive) return;
     if (tabCleanup) {
       const ok = await tabCleanup();
-      if (ok === false) return;
+      if (ok === false || !view.alive) return;
       tabCleanup = null;
     }
     state.tab = tab;
     for (const b of tabs.children) b.classList.toggle('active', b.dataset.tab === tab);
     leftBody.replaceChildren(); right.replaceChildren();
-    ({ secrets: secretsTab, files: filesTab, signatures: signaturesTab, keys: keysTab })[tab](leftBody, right);
+    ({ secrets: secretsTab, files: filesTab, signatures: signaturesTab, keys: keysTab })[tab](view, leftBody, right);
   }
   for (const [id, label] of TABS) tabs.append(el('button', { 'data-tab': id, text: label, onclick: () => go(id) }));
   left.append(leftBody);
   const footer = el('div', { class: 'bottomrow', 'data-footer': '1' },
-    el('span', { class: 'luggagebar' },
-      el('span', { class: 'luggagename', text: state.name, title: tilde(state.path), onclick: () => go('keys') }),
-      idleBar()),
+    el('span', { class: 'luggagebar' }, luggageSwitch().node, idleBar()),
     el('span', { class: 'rightpair' },
-      el('button', { class: 'block kind reset', text: 'Lock luggage', title: 'Close this luggage and go back to the list', onclick: () => guardedLock() }),
-      el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock the luggage and the GUI', onclick: () => guardedLockGui() })));
+      el('button', { class: 'block kind reset', text: 'Lock GUI', title: 'Lock every open luggage and the GUI', onclick: () => guardedLockGui() })));
   const page = el('div', { class: 'front' });
   const frame = logoBlockWide(tabs, mainBody(left, right), footer);
   // Maximize / restore, at the top right corner of the main box: kept in the web UI luggage like the other layout settings.
@@ -1229,20 +1559,19 @@ async function showMain() {
   render(page);
   go('keys');
   bumpIdle();
+  if (entry.notices.length) view.ui.messageDialog(entry.notices.splice(0).join('\n'), 'While you were away from this luggage');
 }
 async function guardedLockGui() {
-  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
+  const here = screenNumber;
+  if (!(await mayLeave()) || here !== screenNumber) return;
   lockGui();
-}
-async function guardedLock() {
-  if (tabCleanup) { const ok = await tabCleanup(); if (ok === false) return; tabCleanup = null; }
-  lock();
 }
 
 // ---------------------------------------------------------------- Secrets tab
 // Left: search, the tree of secrets (on "/" in their names), "New secret". Right: the selected secret's meta information,
 // then Show / Copy user / Copy pass, then Edit / Rename / Delete; its text appears only after Show or Edit.
-function secretsTab(leftRoot, rightRoot) {
+function secretsTab(view, leftRoot, rightRoot) {
+  const { confirmDialog, promptText, note, guarded } = view.ui;
   const s = { names: [], filter: '', current: null, original: '', open: new Set(), mode: 'hidden', view: uiSettings.secrets_view === 'flat' ? 'flat' : 'tree' };
   const search = el('input', { placeholder: 'Search by name (* ? [ for a glob)', spellcheck: 'false' });
   const list = el('div', { class: 'list' });
@@ -1350,7 +1679,7 @@ function secretsTab(leftRoot, rightRoot) {
     if (!rows.length) list.append(el('div', { class: 'item muted', text: s.filter ? 'No secrets match.' : 'No secrets stored.' }));
   }
   async function reload() {
-    s.names = (await api.call('secrets.list')).map((x) => x.name);
+    s.names = (await view.call('secrets.list')).map((x) => x.name);
     drawList(); refreshDetail();
   }
   async function leave() {          // false: the user wants to stay
@@ -1363,7 +1692,7 @@ function secretsTab(leftRoot, rightRoot) {
     if (name === s.current) return;
     if (!(await leave())) return;
     await guarded(async () => {
-      const text = await api.call('secrets.get', { name });   // read for the meta information; shown only on request
+      const text = await view.call('secrets.get', { name });   // read for the meta information; shown only on request
       s.current = name; s.original = text; s.mode = 'hidden'; editor.value = '';
       const parts = name.split('/'); for (let k = 1; k < parts.length; k++) s.open.add(parts.slice(0, k).join('/'));   // show it in the tree
       drawList(); refreshDetail();
@@ -1377,7 +1706,7 @@ function secretsTab(leftRoot, rightRoot) {
   function startEdit() { s.mode = 'edit'; editor.value = s.original; refreshDetail(); editor.focus(); }
   async function save() {
     await guarded(async () => {
-      await api.call('secrets.set', { name: s.current, text: editor.value });
+      await view.call('secrets.set', { name: s.current, text: editor.value });
       s.original = editor.value; s.mode = 'hidden'; editor.value = ''; refreshDetail(); note('Saved.');
     }, { what: 'Saving' });
   }
@@ -1387,7 +1716,7 @@ function secretsTab(leftRoot, rightRoot) {
     if (!name || !name.trim()) return;
     await guarded(async () => {
       if (s.names.includes(name)) throw new Error(`A secret named ${name} already exists.`);
-      await api.call('secrets.set', { name, text: '' });
+      await view.call('secrets.set', { name, text: '' });
       await reload(); s.current = null; await select(name); startEdit();
     }, { what: 'Creating the secret' });
   }
@@ -1396,14 +1725,14 @@ function secretsTab(leftRoot, rightRoot) {
     const next = await promptText('New name', s.current, { title: 'Rename', yes: 'Rename', note: 'Use a/b to put the secret b in the group a.' });
     if (!next || next === s.current) return;
     await guarded(async () => {
-      await api.call('secrets.rename', { name: s.current, new_name: next });
+      await view.call('secrets.rename', { name: s.current, new_name: next });
       s.current = next; await reload();
     }, { what: 'Renaming' });
   }
   async function del() {
     if (!(await confirmDialog(`Delete the secret ${s.current}? This cannot be undone.`, { yes: 'Delete', danger: true }))) return;
     await guarded(async () => {
-      await api.call('secrets.delete', { name: s.current });
+      await view.call('secrets.delete', { name: s.current });
       clearSelection(); await reload();
     }, { what: 'Deleting' });
   }
@@ -1418,7 +1747,7 @@ function secretsTab(leftRoot, rightRoot) {
       el('div', { onclick: async () => {
         pop.remove();
         await guarded(async () => {
-          const pw = await api.call('secrets.generate', { kind });
+          const pw = await view.wait(api.call('secrets.generate', { kind }));  // (needs no luggage)
           editor.setRangeText(pw, editor.selectionStart, editor.selectionEnd, 'end');
           editor.focus(); refreshDetail();
         }, { what: 'Generating' });
@@ -1460,16 +1789,18 @@ function secretsTab(leftRoot, rightRoot) {
   leftRoot.append(el('div', { class: 'head' }, search, viewBtn), list,
     el('div', { class: 'head addbar' }, el('button', { text: 'New secret', onclick: newSecret })));
   rightRoot.append(el('div', { class: 'detailbody' }, meta, b.groupShow, b.groupCrud, newNoteSlot(), editor, viewer, b.editBar));
-  tabCleanup = async (mode) => {
-    if (mode !== 'force' && !(await leave())) return false;
-    clearSelection();                       // the text is dropped when leaving the tab or locking
+  const wipe = () => {                      // the text is dropped when leaving the tab, the luggage, or locking
+    clearSelection();
+    viewer.replaceChildren(); meta.replaceChildren(); list.replaceChildren(); s.names = [];
     return true;
   };
+  tabCleanup = (mode) => (mode === 'force' ? wipe() : leave().then((ok) => (ok ? wipe() : false)));
   guarded(reload, { what: 'Listing secrets' });
 }
 
 // ---------------------------------------------------------------- Files tab
-function filesTab(leftRoot, rightRoot) {
+function filesTab(view, leftRoot, rightRoot) {
+  const { confirmDialog, messageDialog, promptText, note, guarded, writeFollowingLink } = view.ui;
   const f = { rows: [], expanded: new Set(['/']), selected: '/', filter: '', view: uiSettings.files_view === 'icons' ? 'icons' : 'tree', cwd: '/' };
   const search = el('input', { placeholder: 'Search by name', spellcheck: 'false' });
   const tree = el('div', { class: 'list tree' });
@@ -1553,15 +1884,16 @@ function filesTab(leftRoot, rightRoot) {
   }
   function targetDir() { const r = rowOf(f.selected); return !r || r.type === 'dir' ? f.selected : parentOf(r.path); }
 
-  async function reload() { f.rows = await api.call('files.tree'); drawTree(); }
+  async function reload() { f.rows = await view.call('files.tree'); drawTree(); }
   async function importPaths(paths, dir) {
     note(`Importing ${paths.length === 1 ? basename(paths[0]) : paths.length + ' items'}...`, 0);
     try {
       // All or nothing: the server refuses the whole import if any name would be overwritten, and undoes it if it fails half-way.
       // A file keeps its name inside the destination folder; a folder is imported inside it (the library's rule).
-      await api.call('files.import_many', { disk_paths: paths, virtual_path: dir });
+      await view.call('files.import_many', { disk_paths: paths, virtual_path: dir });
       note('Import finished.');
     } catch (err) {
+      if (err.viewGone) return;
       note('');
       await messageDialog(err.message, err.code === 'exists' || err.code === 'bad_path' ? 'Nothing was imported' : 'Import failed');
     }
@@ -1590,7 +1922,7 @@ function filesTab(leftRoot, rightRoot) {
       const to = select.value;
       importPanel = null; preview.style.display = '';
       clearPreview();
-      await guarded(async () => { await api.call('files.mkdir', { virtual_path: joinVirtual(to, n) }); f.expanded.add(to); f.selected = joinVirtual(to, n); await reload(); note(`Created ${joinVirtual(to, n)}.`); },
+      await guarded(async () => { await view.call('files.mkdir', { virtual_path: joinVirtual(to, n) }); f.expanded.add(to); f.selected = joinVirtual(to, n); await reload(); note(`Created ${joinVirtual(to, n)}.`); },
         { what: 'Creating the folder' });
     };
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
@@ -1610,7 +1942,7 @@ function filesTab(leftRoot, rightRoot) {
     paths = (paths || []).filter(Boolean);
     if (!paths.length) return;
     let stats = null;
-    try { stats = await http('POST', '/api/disk.stat_paths', { paths }); } catch { /* the totals are a courtesy */ }
+    try { stats = await view.wait(http('POST', '/api/disk.stat_paths', { paths })); } catch (err) { if (err.viewGone) return; /* the totals are a courtesy */ }
     if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
     if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
     preview.replaceChildren(); preview.style.display = 'none';       // no empty display box while importing
@@ -1643,12 +1975,12 @@ function filesTab(leftRoot, rightRoot) {
     await guarded(async () => {
       let paths;
       try {
-        const r = await http('POST', folder ? '/api/disk.choose_folder' : '/api/disk.choose_files',
-          { start: state.root, title: folder ? 'Folder to import' : 'Files to import' });
+        const r = await view.wait(http('POST', folder ? '/api/disk.choose_folder' : '/api/disk.choose_files',
+          { start: state.root, title: folder ? 'Folder to import' : 'Files to import' }));
         paths = folder ? (r.path ? [r.path] : []) : r.paths;
       } catch (err) {
         if (err.code !== 'no_chooser') throw err;
-        const p = folder ? await api.chooseImportFolder() : await api.chooseImportFiles();
+        const p = folder ? await api.chooseImportFolder(promptText) : await api.chooseImportFiles(promptText);
         paths = folder ? (p ? [p] : []) : p;
       }
       await showImportPanel(paths);
@@ -1684,12 +2016,14 @@ function filesTab(leftRoot, rightRoot) {
   }
   let blobUrl = null;
   let dispBtn = null;                // Display <-> Hide: one button, whichever applies
+  let left = false;                                     // the tab has been left
   let pdfDoc = null;                                    // the pdf.js document being shown (destroyed when we leave it)
   async function drawPdf(bytes, name, shown) {
     const pdfjs = await import('/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
     if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
     const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false, useSystemFonts: true }).promise;
+    if (left) { doc.destroy(); return; }              // the tab was left while it was being read
     pdfDoc = doc;
     const box = el('div', { class: 'pdfpages', title: name });
     shown(box);
@@ -1711,7 +2045,7 @@ function filesTab(leftRoot, rightRoot) {
     const shown = (...nodes) => { preview.replaceChildren(...nodes); if (dispBtn) dispBtn.textContent = 'Hide'; };
     await guarded(async () => {
       if (IMAGE_EXT.test(r.path)) {
-        const img = await api.call('files.image', { virtual_path: r.path });
+        const img = await view.call('files.image', { virtual_path: r.path });
         shown(el('div', { class: 'imgbox' }, el('img', { class: 'shown', src: `data:${img.mime};base64,${img.data}`, alt: basename(r.path) })));
         return;
       }
@@ -1719,12 +2053,12 @@ function filesTab(leftRoot, rightRoot) {
         // Always drawn by the bundled pdf.js, from memory: the browser's own viewer is not used. navigator.pdfViewerEnabled
         // does not tell whether a PDF in a frame would be shown or offered as a download (Firefox set to "Save File"), and
         // a download would put the plaintext on disk.
-        const pdf = await api.call('files.pdf', { virtual_path: r.path });
+        const pdf = await view.call('files.pdf', { virtual_path: r.path });
         const bytes = Uint8Array.from(atob(pdf.data), (c) => c.charCodeAt(0));
         await drawPdf(bytes, basename(r.path), shown);
         return;
       }
-      const v = await api.call('files.view', { virtual_path: r.path });
+      const v = await view.call('files.view', { virtual_path: r.path });
       if (v.binary) {
         const why = v.too_large ? `Too large to preview (${humanSize(v.size)}).` : kindOf(r.path) === 'office document'
           ? 'There is no built-in viewer for Office documents yet.' : 'This looks like a binary file.';
@@ -1746,16 +2080,16 @@ function filesTab(leftRoot, rightRoot) {
     await guarded(async () => {
       const start = f.lastDir || state.root;
       const file = r.type === 'file';
-      const chosen = await http('POST', file ? '/api/disk.choose_file' : '/api/disk.choose_folder',
-        file ? { start, save_name: basename(r.path), title: 'Extract ' + basename(r.path) } : { start, title: 'Extract ' + basename(r.path) + ' into' });
+      const chosen = await view.wait(http('POST', file ? '/api/disk.choose_file' : '/api/disk.choose_folder',
+        file ? { start, save_name: basename(r.path), title: 'Extract ' + basename(r.path) } : { start, title: 'Extract ' + basename(r.path) + ' into' }));
       if (!chosen.path) return;
       const dest = file ? chosen.path : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
       f.lastDir = file ? dirname(dest) : chosen.path;
       const written = await writeFollowingLink(dest, async (target) => {
-        try { await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: false }); } catch (err) {
+        try { await view.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: false }); } catch (err) {
           if (err.code !== 'exists') throw err;
           if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
-          await api.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: true });
+          await view.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: true });
         }
       });
       if (written === null) return;
@@ -1767,15 +2101,15 @@ function filesTab(leftRoot, rightRoot) {
     if (!r) return;
     const next = await promptText('New path (rename or move)', r.path, { title: 'Rename / move', yes: 'Move' });
     if (!next || next === r.path) return;
-    await guarded(async () => { await api.call('files.move', { source_path: r.path, target_path: next }); f.selected = next; await reload(); }, { what: 'Moving' });
+    await guarded(async () => { await view.call('files.move', { source_path: r.path, target_path: next }); f.selected = next; await reload(); }, { what: 'Moving' });
   }
   async function del() {
     const r = rowOf(f.selected);
     if (!r) return;
     await guarded(async () => {
-      const { count } = await api.call('files.delete', { virtual_path: r.path, dry_run: true });
+      const { count } = await view.call('files.delete', { virtual_path: r.path, dry_run: true });
       if (!(await confirmDialog(`Delete ${r.path}? ${count} element${count === 1 ? '' : 's'} will go. This cannot be undone.`, { yes: 'Delete', danger: true }))) return;
-      await api.call('files.delete', { virtual_path: r.path });
+      await view.call('files.delete', { virtual_path: r.path });
       f.selected = '/'; clearPreview(); await reload();
     }, { what: 'Deleting' });
   }
@@ -1810,12 +2144,19 @@ function filesTab(leftRoot, rightRoot) {
     el('div', { class: 'head addbar' }, btn.files, btn.folder, btn.mkdir));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot(), preview));
   clearPreview();
-  tabCleanup = () => { preview.replaceChildren(); if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; } if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; } return true; };
+  tabCleanup = () => {
+    left = true; importPanel = null;
+    preview.replaceChildren(); metaBox.replaceChildren(); detail.replaceChildren(); tree.replaceChildren(); f.rows = [];
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
+    return true;
+  };
   guarded(reload, { what: 'Listing files' });
 }
 
 // ---------------------------------------------------------------- Keys tab
-function keysTab(leftRoot, rightRoot) {
+function keysTab(view, leftRoot, rightRoot) {
+  const { confirmDialog, messageDialog, warningDialog, promptText, rightPanel, note, guarded } = view.ui;
   // Left: the keyslots as a tree by type, and "Add key" at the bottom. Right: the selected keyslot's details (or the
   // luggage's own when none is selected), what can be read, what can be changed.
   const k = { data: null, selected: null, highlight: null, closed: new Set() };
@@ -1869,7 +2210,7 @@ function keysTab(leftRoot, rightRoot) {
   }
   async function refresh() {
     return guarded(async () => {
-      k.data = await api.call('keys.list');
+      k.data = await view.call('keys.list');
       if (k.selected && !slotOf(k.selected)) k.selected = null;
       drawList(); drawDetail();
     }, { what: 'Listing keys' });
@@ -1886,14 +2227,14 @@ function keysTab(leftRoot, rightRoot) {
         // Enrol first. A passkey that verified the user (PIN or fingerprint) is added with no warning; one that did not
         // (touch only) opens for anyone who can use it, so the server asks for the typed word and we show the warning then.
         note('Create the passkey when the browser asks', 0);
-        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + state.name, onStep: (n, total, text) => note(`Step ${n} of ${total}: ${text}`, 0) });
+        const passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage ' + view.name, onStep: (n, total, text) => note(`Step ${n} of ${total}: ${text}`, 0) });
         try {
-          try { r = await api.call('keys.add', { kind, passkey }); } catch (err) {
+          try { r = await view.call('keys.add', { kind, passkey }); } catch (err) {
             if (err.code !== 'confirmation_required') throw err;
             note('');
             const typed = await warningDialog(err.warning, err.word);
             if (typed !== err.word) return;
-            r = await api.call('keys.add', { kind, passkey, confirm: typed });
+            r = await view.call('keys.add', { kind, passkey, confirm: typed });
           }
         } finally { wipePasskey(passkey); }
       } else if (kind === 'password') {
@@ -1904,17 +2245,17 @@ function keysTab(leftRoot, rightRoot) {
         if (first === '') {
           if (!(await confirmDialog('The passphrase is empty: anyone who has the file can open this luggage. Use it anyway?', { yes: 'Use it', danger: true }))) return;
         } else {
-          const strength = await api.call('luggage.strength', { passphrase: first });
+          const strength = await view.wait(api.call('luggage.strength', { passphrase: first }));
           if (strength.short && !(await confirmDialog(`That passphrase is only ${strength.length} characters long. ${strength.min_recommended_length}+ is recommended. Use it anyway?`, { yes: 'Use it', danger: true }))) return;
         }
-        r = await api.call('keys.add', { kind, passphrase: first, allow_empty: first === '' });
+        r = await view.call('keys.add', { kind, passphrase: first, allow_empty: first === '' });
       } else {
-        try { r = await api.call('keys.add', { kind }); } catch (err) {
+        try { r = await view.call('keys.add', { kind }); } catch (err) {
           if (err.code !== 'confirmation_required') throw err;
           const typed = await warningDialog(err.warning, err.word);
           if (typed !== err.word) return;
           note('Enrolling... follow the prompts of your key / TPM', 0);
-          r = await api.call('keys.add', { kind, confirm: typed });
+          r = await view.call('keys.add', { kind, confirm: typed });
         }
       }
       k.selected = r.slot_id;
@@ -1927,11 +2268,11 @@ function keysTab(leftRoot, rightRoot) {
     if (!slot) return;
     if (!(await confirmDialog(`Remove keyslot ${slot.id} (${slot.type})? Whatever it held will no longer open this Luggage.`, { yes: 'Remove', danger: true }))) return;
     await guarded(async () => {
-      try { await api.call('keys.remove', { slot_id: slot.slot_id }); } catch (err) {
+      try { await view.call('keys.remove', { slot_id: slot.slot_id }); } catch (err) {
         if (err.code !== 'confirmation_required') throw err;
         const typed = await warningDialog(err.warning, err.word);
         if (typed !== err.word) return;
-        await api.call('keys.remove', { slot_id: slot.slot_id, confirm: typed });
+        await view.call('keys.remove', { slot_id: slot.slot_id, confirm: typed });
       }
       k.selected = null; await refresh(); note('Keyslot removed.');
     }, { what: 'Removing the key' });
@@ -1944,7 +2285,7 @@ function keysTab(leftRoot, rightRoot) {
     if (second !== first) { await messageDialog('Passphrases do not match. Nothing was changed.'); return; }
     if (first === '' && !(await confirmDialog('The new passphrase is empty: anyone who has the file can open this luggage. Use it anyway?', { yes: 'Use it', danger: true }))) return;
     await guarded(async () => {
-      await api.call('keys.change_passphrase', { new: first, allow_empty: first === '' });
+      await view.call('keys.change_passphrase', { new: first, allow_empty: first === '' });
       await refresh(); note('Passphrase changed.');
     }, { what: 'Changing the passphrase' });
   }
@@ -1968,7 +2309,7 @@ function keysTab(leftRoot, rightRoot) {
   }
   async function compactLuggage() {
     await guarded(async () => {
-      const r = await api.call('luggage.compact', { force: true });
+      const r = await view.call('luggage.compact', { force: true });
       await refresh();
       note(r.compacted ? `Compacted: ${humanSize(r.size_before)} -> ${humanSize(r.size_after)} (${humanSize(r.size_before - r.size_after)} reclaimed).`
         : `Nothing to compact: only ${humanSize(r.reclaimable_before)} reclaimable.`, 8000, r.compacted ? 'okmsg' : '');
@@ -1976,12 +2317,13 @@ function keysTab(leftRoot, rightRoot) {
   }
   leftRoot.append(el('div', { class: 'paneltitle', text: 'Keyslots' }), list, el('div', { class: 'head addbar' }, el('button', { text: 'Add keyslot', title: 'Add a keyslot', onclick: addKey })));
   rightRoot.append(el('div', { class: 'detailbody' }, metaBox, detail, newNoteSlot(), backSlot));
-  tabCleanup = () => true;
+  tabCleanup = () => { k.data = null; list.replaceChildren(); metaBox.replaceChildren(); detail.replaceChildren(); return true; };
   refresh();
 }
 
 // ---------------------------------------------------------------- Signatures tab
-function signaturesTab(leftRoot, rightRoot) {
+function signaturesTab(view, leftRoot, rightRoot) {
+  const { confirmDialog, guarded, writeFollowingLink } = view.ui;
   // Left: one button per action of the porcelain (sign, verify), centred. Right: the inputs of the chosen action.
   const g = { action: null };
   const form = el('div', { class: 'sigform' });
@@ -1991,12 +2333,12 @@ function signaturesTab(leftRoot, rightRoot) {
   const pathInput = (placeholder) => el('input', { class: 'mono', placeholder, spellcheck: 'false', autocomplete: 'off' });
   // The system's own chooser (on the machine running this server), starting where the current value is.
   const pickFile = (input) => el('button', { text: 'Browse...', onclick: () => guarded(async () => {
-    const r = await http('POST', '/api/disk.choose_file', { any: true, start: input.value ? dirname(input.value) : state.root });
+    const r = await view.wait(http('POST', '/api/disk.choose_file', { any: true, start: input.value ? dirname(input.value) : state.root }));
     if (r.path) { input.value = r.path; input.dispatchEvent(new Event('input')); }
   }, { what: 'Opening the file chooser' }) });
   // For an output a dialog would ask "overwrite?" on its own: choose the folder, the name stays as typed.
   const pickFolder = (input) => el('button', { text: 'Browse...', title: 'Choose the folder; the file name stays', onclick: () => guarded(async () => {
-    const r = await http('POST', '/api/disk.choose_folder', { start: input.value ? dirname(input.value) : state.root });
+    const r = await view.wait(http('POST', '/api/disk.choose_folder', { start: input.value ? dirname(input.value) : state.root }));
     if (r.path) { input.value = r.path.replace(/\/$/, '') + '/' + (basename(input.value) || 'signature.cls'); input.dispatchEvent(new Event('input')); }
   }, { what: 'Opening the folder chooser' }) });
   // The signature file defaults to `<file>.cls` until the user types another name there.
@@ -2013,7 +2355,7 @@ function signaturesTab(leftRoot, rightRoot) {
     const out = result();
     const sign = el('button', { class: 'block', text: 'Sign', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the file to sign and the signature file to write.');
-      const call = (target, overwrite) => api.call('sign.sign', { disk_path: file.value.trim(), signature_path: target, overwrite });
+      const call = (target, overwrite) => view.call('sign.sign', { disk_path: file.value.trim(), signature_path: target, overwrite });
       const written = await writeFollowingLink(sig.value.trim(), async (target) => {
         try { await call(target, false); } catch (err) {
           if (err.code !== 'exists') throw err;
@@ -2035,7 +2377,7 @@ function signaturesTab(leftRoot, rightRoot) {
     const out = result();
     const verify = el('button', { class: 'block', text: 'Verify', onclick: () => guarded(async () => {
       if (!file.value.trim() || !sig.value.trim()) throw new Error('Give the signed file and its signature file.');
-      const r = await api.call('sign.verify', { disk_path: file.value.trim(), signature_path: sig.value.trim() });
+      const r = await view.call('sign.verify', { disk_path: file.value.trim(), signature_path: sig.value.trim() });
       out.className = 'sigresult ' + (r.valid ? 'okmsg' : 'error'); out.textContent = r.reason;
     }, { what: 'Verifying' }) });
     return [el('div', { class: 'fname', text: 'Verify a signature' }),

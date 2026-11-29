@@ -50,7 +50,7 @@ security key.
 Until the GUI is unlocked every endpoint except the unlock page answers 401. Wrong attempts are throttled for the whole
 server: 1, 2, 4, 8, 16, 30 s between attempts, and 15 min after ten wrong ones in a row. A successful unlock gives
 one session (one at a time) with a random token that the page keeps for this tab only and sends in a header, never in
-a URL or cookie. It ends after 5 minutes without use, or with **Lock**, and closes the open luggage.
+a URL or cookie. It ends after 5 minutes without use, or with **Lock GUI**, and closes every open luggage.
 
 ## Starting over
 
@@ -104,6 +104,29 @@ written to temporary files for previews). Disk paths are typed, because a browse
 Copying a password clears the clipboard after 20 s when the browser allows it. As on the command line, an open
 luggage allows key changes without re-authentication: the Keys tab adds and removes keyslots and changes the
 passphrase without asking for the current one (see [Keyslots](keyslots.md)).
+
+## Several open luggages
+
+You can have several luggages open at once. The name at the **bottom left** is a button with a small triangle. It opens
+the list of open luggages above it:
+
+- **Click a name** to switch to it. The one on screen is marked. Each entry shows the file's folder too.
+- **The padlock** next to a name locks that luggage only; the others stay open. If it was the one on screen, the one you
+  looked at before takes its place, or you get the front page if none is left.
+- **Open or create a luggage...** takes you to the front page. Nothing is closed; the same button there (for example
+  "2 open luggages") brings you back.
+
+**Lock GUI** locks all of them and the GUI. So do 5 minutes without use, reloading the page, resetting the GUI and
+stopping `cl gui`. With the page left idle inside a luggage, all open luggages are locked.
+
+If you have unsaved changes, switching or locking asks before discarding them. When you leave a luggage, what it showed is
+removed from the page and any question it was asking (a security key's PIN too) is cancelled. Something you had already
+started, such as an import, goes on in that luggage; if it fails, you are told when you return to it.
+
+Opening a file that is already open, also through a link to it, just shows it. A **copy** of an open luggage (a backup,
+say) cannot be opened beside the original: lock the original first. This keeps the machine's protection against
+[rolled-back files](../security/rollback.md) working. While one luggage waits for a security key or the TPM, another cannot
+start using it.
 
 ## Tray icon and background service
 

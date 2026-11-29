@@ -2,6 +2,30 @@
 
 ## v4.0.1 - Under development
 
+### `cl gui`: several luggages open at once
+- The page can hold several luggages open in one session. The name at the bottom left is now a control with a small
+  triangle: it opens, upwards, the list of open luggages (the one on screen marked; a click switches) and the entry "Open
+  or create a luggage...", which closes none of them. The front page has the same control while any is open.
+- The **Lock luggage** button is gone. Each luggage in that list has a padlock button that locks that one only. After
+  locking the one on screen the page shows the one shown before it, or the front page. **Lock GUI** locks everything, as
+  do the 5-minute session expiry, Reset GUI, a GUI set-up replaced on disk, a reload of the page and stopping the
+  server. When the page's own idle timer runs out inside a luggage it locks every open luggage (it locked the one).
+- Switching or locking with unsaved edits asks first, as changing tabs does. Leaving a luggage's view drops what it showed
+  and cancels its questions and its key's PIN prompt. What it had already sent finishes in that same luggage; if that
+  fails, the page says so when you are back in it.
+- Opening a file that is already open, by any path or link to it, shows it, without asking for anything. A second
+  **copy** of an open luggage (another file with the same identity) is refused until the open one is locked: closing an
+  older copy after a newer one would lower this machine's rollback record without a warning.
+- One luggage is opened or created at a time, and one operation with a security key or the TPM runs at a time in the whole
+  session (`busy` otherwise), so two luggages cannot both pass the PIN-retry gate on the same count. There is no limit on
+  the number of open luggages.
+- HTTP API of the page (incompatible, for whoever scripts it): the server has no "current luggage". `luggage.open` and
+  `luggage.create` return the luggage's id (`luggage`, with `path` and `already_open`), and every request that acts on a
+  luggage must carry it; one without it is `bad_params`, an unknown or closed one `unknown_luggage` (404). New:
+  `luggage.list`. For a file that is open, `luggage.info` answers only `name` and `open_luggage`. Events carry `luggage` and the request's
+  `tag`; a PIN or passphrase prompt also carries `prompt`, which `luggage.provide` must send back. `session.fresh`
+  closes all. `cl serve` (JSON lines on stdin / stdout) is unchanged: one luggage per process.
+
 ### Deleting removes the data; big Luggages stay usable
 - Deleting files and folders in a format_version 2 Luggage now removes their rows from the file, in the same
   transaction. Before, only the index entry was dropped: the content could still be decrypted with the master key until

@@ -185,6 +185,7 @@ class Server:
         self._answers = queue.Queue()
         self._waiting_for = None
         self.closing = False            # set when the owner of this server is shutting it down: no new prompt
+        self.current_request = None     # the request the worker is running (the web layer labels its events with it)
         self._luggage = None
         self._main = None
         self._opened_with = None
@@ -280,6 +281,7 @@ class Server:
             method = request.get("method")
             rid = request.get("id")
             captured = io.StringIO()
+            self.current_request = request
             try:
                 handler = self._handlers().get(method)
                 if handler is None:

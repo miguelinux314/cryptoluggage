@@ -14,8 +14,12 @@ Layers, outermost first:
      it is set up in a terminal (cryptoluggage/gui_setup.py).
   3. Session: one at a time, one random token (header only, never cookie/URL), idle expiry, explicit lock.
 
-The two Luggage objects (the web UI's and the one being edited) each live in their own worker thread (sqlite
-connections are thread-bound), see `Backend`.
+A session can hold several luggages open. Each one has an opaque id that the server issues when it opens it, and every
+request that acts on a luggage names it (`luggage`): there is no "current luggage" on the server, so nothing the page,
+a second tab or a late request does can redirect a request to another luggage. An unknown or closed id is refused.
+
+Every Luggage object (the web UI's and each open one) lives in its own worker thread (sqlite connections are
+thread-bound), see `Backend`.
 """
 import collections
 import contextlib
@@ -130,7 +134,18 @@ _NO_GUI_MESSAGE = "The GUI is not set up on this machine. Set it up from a termi
 _UNKNOWN = object()        # what the web UI luggage file is cannot be told right now
 
 STATUS_BY_CODE = {"unauthorized": 401, "not_found": 404, "exists": 409, "session_active": 409, "busy": 409,
-                  "throttled": 429, "locked_out": 429, "unknown_method": 404}
+                  "throttled": 429, "locked_out": 429, "unknown_method": 404, "unknown_luggage": 404,
+                  "copy_open": 409}
+
+# The methods of cryptoluggage.serve that act on no open luggage (they read at most a file's public header): they run on
+# the session's own worker and take no `luggage`.
+NO_LUGGAGE_METHODS = frozenset({"app.version", "luggage.info", "luggage.strength", "luggage.create_warning",
+                                "secrets.generate", "keys.warning"})
+# The two that open a luggage: each gets a worker of its own, and the server issues the id that names it from then on.
+OPEN_METHODS = frozenset({"luggage.open", "luggage.create"})
+# EVERY OTHER method acts on one open luggage, which the request must name: a method added to serve.py later is bound to
+# a luggage unless somebody lists it above.
+TAG_MAX_CHARS = 64          # `tag`: the page's own label of a request, copied to the events it causes (routing only)
 
 
 LOG_LINE_MAX = 200
@@ -217,34 +232,88 @@ class EventHub:
 
 
 class _WebServer(Server):
-    """A serve.Server with no stdin/stdout: replies go to the waiting caller, events to an EventHub."""
+    """A serve.Server with no stdin/stdout: replies go to the waiting caller, events to an EventHub.
 
-    def __init__(self, hub: EventHub, log, **kwargs):
+    `origin` is the id of the luggage this server holds (None: it is not one of a session's luggages). Its events carry
+    it as `luggage`, together with the `tag` of the request that caused them, and every prompt an id of its own
+    (`prompt`): an answer that names another prompt than the one now waiting is refused, so a PIN typed for an earlier
+    question can never answer a later one."""
+
+    def __init__(self, hub: EventHub, log, origin: str = None, **kwargs):
         super().__init__(stdin=None, stdout=None, log=log, **kwargs)
         self.capture_stdout = False
         self.hub = hub
+        self.origin = origin
         self.pending = {}
         self.pending_lock = threading.Lock()
+        self.prompt = None                  # the id of the prompt being waited on
+        self.prompt_lock = threading.Lock()
+        self.worker_thread = None
+        # Of the luggage that is open here, as of the last request that ended (compaction gives the path a new file):
+        self.open_file = None               # (st_dev, st_ino) of the very file held open and locked
+        self.open_luggage_id = None         # its public identity, which every copy of it shares
 
     def emit(self, obj: dict) -> None:
         if "event" in obj:
+            if self.origin is not None:
+                obj = {**obj, "luggage": self.origin}
+            tag = (self.current_request or {}).get("tag")
+            if tag is not None:
+                obj = {**obj, "tag": tag}
             self.hub.push(obj)
             return
+        if threading.current_thread() is self.worker_thread:
+            self._note_open_file()          # before the caller learns that its request is done
         with self.pending_lock:
             waiter = self.pending.pop(obj.get("id"), None)
         if waiter is not None:
             waiter.put(obj)
 
+    def _note_open_file(self) -> None:
+        luggage = self._luggage
+        if luggage is None:
+            return
+        try:
+            info = os.fstat(luggage.lock.fh.fileno())
+            identity = luggage.params.luggage_id
+        except (AttributeError, OSError, ValueError):       # closed under us: keep what was known
+            return
+        self.open_file, self.open_luggage_id = (info.st_dev, info.st_ino), identity
+
+    def wait_for(self, kind: str, event: dict):
+        prompt = _secrets.token_urlsafe(12)
+        with self.prompt_lock:
+            self.prompt = prompt
+        try:
+            return super().wait_for(kind, {**event, "prompt": prompt})
+        finally:
+            with self.prompt_lock:
+                self.prompt = None
+
+    def _provide(self, request: dict) -> None:
+        params = request.get("params") or {}
+        named = params.get("prompt")
+        # Under the lock, so the answer is queued while the prompt it names is still the one waiting: a later prompt
+        # cannot start (and drain old answers) in between.
+        with self.prompt_lock:
+            if named is not None and named != self.prompt:
+                self.emit({"id": request.get("id"), "ok": False, "error": {
+                    "code": "nothing_pending", "message": "That prompt is not waiting for an answer any more."}})
+                return
+            super()._provide(request)
+
 
 class Backend:
     """One `Server` with its worker thread; `call` runs a method and returns the reply dict."""
 
-    def __init__(self, hub: EventHub, log, **server_kwargs):
-        self.server = _WebServer(hub, log, **server_kwargs)
+    def __init__(self, hub: EventHub, log, origin: str = None, **server_kwargs):
+        self.server = _WebServer(hub, log, origin=origin, **server_kwargs)
         self._next = 0
         self._id_lock = threading.Lock()
         self._closed = False                      # guarded by server.pending_lock
+        self._closed_error = None                 # (code, message) for who calls it from then on
         self._thread = threading.Thread(target=self._run, name="web-worker", daemon=True)
+        self.server.worker_thread = self._thread
         self._thread.start()
 
     def _run(self) -> None:
@@ -253,9 +322,8 @@ class Backend:
         finally:
             self._answer_pending()
 
-    @staticmethod
-    def _closed_reply(rid) -> dict:
-        return {"id": rid, **_error("unauthorized", "The session was locked.")}
+    def _closed_reply(self, rid) -> dict:
+        return {"id": rid, **_error(*(self._closed_error or ("unauthorized", "The session was locked.")))}
 
     def _answer_pending(self) -> None:
         """The worker is gone: nothing else will ever answer a caller that is still waiting."""
@@ -279,10 +347,10 @@ class Backend:
             self.server.pending[rid] = waiter
         return rid, waiter, True
 
-    def call(self, method: str, params: dict = None) -> dict:
+    def call(self, method: str, params: dict = None, tag: str = None) -> dict:
         rid, waiter, send = self._register()
         if send:      # one that lands behind the stop marker is answered by _answer_pending when the worker ends
-            self.server._requests.put({"id": rid, "method": method, "params": params or {}})
+            self.server._requests.put({"id": rid, "method": method, "params": params or {}, "tag": tag})
         return waiter.get()
 
     def provide(self, params: dict) -> dict:
@@ -291,17 +359,89 @@ class Backend:
             self.server._provide({"id": rid, "params": params})        # answered here, not by the worker
         return waiter.get()
 
-    def close(self) -> None:
+    def stop(self, closed_error: tuple = None) -> None:
+        """Tell the worker to close its luggage and end; does not wait. `closed_error` is the (code, message) that
+        later calls get, and that those still queued get when the worker ends."""
         with self.server.pending_lock:
+            if self._closed:
+                return
             self._closed = True                  # from here on, calls are answered at once
+            self._closed_error = closed_error
         self.server.closing = True               # a prompt that has not started yet is cancelled as it starts ...
         self.server._answers.put(("cancel", None))     # ... and one that is waiting, now
         self.server._requests.put(None)
-        self._thread.join(timeout=BACKEND_CLOSE_SECONDS)
+
+    def join(self, timeout: float) -> bool:
+        """Wait for the worker to end, which is when its file is closed and unlocked. True when it has."""
+        self._thread.join(timeout=max(0.0, timeout))
+        return not self._thread.is_alive()
+
+    @property
+    def running(self) -> bool:
+        return self._thread.is_alive()
+
+    def close(self) -> None:
+        self.stop()
+        self.join(BACKEND_CLOSE_SECONDS)
+
+
+class _OpenLuggage:
+    """One luggage open in a session."""
+
+    def __init__(self, ident: str, backend: Backend, path: str):
+        self.id, self.backend, self.path = ident, backend, path
+
+    def describe(self) -> dict:
+        return {"luggage": self.id, "name": os.path.basename(self.path), "path": self.path}
+
+
+class _Session:
+    """What one GUI session holds open. `luggages`, `opening` and `closed` are guarded by App._state_lock."""
+
+    def __init__(self, lobby: Backend):
+        self.lobby = lobby          # for what needs no open luggage (NO_LUGGAGE_METHODS)
+        self.luggages = {}          # id -> _OpenLuggage, in the order they were opened
+        self.opening = None         # the Backend of the open / create in progress (at most one at a time)
+        self.closed = False         # ended: nothing may be added any more
 
 
 def _error(code: str, message: str, **data) -> dict:
     return {"ok": False, "error": {"code": code, "message": message, **data}}
+
+
+_LUGGAGE_GONE = ("unknown_luggage", "That Luggage is not open (it was closed). Nothing was done to any other.")
+
+
+def _may_use_hardware(method: str, params: dict) -> bool:
+    """Whether this call may talk to a security key or the TPM. Only one such operation runs at a time in a session, so
+    that two luggages never talk to a key at once, nor both pass the PIN-retry gate on the same count."""
+    if method == "luggage.open":                    # with a passphrase or a passkey, only that is tried
+        return params.get("passphrase") is None and params.get("passkey") is None
+    if method in ("luggage.create", "keys.add"):
+        return str(params.get("kind")).startswith(("fido2", "tpm"))
+    return method == "keys.identify"
+
+
+def _file_identity_of(path: str) -> "tuple | None":
+    """(st_dev, st_ino) of the regular file at `path`, links followed; None when there is none."""
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISREG(info.st_mode) else None
+
+
+def _public_id_of(path: str) -> "str | None":
+    try:
+        return gui_setup.public_luggage_id(path)
+    except Exception:           # not a luggage, or busy: what opens it says so
+        return None
+
+
+def _copy_error(entry: _OpenLuggage) -> dict:
+    return _error("copy_open", f"Another copy of this Luggage is already open: {entry.path}. Lock that one first: "
+                  "two copies open at once would confuse this machine's record against rolled-back files.",
+                  luggage=entry.id)
 
 
 def find_luggages(root: str, max_depth: int = FIND_MAX_DEPTH, max_results: int = FIND_MAX_RESULTS) -> list:
@@ -387,6 +527,9 @@ class App:
         self._server_kwargs = {"fido2_device": fido2_device, "fido2_device_source": fido2_device_source}
         self._state_lock = threading.RLock()        # token, backends, activity
         self._gate_busy = threading.Lock()           # one unlock attempt at a time
+        self._open_busy = threading.Lock()           # one open / create of a luggage at a time
+        self._hardware_busy = threading.Lock()       # one operation with a security key or the TPM at a time
+        self._closing = []                           # backends told to end whose workers may still hold a file
         self._recents_lock = threading.Lock()
         self.token = None
         self.last_activity = clock()
@@ -537,55 +680,101 @@ class App:
             except Exception:
                 pass
 
+    def _new_backend(self, origin: str = None) -> Backend:
+        return Backend(self.session_hub, self._log, origin=origin, **self._server_kwargs)
+
+    def _retire(self, backend: Backend, closed_error: tuple = None) -> None:
+        """Tell a backend of the session to end (the caller holds _state_lock and has taken it out of the session)."""
+        backend.stop(closed_error)
+        self._closing = [b for b in self._closing if b.running] + [backend]
+
+    @staticmethod
+    def _join(backends: list) -> bool:
+        """Wait, for all of them together at most BACKEND_CLOSE_SECONDS. True when every one has ended."""
+        deadline = time.monotonic() + BACKEND_CLOSE_SECONDS
+        return all([backend.join(deadline - time.monotonic()) for backend in backends])
+
+    def _wait_for_closing(self, path: str) -> None:
+        """A luggage that was just locked may still be finishing: wait before its file is opened again."""
+        wanted = _file_identity_of(path)
+        if wanted is None:
+            return
+        with self._state_lock:
+            holding = [b for b in self._closing if b.running and b.server.open_file == wanted]
+        self._join(holding)
+
+    def _end_session(self) -> list:
+        """Take every backend of the session out of the state and tell all of them to end (the caller holds _state_lock
+        and joins them afterwards, outside it)."""
+        session, self._session = self._session, None
+        if session is None:
+            return []
+        session.closed = True
+        backends = [entry.backend for entry in session.luggages.values()]
+        if session.opening is not None:
+            backends.append(session.opening)
+        backends.append(session.lobby)
+        session.luggages, session.opening = {}, None
+        for backend in backends:
+            self._retire(backend)
+        return backends
+
     def _start_session(self) -> dict:
         with self._state_lock:
             self.token = _secrets.token_urlsafe(32)          # 256 bits
             self.last_activity = self.clock()
             self.session_hub.clear()
-            previous = self._session              # a new session never inherits an open luggage
-            self._session = Backend(self.session_hub, self._log, **self._server_kwargs)
+            previous = self._end_session()        # a new session never inherits an open luggage
+            self._session = _Session(self._new_backend())
             self.gate_hub.clear()
             result = {"token": self.token, "idle_seconds": self.session_idle}
-        self._close_quietly(previous)
+        self._join(previous)
         return result
 
     def _detach(self) -> tuple:
-        """Forget the token and take both backends out of the state (the caller holds _state_lock); the result goes to
+        """Forget the token and take every backend out of the state (the caller holds _state_lock); the result goes to
         _close_detached, outside the lock."""
         self.token = None
-        session, webui = self._session, self._webui
-        self._session = self._webui = None
+        backends = self._end_session()
+        webui, self._webui = self._webui, None
         self.session_hub.clear()
         closed = None
         if webui is not None:
             closed = self._webui_closing = threading.Event()
-        return session, webui, closed
+        return backends, webui, closed
 
-    def _close_detached(self, session, webui, closed) -> None:
+    def _close_detached(self, backends, webui, closed) -> None:
         self._close_quietly(webui)               # first: the next unlock opens the same file again
         if closed is not None:
             closed.set()
-        self._close_quietly(session)
+        self._join(backends)
 
     def lock(self) -> None:
-        """Close the open luggage and the web UI luggage, forget the token."""
+        """Close every open luggage and the web UI luggage, forget the token."""
         with self._state_lock:
             detached = self._detach()
         self._close_detached(*detached)
 
-    def close_luggage(self) -> None:
-        """Close the open luggage only; the GUI session stays. The page forgets its luggage when it is reloaded, so the
-        server must not keep it open (the page could never open it again)."""
+    def close_all_luggages(self) -> None:
+        """Close every open luggage, also one still being opened; the GUI session stays. The page forgets its luggages
+        when it is reloaded, so the server must not keep them open behind its back."""
         with self._state_lock:
             session = self._session
-        if session is not None:
-            try:
-                session.call("luggage.close", {})
-            except Exception:
-                self.debug("closing the luggage on page load failed")
+            if session is None:
+                return
+            backends = [entry.backend for entry in session.luggages.values()]
+            if session.opening is not None:
+                backends.append(session.opening)
+            session.luggages, session.opening = {}, None
+            for backend in backends:
+                self._retire(backend, _LUGGAGE_GONE)
+        self._join(backends)
 
     def shutdown(self) -> None:
         self.lock()
+        with self._state_lock:
+            still = list(self._closing)           # also one that was locked on its own just before
+        self._join(still)
 
     def record_location(self) -> None:
         """Puts on record that this server uses its webui_path (writes only when that would change the record)."""
@@ -923,9 +1112,7 @@ class App:
         if session is None:
             return 401, _error("unauthorized", "No session.")
         try:
-            if method == "luggage.provide":
-                reply = session.provide(params)
-            elif method == "session.lock":
+            if method == "session.lock":
                 self.lock()
                 return 200, {"ok": True, "result": {"locked": True}}
             elif method == "session.state":
@@ -969,26 +1156,187 @@ class App:
                 return 200, {"ok": True, "result": check_new_luggage(params.get("folder"), params.get("name"))}
             elif method == "disk.read_text":
                 return 200, {"ok": True, "result": read_text(_str(params, "path"))}
-            elif method not in session.server._handlers():
+            elif method == "luggage.list":
+                with self._state_lock:
+                    return 200, {"ok": True, "result": [entry.describe() for entry in session.luggages.values()]}
+            elif method != "luggage.provide" and method not in session.lobby.server._handlers():
                 return 404, _error("unknown_method", f"Unknown method {method!r}.")
             else:
-                reply = session.call(method, params)
-                if reply["ok"] and method in ("luggage.open", "luggage.create"):
-                    try:
-                        self.recents_add(params["path"], empty=True if params.get("kind") == "none" else None)
-                    except Exception:
-                        self.debug("recents update failed")
-                elif reply["ok"] and method == "luggage.info" and isinstance(reply.get("result"), dict):
-                    try:
-                        reply["result"]["empty_passphrase"] = self.recents_empty(params["path"])
-                    except Exception:
-                        reply["result"]["empty_passphrase"] = False
+                reply = self._method_call(session, method, params)
         except ServeError as ex:
             reply = _error(ex.code, ex.message, **ex.data)
         self.debug(f"{method} {'ok' if reply['ok'] else reply['error']['code']}")
         if reply["ok"]:
             return 200, reply
         return STATUS_BY_CODE.get(reply["error"]["code"], 400), reply
+
+    def _method_call(self, session: _Session, method: str, params: dict) -> dict:
+        """One method of cryptoluggage.serve, on the worker it belongs to. `luggage` and `tag` are for this layer: the
+        method never sees them."""
+        named = "luggage" in params
+        ident = params.pop("luggage", None)
+        tag = params.pop("tag", None)
+        if not isinstance(tag, str) or len(tag) > TAG_MAX_CHARS:
+            tag = None
+        if method not in NO_LUGGAGE_METHODS and method not in OPEN_METHODS:
+            return self._luggage_call(session, method, params, ident, tag)
+        if named:
+            raise ServeError("bad_params", f"{method} takes no luggage.")
+        if method in OPEN_METHODS:
+            reply = self._open_call(session, method, params, tag)
+            if reply["ok"]:
+                try:
+                    self.recents_add(params["path"], empty=True if params.get("kind") == "none" else None)
+                except Exception:
+                    self.debug("recents update failed")
+            return reply
+        if method == "luggage.info" and isinstance(params.get("path"), str):
+            entry = self._entry_of_file(session, os.path.expanduser(params["path"]))
+            if entry is not None:
+                # That very file is open in this session: nothing to unlock. And it is NOT read here, beside the worker
+                # that may be writing it: closing any descriptor of a file drops the process's POSIX locks on it, which
+                # are the ones SQLite takes.
+                return {"ok": True, "result": {"name": entry.describe()["name"], "open_luggage": entry.id}}
+        reply = session.lobby.call(method, params, tag)
+        if reply["ok"] and method == "luggage.info" and isinstance(reply.get("result"), dict):
+            try:
+                reply["result"]["empty_passphrase"] = self.recents_empty(params["path"])
+            except Exception:
+                reply["result"]["empty_passphrase"] = False
+        return reply
+
+    def _luggage_call(self, session: _Session, method: str, params: dict, ident, tag: str) -> dict:
+        """A call that acts on ONE open luggage: the one the request names, and never any other."""
+        if not isinstance(ident, str) or not ident:
+            raise ServeError("bad_params", f"{method} needs `luggage`: the id of the open Luggage it is for.")
+        with self._state_lock:
+            entry = session.luggages.get(ident)
+            backend = entry.backend if entry is not None else None
+            opening = session.opening
+        if method == "luggage.provide":
+            if backend is None and opening is not None and opening.server.origin == ident:
+                backend = opening           # the prompts of an open / create come before it is one of the open ones
+            if params.get("kind") != "cancel" and not isinstance(params.get("prompt"), str):
+                raise ServeError("bad_params", "An answer needs `prompt`: the id the prompt's event carries.")
+        if backend is None:
+            return _error(*_LUGGAGE_GONE)
+        if method == "luggage.provide":
+            return backend.provide(params)
+        if method == "luggage.close":
+            if params:
+                raise ServeError("bad_params", "luggage.close takes only `luggage`.")
+            return self._close_one(session, ident)
+        with self._hardware(method, params):
+            return backend.call(method, params, tag)
+
+    def _close_one(self, session: _Session, ident: str) -> dict:
+        """Lock one luggage; the others and the session stay. `closed` is False when it is still finishing an operation
+        after BACKEND_CLOSE_SECONDS: nothing more can be asked of it, and its file is released when that ends."""
+        with self._state_lock:
+            entry = session.luggages.pop(ident, None)
+            if entry is None:
+                return _error(*_LUGGAGE_GONE)
+            self._retire(entry.backend, _LUGGAGE_GONE)
+        return {"ok": True, "result": {"closed": self._join([entry.backend])}}
+
+    @contextlib.contextmanager
+    def _hardware(self, method: str, params: dict):
+        if not _may_use_hardware(method, params):
+            yield
+            return
+        if not self._hardware_busy.acquire(blocking=False):
+            raise ServeError("busy", "Another operation with a security key or the TPM is still in progress. Finish or "
+                             "cancel it first.")
+        try:
+            yield
+        finally:
+            self._hardware_busy.release()
+
+    def _entry_of_file(self, session: _Session, path: str) -> "_OpenLuggage | None":
+        """The open luggage that holds the very file at `path` (by whatever path or link it is reached)."""
+        wanted = _file_identity_of(path)
+        if wanted is None:
+            return None
+        with self._state_lock:
+            return next((e for e in session.luggages.values() if e.backend.server.open_file == wanted), None)
+
+    def _entry_of_identity(self, session: _Session, luggage_id) -> "_OpenLuggage | None":
+        if not luggage_id:
+            return None
+        with self._state_lock:
+            return next((e for e in session.luggages.values() if e.backend.server.open_luggage_id == luggage_id), None)
+
+    def _acquire_open(self, session: _Session) -> bool:
+        """One open / create at a time. As at the gate (see _acquire_gate): an earlier one may wait for a PIN nobody
+        will type any more, so that prompt is cancelled."""
+        if self._open_busy.acquire(blocking=False):
+            return True
+        with self._state_lock:
+            opening = session.opening
+        if opening is not None and opening.server._waiting_for is not None:
+            opening.server._answers.put(("cancel", None))
+        return self._open_busy.acquire(timeout=5)
+
+    def _open_call(self, session: _Session, method: str, params: dict, tag: str) -> dict:
+        """luggage.open / luggage.create: on success one more luggage is open and the result carries its id
+        (`luggage`). Opening a file that is already open, by whatever path, gives the id it already has
+        (`already_open`) and asks for nothing. A second COPY of an open luggage is refused (`copy_open`)."""
+        if not self._acquire_open(session):
+            raise ServeError("busy", "Another Luggage is still being opened. Try again in a moment.")
+        try:
+            path = params.get("path")
+            if method == "luggage.open" and isinstance(path, str) and path:
+                path = os.path.expanduser(path)
+                entry = self._entry_of_file(session, path)
+                if entry is not None:
+                    return {"ok": True, "result": {**entry.describe(), "already_open": True}}
+                if _file_identity_of(path) is not None:
+                    entry = self._entry_of_identity(session, _public_id_of(path))
+                    if entry is not None:
+                        return _copy_error(entry)
+            with self._hardware(method, params):
+                return self._open_new(session, method, params, tag)
+        finally:
+            self._open_busy.release()
+
+    def _open_new(self, session: _Session, method: str, params: dict, tag: str) -> dict:
+        path = params.get("path")
+        if isinstance(path, str) and path:
+            self._wait_for_closing(os.path.expanduser(path))
+        ident = _secrets.token_urlsafe(16)              # random, so never the id of an earlier luggage
+        with self._state_lock:
+            if session.closed:
+                return _error("unauthorized", "The session was locked.")
+            backend = session.opening = self._new_backend(origin=ident)
+        kept = False
+        try:
+            reply = backend.call(method, params, tag)
+            if not reply["ok"]:
+                return reply
+            twin = self._entry_of_identity(session, backend.server.open_luggage_id)
+            with self._state_lock:
+                if session.closed:
+                    return _error("unauthorized", "The session was locked.")
+                if session.opening is not backend:      # close_all_luggages ran while it was being opened
+                    return _error("cancelled", "The Luggage was closed while it was being opened.")
+                if twin is not None and twin.id in session.luggages:    # (what the look before opening could not tell)
+                    return _copy_error(twin)
+                absolute = os.path.abspath(os.path.expanduser(path))
+                entry = session.luggages[ident] = _OpenLuggage(ident, backend, absolute)
+                kept = True
+            return {**reply, "result": {**reply["result"], **entry.describe(), "already_open": False}}
+        finally:
+            if not kept:                                # a failed attempt leaves no worker behind
+                with self._state_lock:
+                    if session.opening is backend:
+                        session.opening = None
+                    # (a late answer to its prompt must not get a 401: the GUI session is as alive as it was)
+                    self._retire(backend, _LUGGAGE_GONE)
+                self._join([backend])
+            else:
+                with self._state_lock:
+                    if session.opening is backend:
+                        session.opening = None
 
 
 def _str(params: dict, key: str) -> str:
@@ -1390,10 +1738,11 @@ def make_handler(app: App):
                 status, reply = app.gate_reset(token, body)
                 return self._send_json(status, reply)
             if name == "session.fresh":
-                # The page of this tab was (re)loaded and has forgotten its luggage: close it here too. Needs the token,
-                # so nobody who merely reaches the port can close the user's luggage. The GUI session stays valid.
+                # The page of this tab was (re)loaded and has forgotten its luggages (or its idle time ran out): close
+                # them all. Needs the token, so nobody who merely reaches the port can close the user's luggages. The
+                # GUI session stays valid.
                 with app.running_request():
-                    app.close_luggage()
+                    app.close_all_luggages()
                 return self._send_json(200, {"ok": True, "result": {}})
             with app.running_request():
                 status, reply = app.session_call(name, body)

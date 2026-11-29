@@ -164,6 +164,10 @@ class Base(unittest.TestCase):
             self.token = reply["result"]["token"]
         return status, reply
 
+    def open_id(self, path, passphrase=PASS):
+        """Open it in the session: the id every later request about it must carry."""
+        return self.ok("/api/luggage.open", {"path": path, "passphrase": passphrase})["luggage"]
+
     def make_luggage(self, name="a.lug", passphrase=PASS):
         path = os.path.join(self.root, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -389,9 +393,9 @@ class TestGate(Base):
 
     def test_logs_hold_method_names_and_codes_but_no_params_or_token(self):
         self.first_run()
-        self.ok("/api/luggage.create", {"path": os.path.join(self.root, "secret-name.lug"), "kind": "password",
-                                        "passphrase": "SUPER-SECRET-PASSPHRASE-1"})
-        self.ok("/api/secrets.set", {"name": "n", "text": "TOP-SECRET-VALUE"})
+        made = self.ok("/api/luggage.create", {"path": os.path.join(self.root, "secret-name.lug"), "kind": "password",
+                                               "passphrase": "SUPER-SECRET-PASSPHRASE-1"})
+        self.ok("/api/secrets.set", {"luggage": made["luggage"], "name": "n", "text": "TOP-SECRET-VALUE"})
         log = self.app._log.getvalue()
         self.assertIn("luggage.create ok", log)
         for needle in ("SUPER-SECRET", "TOP-SECRET", self.token, WEBUI_PASS):
@@ -406,8 +410,8 @@ class TestGate(Base):
     def test_lock_and_idle_expiry_close_everything(self):
         self.first_run()
         path = self.make_luggage()
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
-        self.ok("/api/secrets.set", {"name": "a", "text": "b"})
+        lug = self.open_id(path)
+        self.ok("/api/secrets.set", {"luggage": lug, "name": "a", "text": "b"})
         self.clock.t += 299
         self.assertEqual(self.get("/api/session.state")[0], 200)       # activity renews it
         self.clock.t += 299
@@ -418,8 +422,8 @@ class TestGate(Base):
         # the luggage was closed with its data kept, and the web UI luggage is locked again
         status, reply = self.unlock()
         self.assertEqual(status, 200)
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
-        self.assertEqual(self.ok("/api/secrets.get", {"name": "a"}), "b")
+        lug = self.open_id(path)
+        self.assertEqual(self.ok("/api/secrets.get", {"luggage": lug, "name": "a"}), "b")
         self.ok("/api/session.lock")
         self.assertEqual(self.get("/api/session.state")[0], 401)
         self.assertEqual(self.get("/api/gate/state")[1]["result"]["state"], "locked")
@@ -509,43 +513,42 @@ class TestSessionAndRecents(Base):
         path = os.path.join(self.root, "new.lug")
         summary = self.ok("/api/luggage.create", {"path": path, "kind": "password", "passphrase": PASS})
         self.assertEqual(summary["name"], "new.lug")
-        self.assertEqual(self.ok("/api/secrets.list"), [])
-        self.ok("/api/secrets.set", {"name": "bank", "text": "user: me\npass: s3cret"})
-        self.assertEqual([s["name"] for s in self.ok("/api/secrets.list")], ["bank"])
-        self.assertEqual(self.ok("/api/secrets.get", {"name": "bank"}), "user: me\npass: s3cret")
-        self.ok("/api/secrets.rename", {"name": "bank", "new_name": "bank2"})
-        self.ok("/api/luggage.close")
+        lug = {"luggage": summary["luggage"]}
+        self.assertEqual(self.ok("/api/secrets.list", lug), [])
+        self.ok("/api/secrets.set", dict(lug, name="bank", text="user: me\npass: s3cret"))
+        self.assertEqual([s["name"] for s in self.ok("/api/secrets.list", lug)], ["bank"])
+        self.assertEqual(self.ok("/api/secrets.get", dict(lug, name="bank")), "user: me\npass: s3cret")
+        self.ok("/api/secrets.rename", dict(lug, name="bank", new_name="bank2"))
+        self.ok("/api/luggage.close", lug)
         status, reply, _ = self.post("/api/luggage.open", {"path": path, "passphrase": "nope nope nope 1"})
         self.assertEqual((status, reply["error"]["code"]), (400, "wrong_passphrase"))
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
-        self.assertEqual(self.ok("/api/secrets.get", {"name": "bank2"}), "user: me\npass: s3cret")
-        status, reply, _ = self.post("/api/secrets.get", {"name": "missing"})
+        lug = {"luggage": self.open_id(path)}
+        self.assertEqual(self.ok("/api/secrets.get", dict(lug, name="bank2")), "user: me\npass: s3cret")
+        status, reply, _ = self.post("/api/secrets.get", dict(lug, name="missing"))
         self.assertEqual((status, reply["error"]["code"]), (404, "not_found"))
-        status, reply, _ = self.post("/api/secrets.list", {"bogus": 1})
+        status, reply, _ = self.post("/api/secrets.list", dict(lug, bogus=1))
         self.assertEqual(reply["error"]["code"], "bad_params")
         self.assertEqual(self.post("/api/nothing.here")[0], 404)
 
     def test_files_roundtrip_and_extraction_never_overwrites(self):
         path = self.make_luggage()
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        lug = {"luggage": self.open_id(path)}
         source = os.path.join(self.root, "in.txt")
         open(source, "w").write("hello")
-        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/docs/in.txt"})
-        self.assertEqual(self.ok("/api/files.view", {"virtual_path": "/docs/in.txt"})["text"], "hello")
+        self.ok("/api/files.import", dict(lug, disk_path=source, virtual_path="/docs/in.txt"))
+        self.assertEqual(self.ok("/api/files.view", dict(lug, virtual_path="/docs/in.txt"))["text"], "hello")
         out = os.path.join(self.root, "out.txt")
-        self.ok("/api/files.extract", {"virtual_path": "/docs/in.txt", "disk_path": out})
+        self.ok("/api/files.extract", dict(lug, virtual_path="/docs/in.txt", disk_path=out))
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
-        status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/docs/in.txt", "disk_path": out})
+        status, reply, _ = self.post("/api/files.extract", dict(lug, virtual_path="/docs/in.txt", disk_path=out))
         self.assertEqual((status, reply["error"]["code"]), (409, "exists"))
 
     def test_recents_add_pin_delete_persist_inside_the_webui_luggage(self):
         a, b = self.make_luggage("a.lug"), self.make_luggage("b.lug")
         times = iter(range(100, 200))
         self.app.wall_clock = lambda: next(times)
-        self.ok("/api/luggage.open", {"path": a, "passphrase": PASS})
-        self.ok("/api/luggage.close")
-        self.ok("/api/luggage.open", {"path": b, "passphrase": PASS})
-        self.ok("/api/luggage.close")
+        self.ok("/api/luggage.close", {"luggage": self.open_id(a)})
+        self.ok("/api/luggage.close", {"luggage": self.open_id(b)})
         listing = self.ok("/api/browser.list", verb="GET")
         self.assertEqual([r["path"] for r in listing["recents"]], [b, a])        # most recent first
         self.ok("/api/recents.pin", {"path": a, "pinned": True})
@@ -570,12 +573,12 @@ class TestSessionAndRecents(Base):
         """F5: the page, which kept its session token in sessionStorage, tells the server (session.fresh) that it forgot
         its luggage. Loading / itself changes nothing."""
         path = self.make_luggage("a.lug")
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        lug = self.open_id(path)
         self.assertEqual(self.ok("/api/luggage.info", {"path": path})["name"], "a.lug")
         self.assertEqual(self.get("/")[0], 200)                       # the page is served ...
-        self.assertEqual(self.ok("/api/secrets.list", {}), [])        # ... and the luggage is still open
+        self.assertEqual(self.ok("/api/secrets.list", {"luggage": lug}), [])        # ... and the luggage is still open
         self.assertEqual(self.ok("/api/session.fresh", {}), {})       # the page announces itself
-        self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
+        self.assertEqual(self.post("/api/secrets.list", {"luggage": lug})[1]["error"]["code"], "unknown_luggage")
         # it can be opened again straight away, and the GUI session is still valid
         self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})["name"], "a.lug")
 
@@ -583,25 +586,26 @@ class TestSessionAndRecents(Base):
         """GET / is public: any web page can make a browser send it (<img src=http://localhost:PORT/>, a link, an
         iframe), with any Sec-Fetch headers. None of that, and no tokenless call, closes the user's luggage."""
         path = self.make_luggage("a.lug")
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        lug = {"luggage": self.open_id(path)}
         for headers in ({}, {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"},
                         {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"},
                         {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}):
             self.assertEqual(self.get("/", headers=headers, token=None)[0], 200, headers)
-            self.assertEqual(self.ok("/api/secrets.list", {}), [], headers)        # still open
+            self.assertEqual(self.ok("/api/secrets.list", lug), [], headers)        # still open
         status, reply, _ = self.post("/api/session.fresh", {}, token=None)
         self.assertEqual((status, reply["error"]["code"]), (401, "unauthorized"))
         status, reply, _ = self.post("/api/session.fresh", {}, token="not-the-token")
         self.assertEqual(status, 401)
-        self.assertEqual(self.ok("/api/secrets.list", {}), [])
+        self.assertEqual(self.ok("/api/secrets.list", lug), [])
 
     def test_a_new_session_never_inherits_an_open_luggage(self):
         path = self.make_luggage("a.lug")
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        lug = self.open_id(path)
         self.ok("/api/session.lock")
         self.clock.t += 10
         self.assertEqual(self.unlock()[0], 200)
-        self.assertEqual(self.post("/api/secrets.list", {})[1]["error"]["code"], "not_open")
+        self.assertEqual(self.ok("/api/luggage.list"), [])
+        self.assertEqual(self.post("/api/secrets.list", {"luggage": lug})[1]["error"]["code"], "unknown_luggage")
 
     def test_general_settings_persist_in_the_webui_luggage(self):
         self.assertEqual(self.ok("/api/settings.get", {}), {})
@@ -641,21 +645,20 @@ class TestSessionAndRecents(Base):
         status, reply, _ = self.post("/api/luggage.create", {"path": path, "kind": "none"})
         self.assertEqual((status, reply["error"]["code"], reply["error"]["word"]), (400, "confirmation_required", "OPEN"))
         self.assertIn("anyone who can read the file", reply["error"]["warning"].lower())   # a real luggage: the harsh wording
-        self.ok("/api/luggage.create", {"path": path, "kind": "none", "confirm": "OPEN"})
-        self.ok("/api/luggage.close", {})
+        made = self.ok("/api/luggage.create", {"path": path, "kind": "none", "confirm": "OPEN"})
+        self.ok("/api/luggage.close", {"luggage": made["luggage"]})
         self.assertTrue(self.ok("/api/luggage.info", {"path": path})["empty_passphrase"])
-        self.assertEqual(self.ok("/api/luggage.open", {"path": path, "passphrase": ""})["name"], "open.lug")
-        self.ok("/api/luggage.close", {})
+        opened = self.ok("/api/luggage.open", {"path": path, "passphrase": ""})
+        self.assertEqual(opened["name"], "open.lug")
+        self.ok("/api/luggage.close", {"luggage": opened["luggage"]})
         other = self.make_luggage("normal.lug")
-        self.ok("/api/luggage.open", {"path": other, "passphrase": PASS})
-        self.ok("/api/luggage.close", {})
+        self.ok("/api/luggage.close", {"luggage": self.open_id(other)})
         self.assertFalse(self.ok("/api/luggage.info", {"path": other})["empty_passphrase"])
 
     def test_browser_list_hides_vanished_recents_and_browsed_files_are_added(self):
         a = self.make_luggage("a.lug")
         b = self.make_luggage("b.lug")
-        self.ok("/api/luggage.open", {"path": a, "passphrase": PASS})
-        self.ok("/api/luggage.close", {})
+        self.ok("/api/luggage.close", {"luggage": self.open_id(a)})
         listing = self.ok("/api/browser.list", verb="GET")
         self.assertEqual(listing["home"], os.path.expanduser("~"))
         self.assertEqual([r["path"] for r in listing["recents"]], [a])
@@ -712,28 +715,28 @@ class TestSessionAndRecents(Base):
             f.write("keep me")
         os.remove(missing)
         path = self.make_luggage("a.lug")
-        self.ok("/api/luggage.open", {"path": path, "passphrase": PASS})
+        lug = {"luggage": self.open_id(path)}
         source = os.path.join(self.root, "in.txt")
         with open(source, "w") as f:
             f.write("secret text")
-        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/"})
+        self.ok("/api/files.import", dict(lug, disk_path=source, virtual_path="/"))
         for overwrite in (False, True):
             for target, real in ((link, victim), (dangling, missing)):
-                status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": target,
-                                                                     "overwrite": overwrite})
+                status, reply, _ = self.post("/api/files.extract", dict(lug, virtual_path="/in.txt", disk_path=target,
+                                                                        overwrite=overwrite))
                 self.assertEqual((status, reply["error"]["code"]), (400, "symlink"), reply)
                 self.assertEqual(reply["error"]["resolved"], os.path.realpath(real))
         self.assertEqual(open(victim).read(), "keep me")
         self.assertFalse(os.path.exists(missing))
-        self.ok("/api/files.extract", {"virtual_path": "/in.txt", "disk_path": missing})
+        self.ok("/api/files.extract", dict(lug, virtual_path="/in.txt", disk_path=missing))
         self.assertEqual(open(missing).read(), "secret text")
         # a symbolic link INSIDE a folder being extracted cannot be offered as a retry (the folder was the destination)
-        self.ok("/api/files.mkdir", {"virtual_path": "/d"})
-        self.ok("/api/files.import", {"disk_path": source, "virtual_path": "/d/in.txt"})
+        self.ok("/api/files.mkdir", dict(lug, virtual_path="/d"))
+        self.ok("/api/files.import", dict(lug, disk_path=source, virtual_path="/d/in.txt"))
         out = os.path.join(self.root, "outdir")
         os.makedirs(os.path.join(out, "d"))
         os.symlink(victim, os.path.join(out, "d", "in.txt"))
-        status, reply, _ = self.post("/api/files.extract", {"virtual_path": "/d", "disk_path": out, "overwrite": True})
+        status, reply, _ = self.post("/api/files.extract", dict(lug, virtual_path="/d", disk_path=out, overwrite=True))
         self.assertEqual(reply["error"]["code"], "io_error", reply)
         self.assertEqual(open(victim).read(), "keep me")
 
@@ -1036,10 +1039,13 @@ class TestHardwareWebui(Base):
         calls, patch = self.pin_prompts()
         with patch:
             path, thread, results = self.create_with_a_pin_key_in_the_session()
-            self.wait_event("pin_required", path="/api/events")
-            self.assertEqual(self.post("/api/luggage.provide", {"kind": "pin", "value": "1234"})[0], 200)
+            event = self.wait_event("pin_required", path="/api/events")
+            self.assertEqual(self.post("/api/luggage.provide", {"kind": "pin", "value": "1234", "luggage": event["luggage"],
+                                                               "prompt": event["prompt"]})[0], 200)
             self.assert_created_with_pin_prompts(1, calls, thread, results)
-        self.assertEqual([slot["type"] for slot in self.ok("/api/keys.list")["slots"]], ["fido2-pin"])
+        made = results["create"][1]["result"]["luggage"]
+        self.assertEqual(made, event["luggage"])
+        self.assertEqual([slot["type"] for slot in self.ok("/api/keys.list", {"luggage": made})["slots"]], ["fido2-pin"])
         self.assertTrue(os.path.isfile(path))
 
     def test_a_hardware_creation_with_the_pin_typed_up_front_never_asks(self):

@@ -238,13 +238,17 @@ _ROOT_MESSAGE = ("`cl tray` manages a service of your own user: run it as yourse
 
 
 class _Interruptible:
-    """While installing, SIGTERM and SIGHUP (a closed terminal) interrupt like Ctrl+C, so the clean-up runs."""
+    """While installing, SIGTERM and SIGHUP (a closed terminal) interrupt like Ctrl+C, so the clean-up runs. Only the
+    first one does: a closed terminal may send more than one, and a further one must not cut that clean-up short."""
 
     def __enter__(self):
         self.previous = {}
+        received = []
 
         def interrupt(signum, frame):
-            raise KeyboardInterrupt
+            if not received:
+                received.append(signum)
+                raise KeyboardInterrupt
         for name in ("SIGTERM", "SIGHUP"):
             number = getattr(signal, name, None)
             if number is not None:

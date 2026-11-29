@@ -15,6 +15,7 @@ import os
 import pwd
 import select
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -402,6 +403,185 @@ class TestReset(ResetBase):
         main.assert_called_once_with(["--config-home", "x"])
 
 
+class TestSignalsDuringTheRollBack(ResetBase):
+    """A closed terminal may send SIGHUP and SIGTERM one after the other: none of them may cut the roll-back short."""
+
+    def setUp(self):
+        super().setUp()
+        self.arrived = []                   # what reached the handlers that were there before the command
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous = signal.signal(number, lambda signum, frame: self.arrived.append(signum))
+            self.addCleanup(signal.signal, number, previous)
+
+    def reset_interrupted(self, first, then):
+        """`first` interrupts the publication of the new one; the signals `then` arrive as the old one is put back."""
+        real_put_back = gui_setup._put_back
+
+        def put_back(aside, path):
+            for number in then:
+                os.kill(os.getpid(), number)
+                time.sleep(0.05)                        # the handler has run by now
+            return real_put_back(aside, path)
+
+        def publish(draft, path):
+            first()
+        with unittest.mock.patch.object(gui_setup, "_put_back", put_back), \
+                unittest.mock.patch.object(gui_setup, "publish_new", publish):
+            try:
+                return self.reset(["RESET", "none", "OPEN"])
+            except KeyboardInterrupt:
+                self.fail("a further signal escaped the roll-back:\n" + self.said())
+
+    def test_a_further_signal_does_not_stop_the_old_one_from_going_back(self):
+        def interrupted():
+            raise KeyboardInterrupt
+
+        def failing():
+            raise gui_setup.SetupError("it failed")
+
+        def hung_up():
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(5)
+            raise AssertionError("SIGHUP did not interrupt")
+        old = self.make_gui()
+        before = contents(self.path)
+        for name, first in (("after Ctrl+C", interrupted), ("after a failure", failing), ("after SIGHUP", hung_up)):
+            for then in ((signal.SIGTERM,), (signal.SIGHUP,), (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)):
+                with self.subTest(name, then=then):
+                    self.assertEqual(self.reset_interrupted(first, then), 1)
+                    self.assertIn("Your old GUI setup is still in place, unchanged", self.said())
+                    self.assertNotIn("set aside", self.said())
+                    self.assert_unchanged(self.path, old, before)
+
+    def test_a_held_signal_is_delivered_afterwards_to_what_handled_it_before(self):
+        cleaned = []
+        with gui_setup._uninterrupted():
+            for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                os.kill(os.getpid(), number)
+                time.sleep(0.05)
+            self.assertEqual(self.arrived, [])
+            cleaned.append(True)
+        time.sleep(0.05)
+        self.assertEqual((cleaned, self.arrived), ([True], [signal.SIGTERM, signal.SIGHUP]))    # Ctrl+C is dropped
+        os.kill(os.getpid(), signal.SIGINT)                         # and the earlier handlers are back
+        time.sleep(0.05)
+        self.assertEqual(self.arrived[-1], signal.SIGINT)
+
+    def test_with_the_default_action_the_process_ends_only_after_the_clean_up(self):
+        code = """
+import os, signal, time
+from cryptoluggage import gui_setup
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+with gui_setup._uninterrupted():
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(0.2)
+    print("cleaned up")
+print("still running")
+"""
+        environment = dict(os.environ, PYTHONPATH=isolated_env.child_pythonpath(
+            *os.environ["PYTHONPATH"].split(os.pathsep), ROOT))
+        done = subprocess.run([sys.executable, "-c", code], env=environment, cwd=ROOT, capture_output=True, text=True,
+                              timeout=120)
+        self.assertEqual((done.returncode, done.stdout), (-signal.SIGTERM, "cleaned up\n"), done.stderr)
+
+    def test_only_the_first_one_interrupts(self):
+        """Also one that arrives before the roll-back has begun to hold them."""
+        from cryptoluggage.tray_service import _Interruptible
+        with _Interruptible():
+            with self.assertRaises(KeyboardInterrupt):
+                os.kill(os.getpid(), signal.SIGHUP)
+                time.sleep(5)
+            try:
+                for number in (signal.SIGHUP, signal.SIGTERM):
+                    os.kill(os.getpid(), number)
+                    time.sleep(0.05)
+            except KeyboardInterrupt:
+                self.fail("a second signal interrupted too")
+        self.assertEqual(self.arrived, [])
+
+
+class TestASetAsideOldOne(ResetBase):
+    """A reset that was killed can leave the old setup where it had moved it to. It is told, and never touched."""
+
+    def left_by_a_killed_reset(self, published) -> str:
+        """The directory as SIGKILL leaves it during the swap; returns where the old one is."""
+        self.make_gui()
+        staging = os.path.join(os.path.dirname(self.path), ".gui-setup-killed")
+        os.mkdir(staging, 0o700)
+        aside = os.path.join(staging, "previous-webui.lug")
+        os.rename(self.path, aside)
+        if published:
+            self.make_gui()
+        return aside
+
+    def assert_told_and_untouched(self, aside, before):
+        self.assertIn("a GUI setup that a `cl gui reset` set aside is still there", self.said())
+        self.assertIn(f"\n  {aside}\n", self.said())
+        self.assertIn("never moved or deleted for you", self.said())
+        self.assertEqual(contents(aside), before)
+
+    def test_setup_and_reset_say_where_it_is(self):
+        for command, published, lines, status in (
+                ("set_up", False, ["none", "OPEN"], 0), ("set_up", False, [""], 1), ("set_up", True, [], 1),
+                ("reset", False, ["none", "OPEN"], 0), ("reset", True, ["RESET", "none", "OPEN"], 0),
+                ("reset", True, [""], 1)):
+            with self.subTest(command=command, published=published, lines=lines):
+                shutil.rmtree(self.config, True)
+                aside = self.left_by_a_killed_reset(published)
+                before = contents(aside)
+                self.assertEqual(getattr(self, command)(lines), status, self.said())
+                self.assert_told_and_untouched(aside, before)
+
+    def test_from_another_terminal_and_with_config_home(self):
+        aside = self.left_by_a_killed_reset(published=False)
+        before = contents(aside)
+        with self.other_shell():
+            for command, argv in (("set_up", []), ("reset", []),
+                                  ("set_up", ["--config-home", self.config]),
+                                  ("reset", ["--config-home", self.config])):
+                with self.subTest(command=command, argv=argv):
+                    lines = [""] if not argv or command == "set_up" else ["none", ""]
+                    self.assertEqual(getattr(self, command)(lines, argv=argv), 1, self.said())
+                    self.assert_told_and_untouched(aside, before)
+
+    def test_nothing_is_said_when_there_is_none(self):
+        self.make_gui()
+        os.mkdir(os.path.join(os.path.dirname(self.path), ".gui-setup-draft"), 0o700)
+        self.assertEqual(self.set_up(), 1)
+        self.assertNotIn("set aside", self.said())
+        self.assertEqual(self.reset([""]), 1)
+        self.assertNotIn("set aside", self.said())
+
+    def test_what_is_left_names_it_when_the_old_one_could_not_be_put_back(self):
+        self.make_gui()
+        old = gui_setup.examine(self.path)
+        aside = os.path.join(os.path.dirname(self.path), ".gui-setup-x", "previous-webui.lug")
+        os.mkdir(os.path.dirname(aside), 0o700)
+        os.rename(self.path, aside)
+        with self.terminal():
+            self.assertFalse(gui_setup._say_what_is_left(self.path, old, None))
+        self.assertIn("There is NO GUI setup at", self.said())
+        self.assertIn(f"\n  {aside}\n", self.said())
+
+    def test_the_old_one_is_not_called_removed_while_it_is_set_aside(self):
+        """The new one cannot be taken away again, so the old one cannot go back."""
+        self.make_gui()
+        before = contents(self.path)
+        real_publish = gui_setup.publish_new
+
+        def publish(draft, path):
+            real_publish(draft, path)
+            raise KeyboardInterrupt
+        with unittest.mock.patch.object(gui_setup, "publish_new", publish), \
+                unittest.mock.patch.object(gui_setup.Created, "undo", side_effect=PermissionError(13, "no")):
+            self.reset(["RESET", "none", "OPEN"])
+        self.assertIn("The NEW GUI setup is in place", self.said())
+        self.assertNotIn("The old one has been removed", self.said())
+        (staging,) = [name for name in os.listdir(os.path.dirname(self.path)) if name.startswith(".gui-setup-")]
+        aside = os.path.join(os.path.dirname(self.path), staging, "previous-webui.lug")
+        self.assert_told_and_untouched(aside, before)
+
+
 class TestFromAnotherTerminal(ResetBase):
     """The user never passes a path or sets a variable."""
 
@@ -694,6 +874,28 @@ class TestWhatTheServerPutsOnRecord(ResetBase):
         gui_setup.record_location(self.other_path, None)                          # another one ran meanwhile
         app.gate_state()                                                          # this one's page is looked at
         self.assertEqual(gui_record.read().webui_path, self.path)
+
+    def test_a_record_that_cannot_be_written_is_said_once_for_each_error_not_at_every_request(self):
+        self.make_gui(record=False)
+        apps = [self.app(), self.app()]
+        for app in apps:
+            app.records_location = True
+
+        def requests(app, error) -> int:
+            """How many notes five requests print when writing the record fails with `error`."""
+            def failing(**kwargs):                          # as the real one: with the new name of this draft
+                raise OSError(error.errno, error.strerror, os.path.join(kwargs["dir"], os.urandom(8).hex()))
+            errors = io.StringIO()
+            with unittest.mock.patch.object(gui_record.tempfile, "mkstemp", failing), \
+                    contextlib.redirect_stderr(errors):
+                for _ in range(5):
+                    app.gate_state()
+            return errors.getvalue().count("could not be put on record")
+        denied, full = PermissionError(13, "no"), OSError(28, "No space left")
+        self.assertEqual(requests(apps[0], denied), 1)
+        self.assertEqual(requests(apps[0], full), 1)
+        self.assertEqual(requests(apps[0], denied), 0)
+        self.assertEqual(requests(apps[1], denied), 1)              # another server says it itself
 
     def run_gui(self, server_error=None, interactive=False):
         class Server:

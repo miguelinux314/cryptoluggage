@@ -24,8 +24,25 @@
   last of them, where it used to lose the last file); importing a CSV of secrets is now one transaction, all or nothing.
   New library method `Luggage.secrets.set_many(mapping)`.
 - Fixed: `backup` added a folder with an empty name to every copy.
-- A write interrupted by Ctrl+C is now always rolled back; before, secrets, deletes and moves could leave a half-made
-  change pending, which the next write would have committed.
+- A write that fails or is interrupted by Ctrl+C is now always rolled back whole (if the interrupt arrives once the file
+  has the change, it is kept whole, and memory follows); before, a half-made change could stay pending, which the next
+  write would have committed. This covers every write: secrets, files, deletes, moves, imports, keyslots, passphrase
+  changes, upgrades and the last step of compaction, where it could leave a file that no longer opened or had lost its
+  index. A `format_version` 1 passphrase change interrupted while deriving the new key did the same. As a second line
+  of defence, no write starts while the database has a change pending (`LuggageUnfinishedWriteError`: close the
+  Luggage, which discards it, and open it again), and `close` discards it. Compaction no longer commits whatever it
+  finds pending.
+- Compaction is atomic: the file is the one from before or the compacted one. An interrupt just after the swap no longer
+  leaves the open Luggage on the old, removed file; if reconnecting fails, the Luggage is closed.
+- A compaction that was killed leaves a folder with a complete encrypted copy next to the Luggage, which can hold
+  content deleted since. Opening or compacting the Luggage now removes it when that can be proven safe (a record in it,
+  encrypted with the master key, names this file, that very folder, this host and a generation the file has reached, and
+  nothing holds its lock). Otherwise it stays and a warning says why; so do folders from earlier versions and from
+  `format_version` 1. Library: `Luggage.compaction_leftovers_removed` and `compaction_leftovers_kept`.
+- Fixed: after a failed or interrupted import, move or new folder, folders created for what did not make it into the
+  file stayed in memory, and the next write saved them, empty.
+- Fixed: the library's `move` of the root folder (of `encrypted_fs[folder]`, that folder) is refused; it could corrupt
+  the tree in memory.
 - The manual states practical size limits, from measurements.
 
 ### Tests: kept off this machine's security hardware

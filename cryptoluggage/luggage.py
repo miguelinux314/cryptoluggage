@@ -171,6 +171,12 @@ class LuggageInUseError(Exception):
     pass
 
 
+class LuggageUnfinishedWriteError(RuntimeError):
+    """An earlier write on this open Luggage neither finished nor was rolled back, so its changes are still pending in
+    the database connection. Nothing else is written, because that would save them too. Close the Luggage (which
+    discards them) and open it again."""
+
+
 class LuggageClosedError(Exception):
     """A luggage was used after being closed
     """
@@ -2068,104 +2074,80 @@ class SecretsDict(sortedcontainers.SortedDict):
     __str__ = __repr__
 
     def __setitem__(self, key, value):
-        if self.luggage.params.format_version == 2:
-            # Refused here, before anything that would roll back: a rollback would take the import's rows with it.
-            self.luggage._v2_refuse_during_import()
-            had_key = key in self
-            old_value = self.get(key)
-            super().__setitem__(key, value)
-            self.luggage._v2_written_generation = None
-            try:
-                self.write_to_db(commit=True)
-            except BaseException:
-                # Found live (a real bulk-import incident): without this, a failed write
-                # leaves (a) this dict already updated in memory with the new value even
-                # though disk never got it, AND (b) the shared sqlite connection holding
-                # whatever partial INSERT/DELETE statements _v2_write_item_with_decoys had
-                # already issued, uncommitted - the NEXT successful write's own commit()
-                # would then silently persist that partial mess alongside itself, corrupting
-                # the Luggage (reopening it could raise LuggageIntegrityError or "node
-                # missing"). Roll back the connection and restore the in-memory dict to
-                # exactly what it was before this call, so a caught exception here leaves
-                # NOTHING changed, on disk or in memory - matching what a failed `secrets[x]
-                # = y` already looks like for format_version 1 (no partial writes possible
-                # there, since each row is one atomic REPLACE).
-                if self.luggage._v2_discard_failed_write():
-                    if had_key:
-                        super().__setitem__(key, old_value)
-                    else:
-                        super().__delitem__(key)
-                raise
-            self.luggage._maybe_auto_compact()
-            return
+        luggage = self.luggage
+        # Refused here, before anything that would roll back: a rollback would take what is pending with it.
+        luggage._refuse_unfinished_write()
+        had_key = key in self
+        old_value = self.get(key)
         super().__setitem__(key, value)
-        self.write_to_db(commit=True)
+        luggage._forget_written()
+        try:
+            self.write_to_db(commit=True)
+        except BaseException:
+            # A failed or interrupted write must leave NOTHING changed, on disk or in memory (write_to_db has rolled
+            # back; memory is undone here unless the write did reach the file).
+            if luggage._discard_failed_write():
+                if had_key:
+                    super().__setitem__(key, old_value)
+                else:
+                    super().__delitem__(key)
+            raise
+        luggage._maybe_auto_compact()
 
     def __delitem__(self, key):
-        if self.luggage.params.format_version == 2:
-            self.luggage._v2_refuse_during_import()
-            old_value = self.get(key)
-            super().__delitem__(key)
-            self.luggage._v2_written_generation = None
-            try:
-                self.write_to_db(commit=True)
-            except BaseException:
-                # Same reasoning as __setitem__ above.
-                if self.luggage._v2_discard_failed_write():
-                    super().__setitem__(key, old_value)
-                raise
-            self.luggage._maybe_auto_compact()
-            return
+        luggage = self.luggage
+        luggage._refuse_unfinished_write()
+        old_value = self[key]
         super().__delitem__(key)
-        self.write_to_db(commit=True)
+        luggage._forget_written()
+        try:
+            self.write_to_db(commit=True)
+        except BaseException:
+            # Same reasoning as __setitem__ above.
+            if luggage._discard_failed_write():
+                super().__setitem__(key, old_value)
+            raise
+        luggage._maybe_auto_compact()
 
     def set_many(self, new_values: dict) -> None:
         """Set several secrets with ONE write, all or nothing. Setting them one at a time rewrites all the secrets and
         the central index once per secret, which for many secrets, or in a big Luggage, takes minutes or worse."""
         if not new_values:
             return
-        self.luggage._v2_refuse_during_import()
+        luggage = self.luggage
+        luggage._refuse_unfinished_write()
         previous = {name: self[name] for name in new_values if name in self}
-        for name, value in new_values.items():
-            super().__setitem__(name, value)
-        version_2 = self.luggage.params.format_version == 2
-        if version_2:
-            self.luggage._v2_written_generation = None
+        luggage._forget_written()
         try:
+            for name, value in new_values.items():
+                super().__setitem__(name, value)
             self.write_to_db(commit=True)
         except BaseException:
-            if not version_2:
-                self.luggage.db_conn.rollback()
-            if not version_2 or self.luggage._v2_discard_failed_write():
+            if luggage._discard_failed_write():
                 for name in new_values:
                     if name in previous:
                         super().__setitem__(name, previous[name])
-                    else:
+                    elif name in self:
                         super().__delitem__(name)
             raise
-        if version_2:
-            self.luggage._maybe_auto_compact()
+        luggage._maybe_auto_compact()
 
     def write_to_db(self, commit=True):
-        if self.luggage.params.format_version == 2:
-            self.luggage._v2_refuse_during_import()
-            try:
-                self.luggage._v2_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps())
-                if commit:
-                    self.luggage.db_conn.commit()
-            except BaseException:
-                # A write deletes rows before it has written the index that stops listing them: none of it may stay
-                # pending for a later commit. With commit=False the transaction is the caller's.
-                if commit:
-                    self.luggage.db_conn.rollback()
-                raise
-            return
-        cursor = self.luggage.db_conn.cursor()
-        cursor.execute(
-            "REPLACE INTO token_store (id, token) VALUES (?, ?)",
-            (self.luggage.secrets_id, self.luggage.encrypt_row(self.luggage.secrets_id, self.dumps())))
-        if commit:
-            self.luggage.db_conn.commit()
+        """Write all the secrets to the database.
+
+        :param commit: if False, the transaction is the caller's: it is left open for the caller to commit, and until
+          then every other write of this Luggage is refused. A failure here undoes only what this call did.
+        """
+        luggage = self.luggage
+        if luggage.params.format_version == 2:
+            luggage._v2_refuse_during_import()
+        with (luggage._write_transaction() if commit else luggage._within_callers_transaction()) as cursor:
+            if luggage.params.format_version == 2:
+                luggage._v2_write_item("secrets", BLOCK_CONTENT_TYPE_SECRETS, self.dumps(), cursor=cursor)
+            else:
+                token = luggage.encrypt_row(luggage.secrets_id, self.dumps())
+                luggage._v1_written = (luggage.secrets_id, token)
+                cursor.execute("REPLACE INTO token_store (id, token) VALUES (?, ?)", (luggage.secrets_id, token))
 
     def dumps(self):
         # format_version >= 2 luggages store secrets as JSON instead of pickle (item 9):
@@ -2233,6 +2215,38 @@ class SecretsDict(sortedcontainers.SortedDict):
                              f"id#{luggage.secrets_id}. Corrupted Luggage?")
 
 
+def _drop_empty_folders(created: list) -> None:
+    """Take out of the tree in memory the folders listed as (parent, name, folder), in the order they were created (see
+    EncryptedFS.dir_from_parents), that hold nothing."""
+    for parent, name, folder in reversed(created):
+        if not folder.children and parent.children.get(name) is folder:
+            del parent.children[name]
+
+
+# compact() builds its copy in a directory of this prefix next to the Luggage. A killed process leaves it there, a whole
+# encrypted copy that can hold content deleted since. For Luggage._remove_compaction_leftovers to prove what it may
+# delete, the directory holds a record, encrypted with the master key, that stays locked while its maker runs. It is
+# there before the copy is, and goes after it. It names the directory by name, inode number and host: what a synced
+# folder or a hand-made copy shows elsewhere is another directory (and a lock says nothing about other machines).
+_COMPACT_DIR_PREFIX = ".cryptoluggage-compact-"
+_COMPACT_RECORD_NAME = ".compaction-record"
+
+
+def _compaction_record_aad() -> bytes:
+    return LuggageAEAD.make_aad(0, "compaction-record", 2)
+
+
+def _remove_own_compaction_dir(directory: str) -> None:
+    """Remove the directory compact() has just made, the record last, so that what is left if this is cut short can
+    still be recognised. Errors are ignored."""
+    try:
+        for name in sorted(os.listdir(directory), key=lambda name: name == _COMPACT_RECORD_NAME):
+            os.remove(os.path.join(directory, name))
+        os.rmdir(directory)
+    except OSError:
+        pass
+
+
 class _ImportBatchState:
     """The pending part of an EncryptedFS._import_batch: files whose rows are in the open transaction."""
 
@@ -2243,7 +2257,8 @@ class _ImportBatchState:
     def reset(self):
         self.index = None           # the CentralIndex while rows are pending, not yet written
         self.rows = []              # the ids of the pending rows
-        self.added = []             # (parent Dir, name) of each tree node added since the last commit
+        self.added = []             # (parent Dir, name) of each file added to the tree since the last commit
+        self.new_folders = []       # (parent Dir, name, Dir) of each folder created in the tree since the last commit
         self.bytes = 0
         self.tree_changed = False   # the tree changed in memory without a file (an empty folder)
 
@@ -2328,10 +2343,32 @@ class EncryptedFS(model.Dir):
             object that can be read()
         :param cursor: if None, a cursor is created from the current connection
           to the db, and changes are commited after insertion. If not None,
-          this cursor is used and changes are NOT commited.
+          this cursor is used and changes are NOT commited (until they are, every other
+          write of this Luggage is refused; if this call fails, only what it did is undone).
         """
+        if cursor is None and self.luggage._v2_batch is None:
+            self.luggage._refuse_unfinished_write()
+        new_folders = []        # those this call creates in memory: gone again if the file does not make it
+        try:
+            written = self._insert_disk_file(virtual_path, file_or_path, cursor, new_folders)
+        except BaseException:
+            _drop_empty_folders(new_folders)
+            raise
+        # Right AFTER (never inside) the try/except above - see _maybe_auto_compact's own
+        # docstring: a failure here must never be mistaken for a failure of the write itself,
+        # which has already committed by this point (found live by a security review,
+        # 2026-10-11 - this call used to sit inside the try, so an exception escaping
+        # compaction would wrongly roll back an already-committed write and desync the
+        # in-memory tree from disk until the next close/reopen).
+        if written and cursor is None and self.luggage._v2_batch is None:
+            self.luggage._maybe_auto_compact()
+
+    def _insert_disk_file(self, virtual_path, file_or_path, cursor, new_folders: list) -> bool:
+        """insert_disk_file's work. new_folders gets the folders created for the file.
+
+        :return: False if the file was skipped (a broken link)."""
         target_dir, target_name = self.get_target_dir_and_name(
-            target_path=virtual_path, source_file_or_path=file_or_path)
+            target_path=virtual_path, source_file_or_path=file_or_path, created=new_folders)
 
         # Delete previous file if existing
         if target_name in target_dir.children:
@@ -2350,7 +2387,14 @@ class EncryptedFS(model.Dir):
                 if os.path.islink(file_or_path) and not os.path.exists(file_or_path):
                     print(f"Warning: found broken link {file_or_path!r} "
                           f"-> {os.path.realpath(file_or_path)!r}. Skipping.")
-                    return
+                    batch = self.luggage._v2_batch
+                    if batch is None:
+                        _drop_empty_folders(new_folders)
+                    else:       # the link's folder is imported all the same
+                        batch.new_folders += new_folders
+                        batch.tree_changed = batch.tree_changed or bool(new_folders)
+                    new_folders.clear()
+                    return False
                 else:
                     raise ValueError(f"right value of type {type(file_or_path)} not valid")
         except PermissionError:
@@ -2358,29 +2402,33 @@ class EncryptedFS(model.Dir):
         assert contents is not None
 
         if self.luggage._v2_batch is not None and cursor is None:
+            # From here on the batch answers for these folders, together with the file.
+            self.luggage._v2_batch.new_folders += new_folders
+            new_folders.clear()
             self._add_to_import_batch(target_dir, target_name, contents)
-            return
+            return True
 
-        file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
         owns_transaction = cursor is None
-        self.luggage._v2_written_generation = None
+        self.luggage._forget_written()
         try:
-            if self.luggage.params.format_version == 2:
-                # token_id is a logical item id (C.4), resolved through the central index -
-                # never a raw node id, so relocating the underlying node on a future
-                # decoy-shuffle only ever needs the index updated, never this tree entry.
-                new_token_id = self.luggage._v2_write_file_content(contents, cursor=file_cursor)
-            else:
-                # Store new token. The row id is needed before encryption (it is part of the
-                # AAD for format_version >= 2, see Luggage.encrypt_row), so insert a placeholder
-                # first to claim the id, then overwrite it with the real encrypted token.
-                file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)", (b"",))
-                new_token_id = file_cursor.lastrowid
-                file_cursor.execute(r"UPDATE token_store SET token=? WHERE id=?",
-                                    (self.luggage.encrypt_row(new_token_id, contents), new_token_id))
-            new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
-            target_dir.children[new_file.name] = new_file
-            self._replace_root_dumps(cursor=file_cursor, commit=owns_transaction)
+            with (contextlib.nullcontext() if owns_transaction else self.luggage._within_callers_transaction()):
+                file_cursor = self.luggage.db_conn.cursor() if cursor is None else cursor
+                if self.luggage.params.format_version == 2:
+                    # token_id is a logical item id (C.4), resolved through the central index -
+                    # never a raw node id, so relocating the underlying node on a future
+                    # decoy-shuffle only ever needs the index updated, never this tree entry.
+                    new_token_id = self.luggage._v2_write_file_content(contents, cursor=file_cursor)
+                else:
+                    # Store new token. The row id is needed before encryption (it is part of the
+                    # AAD for format_version >= 2, see Luggage.encrypt_row), so insert a placeholder
+                    # first to claim the id, then overwrite it with the real encrypted token.
+                    file_cursor.execute(r"INSERT INTO token_store (token) VALUES (?)", (b"",))
+                    new_token_id = file_cursor.lastrowid
+                    file_cursor.execute(r"UPDATE token_store SET token=? WHERE id=?",
+                                        (self.luggage.encrypt_row(new_token_id, contents), new_token_id))
+                new_file = model.File(name=target_name, parent=target_dir, token_id=new_token_id)
+                target_dir.children[new_file.name] = new_file
+                self._replace_root_dumps(cursor=file_cursor, commit=owns_transaction)
         except BaseException:
             # BaseException, not Exception: a Ctrl+C in the middle of a big write must leave
             # exactly the same clean state as any other failure (nothing half-written, nothing
@@ -2389,30 +2437,20 @@ class EncryptedFS(model.Dir):
             # format_version 2 write (e.g. the central index outgrowing one block) could
             # leave partially-executed, uncommitted INSERT/DELETE statements on the shared
             # connection - the next SUCCESSFUL write's own commit() would then silently
-            # persist that half-done mess alongside itself. Only roll back when THIS call
-            # owns the transaction (cursor is None) - a caller that passed its own cursor
-            # (e.g. a future batch import) owns that decision instead, and rolling back here
-            # would also discard whatever that caller already committed-by-intent earlier in
-            # the same transaction. Always undo the in-memory tree mutation, regardless.
+            # persist that half-done mess alongside itself. Only roll back the whole
+            # transaction when THIS call owns it (cursor is None): with a caller's cursor,
+            # _within_callers_transaction has already undone this call's part, and no more,
+            # and the caller decides about the rest. Memory is undone either way, unless
+            # the write did reach the file.
             unchanged = True
             if owns_transaction:
-                if self.luggage.params.format_version == 2:
-                    unchanged = self.luggage._v2_discard_failed_write()
-                else:
-                    self.luggage.db_conn.rollback()
+                unchanged = self.luggage._discard_failed_write()
             if unchanged:
                 target_dir.children.pop(target_name, None)
             raise
-        # Right AFTER (never inside) the try/except above - see _maybe_auto_compact's own
-        # docstring: a failure here must never be mistaken for a failure of the write itself,
-        # which has already committed by this point (found live by a security review,
-        # 2026-10-11 - this call used to sit inside the try, so an exception escaping
-        # compaction would wrongly roll back an already-committed write and desync the
-        # in-memory tree from disk until the next close/reopen).
-        if owns_transaction:
-            self.luggage._maybe_auto_compact()
+        return True
 
-    def get_target_dir_and_name(self, target_path, source_file_or_path, create=True):
+    def get_target_dir_and_name(self, target_path, source_file_or_path, create=True, created: list = None):
         """
         Given a target virtual path and a path or file-like objects,
         verify that they are valid (raises BadPathException otherwise),
@@ -2426,6 +2464,7 @@ class EncryptedFS(model.Dir):
         :param source_file_or_path: a path to a disk file (existence not checked), or an open file-like object.
           If an open file is passed as argument, target path must point to a file or a BadPathException is risen.
         :param create: if True, parent folder are created as needed
+        :param created: if given, a list that gets the folders created (see dir_from_parents)
         :return: target_dir, target_name; where target_dir is a :class:`model.Dir` instance
           and target_name is the name that should be used for the contents of insert source_file_or_path
         """
@@ -2437,7 +2476,7 @@ class EncryptedFS(model.Dir):
             return self.root, os.path.basename(source_file_or_path)
 
         # Initially set target dir to the parent of target_path (creating if necessary)
-        target_dir = self.dir_from_parents(parent_names=virtual_parent_names, create=create)
+        target_dir = self.dir_from_parents(parent_names=virtual_parent_names, create=create, created=created)
 
         # If the target_path is an existing dir, set that to the target_dir but make the target_name 
         # The name of the source file or path
@@ -2500,7 +2539,11 @@ class EncryptedFS(model.Dir):
         inside: other writes are refused while a batch is pending. Does nothing for format_version 1, or inside another
         batch."""
         luggage = self.luggage
-        if luggage.params.format_version != 2 or luggage._v2_batch is not None:
+        if luggage._v2_batch is not None:
+            yield
+            return
+        luggage._refuse_unfinished_write()
+        if luggage.params.format_version != 2:
             yield
             return
         luggage._v2_batch = _ImportBatchState(
@@ -2523,8 +2566,10 @@ class EncryptedFS(model.Dir):
     def _add_to_import_batch(self, target_dir, target_name: str, contents: bytes) -> None:
         luggage = self.luggage
         batch = luggage._v2_batch
-        luggage._v2_written_generation = None
+        luggage._forget_written()
         try:
+            if batch.index is None:     # nothing of this batch is pending, so nothing else may be either
+                luggage._refuse_unfinished_write()
             cursor = luggage.db_conn.cursor()
             if batch.index is None:
                 batch.index = CentralIndex.read(cursor, luggage.master_aead, format_version=2)
@@ -2547,8 +2592,10 @@ class EncryptedFS(model.Dir):
         batch = luggage._v2_batch
         if batch.index is None and not batch.tree_changed:
             return
-        luggage._v2_written_generation = None
+        luggage._forget_written()
         try:
+            if batch.index is None:
+                luggage._refuse_unfinished_write()
             cursor = luggage.db_conn.cursor()
             index = batch.index
             if index is None:
@@ -2567,15 +2614,18 @@ class EncryptedFS(model.Dir):
             self._drop_import_batch()
             raise
         batch.reset()
+        luggage._forget_written()       # the next failure is not about what has just been committed
 
     def _drop_import_batch(self) -> None:
-        """Roll back what is pending and take its files out of the tree in memory (unless it did reach the file)."""
+        """Roll back what is pending and take its files and new folders out of the tree in memory (unless it did reach
+        the file). A folder left in memory would be saved, empty, by the next write."""
         batch = self.luggage._v2_batch
         if batch is None or self.luggage.db_conn is None:     # closed meanwhile: sqlite has discarded it
             return
         if self.luggage._v2_discard_failed_write():
             for parent, name in batch.added:
                 parent.children.pop(name, None)
+            _drop_empty_folders(batch.new_folders)
         batch.reset()
 
     def _insert_disk_dir(self, virtual_path, dir_path):
@@ -2585,7 +2635,17 @@ class EncryptedFS(model.Dir):
         # real (symlink-resolved) directories have already been visited and prune any
         # subdirectory that would revisit one.
         seen_real_dirs = {os.path.realpath(dir_path)}
+        new_folders = []        # without a batch (format_version 1): the empty ones that no write has saved yet
+        try:
+            self._walk_disk_dir(virtual_path, dir_path, seen_real_dirs, new_folders)
+        except BaseException:
+            _drop_empty_folders(new_folders)
+            raise
+        if self.luggage._v2_batch is None:      # a batch writes the tree itself
+            self._save_tree(new_folders)
 
+    def _walk_disk_dir(self, virtual_path, dir_path, seen_real_dirs: set, new_folders: list) -> None:
+        """_insert_disk_dir's walk."""
         for dirpath, dirnames, filenames in os.walk(dir_path, followlinks=True):
             pruned_dirnames = []
             for name in dirnames:
@@ -2606,13 +2666,42 @@ class EncryptedFS(model.Dir):
                 self.insert_disk_file(
                     virtual_path=target_file_path,
                     file_or_path=os.path.join(dirpath, file_name))
+                if self.luggage._v2_batch is None:
+                    new_folders.clear()     # a write saves the whole tree
             if not filenames:
                 # Make sure that dirs without files are also created
-                _ = self.dir_from_path(virtual_path=target_dir_path, create=True)
-                if self.luggage._v2_batch is not None:
-                    self.luggage._v2_batch.tree_changed = True
-        if self.luggage._v2_batch is None:      # a batch writes the tree itself
+                batch = self.luggage._v2_batch
+                _ = self.dir_from_path(virtual_path=target_dir_path, create=True,
+                                       created=new_folders if batch is None else batch.new_folders)
+                if batch is not None:
+                    batch.tree_changed = True
+
+    def _save_tree(self, new_folders: list) -> None:
+        """Write the tree as a whole write of its own. If that fails, new_folders (created in memory just before, see
+        dir_from_parents) are removed again."""
+        try:
+            self.luggage._refuse_unfinished_write()
+        except BaseException:
+            _drop_empty_folders(new_folders)
+            raise
+        self.luggage._forget_written()
+        try:
             self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
+        except BaseException:
+            if self.luggage._discard_failed_write():
+                _drop_empty_folders(new_folders)
+            raise
+
+    def _make_dir(self, virtual_path) -> None:
+        """Create the folder virtual_path, with its parents as needed, and save it."""
+        self.luggage._refuse_unfinished_write()
+        new_folders = []
+        try:
+            self.dir_from_path(virtual_path, create=True, created=new_folders)
+        except BaseException:
+            _drop_empty_folders(new_folders)
+            raise
+        self._save_tree(new_folders)
 
     def export(self, virtual_path, output_path, overwrite=False):
         """Export virtual_path (a file or directory) into output_path on disk.
@@ -2676,82 +2765,66 @@ class EncryptedFS(model.Dir):
         source_path must exist prior to this call. Target path will be overwritten if both source and target
         are files. If target_path is an existing dir, source is simply moved into it.
         """
-        self.luggage._v2_refuse_during_import()
+        self.luggage._refuse_unfinished_write()
         source_node = self.get_node(virtual_path=source_path)
+        if source_node is self or source_node.parent is None:
+            raise BadPathException("Cannot move the root folder")
         original_parent, original_name = source_node.parent, source_node.name
-        self.luggage._v2_written_generation = None
+        new_folders = []
+        self.luggage._forget_written()
         try:
-            self._move_impl(source_node, source_path, target_path)
+            self._move_impl(source_node, source_path, target_path, new_folders)
             self._replace_root_dumps(cursor=self.luggage.db_conn.cursor(), commit=True)
         except BaseException:
             # Found live, same category as insert_disk_file/__delitem__'s own fix: a failed
             # write (format_version 2's own index/tree possibly outgrowing one block) can
             # leave partial, uncommitted statements on the shared connection - roll back so
-            # the next successful write's commit() never silently persists them. Best-effort
-            # restore of source_node's parent/name to what they were before this call (the
-            # "moved into an existing file" sub-case already deletes that file via
-            # EncryptedFS.__delitem__, which commits on its own and is NOT undone by this
-            # rollback - a known, narrower gap than the main bug this fixes, left as such).
-            if self.luggage.params.format_version != 2:
-                self.luggage.db_conn.rollback()
-            elif not self.luggage._v2_discard_failed_write():
-                raise
-            if source_node.parent is not original_parent or source_node.name != original_name:
-                current_siblings = getattr(source_node.parent, "children", {})
-                current_siblings.pop(source_node.name, None)
-                source_node.parent, source_node.name = original_parent, original_name
+            # the next successful write's commit() never silently persists them, and put
+            # memory back as it was, unless the move did reach the file.
+            if self.luggage._discard_failed_write():
+                if source_node.parent is not original_parent or source_node.name != original_name:
+                    current_siblings = getattr(source_node.parent, "children", {})
+                    if current_siblings.get(source_node.name) is source_node:
+                        del current_siblings[source_node.name]
+                    source_node.parent, source_node.name = original_parent, original_name
                 original_parent.children[original_name] = source_node
+                _drop_empty_folders(new_folders)
             raise
 
-    def _move_impl(self, source_node, source_path, target_path):
+    def _move_impl(self, source_node, source_path, target_path, new_folders: list):
+        """Make the move in memory. new_folders gets the folders created for it."""
         try:
             target_node = self.get_node(virtual_path=target_path)
-
-            # Refuse to overwrite existing files and into its own subdirs
-            try:
-                _ = target_node.children
-                if any(child == source_node.name for child in target_node.children):
-                    raise OverwriteRefuseError(source_path, os.path.join(target_path, source_node.name))
-                current_node = target_node
-                while current_node.parent is not None:
-                    if current_node.parent is source_node:
-                        raise BadPathException(f"Cannot move {source_path!r} into its own subdirectory {target_path!r}")
-                    current_node = current_node.parent
-            except AttributeError:
-                raise OverwriteRefuseError(source_path, target_path)
-
-            if source_node is target_node:
-                raise BadPathException(f"Cannot move {source_path} to itself")
-            # Moving to an existing path
-            try:
-                # Moving into an existing dir
-                if source_node.name in target_node.children:
-                    if hasattr(target_node.children[source_node.name], "children"):
-                        raise BadPathException(
-                            f"Cannot move directory {source_path} into existing file {target_node.children[source_name]}")
-                # source_node.parent.children[source_node.name]
-                del source_node.parent.children[source_node.name]
-                source_node.parent = target_node
-                source_node.parent.children[source_node.name] = source_node
-            except AttributeError:
-                # Moving into an existing file
-                if hasattr(source_node, "children"):
-                    raise BadPathException(
-                        f"Cannot move directory {source_path} into existing file {target_path}")
-                del self[target_node.path]
-                del source_node.parent.children[source_node.name]
-                source_node.name = target_node.name
-                source_node.parent = target_node.parent
-                source_node.parent.children[source_node.name] = source_node
         except KeyError:
             # Moving into a new path;
             target_parents, target_name = self.split_path(virtual_path=target_path)
-            target_node = self.dir_from_parents(parent_names=target_parents, create=True)
+            target_node = self.dir_from_parents(parent_names=target_parents, create=True, created=new_folders)
             del source_node.parent.children[source_node.name]
             target_name = target_name if target_name else source_node.name
             source_node.parent = target_node
             source_node.name = target_name
             source_node.parent.children[source_node.name] = source_node
+            return
+
+        # Refuse to overwrite existing files and into its own subdirs
+        try:
+            _ = target_node.children
+            if any(child == source_node.name for child in target_node.children):
+                raise OverwriteRefuseError(source_path, os.path.join(target_path, source_node.name))
+            current_node = target_node
+            while current_node.parent is not None:
+                if current_node.parent is source_node:
+                    raise BadPathException(f"Cannot move {source_path!r} into its own subdirectory {target_path!r}")
+                current_node = current_node.parent
+        except AttributeError:
+            raise OverwriteRefuseError(source_path, target_path)
+
+        if source_node is target_node:
+            raise BadPathException(f"Cannot move {source_path} to itself")
+        # Moving into an existing dir, which has nothing of that name (checked above)
+        del source_node.parent.children[source_node.name]
+        source_node.parent = target_node
+        source_node.parent.children[source_node.name] = source_node
 
     def get_node(self, virtual_path, load_contents=False):
         """Get the model.Node corresponding to a path, or raise KeyError if not found.
@@ -2809,7 +2882,7 @@ class EncryptedFS(model.Dir):
 
         return list(reversed(parent_names)), file_name
 
-    def dir_from_path(self, virtual_path, create=True):
+    def dir_from_path(self, virtual_path, create=True, created: list = None):
         """Get a directory corresponding to virtual_path. Note that the last
         element of virtual_path is assumed to be the name of the deepest
         directory.
@@ -2819,15 +2892,17 @@ class EncryptedFS(model.Dir):
         """
         parent_names, file_name = self.split_path(virtual_path=virtual_path)
         parent_names.append(file_name)
-        return self.dir_from_parents(parent_names=parent_names, create=create)
+        return self.dir_from_parents(parent_names=parent_names, create=create, created=created)
 
-    def dir_from_parents(self, parent_names, create=True):
+    def dir_from_parents(self, parent_names, create=True, created: list = None):
         """Return the model.Dir instance pointed by a list of parent names,
         i.e., its path.
 
         :param create: if True, parent dirs are created as necessary.
           Otherwise, if any element before the last one does not exist
           in the luggage, a KeyError exception in raised.
+        :param created: if given, a list that gets (parent, name, folder) for each folder
+          created (in memory only), so that the caller can remove it if nothing saves it.
         """
         target_dir = self.root
         for name in parent_names:
@@ -2837,6 +2912,8 @@ class EncryptedFS(model.Dir):
                 if create:
                     # Parent dir did not exist - create it
                     new_dir = model.Dir(name=name, parent=target_dir)
+                    if created is not None:     # listed first: an interrupt right after must not leave it unlisted
+                        created.append((target_dir, name, new_dir))
                     target_dir.children[name] = new_dir
                     target_dir = new_dir
                 else:
@@ -2896,25 +2973,28 @@ class EncryptedFS(model.Dir):
             pass
 
     def _replace_root_dumps(self, cursor, commit=False):
+        """Write the tree, as the end of a write that is under way (use _save_tree to start one with it). With commit,
+        the transaction is committed, or rolled back whole if anything fails. Without, it is the caller's."""
         if self.luggage.params.format_version == 2:
             self.luggage._v2_refuse_during_import()
-            try:
-                self.luggage._v2_write_item(
-                    "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
-                if commit:
-                    self.luggage.db_conn.commit()
-            except BaseException:
-                # See SecretsDict.write_to_db.
-                if commit:
-                    self.luggage.db_conn.rollback()
-                raise
-            return
-        cursor.execute(r"REPLACE INTO token_store (id, token) VALUES (?, ?)",
-                       (self.luggage.root_folder_id,
-                        self.luggage.encrypt_row(
-                            self.luggage.root_folder_id, self.luggage.encrypted_fs.dumps())))
-        if commit:
-            self.luggage.db_conn.commit()
+        try:
+            with (contextlib.nullcontext() if commit else self.luggage._within_callers_transaction()):
+                if self.luggage.params.format_version == 2:
+                    self.luggage._v2_write_item(
+                        "tree", BLOCK_CONTENT_TYPE_TREE, self.luggage.encrypted_fs.dumps(), cursor=cursor)
+                else:
+                    token = self.luggage.encrypt_row(
+                        self.luggage.root_folder_id, self.luggage.encrypted_fs.dumps())
+                    self.luggage._v1_written = (self.luggage.root_folder_id, token)
+                    cursor.execute(r"REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                                   (self.luggage.root_folder_id, token))
+            if commit:
+                self.luggage.db_conn.commit()
+        except BaseException:
+            # See Luggage._write_transaction.
+            if commit:
+                self.luggage.db_conn.rollback()
+            raise
 
     def __getitem__(self, virtual_path):
         """Return an EncryptedFS instance if a dir is pointed to,
@@ -2972,14 +3052,14 @@ class EncryptedFS(model.Dir):
 
     def _delete_nodes(self, targets: list) -> None:
         """Delete these files and folders (none inside another), with everything below them, in one transaction."""
-        self.luggage._v2_refuse_during_import()
+        self.luggage._refuse_unfinished_write()
         cursor = self.luggage.db_conn.cursor()
         places = [(target, target.parent, target.name) for target in targets]
         files = []
         for target in targets:
             files += (list(target.get_descendents(get_files=True, get_dirs=False))
                       if hasattr(target, "children") else [target])
-        self.luggage._v2_written_generation = None
+        self.luggage._forget_written()
         try:
             if self.luggage.params.format_version == 2:
                 for _target, parent, name in places:
@@ -3003,12 +3083,7 @@ class EncryptedFS(model.Dir):
             # unlike insert_disk_file's cursor-passed-in case), and restore the in-memory
             # tree entry this call already removed, so a caught exception leaves nothing
             # changed, on disk or in memory.
-            if self.luggage.params.format_version != 2:
-                self.luggage.db_conn.rollback()
-                unchanged = True
-            else:
-                unchanged = self.luggage._v2_discard_failed_write()
-            if unchanged:
+            if self.luggage._discard_failed_write():
                 for target, parent, name in places:
                     parent.children[name] = target
                     target.parent = parent
@@ -3099,6 +3174,9 @@ class Luggage:
     v2_import_batch_files = 1000
     v2_import_batch_bytes = 64 * 1024 * 1024
     _v2_batch = None            # the _ImportBatchState while such an import runs
+    # What the write under way has done that shows whether it reached the file (see _discard_failed_write).
+    _v2_written_generation = None
+    _v1_written = None
 
     # Automatic compaction thresholds (see compact/_maybe_auto_compact, and ROADMAP.md's
     # "Database compaction" item). Both conditions must hold - AND, not OR: the generation
@@ -3157,6 +3235,79 @@ class Luggage:
         """Inverse of encrypt_row."""
         return self._crypto_decrypt(
             self.params.format_version, self.master_fernet, self.master_aead, token_id, token)
+
+    # --- transactions ------------------------------------------------------------------------
+    # All writes share one sqlite connection, so whatever a failed write leaves pending is saved by the next commit,
+    # half-made. Two rules prevent it: a write rolls back on ANY exception, its commit's included (Ctrl+C is not an
+    # Exception), and no write starts while a transaction is open (should the rollback itself have been cut short).
+
+    def _refuse_unfinished_write(self) -> None:
+        """The one check every write makes before it changes anything, in memory or in the file.
+
+        :raises LuggageClosedError: if the Luggage is closed.
+        :raises RuntimeError: during an import that has rows pending.
+        :raises LuggageUnfinishedWriteError: if a transaction is open, whoever left it.
+        """
+        if self.db_conn is None:
+            raise LuggageClosedError(f"{self.path} is closed: nothing can be written. Open it again.")
+        self._v2_refuse_during_import()
+        if self.db_conn.in_transaction:
+            raise LuggageUnfinishedWriteError(
+                f"An earlier write to {self.path} did not finish, and its changes are still pending: nothing else can "
+                f"be written, as that would save them too. Close this Luggage, which discards them, and open it again.")
+
+    @contextlib.contextmanager
+    def _write_transaction(self):
+        """A whole write: refuses to start on top of an unfinished one, yields a cursor, commits at the end, and rolls
+        back whatever the block or the commit raises."""
+        self._refuse_unfinished_write()
+        try:
+            yield self.db_conn.cursor()
+            self.db_conn.commit()
+        except BaseException:
+            self.db_conn.rollback()
+            raise
+
+    @contextlib.contextmanager
+    def _within_callers_transaction(self):
+        """For the write methods that can leave committing to their caller: yields a cursor inside a transaction that
+        stays open. If the block raises, only what it did is undone, so that the caller's commit cannot save half of
+        it."""
+        conn = self.db_conn
+        began = not conn.in_transaction
+        if began:
+            conn.execute("BEGIN")
+        conn.execute("SAVEPOINT cryptoluggage_write")
+        try:
+            yield conn.cursor()
+        except BaseException:
+            if began:
+                conn.rollback()
+            elif conn.in_transaction:       # else sqlite has already rolled back all of it
+                conn.execute("ROLLBACK TO cryptoluggage_write")
+                conn.execute("RELEASE cryptoluggage_write")
+            raise
+        conn.execute("RELEASE cryptoluggage_write")
+
+    def _forget_written(self) -> None:
+        """A write is about to start: see _discard_failed_write."""
+        self._v2_written_generation = self._v1_written = None
+
+    def _discard_failed_write(self) -> bool:
+        """Roll back after a write raised, and say whether the file is still as it was. It may not be: a Ctrl+C that
+        arrives while sqlite is committing is raised once the commit is done. Callers undo their in-memory change only
+        if this returns True, so memory and file keep saying the same. Requires _forget_written() before the write."""
+        if self.params.format_version == 2:
+            return self._v2_discard_failed_write()
+        self.db_conn.rollback()
+        if self._v1_written is None:
+            return True
+        row_id, token = self._v1_written
+        try:
+            row = self.db_conn.execute("SELECT token FROM token_store WHERE id = ?", (row_id,)).fetchone()
+        except Exception:
+            return True
+        return row is None or row[0] != token
 
     @staticmethod
     def reclaimable_bytes_of(conn: sqlite3.Connection) -> int:
@@ -3227,9 +3378,10 @@ class Luggage:
             if self._compaction_is_due():
                 self.compact()
         except Exception as ex:
+            outcome = ("The Luggage itself is unaffected." if self.db_conn is not None else
+                       "Everything written is saved, but the Luggage had to be closed: open it again.")
             warnings.warn(f"Automatic compaction of {self.path} failed and was skipped "
-                          f"({type(ex).__name__}: {ex}). The Luggage itself is unaffected.",
-                          stacklevel=2)
+                          f"({type(ex).__name__}: {ex}). {outcome}", stacklevel=2)
 
     def compact(self, force: bool = False) -> dict:
         """Reclaim unused space in this Luggage's file (sqlite pages freed by deletes/updates
@@ -3268,11 +3420,20 @@ class Luggage:
         The temp copy is built inside a fresh 0700 directory next to the Luggage, so it is
         never briefly group/world-readable under the process umask - same reasoning as
         create_new/backup pre-creating their files 0600 - and is removed again whether or not
-        the compaction succeeds.
+        the compaction succeeds. A killed process cannot remove it: see
+        _remove_compaction_leftovers, which this calls first.
+
+        Failures and Ctrl+C: the file is either the one from before or the compacted one, with
+        no transaction left open. If the interrupt comes after the swap, the connection is
+        moved to the new file all the same; if even that fails, the Luggage is closed.
+        Recording that a compaction ran is the last step, and may be all that is lost.
+
+        :raises LuggageUnfinishedWriteError: if an earlier write left a transaction open.
         """
         if getattr(self, "db_conn", None) is None:
             raise LuggageClosedError("Cannot compact a closed Luggage.")
-        self._v2_refuse_during_import()        # compaction starts by committing whatever is pending
+        # Compaction commits (and VACUUM cannot run inside a transaction): it must never find someone else's changes.
+        self._refuse_unfinished_write()
 
         size_before = os.path.getsize(self.path)
         reclaimable_before = self.reclaimable_bytes()
@@ -3280,16 +3441,18 @@ class Luggage:
             return {"compacted": False, "size_before": size_before, "size_after": size_before,
                     "reclaimable_before": reclaimable_before}
 
-        # VACUUM refuses to run inside a transaction; make sure nothing is pending first.
-        self.db_conn.commit()
-
         if self.params.format_version == 2:
             self._v2_remove_unreferenced()
 
+        self._remove_compaction_leftovers()
+
         parent_dir = os.path.dirname(os.path.abspath(self.path))
-        tmp_dir = tempfile.mkdtemp(prefix=".cryptoluggage-compact-", dir=parent_dir)
+        tmp_dir = tempfile.mkdtemp(prefix=_COMPACT_DIR_PREFIX, dir=parent_dir)
+        tmp_path = os.path.join(tmp_dir, os.path.basename(self.path))
+        record = None
+        swapping = False
         try:
-            tmp_path = os.path.join(tmp_dir, os.path.basename(self.path))
+            record = self._write_compaction_record(tmp_dir)
             self.db_conn.execute("VACUUM INTO ?", (tmp_path,))
 
             check_conn = sqlite3.connect(tmp_path)
@@ -3312,21 +3475,29 @@ class Luggage:
             # Carry the original's permission bits over rather than whatever mkdtemp's 0700
             # parent plus sqlite's own umask handling happened to produce.
             os.chmod(tmp_path, stat.S_IMODE(os.stat(self.path).st_mode))
+            swapping = True
             os.replace(tmp_path, self.path)
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-
-        self._reconnect_after_swap()
+            # An interrupt can arrive just after the rename: what counts is whether the copy has gone.
+            swapped = swapping and not os.path.lexists(tmp_path)
+            try:
+                _remove_own_compaction_dir(tmp_dir)
+            finally:
+                try:
+                    if record is not None:
+                        record.close()
+                finally:
+                    if swapped:
+                        self._reconnect_after_swap()
 
         # Record that a compaction actually ran, so the cooldown restarts from here (see
         # _compaction_is_due). format_version 1 has no manifest to record it in, and never
         # auto-compacts anyway.
         if self.params.format_version == 2:
-            cursor = self.db_conn.cursor()
-            index = CentralIndex.read(cursor, self.master_aead, format_version=2)
-            index.last_compacted_generation = index.generation
-            index.write(cursor, self.master_aead, format_version=2)
-            self.db_conn.commit()
+            with self._write_transaction() as cursor:
+                index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+                index.last_compacted_generation = index.generation
+                index.write(cursor, self.master_aead, format_version=2)
 
         return {"compacted": True, "size_before": size_before,
                 "size_after": os.path.getsize(self.path),
@@ -3340,18 +3511,141 @@ class Luggage:
         The new lock is acquired BEFORE the old one is released, so this process never briefly
         stops holding a lock on its own Luggage (the two locks sit on different inodes, so they
         cannot conflict with each other).
+
+        If anything fails or interrupts this, the Luggage is closed: there is no usable
+        connection to carry on with.
         """
-        self.db_conn.close()
+        new_lock = new_conn = None
+        try:
+            self.db_conn.close()
 
-        new_lock = portalocker.Lock(filename=self.path, mode="r")
-        new_lock.acquire(timeout=0.1)
-        old_lock = getattr(self, "lock", None)
-        if old_lock is not None:
-            old_lock.release()
-        self.lock = new_lock
+            new_lock = portalocker.Lock(filename=self.path, mode="r")
+            new_lock.acquire(timeout=0.1)
+            new_conn = sqlite3.connect(self.path)
+            new_conn.cursor().execute("PRAGMA secure_delete = ON")
 
-        self.db_conn = sqlite3.connect(self.path)
-        self.db_conn.cursor().execute("PRAGMA secure_delete = ON")
+            old_lock = getattr(self, "lock", None)
+            self.lock, self.db_conn = new_lock, new_conn
+            if old_lock is not None:
+                old_lock.release()
+        except BaseException:
+            self.db_conn = None
+            if new_conn is not None:
+                new_conn.close()
+            if new_lock is not None:
+                new_lock.release()
+            self.close()
+            raise
+
+    def _write_compaction_record(self, directory: str):
+        """Put in compact()'s new directory the record that says whose it is, and return the open, locked file: close it
+        when the directory is done with. None for format_version 1, which gets no record (nothing about its leftovers
+        can be proven later)."""
+        if self.params.format_version != 2:
+            return None
+        fields = {"directory": os.path.basename(directory), "inode": os.stat(directory).st_ino,
+                  "host": platform.node(), "file": os.path.basename(self.path),
+                  "generation": self._v2_current_generation()}
+        token = self.master_aead.encrypt_binary(
+            json.dumps(fields).encode("utf-8"), aad=_compaction_record_aad())
+        descriptor = os.open(os.path.join(directory, _COMPACT_RECORD_NAME), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        handle = os.fdopen(descriptor, "wb")
+        try:
+            # Locked before it says anything: a record that cannot be read yet proves nothing.
+            portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+            handle.write(token)
+            handle.flush()
+        except BaseException:
+            handle.close()
+            raise
+        return handle
+
+    def _remove_compaction_leftovers(self) -> None:
+        """Remove what killed compactions of this Luggage left next to it, as far as that can be proven; never raises
+        an Exception. A directory is removed only if its record decrypts with this master key and names this file and
+        this very directory (name, inode, host), nobody holds the record's lock, the Luggage is not behind the
+        generation recorded (else the file may have been put back from an older backup, and the copy be the newer one),
+        and the directory holds nothing else than the record and the copy. Anything else is left alone: the ones that
+        may hold a copy of this Luggage are listed in self.compaction_leftovers_kept as (path, reason), with a
+        warning, and the ones removed in self.compaction_leftovers_removed."""
+        self.compaction_leftovers_removed, self.compaction_leftovers_kept = [], []
+        try:
+            parent_dir = os.path.dirname(os.path.abspath(self.path))
+            with os.scandir(parent_dir) as entries:
+                found = sorted(entry.path for entry in entries if entry.name.startswith(_COMPACT_DIR_PREFIX))
+        except OSError:
+            return
+        for directory in found:
+            try:
+                kept_because = self._remove_if_own_leftover(directory)
+            except Exception as ex:
+                kept_because = f"it could not be checked or removed ({type(ex).__name__}: {ex})"
+            if kept_because is None:
+                self.compaction_leftovers_removed.append(directory)
+            elif kept_because:
+                self.compaction_leftovers_kept.append((directory, kept_because))
+                warnings.warn(
+                    f"{directory} was left behind by a compaction that did not finish, or is in use by one elsewhere. "
+                    f"It may hold a copy of {self.path}, including content deleted since. It was NOT removed: "
+                    f"{kept_because}. Once you are sure nothing needs it, delete it yourself.", stacklevel=2)
+
+    def _remove_if_own_leftover(self, directory: str) -> "str | None":
+        """See _remove_compaction_leftovers.
+
+        :return: None if the directory has been removed; "" if it is left alone and there is nothing to report (in use,
+          or nothing says it has to do with this Luggage); otherwise why it is kept.
+        """
+        directory_info = os.lstat(directory)
+        if not stat.S_ISDIR(directory_info.st_mode):
+            return ""
+        copy_name = os.path.basename(self.path)
+        names = set(os.listdir(directory))
+
+        def unproven(reason: str) -> str:
+            return reason if copy_name in names else ""
+
+        if _COMPACT_RECORD_NAME not in names:
+            return unproven("nothing in it says what made it (an earlier cryptoluggage, or format_version 1)")
+        if self.params.format_version != 2:
+            return unproven("this Luggage cannot prove that the directory is its own")
+        if hasattr(os, "getuid") and directory_info.st_uid != os.getuid():
+            return unproven("it belongs to another user")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(os.path.join(directory, _COMPACT_RECORD_NAME), flags), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return unproven("its record is not a file")
+            try:
+                portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+            except portalocker.exceptions.LockException:
+                return ""       # whoever made it is still running
+            try:
+                fields = json.loads(self.master_aead.decrypt_binary(handle.read(4096), aad=_compaction_record_aad()))
+                made_as, of_file = fields["directory"], fields["file"]
+                generation, inode, host = int(fields["generation"]), fields["inode"], fields["host"]
+            except Exception:
+                return unproven("its record is not one this Luggage wrote, or is incomplete")
+            if of_file != copy_name:
+                # A copy of this Luggage under another name in this folder looks after its own, while it is there.
+                other = os.path.join(os.path.dirname(directory), os.path.basename(str(of_file)))
+                return "" if os.path.exists(other) else f"it was made for {of_file!r}, which is not there"
+            if host != platform.node():
+                return ("another machine made it, and may still be using it (opening the Luggage there removes it once "
+                        "that is safe)")
+            if made_as != os.path.basename(directory) or inode != directory_info.st_ino:
+                return ("it is not the very directory a compaction made here: it has been renamed, copied or brought "
+                        "over by a file synchronization")
+            if generation > self._v2_current_generation():
+                return ("it is newer than the Luggage, which looks put back from an older copy: it may hold what the "
+                        "Luggage has lost")
+            copies = [name for name in (copy_name, copy_name + "-journal") if name in names]
+            if names != set(copies) | {_COMPACT_RECORD_NAME}:
+                return "it holds files that compaction does not make"
+            if not all(stat.S_ISREG(os.lstat(os.path.join(directory, name)).st_mode) for name in copies):
+                return "it holds something that is not a plain file"
+            for name in copies + [_COMPACT_RECORD_NAME]:
+                os.remove(os.path.join(directory, name))
+        os.rmdir(directory)
+        return None
 
     # --- Envelope encryption / keyslots ------------------------------------------------------
 
@@ -4010,7 +4304,7 @@ class Luggage:
                 "This is a format_version 1 Luggage, so keyslots cannot be enrolled on it - its "
                 "master key is derived directly from its passphrase. Upgrade it to "
                 "format_version 2 (upgrade_format) first.")
-        self._v2_refuse_during_import()
+        self._refuse_unfinished_write()
         read_keyslots = self._v2_read_keyslots
         # ROADMAP.md's "already enrolled" fix: the naive "refuse if ANY existing slot unwraps
         # under this factor" breaks a factor whose unwrap() legitimately opens several distinct
@@ -4039,8 +4333,7 @@ class Luggage:
                     "revoke the existing slot first.")
 
         slots = read_keyslots()
-        cursor = self.db_conn.cursor()
-        try:
+        with self._write_transaction() as cursor:
             # format_version 2 has no manifest/nonce_counter concept at all - every write
             # (content or label alike) uses a fresh random nonce, same as
             # _create_new_v2_bootstrap already does. format_version 1 has no keyslots to
@@ -4050,10 +4343,6 @@ class Luggage:
                 luggage_id=self.params.luggage_id, format_version=self.params.format_version,
                 label_nonce=None)
             self._v2_write_keyslots(slots + [slot], cursor)
-        except BaseException:
-            self.db_conn.rollback()
-            raise
-        self.db_conn.commit()
         return slot["slot_id"]
 
     def revoke_keyslot(self, slot_id: str) -> None:
@@ -4072,7 +4361,7 @@ class Luggage:
         if not self.envelope_active:
             raise KeyslotError(
                 "This is a format_version 1 Luggage: it has no keyslots to revoke.")
-        self._v2_refuse_during_import()
+        self._refuse_unfinished_write()
         slots = self._v2_read_keyslots()
         remaining = [slot for slot in slots if slot.get("slot_id") != slot_id]
         if len(remaining) == len(slots):
@@ -4089,13 +4378,8 @@ class Luggage:
         except (BadPasswordOrCorruptedException, KeyError, TypeError, ValueError,
                 binascii.Error, json.JSONDecodeError):
             revoked_label = {}
-        cursor = self.db_conn.cursor()
-        try:
+        with self._write_transaction() as cursor:
             self._v2_write_keyslots(remaining, cursor)
-        except BaseException:
-            self.db_conn.rollback()
-            raise
-        self.db_conn.commit()
         if revoked_label.get("type") == "tpm2":
             # Best-effort, after the row commit (never before), never raises - a leftover
             # orphan local-state entry is inert, never a correctness issue (ROADMAP.md).
@@ -4223,7 +4507,7 @@ class Luggage:
         treated as "not a passphrase slot": it is left strictly alone rather than being
         rewrapped on a guess.
         """
-        self._v2_refuse_during_import()
+        self._refuse_unfinished_write()
         slots = self._v2_read_keyslots()
         passphrase_slot_indices = []
         for i, slot in enumerate(slots):
@@ -4250,6 +4534,14 @@ class Luggage:
 
         cursor = self.db_conn.cursor()
         old_params, old_keyslots_digest = self.params, self._keyslots_digest
+        new_slot = None
+
+        def switch_to_new_key():
+            self.params = params
+            self._unlocked_slot_id = new_slot["slot_id"]
+            self._unlocked_slot_type = PassphraseFactor.slot_type
+
+        self._forget_written()
         try:
             # format_version 2 has no manifest/nonce_counter concept at all - every write
             # uses a fresh random nonce (see enroll_keyslot's own identical reasoning).
@@ -4264,14 +4556,14 @@ class Luggage:
 
             self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
             self._v2_write_keyslots(new_slots, cursor)
+            self.db_conn.commit()
         except BaseException:
-            self.db_conn.rollback()
-            self.params, self._keyslots_digest = old_params, old_keyslots_digest
+            if self._discard_failed_write():
+                self.params, self._keyslots_digest = old_params, old_keyslots_digest
+            else:
+                switch_to_new_key()
             raise
-        self.db_conn.commit()
-        self.params = params
-        self._unlocked_slot_id = new_slot["slot_id"]
-        self._unlocked_slot_type = PassphraseFactor.slot_type
+        switch_to_new_key()
         # The master key did not change, so the signing key the rollback record is signed with
         # did not either - unlike the non-envelope path, there is nothing to re-sign here.
         self._maybe_auto_compact()
@@ -4571,6 +4863,12 @@ class Luggage:
         # Reached only if the block above (including the rollback check, if it ran) did NOT
         # raise - see this flag's own comment above, and _finalize_rollback_detector_record.
         self._rollback_detector_record_may_finalize = True
+
+        # What a killed compaction left next to the file goes now, if it can be proven to be that (nothing in the
+        # Luggage is written). Not by an open meant to change nothing (update_rollback_detector=False).
+        self.compaction_leftovers_removed, self.compaction_leftovers_kept = [], []
+        if update_rollback_detector:
+            self._remove_compaction_leftovers()
 
         # Automatic TPM keyslot hygiene, right after a fully successful open - never run if the
         # caller disabled TPM for this open at all (try_tpm=False, or CRYPTOLUGGAGE_NO_TPM=1):
@@ -5368,6 +5666,7 @@ class Luggage:
         index.keyslots_digest = self._keyslots_digest_of(raw)
         index.generation += 1
         index.write(cursor, self.master_aead, format_version=2)
+        self._v2_written_generation = index.generation
 
     def _v2_verify_index_matches_disk(self) -> None:
         """format_version 2 only: the central-index equivalent of
@@ -5463,17 +5762,23 @@ class Luggage:
         # Everything from here on is the format_version 1 path only: its master key IS derived
         # from the passphrase, so a new passphrase means a genuinely new key and therefore a
         # full re-encryption of every row. format_version >= 2 returned above.
-        cursor = self.db_conn.cursor()
-        self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
-
+        self._refuse_unfinished_write()
         old_master_fernet = self.master_fernet
+        # Derived (which takes a while) before anything is written.
         new_master_fernet = LuggageFernet(
             key=LuggageFernet.key_from_password(password=new_passphrase, luggage_params=params))
-        new_master_aead = None
+
+        def switch_to_new_key():
+            self.params = params
+            self.master_fernet = new_master_fernet
+            self.master_aead = None
 
         # Re-encrypt all entries except for the params_id (stored in plain text). format_version
         # 1 has no manifest row and no nonce counter to carry across the re-key.
+        self._forget_written()
         try:
+            cursor = self.db_conn.cursor()
+            self._save_params(luggage_params=params, db_conn=self.db_conn, db_cursor=cursor)
             ids = [row[0] for row in cursor.execute("SELECT id FROM token_store").fetchall()]
             for token_id in ids:
                 if token_id == self.params_id:
@@ -5499,18 +5804,17 @@ class Luggage:
                 new_blob = self._crypto_encrypt(1, new_master_fernet, None, token_id, decrypted)
 
                 # Update the token in the DB
+                self._v1_written = (token_id, new_blob)
                 cursor.execute("UPDATE token_store SET token=? WHERE id=?", (new_blob, token_id))
-        except Exception:
-            # Nothing has been committed yet: roll back so the params write above is undone
-            # too, leaving the luggage exactly as it was before this call.
-            self.db_conn.rollback()
+            self.db_conn.commit()
+        except BaseException:
+            # Roll back so the params write above is undone too, leaving the luggage exactly as
+            # it was before this call - unless it did reach the file, and then the key in
+            # memory has to be the new one: anything written with the old one would be lost.
+            if not self._discard_failed_write():
+                switch_to_new_key()
             raise
-
-        # Commit all updates and switch to the new key material
-        self.db_conn.commit()
-        self.params = params
-        self.master_fernet = new_master_fernet
-        self.master_aead = new_master_aead
+        switch_to_new_key()
         # No rollback-detector record to rewrite: that anchor is format_version >= 2 only (it
         # keys off luggage_id and the manifest generation, neither of which format_version 1
         # has), and the format_version >= 2 re-key path returned long before here.
@@ -5662,6 +5966,7 @@ class Luggage:
         pair and the kdf="pbkdf2" guard - nothing here re-checks either.
         """
         assert self.params.format_version == 1
+        self._refuse_unfinished_write()
 
         # Re-derive the OLD key material from the passphrase given here - never trust
         # self.master_fernet from whenever this Luggage happened to be opened (see
@@ -5685,9 +5990,32 @@ class Luggage:
         cursor = self.db_conn.cursor()
         # Everything that could make the result unreadable is refused here, before the first write.
         self._refuse_non_text_secrets(cursor, old_master_fernet)
-        self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
+
+        slot = None
+
+        def switch_to_new_format():
+            """What memory has to say once the upgraded file is committed."""
+            self.params = new_params
+            self.master_fernet = None
+            self.master_aead = new_master_aead
+            # format_version 2 never caches a keyslots digest the way format_version 2 used to -
+            # it always reads the central index fresh instead (see _open's format_version 2
+            # branch).
+            self._keyslots_digest = None
+            self._unlocked_slot_id = slot["slot_id"]
+            self._unlocked_slot_type = PassphraseFactor.slot_type
+            # The in-memory secrets/tree caches (if this session had already loaded either) hold
+            # the OLD shapes (plain strings; int token_ids) - format_version 2's are structurally
+            # different (model.Secret; string item ids), so they must be reloaded from disk under
+            # the new key/format rather than kept as stale, wrongly-typed objects.
+            for cached_attr in ("_secrets", "_encrypted_fs"):
+                try:
+                    delattr(self, cached_attr)
+                except AttributeError:
+                    pass
 
         try:
+            self._save_params(luggage_params=new_params, db_conn=self.db_conn, db_cursor=cursor)
             # --- Step 1: decrypt every existing row under the OLD key, classify it, and
             # delete it - nothing of the source's own on-disk shape (its secrets_id/
             # root_folder_id rows, or its plain-integer file ids) belongs in a format_version
@@ -5819,32 +6147,18 @@ class Luggage:
                 keyslots_digest=keyslots_digest, all_node_ids=all_node_ids, items=items,
                 decoy_node_ids=decoy_node_ids)
             index.write(cursor, new_master_aead, format_version=2)
-        except Exception:
-            # Nothing has been committed yet: roll back so the params write (and every
-            # delete/insert above) is undone too, leaving the original source-format
-            # Luggage exactly as it was.
+            self.db_conn.commit()
+        except BaseException:
+            # Roll back so the params write (and every delete/insert above) is undone too,
+            # leaving the original source-format Luggage exactly as it was - unless it did
+            # reach the file (a Ctrl+C during the commit), and then memory has to follow it.
             self.db_conn.rollback()
+            row = self.db_conn.execute("SELECT token FROM token_store WHERE id = ?", (self.params_id,)).fetchone()
+            if row is not None and row[0] == new_params.dumps():
+                switch_to_new_format()
             raise
 
-        self.db_conn.commit()
-        self.params = new_params
-        self.master_fernet = None
-        self.master_aead = new_master_aead
-        # format_version 2 never caches a keyslots digest the way format_version 2 used to -
-        # it always reads the central index fresh instead (see _open's format_version 2
-        # branch).
-        self._keyslots_digest = None
-        self._unlocked_slot_id = slot["slot_id"]
-        self._unlocked_slot_type = PassphraseFactor.slot_type
-        # The in-memory secrets/tree caches (if this session had already loaded either) hold
-        # the OLD shapes (plain strings; int token_ids) - format_version 2's are structurally
-        # different (model.Secret; string item ids), so they must be reloaded from disk under
-        # the new key/format rather than kept as stale, wrongly-typed objects.
-        for cached_attr in ("_secrets", "_encrypted_fs"):
-            try:
-                delattr(self, cached_attr)
-            except AttributeError:
-                pass
+        switch_to_new_format()
 
         # Record the initial rollback-detector state for this newly-assigned luggage_id,
         # right away rather than waiting for the next open (same as _create_new_v2_bootstrap/
@@ -5865,6 +6179,8 @@ class Luggage:
           dest_path.
         :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
         """
+        # A copy made on top of a pending write would hold changes this file does not have.
+        self._refuse_unfinished_write()
         if not overwrite and os.path.exists(dest_path):
             raise OverwriteRefuseError(os.path.basename(dest_path), dest_path)
         try:
@@ -5895,6 +6211,7 @@ class Luggage:
         :raises OverwriteRefuseError: if dest_path already exists and overwrite is False.
         :raises ValueError: if dest_path is this Luggage's own file.
         """
+        self._refuse_unfinished_write()
         dest_path = os.path.abspath(dest_path)
         if os.path.exists(dest_path):
             if os.path.samefile(dest_path, self.path):
@@ -6511,16 +6828,24 @@ class Luggage:
                      db_conn: sqlite3.Connection,
                      db_cursor: sqlite3.Cursor = None):
         """Save the Luggage parameters to the database. If db_cursor is not None, data are not commited.
-        Otherwise, db_conn is used to obtain a cursor and the changes are committed."""
-        commit = False
-        if db_cursor is None:
-            commit = True
+        Otherwise, db_conn is used to obtain a cursor and the changes are committed (or rolled back
+        if anything fails); db_conn must then have no transaction open."""
+        commit = db_cursor is None
+        if commit:
+            if db_conn.in_transaction:
+                raise LuggageUnfinishedWriteError(
+                    "An earlier write did not finish and its changes are still pending: nothing else can be written.")
             db_cursor = db_conn.cursor()
 
-        db_cursor.execute(r"INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
-                          (cls.params_id, luggage_params.dumps()))
-        if commit:
-            db_conn.commit()
+        try:
+            db_cursor.execute(r"INSERT OR REPLACE INTO token_store (id, token) VALUES (?, ?)",
+                              (cls.params_id, luggage_params.dumps()))
+            if commit:
+                db_conn.commit()
+        except BaseException:
+            if commit:
+                db_conn.rollback()
+            raise
 
     def close(self):
         # Re-sign the rollback-detector record one more time here, against whatever this
@@ -6537,7 +6862,17 @@ class Luggage:
         # db_conn is closed/nulled below (_finalize_rollback_detector_record needs it to read
         # the current generation) - _finalize_rollback_detector_record's own guard already
         # no-ops for everything else (format_version 1, update_rollback_detector=False, ...).
-        if (getattr(self, "db_conn", None) is not None
+        conn = getattr(self, "db_conn", None)
+        record_is_safe = True
+        if conn is not None:
+            # Whatever is still pending is never saved. It goes before the record below reads the file, which would
+            # otherwise record a generation that never reaches it (a false rollback warning at the next open).
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except Exception:
+                record_is_safe = False
+        if (conn is not None and record_is_safe
                 and getattr(self, "_rollback_detector_record_may_finalize", False)):
             # Best-effort, like every other self-heal step in this file (_maybe_auto_compact,
             # TPM hygiene) - close() must never raise, including when called late from

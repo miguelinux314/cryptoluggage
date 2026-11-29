@@ -47,6 +47,14 @@ copy next to the Luggage and swaps it in, so it needs free disk space for that c
 uploading it). Compaction is atomic: the old file or the new one, never half. Run it by hand any time (`--lazy` obeys
 the thresholds):
 
+The copy is built in a folder next to the Luggage, named `.cryptoluggage-compact-` and some random characters, and
+removed when compaction ends. A killed process (or a power cut) leaves it behind, with a complete encrypted copy that
+can hold content you delete later. Opening or compacting that Luggage removes it, but only when it can prove that this
+is safe: the folder was made by a compaction of this very file, on this machine, nothing is using it, and the Luggage is
+not older than it was then. Otherwise a warning names the folder and says why it stays; once you are sure you do not
+need it, delete it yourself. That is also what happens with folders left by earlier versions, with `format_version` 1,
+and on the other machines of a synced folder.
+
 ```cl-example
 $ cl luggage compact vault.lug
 ```

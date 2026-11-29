@@ -1081,8 +1081,7 @@ class Server:
         fs = self._lug().encrypted_fs
         if virtual_path in fs:
             raise ServeError("exists", f"{virtual_path!r} already exists.")
-        fs.dir_from_path(virtual_path, create=True)
-        fs._replace_root_dumps(self._lug().db_conn.cursor(), commit=True)
+        fs._make_dir(virtual_path)
         return {"created": True}
 
     def files_move(self, source_path, target_path):

@@ -41,6 +41,8 @@
   `format_version` 1. Library: `Luggage.compaction_leftovers_removed` and `compaction_leftovers_kept`.
 - Fixed: after a failed or interrupted import, move or new folder, folders created for what did not make it into the
   file stayed in memory, and the next write saved them, empty.
+- Fixed: moving a folder to a new path below itself (`mv d d/new`) removed the folder, and everything in it, from the
+  tree, and saved it that way, with no error. It is refused, as moving it into an existing subfolder already was.
 - Fixed: the library's `move` of the root folder (of `encrypted_fs[folder]`, that folder) is refused; it could corrupt
   the tree in memory.
 - The manual states practical size limits, from measurements.

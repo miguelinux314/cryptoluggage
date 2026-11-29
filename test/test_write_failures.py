@@ -572,6 +572,26 @@ class _Failure(Exception):
     pass
 
 
+class TestMovingAFolderBelowItself(Base):
+    def test_to_a_new_path(self):
+        """A destination that does not exist yet used to take the folder out of the tree, and save it like that: the
+        folder and all in it were gone, with no error."""
+        lug = self.new()
+        lug.encrypted_fs.insert_disk_file("d/inner/file", io.BytesIO(b"x"))
+        before = table(lug)
+        for source, target in (("d", "d/new"), ("d", "d/new/deeper/name"), ("d", "d/inner/new"),
+                               ("d/inner", "d/inner/new/")):
+            with self.subTest(source=source, target=target):
+                with self.assertRaises(L.BadPathException):
+                    lug.encrypted_fs.move(source, target)
+                self.assertEqual(all_files(lug), {"d/inner/file": b"x"})
+                self.assertEqual(all_folders(lug), {"d", "d/inner"})
+        self.assertEqual(table(lug), before)
+        lug.encrypted_fs.move("d", "da/new")        # a name that only begins like the folder's is not below it
+        lug.close()
+        self.assertEqual(all_files(self.open()), {"da/new/inner/file": b"x"})
+
+
 class TestMovingTheRoot(Base):
     def test_it_is_refused(self):
         lug = self.new()

@@ -2799,6 +2799,12 @@ class EncryptedFS(model.Dir):
             # Moving into a new path;
             target_parents, target_name = self.split_path(virtual_path=target_path)
             target_node = self.dir_from_parents(parent_names=target_parents, create=True, created=new_folders)
+            # Below itself, the folder would be cut off from the tree, and saved like that: gone with all in it.
+            ancestor = target_node
+            while ancestor is not None:
+                if ancestor is source_node:
+                    raise BadPathException(f"Cannot move {source_path!r} into its own subdirectory {target_path!r}")
+                ancestor = ancestor.parent
             del source_node.parent.children[source_node.name]
             target_name = target_name if target_name else source_node.name
             source_node.parent = target_node

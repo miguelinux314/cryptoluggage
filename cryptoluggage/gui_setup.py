@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Setting up the web UI luggage of `cl gui`, in the terminal only (see doc/gui-design.md).
+"""Setting up (`cl gui setup`) and resetting (`cl gui reset`) the web UI luggage of `cl gui`, in the terminal only
+(see doc/gui-design.md).
 
 The web server never creates or replaces that luggage: whoever reaches its port could otherwise set it up and get a
 session. Setting it up takes a terminal on this machine, as `cl gui setup`, as the first `cl gui`, or as part of
@@ -7,18 +8,27 @@ session. Setting it up takes a terminal on this machine, as `cl gui setup`, as t
 
 The luggage is built as a draft in a private directory next to its final place and only then given its name, with a
 call that cannot replace anything (see publish_new). So a running `cl gui` never sees a half-made one, a failed set-up
-leaves nothing behind, and nothing that exists is ever overwritten or removed.
+leaves nothing behind, and nothing that exists is ever overwritten.
+
+Only `cl gui reset` removes an existing one, after a typed word: it is moved out of the way when the new one is ready,
+and deleted only once the new one has its name; whatever fails before that puts it back.
+
+Neither command needs to be told where the GUI is: see gui_record.py.
 """
+import collections
+import contextlib
 import os
 import shlex
 import shutil
+import signal
 import stat
 import sys
 import tempfile
 
 import cryptoluggage
-from cryptoluggage.luggage import (_occupied_for_a_new_file, _rollback_detector_path_for, public_luggage_id,
-                                   publish_new_file)
+from cryptoluggage import gui_record
+from cryptoluggage.luggage import (_SQLITE_SIDE_SUFFIXES, _occupied_for_a_new_file, _rollback_detector_path_for,
+                                   _witness_new_luggage_ids, public_luggage_id, publish_new_file)
 
 # The ways the GUI can be unlocked that a terminal can set up (a browser passkey needs the browser, so it is not one).
 KINDS = (
@@ -45,8 +55,8 @@ def gui_warning(kind: str) -> str:
     """The warning shown before the GUI is set up to be unlocked in the way `kind` ("password": no warning)."""
     if kind == "none":
         return "The GUI will open by itself, with no passphrase.\n" + AUTOMATIC_ACCESS
-    again = ("the GUI cannot be unlocked: set it up again (\"Reset GUI\" on the unlock page copies the command for "
-             "it). Your luggages are not affected.")
+    again = ("the GUI cannot be unlocked: set it up again with `cl gui reset` in a terminal. Your luggages are not "
+             "affected.")
     if kind in ("tpm-machine", "tpm-os"):
         lapse = ("If the TPM is reset or the firmware changes" if kind == "tpm-machine"
                  else "If the TPM is reset or the boot chain (bootloader, Secure Boot) changes")
@@ -58,7 +68,7 @@ def gui_warning(kind: str) -> str:
 
 
 class SetupError(Exception):
-    """The GUI luggage was not set up (or did not open); the message says why. Nothing is left behind."""
+    """The GUI luggage was not set up, reset or opened; the message says why. Nothing new is left behind."""
 
 
 def is_interactive() -> bool:
@@ -68,7 +78,7 @@ def is_interactive() -> bool:
         return False
 
 
-# --- the commands the user is told to run -------------------------------------------------------------------------
+# --- the commands the user is told to type ------------------------------------------------------------------------
 
 def cl_command() -> list:
     """The command words that run the `cl` in use: the `cl` script this process was started with, else this
@@ -79,30 +89,75 @@ def cl_command() -> list:
     return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "cryptoluggage"]
 
 
-def _account_home() -> "str | None":
-    """The home directory the password database gives this account, whatever HOME says; None when there is none."""
-    try:
-        import pwd
-        return pwd.getpwuid(os.getuid()).pw_dir
-    except (ImportError, AttributeError, KeyError, OSError):
-        return None
-
-
 def shell_word(path: str) -> str:
-    """`path` as one quoted shell word. Under the home directory it is written `~/...`, so a command that is shown to
-    any local client (the GUI's public gate state) does not carry the user name.
-
-    The shell the command is pasted into expands `~` with ITS HOME, which is normally the account's home directory.
-    So `~` is only written when this process's HOME is that very directory; otherwise (a server started with another
-    HOME) the path is written in full, or the command could remove and set up another GUI's files."""
-    home = os.path.expanduser("~").rstrip(os.sep)
-    account = _account_home()
-    if home and os.path.isabs(home) and account is not None and home == account.rstrip(os.sep):
-        if path == home:
-            return "~"
-        if path.startswith(home + os.sep):
-            return "~/" + shlex.quote(path[len(home) + 1:].lstrip(os.sep))
+    """`path` as one quoted shell word. Under the account's home directory it is written `~/...` (what a shell of the
+    user expands to that very directory), so that it does not carry the user name: the GUI's public gate state shows it
+    to any local client."""
+    account = (gui_record.account_home() or "").rstrip(os.sep)
+    if account and os.path.isabs(account) and path.startswith(account + os.sep):
+        return "~/" + shlex.quote(path[len(account) + 1:].lstrip(os.sep))
     return shlex.quote(path)
+
+
+def _found_as_plain_cl(program: str) -> bool:
+    """Whether typing `cl` runs `program` in an ordinary terminal of the user. This process cannot see that terminal's
+    PATH (a service's own, or an activated virtual environment's, says nothing about it), so only the places that are
+    on it as a rule count; anywhere else, the full name is shown too."""
+    places = ["/usr/local/bin", "/usr/bin", "/bin"]
+    account = gui_record.account_home()
+    if account:
+        places.insert(0, os.path.join(account, ".local", "bin"))
+    found = shutil.which("cl", path=os.pathsep.join(places))
+    try:
+        return found is not None and os.path.samefile(found, program)
+    except OSError:
+        return False
+
+
+def program_to_type() -> "str | None":
+    """What to type in place of `cl` where plain `cl` is not found (a virtual environment, a source tree): the full
+    program, as shell words. None when plain `cl` is expected to work, or when the name is not text."""
+    command = cl_command()
+    if len(command) == 1 and _found_as_plain_cl(command[0]):
+        return None
+    words = " ".join([shell_word(command[0]), *(shlex.quote(word) for word in command[1:])])
+    return words if words.isprintable() else None
+
+
+def command_to_type(words: str) -> str:
+    """The lines that tell the user to type `cl <words>`."""
+    program = program_to_type()
+    other = "" if program is None else f"\n  (if your terminal does not find cl: {program} {words})"
+    return f"  cl {words}{other}"
+
+
+# --- which GUI luggage --------------------------------------------------------------------------------------------
+
+def record_location(webui_path: str, luggage_id: "str | None") -> None:
+    """Put on record (see gui_record.py) that the GUI uses `webui_path`, with the environment of this process. Never
+    fails: a record that cannot be written is only said."""
+    anchor = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or None
+    try:
+        gui_record.write(_absolute(webui_path), None if anchor is None else _absolute(anchor), luggage_id)
+    except OSError as ex:
+        print(f"Note: where the GUI is could not be put on record ({ex}): `cl gui reset` run from a shell with other "
+              "settings may not find it.", file=sys.stderr)
+
+
+def record_location_unless_another(webui_path: str) -> None:
+    """record_location for a GUI that no server is running yet, which must not displace what is on record about
+    another GUI luggage that is there."""
+    try:
+        record = gui_record.read()
+    except gui_record.RecordError:
+        record = None
+    if record is not None and os.path.lexists(record.webui_path) and not _same_place(record.webui_path, webui_path):
+        return
+    try:
+        luggage_id = public_luggage_id(webui_path) if os.path.isfile(webui_path) else None
+    except Exception:
+        luggage_id = None
+    record_location(webui_path, luggage_id)
 
 
 def _absolute(path: str) -> str:
@@ -110,30 +165,174 @@ def _absolute(path: str) -> str:
     return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
 
 
-def _printable(command: str) -> "str | None":
-    """None for a command that is not text (it cannot be put in a reply)."""
+def _same_place(one: str, other: str) -> bool:
+    """Whether two paths name the same directory entry (links to a directory on the way are followed, a link as the
+    file itself is not)."""
+    def place(path):
+        return os.path.realpath(os.path.dirname(_absolute(path))), os.path.basename(path)
+    return place(one) == place(other)
+
+
+def _shown(path: str) -> str:
+    """`path` as it can be printed: nothing in it may steer the terminal."""
+    return path if path.isprintable() else ascii(path)
+
+
+def _really(path: str) -> "str | None":
+    """Where `path` leads, when a link on the way makes that another name."""
+    real = os.path.realpath(path)
+    return None if real == os.path.normpath(path) else real
+
+
+Found = collections.namedtuple("Found", ("path", "identity", "luggage_id", "problem"))
+Found.__doc__ = """What examine() saw at `path`: identity is (device, inode); problem is None for a file that is a
+Luggage of this user's, else why `cl gui reset` does not remove it."""
+
+
+def examine(path: str) -> "Found | None":
+    """What is at `path` (None: nothing). Only a regular file, never one reached through a link as the last step, is
+    read. A GUI luggage cannot be told from another Luggage without unlocking it: what makes it one is its place."""
+    def found(problem, info=None, luggage_id=None):
+        return Found(path, None if info is None else (info.st_dev, info.st_ino), luggage_id, problem)
     try:
-        command.encode("utf-8")
-    except UnicodeEncodeError:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    return command
+    except OSError as ex:
+        return found(f"cannot be looked at ({ex.strerror or ex})")
+    if stat.S_ISLNK(info.st_mode):
+        return found("is a symbolic link", info)
+    if not stat.S_ISREG(info.st_mode):
+        return found("is not a regular file", info)
+    try:
+        if info.st_uid != os.getuid() or os.stat(os.path.dirname(path)).st_uid != os.getuid():
+            return found("belongs to another user, or its directory does", info)
+        luggage_id = public_luggage_id(path)
+    except Exception as ex:
+        return found(f"cannot be read as a Luggage ({type(ex).__name__}: {ex})", info)
+    return found(None, info, luggage_id)
 
 
-def setup_command(webui_path: str) -> "str | None":
-    """The command that sets up the web UI luggage at `webui_path` (<config home>/cryptoluggage/webui.lug). It names the
-    configuration home, which the user's shell may not share with the server: the luggage and the machine's local
-    records for it (the TPM keyslot's among them) must be where the server looks."""
-    config_home = os.path.dirname(os.path.dirname(_absolute(webui_path)))
-    program, *rest = cl_command()
-    words = [shell_word(program), *(shlex.quote(word) for word in rest), "gui", "setup", "--config-home",
-             shell_word(config_home)]
-    return _printable(" ".join(words))
+class Place:
+    """One path the GUI luggage may be at: why (`said`), and the record when it is the one the record names."""
+
+    def __init__(self, path, said, record=None, explicit=False, shell_default=False):
+        self.path, self.said, self.record = path, [said], record
+        self.explicit, self.shell_default = explicit, shell_default
+
+    def describe(self) -> str:
+        found = examine(self.path)
+        if found is None:
+            state = "there is no file there"
+        elif found.problem is not None:
+            state = f"what is there {found.problem}"
+        else:
+            state = "a GUI setup is there"
+            if _replaced(self.record, found):
+                state += ", not the one that was recorded"
+        real = _really(self.path)
+        return (f"{_shown(self.path)}" + ("" if real is None else f"\n       (which is really {_shown(real)})")
+                + f"\n       {'; '.join(self.said)}: {state}")
 
 
-def reset_command(webui_path: str) -> "str | None":
-    """The one line that removes the web UI luggage at `webui_path` and sets up a new one."""
-    setup = setup_command(webui_path)
-    return None if setup is None else _printable(f"rm -- {shell_word(_absolute(webui_path))} && {setup}")
+def _replaced(record, found) -> bool:
+    return bool(record is not None and found is not None and found.problem is None and record.luggage_id is not None
+                and record.luggage_id != found.luggage_id)
+
+
+def find_places(config_home: "str | None" = None) -> tuple:
+    """Where the GUI luggage that `cl gui setup` or `cl gui reset` is about may be: (places, why). With `why` None there
+    is one place; otherwise it says why the user must say which of `places` is meant. Nothing is guessed.
+
+    The places are the one on record (see gui_record.py) and this shell's own default; without a usable record, also
+    the account's default. `config_home` (--config-home) names the place by itself."""
+    from cryptoluggage import web
+    try:
+        record, unusable = gui_record.read(), None
+    except gui_record.RecordError as ex:
+        record, unusable = None, str(ex)
+    if config_home is not None:
+        path = os.path.join(os.path.abspath(os.path.expanduser(config_home)), "cryptoluggage", "webui.lug")
+        web._migrate_old_name(path)
+        named = record if record is not None and _same_place(record.webui_path, path) else None
+        return [Place(path, "named by --config-home", named, explicit=True)], None
+    if unusable is not None:
+        print(f"Note: the record of where the GUI is cannot be used: {_shown(unusable)}.")
+    default = _absolute(web.default_webui_path())
+    web._migrate_old_name(default)
+    places = []
+
+    def add(path, said, **kwargs):
+        for place in places:
+            if _same_place(place.path, path):
+                place.said.append(said)
+                place.shell_default = place.shell_default or kwargs.get("shell_default", False)
+                return place
+        places.append(Place(path, said, **kwargs))
+        return places[-1]
+
+    if record is not None:
+        add(record.webui_path, "on record as the GUI that last ran or was set up", record=record)
+    add(default, "this shell's default", shell_default=True)
+    account = gui_record.account_home()
+    if record is None and account:
+        other = os.path.join(account, ".config", "cryptoluggage", "webui.lug")
+        if os.path.lexists(other):
+            add(other, "your account's default")
+    if len(places) == 1:
+        return places, None
+    if unusable is not None:
+        return places, "Which GUI is meant cannot be told without the record."
+    if record is None:
+        there = [place for place in places if os.path.lexists(place.path)]
+        if len(there) > 1:
+            return places, "There is more than one GUI setup, and no record of which one the GUI uses."
+        return there or [place for place in places if place.shell_default], None
+    recorded = examine(record.webui_path)
+    if recorded is None:
+        return places, "The record may be out of date: there is no file where it says the GUI is."
+    if _replaced(record, recorded):
+        return places, "The record is out of date: the file where it says the GUI is has been replaced since."
+    if os.path.lexists(default):
+        return places, "The GUI on record and this shell's default are two different GUI setups."
+    return places[:1], None
+
+
+def _choose_place(places: list, why: "str | None") -> Place:
+    from cryptoluggage.__main__ import _ask_line
+    if why is None:
+        return places[0]
+    print(why)
+    for number, place in enumerate(places, 1):
+        print(f"  {number}  {place.describe()}")
+    answer = _ask_line("Which one", note="its number; empty cancels").strip()
+    if answer.isdigit() and 1 <= int(answer) <= len(places):
+        return places[int(answer) - 1]
+    raise SetupError("Cancelled." if not answer else f"Not one of the choices: {answer!r}.")
+
+
+@contextlib.contextmanager
+def _environment_of(place: Place):
+    """The settings the GUI at `place` runs with, as far as they matter here: the machine's local records about its
+    luggage (the TPM keyslot's among them) must be where that `cl gui` looks."""
+    names = ("XDG_CONFIG_HOME", "CRYPTOLUGGAGE_ANCHOR_DIR")
+    before = {name: os.environ.get(name) for name in names}
+
+    def put(name, value):
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    try:
+        put("XDG_CONFIG_HOME", os.path.dirname(os.path.dirname(place.path)))
+        if place.record is not None:
+            put("CRYPTOLUGGAGE_ANCHOR_DIR", place.record.anchor_dir)
+        elif not (place.explicit or place.shell_default):
+            put("CRYPTOLUGGAGE_ANCHOR_DIR", None)
+        yield
+    finally:
+        for name, value in before.items():
+            put(name, value)
 
 
 # --- creation -----------------------------------------------------------------------------------------------------
@@ -249,7 +448,8 @@ def _confirm_automatic() -> None:
 
 
 def _make_with_passphrase(draft: str, passphrase: bytearray, ids: list) -> None:
-    cryptoluggage.Luggage.create_new(path=draft, passphrase=bytearray(passphrase)).close()
+    with _witness_new_luggage_ids(ids):         # known before the file exists: nothing of it can be left unrecorded
+        cryptoluggage.Luggage.create_new(path=draft, passphrase=bytearray(passphrase)).close()
     ids.append(public_luggage_id(draft))
     cryptoluggage.Luggage(path=draft, passphrase=bytearray(passphrase), try_fido2=False, try_tpm=False).close()
 
@@ -289,16 +489,109 @@ def _make_draft(draft: str, kind: str, ids: list) -> None:
         raise SetupError(f"Unknown way to unlock: {kind!r}.")
 
 
-def create_gui_luggage(path: str, record=None) -> Created:
-    """Ask how the GUI is to be unlocked and make its luggage at `path`, which must be free. Needs a terminal. On any
-    failure, a Ctrl+C included, nothing is left behind and nothing that existed is touched.
+def _refuse_changed(path: str, old: Found, name: str = None) -> None:
+    """SetupError unless `path` still holds the very file `old` describes. `name`: what to call it."""
+    now = examine(path)
+    if now is None or now.problem is not None or (now.identity, now.luggage_id) != (old.identity, old.luggage_id):
+        raise SetupError(f"{_shown(name or path)} changed meanwhile: it is not the file that was there when you were "
+                         "asked.")
+
+
+def _refuse_side_files(path: str) -> None:
+    for suffix in _SQLITE_SIDE_SUFFIXES:
+        if os.path.lexists(path + suffix):
+            # sqlite would apply it to the new file; it is not ours to delete.
+            raise SetupError(f"{_shown(path + suffix)} is there: the GUI may be writing to its setup right now (lock "
+                             "it and try again), or it is left over from a crash (then remove it yourself, after "
+                             "making sure nothing uses it).")
+
+
+def _put_back(aside: str, path: str) -> bool:
+    """Give what was moved to `aside` its name `path` again, never replacing anything. False when that cannot be done."""
+    try:
+        mode = os.lstat(aside).st_mode
+        if stat.S_ISLNK(mode):
+            os.symlink(os.readlink(aside), path)
+        elif stat.S_ISREG(mode):
+            publish_new_file(aside, path)
+        else:
+            return False
+    except OSError:
+        return False
+    with contextlib.suppress(OSError):
+        os.remove(aside)
+    return True
+
+
+@contextlib.contextmanager
+def _uninterrupted():
+    """A second Ctrl+C must not cut a clean-up short."""
+    previous = None
+    try:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:                  # not the main thread
+        pass
+    try:
+        yield
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
+
+
+def _roll_back(path, created, ids, made, staging, aside) -> None:
+    """After a failed or interrupted creation: remove what it made, and put a moved-away old GUI luggage back."""
+    if aside is not None and not os.path.lexists(aside) and created is not None:
+        now = examine(path)
+        if now is not None and (now.problem is not None or now.luggage_id == created.luggage_id):
+            # Interrupted just after the old one was deleted: the new one stays. Also when it cannot be read just now
+            # (a server may be writing to it): never end up with neither.
+            _remove_staging(staging)
+            return
+    kept = None
+    if created is not None:
+        try:
+            created.undo()                      # removes `path` only if it is the luggage made here
+        except OSError as ex:
+            kept = created.luggage_id           # still there: its local records stay with it
+            print(f"Could not remove {path} ({ex.strerror or ex}): delete it by hand.")
+    stranded = aside is not None and os.path.lexists(aside) and not _put_back(aside, path)
+    for luggage_id in set(ids) - {kept}:
+        _forget_local_state(luggage_id)
+    if stranded:                                # its directory must stay: remove only the new one's draft
+        draft = os.path.join(staging, os.path.basename(path))
+        for suffix in ("",) + _SQLITE_SIDE_SUFFIXES:
+            with contextlib.suppress(OSError):
+                os.remove(draft + suffix)
+        print(f"YOUR OLD GUI SETUP COULD NOT BE PUT BACK. It is kept, unchanged, at:\n  {_shown(aside)}\n"
+              f"Move it back to {_shown(path)} yourself, after looking at what is there now.")
+    elif staging is not None:
+        _remove_staging(staging)
+    _remove_empty(made)
+
+
+def create_gui_luggage(path: str, record=None, replacing: "Found | None" = None) -> Created:
+    """Ask how the GUI is to be unlocked and make its luggage at `path`. Needs a terminal. On any failure, a Ctrl+C
+    included, nothing new is left behind and what existed is as it was.
+
+    Without `replacing`, `path` must be free. With it (`cl gui reset`, after its confirmation), `path` must hold the
+    file `replacing` describes: that one stays where it is until the new one is ready, is then moved out of the way, and
+    is deleted only once the new one has the name. Nothing is ever written over.
 
     :param record: given the Created BEFORE the luggage can be at `path`, so that whoever may still have to undo it
-        (a Ctrl+C just as it is published or returned) can: its undo() does nothing to any other file."""
-    path = os.path.abspath(path)
-    _refuse_occupied(path)
+        (a Ctrl+C just as it is published or returned) can: its undo() does nothing to any other file. Not to be
+        undone when `replacing`: the old one may be gone by then."""
+    path = os.path.abspath(path) if replacing is None else replacing.path
+
+    def refuse_unexpected():
+        if replacing is None:
+            _refuse_occupied(path)
+        else:
+            _refuse_side_files(path)            # first: with a journal there the file may not even be readable
+            _refuse_changed(path, replacing)
+
+    refuse_unexpected()
     directory = os.path.dirname(path)
-    made, ids, staging, created = [], [], None, None
+    made, ids, staging, created, aside = [], [], None, None, None
     try:
         made = _make_directories(directory)
         info = os.stat(directory)
@@ -316,26 +609,26 @@ def create_gui_luggage(path: str, record=None) -> Created:
         finally:
             os.umask(old_umask)
         os.chmod(draft, 0o600)
-        _refuse_occupied(path)
+        refuse_unexpected()
         created = Created(path, ids[-1], made)       # on record before the file can be at `path`
         if record is not None:
             record(created)
+        if replacing is not None:
+            aside = os.path.join(staging, "previous-webui.lug")
+            os.rename(path, aside)                   # whatever is there at this instant: looked at before anything else
+            _refuse_changed(aside, replacing, name=path)
+            _refuse_occupied(path)
         publish_new(draft, path)
-        _remove_staging(staging)
-    except BaseException:
-        if staging is not None:
+        if aside is None:
             _remove_staging(staging)
-        kept = None
-        if created is not None:
-            try:
-                created.undo()                      # removes `path` only if it is the luggage made here
-            except OSError as ex:
-                kept = created.luggage_id           # still there: its local records stay with it
-                print(f"Could not remove {path} ({ex.strerror or ex}): delete it by hand.")
-        for luggage_id in set(ids) - {kept}:
-            _forget_local_state(luggage_id)
-        _remove_empty(made)
+        else:
+            os.remove(aside)                         # only now, with the new one in place, the old one goes
+    except BaseException:
+        with _uninterrupted():
+            _roll_back(path, created, ids, made, staging, aside)
         raise
+    if aside is not None:
+        _remove_staging(staging)
     return created
 
 
@@ -372,15 +665,41 @@ def check_gui_opens(path: str) -> str:
     return f"Kept the GUI's setup at {path} (checked: it opens)."
 
 
-def set_up_new(path: str) -> bool:
-    """create_gui_luggage for the command line: prints the outcome, returns whether the GUI is set up now."""
+def _say_what_is_left(path: str, old: Found, new_id: "str | None") -> bool:
+    """After a reset that did not end normally: what is at `path` now. True when it is the new setup."""
+    now = examine(path)
+    if now is not None and new_id is not None and now.luggage_id == new_id:
+        print(f"The NEW GUI setup is in place: {_shown(path)}. The old one has been removed.")
+        return True
+    same_file = now is not None and now.identity == old.identity
+    if now is not None and (
+            (same_file and (now.problem is not None or old.luggage_id is None))      # (or cannot be read just now)
+            or (now.problem is None and old.luggage_id is not None and now.luggage_id == old.luggage_id)):
+        print(f"Your old GUI setup is still in place, unchanged: {_shown(path)}")
+    elif now is None:
+        print(f"There is NO GUI setup at {_shown(path)} now.")
+    else:
+        print(f"What is at {_shown(path)} now is not what this reset started with; it was left as it is.")
+    return False
+
+
+def set_up_new(path: str, replacing: "Found | None" = None) -> bool:
+    """create_gui_luggage for the command line: prints the outcome, returns whether the new GUI is set up now."""
     records = []
+    done = "set up" if replacing is None else "reset"
+
+    def left() -> bool:
+        return replacing is not None and _say_what_is_left(
+            replacing.path, replacing, records[-1].luggage_id if records else None)
     try:
-        create_gui_luggage(path, record=records.append)
+        create_gui_luggage(path, record=records.append, replacing=replacing)
     except SetupError as ex:
-        print(f"The GUI was NOT set up. {ex}")
-        return False
+        print(f"The GUI was NOT {done}. {ex}")
+        return left()
     except (KeyboardInterrupt, EOFError):
+        if replacing is not None:
+            print("\nInterrupted.")
+            return left()
         try:
             for created in records:                 # also an interruption on the way out of the creation
                 created.undo()
@@ -389,15 +708,21 @@ def set_up_new(path: str) -> bool:
             return False
         print("\nThe GUI was NOT set up (interrupted).")
         return False
-    print(f"The GUI is set up: {path}")
+    except Exception as ex:
+        if replacing is None:
+            raise
+        print(f"The GUI reset failed: {type(ex).__name__}: {ex}")
+        return left()
+    print(f"The GUI is set up: {_shown(path)}")
     return True
 
 
-USAGE = "Usage: cl gui setup [--config-home <directory>]"
+SETUP_USAGE = "Usage: cl gui setup [--config-home <directory>]"
+RESET_USAGE = "Usage: cl gui reset [--config-home <directory>]"
 
 
-def main(argv) -> int:
-    """`cl gui setup`."""
+def _config_home_argument(argv, usage: str) -> tuple:
+    """(exit status or None, the --config-home given or None)."""
     config_home = None
     arguments = list(argv)
     while arguments:
@@ -407,29 +732,124 @@ def main(argv) -> int:
         elif word.startswith("--config-home="):
             config_home = word.split("=", 1)[1]
         else:
-            print(f"Unknown argument {word!r}. {USAGE}")
-            return 2
-    if config_home is not None:
+            print(f"Unknown argument {word!r}. {usage}")
+            return 2, None
         if not config_home:
-            print(f"--config-home needs a directory. {USAGE}")
-            return 2
-        # also where this machine's local records about the luggage go, as for the `cl gui` that will use it
-        os.environ["XDG_CONFIG_HOME"] = os.path.abspath(os.path.expanduser(config_home))
-    from cryptoluggage import web
-    path = web.default_webui_path()
-    web._migrate_old_name(path)
-    if os.path.lexists(path):
-        print(f"The GUI is set up already ({path}); it is never overwritten. To set it up anew, remove it and set "
-              f"it up in one go:\n  {reset_command(path)}")
-        return 1
-    if not is_interactive():
-        print("cl gui setup asks how the GUI is to be unlocked, so it must be run in a terminal.")
-        return 1
-    if not set_up_new(path):
-        return 1
+            print(f"--config-home needs a directory. {usage}")
+            return 2, None
+    return None, config_home
+
+
+def _finish(place: Place) -> None:
+    """What follows a new GUI setup at `place` (called in its environment)."""
+    try:
+        luggage_id = public_luggage_id(place.path)
+    except Exception:
+        luggage_id = None
+    record_location(place.path, luggage_id)
     print("A running `cl gui` uses it at once: reload its page. Otherwise start `cl gui`.")
+
+
+def _print_service_hint() -> None:
     from cryptoluggage import tray_service
     hint = tray_service.restart_hint()
     if hint:
         print(hint)
+
+
+def main(argv) -> int:
+    """`cl gui setup`."""
+    status, config_home = _config_home_argument(argv, SETUP_USAGE)
+    if status is not None:
+        return status
+    if not is_interactive():
+        print("cl gui setup asks how the GUI is to be unlocked, so it must be run in a terminal.")
+        return 1
+
+    def already(places):
+        where = "".join(f"\n  {_shown(place.path)}" for place in places)
+        option = "" if config_home is None else f" --config-home {shlex.quote(config_home)}"
+        print(f"The GUI is set up already; it is never overwritten:{where}\nTo set it up anew, type:\n"
+              + command_to_type("gui reset" + option))
+        return 1
+    try:
+        places, why = find_places(config_home)
+        if all(os.path.lexists(place.path) for place in places):
+            return already(places)
+        place = _choose_place(places, why)
+        if os.path.lexists(place.path):
+            return already([place])
+    except SetupError as ex:
+        print(f"The GUI was NOT set up. {ex}")
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nThe GUI was NOT set up (interrupted).")
+        return 1
+    with _environment_of(place):
+        print(f"Setting up the GUI at {_shown(place.path)}")
+        if not set_up_new(place.path):
+            return 1
+        _finish(place)
+    _print_service_hint()
+    return 0
+
+
+def _output_is_terminal() -> bool:
+    try:
+        return sys.stdout is not None and sys.stdout.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _confirm_reset(old: Found, place: Place) -> None:
+    """The exact path of what is about to go, and the typed word."""
+    from cryptoluggage import __main__ as cli
+    print("\ncl gui reset removes this GUI setup and sets up a new one in its place:")
+    print(f"  {_shown(old.path)}")
+    real = _really(old.path)
+    if real is not None:
+        print(f"  (which is really {_shown(real)})")
+    if _replaced(place.record, old):
+        print("  (it is not the file that was recorded there: it has been replaced since)")
+    print("Lost with it: the GUI's list of recent luggages, pins and settings. Your luggages and their keys are not "
+          "affected.\nIt is removed only once the new one is ready.")
+    if cli.prompt_toolkit.prompt(cli._confirm_prompt("RESET")) != "RESET":
+        raise SetupError("Typed text did not match.")
+
+
+def reset_main(argv) -> int:
+    """`cl gui reset`: remove the GUI's setup and set up a new one."""
+    status, config_home = _config_home_argument(argv, RESET_USAGE)
+    if status is not None:
+        return status
+    if not (is_interactive() and _output_is_terminal()):
+        print("cl gui reset removes the GUI's setup only after you type a word to confirm, so it must be run in a "
+              "terminal. Nothing was changed.")
+        return 1
+    try:
+        places, why = find_places(config_home)
+        place = _choose_place(places, why)
+        old = examine(place.path)
+        if old is not None:
+            _refuse_side_files(old.path)        # first: a leftover journal also keeps the file from being read
+        if old is not None and old.problem is not None:
+            print(f"cl gui reset removes nothing here: {_shown(place.path)} {old.problem}.\nIf that is your GUI setup, "
+                  "move it away yourself, then type:\n" + command_to_type("gui setup") + "\nNothing was changed.")
+            return 1
+        if old is None:
+            print(f"There is no GUI setup at {_shown(place.path)}: nothing to remove. Setting one up there.")
+        else:
+            _confirm_reset(old, place)
+    except SetupError as ex:
+        print(f"The GUI was NOT reset. {ex} Nothing was changed.")
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nThe GUI was NOT reset (interrupted). Nothing was changed.")
+        return 1
+    from cryptoluggage.tray_service import _Interruptible
+    with _environment_of(place), _Interruptible():      # a closed terminal also cleans up (and puts the old one back)
+        if not set_up_new(place.path, replacing=old):
+            return 1
+        _finish(place)
+    _print_service_hint()
     return 0

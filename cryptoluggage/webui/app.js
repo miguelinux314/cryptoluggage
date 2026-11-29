@@ -534,49 +534,37 @@ async function resetGui() {
 }
 
 // This page cannot set up the GUI, and resets it only when unlocked: that takes a terminal, because who can write to the
-// disk is the owner. These offer the command for it (`command` comes from the server, which knows the files it uses):
-// `copy` puts it on the clipboard and says so in `note`; when the browser refuses, the note shows it to be selected.
-// `texts`: what to say when copied, when not, and without a command, and a line shown below in every case.
-function commandOffer(command, texts, shown = false) {
-  const note = el('div', { class: 'cmdnote', role: 'status' });
-  const show = (line, withCommand) => note.replaceChildren(
-    ...(line ? [el('div', { text: line })] : []),
-    ...(command && withCommand ? [el('code', { class: 'cmdtext', text: command })] : []),
-    el('div', { text: texts.after }));
-  const copy = async () => {
-    let copied = false;
-    if (command) { try { await navigator.clipboard.writeText(command); copied = true; } catch { /* shown below */ } }
-    show(!command ? texts.missing : copied ? texts.copied : texts.refused, shown || !copied);
-  };
-  if (shown) show(command ? texts.before : texts.missing, true);
-  return { copy, note };
+// disk is the owner. It shows the short command to be TYPED there and puts nothing on the clipboard: whatever served this
+// page (another program on this port could) must not get to put a command into a terminal. The commands are written here,
+// not taken from the server; they find the GUI's files by themselves. `gate.program` is what to type in place of "cl"
+// when the server thinks plain "cl" is not found (a virtual environment).
+const RESET_COMMAND = 'cl gui reset';
+const SETUP_COMMAND = 'cl gui setup';
+const TYPE_THEN_RELOAD = 'Type this in a terminal on this machine, then reload this page:';
+function commandToType(command, gate, after) {
+  const shown = (text) => el('code', { class: 'cmdtext', text });
+  return [el('div', { text: TYPE_THEN_RELOAD }), shown(command),
+    ...(gate.program ? [el('div', { text: 'If your terminal does not find "cl", type this instead:' }),
+      shown(gate.program + command.slice('cl'.length))] : []),
+    el('div', { text: after })];
 }
-const RUN_THEN_RELOAD = 'Run it in a terminal on this machine, then reload this page';
 
-// "Reset GUI" on the locked screen: the command removes the GUI's setup and sets up a new one.
-function resetByCommand(command) {
-  return commandOffer(command, {
-    copied: `Command copied. ${RUN_THEN_RELOAD}: it sets the GUI up anew.`,
-    refused: `The command could not be copied: select it below. ${RUN_THEN_RELOAD}: it sets the GUI up anew.`,
-    missing: 'To set the GUI up anew, remove its file (webui.lug, in the cryptoluggage configuration directory) and run "cl gui setup" in a terminal on this machine, then reload this page.',
-    after: "It removes the GUI's setup only (recent luggages, pins, settings): your luggages and their keys are not affected.",
-  });
+// "Reset GUI" on the locked screen: shows (and hides again) the command that removes the GUI's setup and sets up a new one.
+function resetByCommand(gate) {
+  const note = el('div', { class: 'cmdnote', role: 'status' });
+  const toggle = () => note.replaceChildren(...(note.childNodes.length ? [] : commandToType(RESET_COMMAND, gate,
+    "It removes the GUI's setup only (recent luggages, pins, settings): your luggages and their keys are not affected. It asks before it removes anything.")));
+  return { toggle, note };
 }
 
 // There is no GUI luggage: the page can only say how to make one in a terminal. It stays locked.
 function showNoGui(gate, message) {
-  const offer = commandOffer(gate.setup_command, {
-    before: `${RUN_THEN_RELOAD}:`,
-    copied: `Command copied. ${RUN_THEN_RELOAD}.`,
-    refused: `The command could not be copied: select it below. ${RUN_THEN_RELOAD}.`,
-    missing: 'Run "cl gui setup" in a terminal on this machine, then reload this page.',
-    after: 'It asks how the GUI is to be unlocked.',
-  }, true);
-  const copy = gate.setup_command ? el('button', { class: 'linkbtn resetlink', 'data-footer': '1', text: 'Copy the command', onclick: offer.copy }) : null;
+  const note = el('div', { class: 'cmdnote', role: 'status' },
+    ...commandToType(SETUP_COMMAND, gate, 'It asks how the GUI is to be unlocked.'));
   render(el('div', { class: 'front' }, logoBlock(
     el('div', { class: 'frametitle', text: 'The GUI is not set up' }),
     el('div', { class: 'framehint', text: 'It is set up from a terminal on this machine; this page cannot do it.' }),
-    el('div', { class: 'error' }, message || ''), offer.note, copy)));
+    el('div', { class: 'error' }, message || ''), note)));
 }
 
 // The gate: unlocking the web UI luggage (the server's own config), or saying how to set it up when there is none.
@@ -609,7 +597,7 @@ async function showGate(message) {
 // The GUI's unlock screen (see unlockMethodsView): its ways come from the GUI luggage, "Reset GUI" (a link: see
 // resetByCommand) sits at the bottom, whatever those ways are, none included.
 function showUnlockChoices(gate, mgr, message) {
-  const reset = resetByCommand(gate.reset_command);
+  const reset = resetByCommand(gate);
   unlockMethodsView({
     title: 'Unlock GUI', info: mgr, message,
     notice: gate.session_active ? 'A session is already active; it must be locked or expire first.' : '',
@@ -620,7 +608,7 @@ function showUnlockChoices(gate, mgr, message) {
       await showGate(err.message);
       return true;
     },
-    bottom: { text: 'Reset GUI', title: 'Copy the command that removes the GUI setup', onclick: reset.copy, link: true, note: reset.note },
+    bottom: { text: 'Reset GUI', title: 'Show the command that resets the GUI', onclick: reset.toggle, link: true, note: reset.note },
   });
 }
 

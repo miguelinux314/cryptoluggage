@@ -5470,16 +5470,21 @@ def __main__():
     if argv and argv[0] == "gui":            # the browser interface (cryptoluggage/web.py)
         if any(a in cli_groups.HELP_FLAGS for a in argv[1:]):
             _BOX_PRELUDE = _logo_above_box
-            if argv[1] == "setup":
+            if argv[1] in ("setup", "reset"):
+                where = ("Not needed: only to name the GUI's configuration directory by hand. Without it the GUI in "
+                         "use is found by itself, also from a shell with other settings.")
                 _print_command_help_box(
-                    "cl gui setup [--config-home <directory>]",
-                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites.",
-                    [("--config-home", "The configuration directory to use instead of XDG_CONFIG_HOME or ~/.config.")])
+                    f"cl gui {argv[1]} [--config-home <directory>]",
+                    "Set up the web interface: choose, in this terminal, how it will be unlocked. Never overwrites."
+                    if argv[1] == "setup" else
+                    "Remove the web interface's setup and set up a new one, from any directory. Shows what it "
+                    "removes and asks for the word RESET; needs a terminal. Your luggages are not affected.",
+                    [("--config-home", where)])
                 sys.exit(0)
             _print_command_help_box(
                 "cl gui [--no-browser] [--no-tray] [--no-idle-exit] [<luggage_path>]",
                 "Open the web interface in your browser. The first time, it is set up here in the terminal "
-                "(also: cl gui setup).",
+                "(also: cl gui setup; to start over: cl gui reset).",
                 [("<luggage_path>", "A luggage to offer on the unlock page."),
                  ("--no-idle-exit", "Do not stop after 30 minutes without use (the tray service does this)."),
                  ("--no-browser", "Only print the address; do not open the browser."),

@@ -26,7 +26,7 @@ passphrase" the typed word `OPEN`; for a security key the touch is the confirmat
 interrupted leaves nothing behind, and an existing set-up is never overwritten. Without a terminal (under a service,
 say) `cl gui` prints what to run and exits with status 78.
 
-A page opened while there is no set-up stays locked: it only shows the command to run in a terminal.
+A page opened while there is no set-up stays locked: it only shows the command to type in a terminal, `cl gui setup`.
 
 ```cl-example
 $ cl gui setup -h
@@ -58,15 +58,31 @@ Resetting deletes only the GUI's own set-up (recent luggages, pins, settings). Y
 affected.
 
 - **While the GUI is unlocked**, **Reset GUI** deletes the set-up and ends the session. The server accepts this only from
-  the unlocked page. Then set it up again in a terminal.
-- **While it is locked** (a forgotten passphrase, a lost key, a damaged file), the server resets nothing for anybody.
-  Being able to write to the disk is what shows that it is you: **Reset GUI** is a link that copies a one-line command,
-  which removes the file this server uses and sets up a new one. It has the form
-  `rm -- ~/.config/cryptoluggage/webui.lug && <cl> gui setup --config-home ~/.config` (with the paths written in full
-  when the server runs with a `HOME` other than your account's home directory). Paste it into a terminal on the
-  machine, answer the questions, then reload the page. A running `cl gui` uses the new set-up at once: no restart, and
-  nothing of the old one (a session, the waiting time after wrong attempts) carries over. If the browser refuses the
-  clipboard, the page shows the command so you can select it.
+  the unlocked page. Then set it up again in a terminal with `cl gui setup`.
+- **While it is locked** (a forgotten passphrase, a lost key), the server resets nothing for anybody. Being able to type
+  in a terminal on the machine is what shows that it is you: **Reset GUI** is a link that shows the command to **type**
+  there, `cl gui reset`. The page copies nothing: do not paste into your terminal what a web page gives you. If plain
+  `cl` may not be found (cryptoluggage installed in a virtual environment), the page also shows the program's full name
+  to type instead. Answer the questions, then reload the page. A running `cl gui` or the background service uses the new
+  set-up at once: no restart, and nothing of the old one (a session, the waiting time after wrong attempts) carries over.
+
+```cl-example
+$ cl gui reset -h
+```
+
+You can type `cl gui reset` from **any directory and any terminal** of your user, also one whose `XDG_CONFIG_HOME`,
+`HOME` or virtual environment differ from the server's. You give no path and set no variable: `cl gui` keeps a note of
+the file it uses, in `.config/cryptoluggage/gui-location.json` in your account's home directory, and `cl gui reset` and
+`cl gui setup` read it.
+
+- It needs a terminal, shows the **exact path** of what it is about to remove, and asks for the word `RESET`.
+- If the noted set-up and the one your shell would use by itself are two different ones, or the note is out of date
+  (no file there, or another file than before), it lists the full paths and you choose. It does not guess.
+- The old set-up is removed **only once the new one is ready**. If you cancel, or the new one cannot be made, the old one
+  is still in place, and the command says so.
+- It removes only a regular file of yours that reads as a luggage. A symbolic link, or a file too damaged to read as a
+  luggage, is left alone: if it is your broken set-up, move it away yourself, then run `cl gui setup`.
+- `--config-home <directory>` names the configuration directory by hand instead.
 
 ## Passkeys
 

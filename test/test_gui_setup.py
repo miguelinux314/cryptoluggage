@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Setting up the GUI in the terminal (cryptoluggage/gui_setup.py): `cl gui setup`, the first `cl gui`, and the command
-the locked page offers.
+"""Setting up the GUI in the terminal (cryptoluggage/gui_setup.py): `cl gui setup`, the first `cl gui`, and what the
+user is told to type. `cl gui reset` is in test_gui_reset.py.
 
 The terminal is played by patched prompts, the security key by test/fake_fido2.py and the TPM by test/fake_tpm2: no
-real hardware. Every command line that is run here, by a real shell, is checked to name files of a scratch directory
-only.
+real hardware.
 """
 import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import contextlib
@@ -30,7 +29,6 @@ from fake_fido2 import FakeCtap2Device
 from cryptoluggage import Luggage, gui_setup, web
 from cryptoluggage.fido2_keyslot import Fido2Factor
 
-REAL_ACCOUNT_HOME = getattr(gui_setup, "_account_home", None)
 PASS = "a gui passphrase 1 two three"
 PIN = "1234"
 
@@ -69,7 +67,9 @@ class SetupBase(test_tpmd.FakeTpmTestCase):
         self.path = os.path.join(self.config, "cryptoluggage", "webui.lug")
         self.anchor = os.path.join(self.dir, "anchor")
         os.makedirs(os.path.join(self.dir, "run"), mode=0o700)
+        self.account = os.path.join(self.dir, "account")          # where the record of the GUI's place goes
         env = unittest.mock.patch.dict(os.environ, {
+            "CRYPTOLUGGAGE_TEST_ACCOUNT_HOME": self.account,
             "XDG_CONFIG_HOME": self.config, "CRYPTOLUGGAGE_ANCHOR_DIR": self.anchor,
             "CRYPTOLUGGAGE_RUNTIME_DIR": os.path.join(self.dir, "run"), "CRYPTOLUGGAGE_NO_TPM": ""})
         env.start()
@@ -430,153 +430,76 @@ class TestNothingIsOverwritten(SetupBase):
         self.assert_private_and_alone()
 
 
-class TestCommands(unittest.TestCase):
-    """The commands shown to the user. They are run here by a real shell, with a stand-in for `cl`, only ever on files
-    of a scratch directory."""
-
-    NASTY = ["plain", "with space", "it's", 'say "hi"', "$HOME", "$(touch pwned)", "`touch pwned`", "a;touch pwned",
-             "a && touch pwned", "back\\slash", "star*", "-rf", "~", "#x", "né"]
+class TestTheProgramToType(unittest.TestCase):
+    """What the page and the messages show in place of plain `cl` where that would not be found."""
 
     def setUp(self):
-        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-rm-"))
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="cl-type-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.home = os.path.join(self.dir, "home of 'us' $x")
-        self.cwd = os.path.join(self.dir, "elsewhere")
-        os.makedirs(os.path.join(self.home, "my bin's"))
-        os.makedirs(self.cwd)
-        # stands for `cl`: notes the words it is given
-        self.cl = os.path.join(self.home, "my bin's", "cl")
-        self.log = os.path.join(self.dir, "argv")
-        with open(self.cl, "w") as handle:
-            handle.write(f"#!/bin/sh\nfor word in \"$@\"; do printf '%s\\0' \"$word\"; done > {shlex.quote(self.log)}\n")
-        os.chmod(self.cl, 0o755)
-        env = unittest.mock.patch.dict(os.environ, {"HOME": self.home})
+        self.home = os.path.join(self.dir, "home")
+        env = unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TEST_ACCOUNT_HOME": self.home})
         env.start()
         self.addCleanup(env.stop)
-        # the scratch HOME stands for the account's home directory too (test_..._another_home changes that)
-        account = unittest.mock.patch.object(gui_setup, "_account_home", return_value=self.home, create=True)
-        self.account_home = account.start()
-        self.addCleanup(account.stop)
-        started = unittest.mock.patch.object(sys, "argv", [self.cl, "gui"])
-        started.start()
-        self.addCleanup(started.stop)
 
-    def run_shell(self, command, target):
-        self.assertNotIn("\n", command)
-        words = shlex.split(command)
-        self.assertEqual(words[:2], ["rm", "--"], command)
-        self.assertEqual(words[3], "&&", command)                                # one file and no more
-        self.assertEqual(os.path.expanduser(words[2]), target, command)
-        self.assertTrue(target.startswith(self.dir + os.sep), command)           # checked before it is run
-        done = subprocess.run(["/bin/sh", "-c", command], cwd=self.cwd, env={"HOME": self.home, "PATH": os.defpath},
-                              capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, (command, done.stderr))
-        self.assertEqual(os.listdir(self.cwd), [], command)                      # nothing else was run
-        with open(self.log, "rb") as handle:
-            return [word.decode() for word in handle.read().split(b"\0")[:-1]]
+    def make_cl(self, *parts):
+        path = os.path.join(self.dir, *parts, "cl")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
 
-    def check(self, base):
-        for name in self.NASTY:
-            with self.subTest(base=base, name=name):
-                config = os.path.join(base, name)
-                directory = os.path.join(config, "cryptoluggage")
-                os.makedirs(directory)
-                path, keep = os.path.join(directory, "webui.lug"), os.path.join(directory, "keep.lug")
-                for each in (path, keep):
-                    open(each, "w").close()
-                command = gui_setup.reset_command(path)
-                self.assertEqual(self.run_shell(command, path), ["gui", "setup", "--config-home", config])
-                self.assertEqual(os.listdir(directory), ["keep.lug"])
-                self.assertTrue(command.endswith(gui_setup.setup_command(path)), command)
-                yield command
+    def program(self, started):
+        with unittest.mock.patch.object(sys, "argv", [started, "gui"]):
+            return gui_setup.program_to_type()
 
-    def test_under_the_home_directory_without_naming_it(self):
-        for command in self.check(self.home):
-            self.assertTrue(command.startswith("rm -- ~/"), command)
-            self.assertNotIn("home of", command)
+    def test_a_cl_in_a_virtual_environment_is_named_in_full_without_the_user_name(self):
+        cl = self.make_cl("home", "my venv's", "bin")
+        word = self.program(cl)
+        self.assertEqual(shlex.split(word), ["~/my venv's/bin/cl"])
+        self.assertNotIn(self.dir, word)
 
-    def test_a_server_with_another_home_than_the_account_names_the_files_in_full(self):
-        """The pasting shell has its own HOME (the account's): a `~` written for the server's would name other files,
-        another GUI's setup among them."""
-        account = os.path.join(self.dir, "the account's home")
-        self.account_home.return_value = account
-        relative = os.path.join("x", "cryptoluggage", "webui.lug")
-        path, other = os.path.join(self.home, relative), os.path.join(account, relative)
-        for each in (path, other):
-            os.makedirs(os.path.dirname(each))
-            open(each, "w").close()
-        command = gui_setup.reset_command(path)
-        self.assertNotIn("~", command)
-        self.assertEqual(shlex.split(command)[2], path)
-        self.assertTrue(path.startswith(self.dir + os.sep))                      # checked before it is run
-        done = subprocess.run(["/bin/sh", "-c", command], cwd=self.cwd, env={"HOME": account, "PATH": os.defpath},
-                              capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, (command, done.stderr))
-        self.assertEqual((os.path.exists(path), os.path.exists(other)), (False, True))
-        with open(self.log, "rb") as handle:
-            self.assertEqual(handle.read().split(b"\0")[-2].decode(), os.path.join(self.home, "x"))
+    def test_outside_the_home_directory_the_name_is_complete(self):
+        cl = self.make_cl("opt dir")
+        self.assertEqual(shlex.split(self.program(cl)), [cl])
 
-    def test_when_the_account_has_no_known_home_nothing_is_abbreviated(self):
-        self.account_home.return_value = None
-        self.assertEqual(gui_setup.shell_word(os.path.join(self.home, "a")),
-                         shlex.quote(os.path.join(self.home, "a")))
+    def test_plain_cl_where_the_users_own_programs_lead_to_it(self):
+        cl = self.make_cl("home", "venv", "bin")
+        os.makedirs(os.path.join(self.home, ".local", "bin"))
+        os.symlink(cl, os.path.join(self.home, ".local", "bin", "cl"))          # as pipx does
+        self.assertIsNone(self.program(cl))
+        self.assertEqual(gui_setup.command_to_type("gui reset").splitlines()[0], "  cl gui reset")
 
-    def test_the_account_home_comes_from_the_password_database_not_from_HOME(self):
-        import pwd
-        entry = unittest.mock.Mock(pw_dir=self.home + os.sep)                    # a trailing separator is the same
-        with unittest.mock.patch.object(pwd, "getpwuid", return_value=entry) as lookup:
-            self.assertEqual(REAL_ACCOUNT_HOME(), self.home + os.sep)
-        lookup.assert_called_once_with(os.getuid())
-        with unittest.mock.patch.object(pwd, "getpwuid", side_effect=KeyError("no such user")):
-            self.assertIsNone(REAL_ACCOUNT_HOME())
-        self.account_home.return_value = self.home + os.sep
-        self.assertTrue(gui_setup.shell_word(os.path.join(self.home, "a")).startswith("~/"))
+    def test_another_cl_on_those_places_does_not_count(self):
+        other = self.make_cl("home", ".local", "bin")
+        cl = self.make_cl("home", "venv", "bin")
+        self.assertNotEqual(other, cl)
+        self.assertEqual(self.program(cl), "~/venv/bin/cl")
 
-    def test_outside_the_home_directory(self):
-        for command in self.check(os.path.join(self.dir, "x dg")):
-            self.assertTrue(command.startswith("rm -- '"), command)
-
-    def test_the_home_directory_as_configuration_home(self):
-        path = os.path.join(self.home, "cryptoluggage", "webui.lug")
-        self.assertTrue(gui_setup.setup_command(path).endswith("--config-home ~"))
+    def test_a_path_that_is_not_usual_for_a_shell_does_not_count(self):
+        cl = self.make_cl("venv", "bin")
+        with unittest.mock.patch.dict(os.environ, {"PATH": os.path.dirname(cl)}):   # an activated environment
+            self.assertEqual(self.program(cl), cl)
 
     def test_without_a_cl_script_the_interpreter_runs_the_package(self):
-        with unittest.mock.patch.object(sys, "argv", ["/somewhere/pytest"]):
-            self.assertEqual(gui_setup.cl_command()[0], sys.executable)
-            self.assertEqual(gui_setup.cl_command()[-2:], ["-m", "cryptoluggage"])
+        words = shlex.split(self.program("/somewhere/pytest"))
+        self.assertEqual(words[0], sys.executable)
+        self.assertEqual(words[-2:], ["-m", "cryptoluggage"])
 
     def test_the_cl_script_in_use_is_named_even_when_started_by_a_relative_path(self):
-        self.assertEqual(gui_setup.cl_command(), [self.cl])
+        cl = self.make_cl("bin")
         old = os.getcwd()
-        os.chdir(os.path.dirname(self.cl))
+        os.chdir(os.path.dirname(cl))
         try:
             with unittest.mock.patch.object(sys, "argv", ["./cl"]):
-                self.assertEqual(gui_setup.cl_command(), [self.cl])
+                self.assertEqual(gui_setup.cl_command(), [cl])
         finally:
             os.chdir(old)
 
-    def test_a_relative_configuration_directory_is_made_absolute(self):
-        old = os.getcwd()
-        os.chdir(self.dir)
-        try:
-            command = gui_setup.reset_command(os.path.join("re l", "cryptoluggage", "webui.lug"))
-        finally:
-            os.chdir(old)
-        self.assertEqual(shlex.split(command)[2], os.path.join(self.dir, "re l", "cryptoluggage", "webui.lug"))
-        self.assertEqual(shlex.split(command)[-1], os.path.join(self.dir, "re l"))
-
-    def test_a_path_that_is_not_text_gives_no_command(self):
-        path = os.fsdecode(b"/nowhere/\xff/cryptoluggage/webui.lug")
-        self.assertIsNone(gui_setup.reset_command(path))
-        self.assertIsNone(gui_setup.setup_command(path))
-
-    def test_the_server_names_the_file_it_really_uses(self):
-        config = os.path.join(self.dir, "con fig's")
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": config}):
-            app = web.App(port=0, root=self.dir, log=io.StringIO())
-        self.assertEqual(app.webui_path, os.path.join(config, "cryptoluggage", "webui.lug"))
-        self.assertEqual(shlex.split(app.reset_command)[:3], ["rm", "--", app.webui_path])
-        self.assertEqual(shlex.split(app.reset_command)[-3:], ["setup", "--config-home", config])
+    def test_a_program_name_that_is_not_text_is_not_shown(self):
+        for name in (os.fsdecode(b"/no/\xff/cl"), "/no/\x1b[2J/cl"):
+            with unittest.mock.patch.object(gui_setup, "cl_command", return_value=[name]):
+                self.assertIsNone(gui_setup.program_to_type(), ascii(name))
 
 
 class TestGuiSetupCommand(SetupBase):
@@ -604,7 +527,9 @@ class TestGuiSetupCommand(SetupBase):
         before = snapshot(self.config)
         self.assertEqual(self.run_main([]), 1)
         self.assertIn("never overwritten", self.output.getvalue())
-        self.assertIn(gui_setup.reset_command(self.path), self.output.getvalue())
+        self.assertIn("cl gui reset", self.output.getvalue())
+        self.assertIn(self.path, self.output.getvalue())
+        self.assertNotIn("rm ", self.output.getvalue())
         self.assertEqual(snapshot(self.config), before)
 
     def test_bad_arguments(self):
@@ -656,7 +581,7 @@ class TestFirstClGui(SetupBase):
         code, order, errors = self.run_gui(interactive=False)
         self.assertEqual((code, order), (gui_setup.EXIT_NO_GUI, []))
         self.assertIn("not set up", errors)
-        self.assertIn("gui setup --config-home", errors)
+        self.assertIn("cl gui setup", errors)
         self.assert_nothing_left()
 
     def test_a_set_up_that_fails_or_is_cancelled_opens_no_port(self):
@@ -726,40 +651,6 @@ class TestCheckExisting(SetupBase):
         server.luggage_create(self.path, "passkey", passkey=FakeBrowserPasskeys().enrol_payload(), confirm="PASSKEY")
         server._close_luggage()
         self.assertIn("NOT checked", self.check())
-
-
-class TestTheCopiedCommandAgainstARunningServer(tw.Base):
-    """From the locked page's command to the new gate, with the server running all along."""
-
-    def test_remove_and_set_up_anew(self):
-        self.first_run()
-        self.ok("/api/session.lock", {})
-        self.token = None
-        for _ in range(3):                                          # some throttle to leave behind
-            self.clock.t += 60
-            self.assertEqual(self.unlock("wrong")[0], 401)
-        command = self.get("/api/gate/state")[1]["result"]["reset_command"]
-        removal, setup = command.split(" && ")
-        words = shlex.split(removal)
-        self.assertEqual((words[:2], [os.path.expanduser(words[2])]), (["rm", "--"], [self.webui_path]))
-        self.assertTrue(self.webui_path.startswith(self.dir + os.sep))
-        subprocess.run(["/bin/sh", "-c", removal], check=True, timeout=30)
-        state = self.get("/api/gate/state")[1]["result"]
-        self.assertEqual((state["state"], state["retry_after"]), ("no_gui", 0))
-        self.assertTrue(setup.endswith(state["setup_command"].split(" gui setup ")[1]))
-        arguments = shlex.split(setup)
-        arguments = [os.path.expanduser(word) for word in arguments[arguments.index("setup") + 1:]]
-        # the user's shell does not share the server's configuration home
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.dir, "shell")}), \
-                unittest.mock.patch.object(gui_setup, "is_interactive", return_value=True), \
-                unittest.mock.patch("cryptoluggage.__main__.prompt_toolkit.prompt", side_effect=["password"]), \
-                unittest.mock.patch("cryptoluggage.__main__.getpass_bytes",
-                                    side_effect=lambda prompt="": bytearray(PASS.encode())), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(gui_setup.main(arguments), 0)
-        self.assertEqual(self.get("/api/gate/state")[1]["result"]["state"], "locked")
-        self.assertEqual(self.unlock(PASS)[0], 200)
-        self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
 
 
 if __name__ == "__main__":

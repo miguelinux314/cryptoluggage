@@ -1,5 +1,6 @@
 """Run at the start of every Python process the tests start (isolated_env puts this directory first in PYTHONPATH):
-keeps that process off the real security hardware too, see ../hardware_isolation.py."""
+keeps that process off the real security hardware too, see ../hardware_isolation.py, and gives it the tests' scratch
+account home, see ../account_home_isolation.py."""
 import importlib.machinery
 import importlib.util
 import os
@@ -28,5 +29,6 @@ try:
     _run_shadowed_sitecustomize()
 finally:
     # Under its own name, so that a later `import hardware_isolation` gets this same installed module.
-    _load("hardware_isolation", importlib.util.spec_from_file_location(
-        "hardware_isolation", os.path.join(os.path.dirname(_HERE), "hardware_isolation.py"))).install()
+    for _name in ("hardware_isolation", "account_home_isolation"):
+        _load(_name, importlib.util.spec_from_file_location(
+            _name, os.path.join(os.path.dirname(_HERE), _name + ".py"))).install()

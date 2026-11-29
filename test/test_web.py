@@ -270,10 +270,12 @@ class TestGate(Base):
         self.ok("/api/session.lock")
         state = self.get("/api/gate/state", token=None)[1]["result"]
         self.assertNotIn("path", state["webui"])
-        # The one place that names the file is the command of the locked page (see test_gui_setup.py: under the home
-        # directory it says "~", not the home directory).
-        state.pop("reset_command")
-        self.assertNotIn(self.webui_path, json.dumps(state))
+        # Nothing in it names the file: the page shows `cl gui reset`, which finds it by itself. The one path is the
+        # program to type in place of `cl` (under the home directory it says "~", not the home directory).
+        state.pop("program", None)
+        text = json.dumps(state)
+        self.assertNotIn(os.path.dirname(os.path.dirname(self.webui_path)), text)
+        self.assertNotIn("command", text)
 
     def test_gate_state_tells_the_version_before_unlock(self):
         import cryptoluggage
@@ -1170,8 +1172,6 @@ class TestReset(Base):
         self.assertEqual(self.get("/api/browser.list", token=old)[0], 401)             # the session ended with it
         state = self.get("/api/gate/state")[1]["result"]
         self.assertEqual((state["state"], state["session_active"]), ("no_gui", False))
-        self.assertNotIn("reset_command", state)
-        self.assertEqual(state["setup_command"], gui_setup.setup_command(self.webui_path))
         self.first_run("another passphrase for the gui 2")
         self.assertEqual(self.ok("/api/browser.list", verb="GET")["recents"], [])
         self.ok("/api/luggage.open", {"path": luggage, "passphrase": PASS})            # the old session let go of it
@@ -1185,8 +1185,8 @@ class TestReset(Base):
 
 
 class TestRemovalByHand(Base):
-    """The locked page offers a command that removes the web UI luggage and sets up a new one (in the terminal). This
-    same server then serves the new one, with nothing left over from before."""
+    """The web UI luggage is removed and set up anew from a terminal (`cl gui reset`, or by hand). This same server
+    then serves the new one, with nothing left over from before."""
 
     def remove(self):
         os.remove(self.webui_path)
@@ -1199,20 +1199,24 @@ class TestRemovalByHand(Base):
     def state(self):
         return self.get("/api/gate/state", token=None)[1]["result"]
 
-    def test_the_commands_are_given_and_no_client_can_change_them(self):
+    PUBLIC_KEYS = {"state", "version", "session_active", "retry_after", "locked_out"}
+
+    def test_the_gate_state_gives_no_paths_and_no_client_can_change_the_program_it_names(self):
+        program = "~/some venv/bin/cl"
+        self.app.program = program
         state = self.state()
-        self.assertEqual((state["state"], state["setup_command"]), ("no_gui", gui_setup.setup_command(self.webui_path)))
-        self.assertNotIn("reset_command", state)
+        self.assertEqual(state["state"], "no_gui")
+        self.assertEqual(set(state), self.PUBLIC_KEYS | {"program"})
         self.first_run()
         self.ok("/api/session.lock", {})
-        expected = gui_setup.reset_command(self.webui_path)
-        self.assertNotIn("setup_command", self.state())
-        self.assertEqual(self.state()["reset_command"], expected)
-        for path in ("/api/gate/state?path=/etc/passwd&reset_command=x", "/api/gate/state?webui_path=/tmp/x"):
+        self.assertEqual(set(self.state()), self.PUBLIC_KEYS | {"program", "webui"})
+        for path in ("/api/gate/state?path=/etc/passwd&program=x", "/api/gate/state?webui_path=/tmp/x"):
             reply = self.get(path, token=None, headers={"X-Forwarded-Prefix": "/etc"})[1]
-            self.assertEqual(reply["result"]["reset_command"], expected, path)
-        self.post("/api/gate/unlock", {"passphrase": "wrong", "path": "/etc/passwd"}, token=None)
-        self.assertEqual(self.state()["reset_command"], expected)
+            self.assertEqual(reply["result"]["program"], program, path)
+        self.post("/api/gate/unlock", {"passphrase": "wrong", "path": "/etc/passwd", "program": "x"}, token=None)
+        self.assertEqual(self.state()["program"], program)
+        self.app.program = None                                           # plain `cl` is found: nothing to say
+        self.assertEqual(set(self.state()), self.PUBLIC_KEYS | {"webui"})
 
     def lock_out(self):
         for _ in range(web.Throttle.LOCKOUT_AFTER):
@@ -1314,7 +1318,7 @@ class TestRemovalByHand(Base):
         self.assertFalse(self.app.session_active)
         self.assertEqual(self.unlock("another one entirely 12")[0], 200)
 
-    def test_a_damaged_gui_luggage_still_gives_the_command(self):
+    def test_a_damaged_gui_luggage_is_still_shown_as_locked(self):
         os.makedirs(os.path.dirname(self.webui_path))
         for content in (b"", b"not a database at all" * 100):
             with self.subTest(content=content[:10]):
@@ -1322,21 +1326,20 @@ class TestRemovalByHand(Base):
                     handle.write(content)
                 state = self.state()
                 self.assertEqual(state["state"], "locked")
-                self.assertEqual(state["reset_command"], gui_setup.reset_command(self.webui_path))
                 self.assertEqual(self.post("/api/gate/auto", {}, token=None)[0], 200)
                 self.assertNotEqual(self.unlock()[0], 200)
-                self.assertEqual(self.state()["reset_command"], gui_setup.reset_command(self.webui_path))
+                self.assertEqual(self.state()["state"], "locked")
         self.remove()
         self.assertEqual(self.state()["state"], "no_gui")
         self.first_run()
 
-    def test_the_command_is_given_even_when_the_file_cannot_be_looked_at(self):
+    def test_a_file_that_cannot_be_looked_at_is_reported(self):
         self.first_run()
         self.ok("/api/session.lock", {})
         with unittest.mock.patch.object(self.app._helper, "luggage_info", side_effect=OSError("cannot read")):
             state = self.state()
+        self.assertEqual(state["state"], "locked")
         self.assertIn("error", state["webui"])
-        self.assertEqual(state["reset_command"], gui_setup.reset_command(self.webui_path))
 
 
 class TestNoIdleExit(unittest.TestCase):

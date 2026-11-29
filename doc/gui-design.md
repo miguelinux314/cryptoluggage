@@ -56,7 +56,9 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   asked), `disk.choose_file`, `disk.choose_files`, `disk.choose_folder`, `disk.stat_paths` and `disk.check_new`.
 - **`gate/state`** is `locked` or `no_gui`. It carries a shell command the page offers to copy, built once at start from
   the server's own paths (nothing a client sends goes into it), quoted with `shlex.quote`, with `~/` in place of the home
-  directory so that this public reply does not name the user: `no_gui` gives `setup_command`
+  directory so that this public reply does not name the user. `~` is expanded by the pasting shell with ITS `HOME`, so it
+  is written only when the server's `HOME` is the account's home directory (password database); a server started with
+  another `HOME` names every path in full, the user name included. `no_gui` gives `setup_command`
   (`<cl> gui setup --config-home <dir>`), `locked` gives `reset_command` (`rm -- <file> && <setup_command>`). `<cl>` is
   the `cl` script the server was started with, else `<python> -P -m cryptoluggage`. `--config-home` makes the user's
   shell write the file, and the TPM keyslot's local record, where this server looks. A configuration directory outside

@@ -62,7 +62,8 @@ affected.
 - **While it is locked** (a forgotten passphrase, a lost key, a damaged file), the server resets nothing for anybody.
   Being able to write to the disk is what shows that it is you: **Reset GUI** is a link that copies a one-line command,
   which removes the file this server uses and sets up a new one. It has the form
-  `rm -- ~/.config/cryptoluggage/webui.lug && <cl> gui setup --config-home ~/.config`. Paste it into a terminal on the
+  `rm -- ~/.config/cryptoluggage/webui.lug && <cl> gui setup --config-home ~/.config` (with the paths written in full
+  when the server runs with a `HOME` other than your account's home directory). Paste it into a terminal on the
   machine, answer the questions, then reload the page. A running `cl gui` uses the new set-up at once: no restart, and
   nothing of the old one (a session, the waiting time after wrong attempts) carries over. If the browser refuses the
   clipboard, the page shows the command so you can select it.

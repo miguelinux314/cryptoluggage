@@ -60,7 +60,9 @@
   be chosen there; existing passkey GUI luggages unlock as before.
 - On the locked page "Reset GUI" is now a link that copies one command, which removes the GUI's luggage and sets up a new
   one (`rm -- ... && cl gui setup --config-home ...`); a running server uses the new one without a restart, and drops
-  the session, the throttle and what it remembered of the old one.
+  the session, the throttle and what it remembered of the old one. The command writes `~` for the home directory only
+  when the server's `HOME` is your account's home directory, else the full path: the shell you paste into expands `~`
+  with its own `HOME`.
 - The warning for a GUI that opens without typing (no passphrase, TPM) now says what that gives away: anyone who can
   reach the port, other accounts and sandboxed apps with network access included, can read and overwrite your files as
   you and open luggages that need no typing. The behaviour is unchanged.

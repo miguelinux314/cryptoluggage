@@ -79,11 +79,25 @@ def cl_command() -> list:
     return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "cryptoluggage"]
 
 
+def _account_home() -> "str | None":
+    """The home directory the password database gives this account, whatever HOME says; None when there is none."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, AttributeError, KeyError, OSError):
+        return None
+
+
 def shell_word(path: str) -> str:
     """`path` as one quoted shell word. Under the home directory it is written `~/...`, so a command that is shown to
-    any local client (the GUI's public gate state) does not carry the user name."""
+    any local client (the GUI's public gate state) does not carry the user name.
+
+    The shell the command is pasted into expands `~` with ITS HOME, which is normally the account's home directory.
+    So `~` is only written when this process's HOME is that very directory; otherwise (a server started with another
+    HOME) the path is written in full, or the command could remove and set up another GUI's files."""
     home = os.path.expanduser("~").rstrip(os.sep)
-    if home and os.path.isabs(home):
+    account = _account_home()
+    if home and os.path.isabs(home) and account is not None and home == account.rstrip(os.sep):
         if path == home:
             return "~"
         if path.startswith(home + os.sep):

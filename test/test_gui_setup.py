@@ -30,6 +30,7 @@ from fake_fido2 import FakeCtap2Device
 from cryptoluggage import Luggage, gui_setup, web
 from cryptoluggage.fido2_keyslot import Fido2Factor
 
+REAL_ACCOUNT_HOME = getattr(gui_setup, "_account_home", None)
 PASS = "a gui passphrase 1 two three"
 PIN = "1234"
 
@@ -452,6 +453,10 @@ class TestCommands(unittest.TestCase):
         env = unittest.mock.patch.dict(os.environ, {"HOME": self.home})
         env.start()
         self.addCleanup(env.stop)
+        # the scratch HOME stands for the account's home directory too (test_..._another_home changes that)
+        account = unittest.mock.patch.object(gui_setup, "_account_home", return_value=self.home, create=True)
+        self.account_home = account.start()
+        self.addCleanup(account.stop)
         started = unittest.mock.patch.object(sys, "argv", [self.cl, "gui"])
         started.start()
         self.addCleanup(started.stop)
@@ -489,6 +494,43 @@ class TestCommands(unittest.TestCase):
         for command in self.check(self.home):
             self.assertTrue(command.startswith("rm -- ~/"), command)
             self.assertNotIn("home of", command)
+
+    def test_a_server_with_another_home_than_the_account_names_the_files_in_full(self):
+        """The pasting shell has its own HOME (the account's): a `~` written for the server's would name other files,
+        another GUI's setup among them."""
+        account = os.path.join(self.dir, "the account's home")
+        self.account_home.return_value = account
+        relative = os.path.join("x", "cryptoluggage", "webui.lug")
+        path, other = os.path.join(self.home, relative), os.path.join(account, relative)
+        for each in (path, other):
+            os.makedirs(os.path.dirname(each))
+            open(each, "w").close()
+        command = gui_setup.reset_command(path)
+        self.assertNotIn("~", command)
+        self.assertEqual(shlex.split(command)[2], path)
+        self.assertTrue(path.startswith(self.dir + os.sep))                      # checked before it is run
+        done = subprocess.run(["/bin/sh", "-c", command], cwd=self.cwd, env={"HOME": account, "PATH": os.defpath},
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, (command, done.stderr))
+        self.assertEqual((os.path.exists(path), os.path.exists(other)), (False, True))
+        with open(self.log, "rb") as handle:
+            self.assertEqual(handle.read().split(b"\0")[-2].decode(), os.path.join(self.home, "x"))
+
+    def test_when_the_account_has_no_known_home_nothing_is_abbreviated(self):
+        self.account_home.return_value = None
+        self.assertEqual(gui_setup.shell_word(os.path.join(self.home, "a")),
+                         shlex.quote(os.path.join(self.home, "a")))
+
+    def test_the_account_home_comes_from_the_password_database_not_from_HOME(self):
+        import pwd
+        entry = unittest.mock.Mock(pw_dir=self.home + os.sep)                    # a trailing separator is the same
+        with unittest.mock.patch.object(pwd, "getpwuid", return_value=entry) as lookup:
+            self.assertEqual(REAL_ACCOUNT_HOME(), self.home + os.sep)
+        lookup.assert_called_once_with(os.getuid())
+        with unittest.mock.patch.object(pwd, "getpwuid", side_effect=KeyError("no such user")):
+            self.assertIsNone(REAL_ACCOUNT_HOME())
+        self.account_home.return_value = self.home + os.sep
+        self.assertTrue(gui_setup.shell_word(os.path.join(self.home, "a")).startswith("~/"))
 
     def test_outside_the_home_directory(self):
         for command in self.check(os.path.join(self.dir, "x dg")):

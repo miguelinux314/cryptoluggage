@@ -581,13 +581,92 @@ class TestBackupAndClone(Base):
                     self.assertEqual(look(self.outside), outside)
                     self.assert_only("new.lug")
 
-    def test_an_explicit_overwrite_that_fails_keeps_what_was_there(self):
+    def test_a_forced_clone_that_fails_keeps_what_was_there(self):
+        with self.refused_and_untouched(self.plants()["a file"]):
+            with unittest.mock.patch.object(library.os, "replace", side_effect=OSError(5, "I/O error")):
+                with self.assertRaises(OSError):
+                    self.operations()["clone_to"](overwrite=True)
+
+    def leave_unfinished_writes(self, path, kind):
+        """What a writer of the database at `path` that dies leaves behind: a hot journal, or a -wal."""
+        setup = {"journal": [], "wal": ["PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0"]}[kind]
+        code = (
+            "import os, sqlite3, sys\n"
+            "conn = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "for statement in ['PRAGMA cache_size=1'] + sys.argv[2:] + ['BEGIN IMMEDIATE']:\n"
+            "    conn.execute(statement)\n"
+            "conn.execute('UPDATE token_store SET token = zeroblob(length(token))')\n"
+            "conn.execute('CREATE TABLE filler(x)')\n"
+            "conn.executemany('INSERT INTO filler VALUES (?)', [(b'z' * 4000,) for _ in range(200)])\n"
+            + ("conn.execute('COMMIT')\n" if kind == "wal" else "")
+            + "os._exit(0)\n")
+        subprocess.run([sys.executable, "-c", code, path, *setup], check=True, timeout=60)
+        self.assertGreater(os.path.getsize(path + "-" + kind), 10000, "no leftover: the seam is gone")
+
+    def test_a_forced_copy_opens_whatever_an_earlier_writer_left_beside_the_old_one(self):
         for operation, run in self.operations().items():
-            with self.subTest(operation=operation):
-                with self.refused_and_untouched(self.plants()["a file"]):
-                    with unittest.mock.patch.object(library.os, "replace", side_effect=OSError(5, "I/O error")):
-                        with self.assertRaises(OSError):
-                            run(overwrite=True)
+            for kind in ("journal", "wal"):
+                for old_one in ("still there", "removed"):
+                    with self.subTest(operation=operation, kind=kind, old_one=old_one):
+                        if "later" in self.source.secrets:
+                            del self.source.secrets["later"]
+                        self.source.backup(self.target)
+                        self.leave_unfinished_writes(self.target, kind)
+                        if old_one == "removed":
+                            os.remove(self.target)
+                        self.source.secrets["later"] = "second"
+                        run(overwrite=True)
+                        self.assertFalse(os.path.lexists(self.target + "-" + kind))
+                        passphrase = pw() if operation == "backup" else pw("new one")
+                        with Luggage(path=self.target, passphrase=passphrase, try_fido2=False,
+                                     try_tpm=False) as copy:
+                            self.assertEqual((copy.secrets["s"], copy.secrets["later"]), ("value", "second"))
+                            self.assertEqual(copy.encrypted_fs["/f"], b"content")
+
+    def test_a_forced_clone_that_cannot_replace_gives_the_side_files_back(self):
+        real_rename = os.rename
+
+        def interrupted_at_the_wal(source, destination):
+            if source == self.target + "-wal":
+                raise KeyboardInterrupt
+            return real_rename(source, destination)
+        seams = {
+            "replace": (OSError, lambda: unittest.mock.patch.object(library.os, "replace",
+                                                                    side_effect=OSError(5, "I/O error"))),
+            "the second move": (KeyboardInterrupt,
+                                lambda: unittest.mock.patch.object(library.os, "rename", interrupted_at_the_wal))}
+        for failing, (expected, seam) in seams.items():
+            with self.subTest(failing=failing):
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    with open(self.target + suffix, "wb") as handle:
+                        handle.write(b"old" + suffix.encode())
+                before = self.state()
+                with seam(), self.assertRaises(expected):
+                    self.operations()["clone_to"](overwrite=True)
+                self.assertEqual(self.state(), before)
+
+    def test_a_forced_clone_moves_a_side_link_and_never_follows_it(self):
+        self.plants()["a link to a file"](self.target + "-journal")
+        outside = look(self.outside)
+        self.operations()["clone_to"](overwrite=True)
+        self.assertEqual(look(self.outside), outside)
+        self.assert_only("new.lug")
+
+    def test_a_forced_clone_takes_away_no_directory_and_not_its_own_source(self):
+        os.makedirs(os.path.join(self.target + "-wal", "inside"))
+        for suffix in ("", "-journal"):
+            with open(self.target + suffix, "wb") as handle:
+                handle.write(b"old" + suffix.encode())
+        before = self.state()
+        with self.assertRaisesRegex(ValueError, "directory"):
+            self.operations()["clone_to"](overwrite=True)
+        self.assertEqual(self.state(), before)
+        # a source whose own name is that of a side file of the destination
+        odd_path = os.path.join(self.place, "odd-journal")
+        with cheap_create_new(odd_path, pw()) as odd:
+            with self.assertRaisesRegex(ValueError, "own file"):
+                odd.clone_to(os.path.join(self.place, "odd"), pw("new one"), overwrite=True)
+        self.assertTrue(os.path.isfile(odd_path))
 
 
 class TestCompaction(Base):

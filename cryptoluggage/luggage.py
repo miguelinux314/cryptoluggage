@@ -152,6 +152,36 @@ def _refuse_occupied_for_new_luggage(path: str) -> None:
                           f"to a new one. Nothing was created. Remove it first, after making sure no program uses it.")
 
 
+def _replace_with_finished_copy(draft: str, path: str, aside: str, keep: str) -> None:
+    """The forced move of a finished database to `path`, replacing what is there. A journal, -wal or -shm left at that
+    name belongs to what is being replaced, and sqlite would apply it to the new file, so it goes too: moved into the
+    directory `aside` (the caller removes it afterwards) before the replacement, and put back if that fails.
+
+    :raises ValueError: if a side file's name is taken by a directory, or by the file `keep`. Nothing is changed."""
+    moved = []
+    try:
+        for suffix in _SQLITE_SIDE_SUFFIXES:
+            side = path + suffix
+            try:
+                info = os.lstat(side)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"{side} is a directory, in the way of a sqlite file of {path}.")
+            if os.path.exists(side) and os.path.samefile(side, keep):
+                raise ValueError(f"{side} is this Luggage's own file.")
+            away = os.path.join(aside, "replaced" + suffix)
+            moved.append((away, side))          # noted first, so that an interruption cannot lose track of it
+            os.rename(side, away)
+        os.replace(draft, path)
+    except BaseException:
+        if os.path.lexists(draft):              # nothing was replaced: what was moved belongs where it was
+            for away, side in moved:
+                if os.path.lexists(away):
+                    os.rename(away, side)
+        raise
+
+
 def publish_new_file(draft: str, path: str) -> tuple:
     """Give the finished file `draft` (on the same file system) the name `path`, never replacing anything: a hard link
     fails when the name is taken, in one step. Where that is not possible (no hard links on this file system) the
@@ -5523,15 +5553,30 @@ class Luggage:
 
         :param overwrite: if False (the default), refuse when anything is at dest_path (a
           file, a directory, a FIFO, a symbolic link, also a dangling one) or a sqlite side
-          file of it is. If True, what is at dest_path is replaced, once the copy is complete
-          (of a symbolic link the link itself is replaced, never what it points at).
+          file of it is. If True, the file at dest_path is removed first and the copy is then
+          written in its place (of a symbolic link the link itself is removed, never what it
+          points at), so a copy that fails leaves no good file there.
         :raises OverwriteRefuseError: if something is there and overwrite is False.
         """
         dest_path = os.fspath(dest_path)
-        if not overwrite:
-            taken = _occupied_for_a_new_file(dest_path)
-            if taken is not None:
-                raise OverwriteRefuseError(os.path.basename(taken), taken)
+        if overwrite:
+            try:
+                os.remove(dest_path)
+            except FileNotFoundError:
+                pass
+            # 0600 from the start, as create_new: never briefly readable by others under the process umask
+            os.close(os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            # sqlite opens an EMPTY database here, and so discards a journal or -wal left over at that name
+            # instead of applying it to the copy (as it would to a finished file given the name afterwards)
+            dest_conn = sqlite3.connect(dest_path)
+            try:
+                self.db_conn.backup(dest_conn)
+            finally:
+                dest_conn.close()
+            return
+        taken = _occupied_for_a_new_file(dest_path)
+        if taken is not None:
+            raise OverwriteRefuseError(os.path.basename(taken), taken)
         staging = tempfile.mkdtemp(prefix=".cryptoluggage-backup-", dir=os.path.dirname(dest_path) or ".")
         try:
             draft = os.path.join(staging, "backup.lug")
@@ -5542,13 +5587,10 @@ class Luggage:
                 self.db_conn.backup(dest_conn)
             finally:
                 dest_conn.close()
-            if overwrite:
-                os.replace(draft, dest_path)
-            else:
-                try:
-                    publish_new_file(draft, dest_path)
-                except FileExistsError:
-                    raise OverwriteRefuseError(os.path.basename(dest_path), dest_path) from None
+            try:
+                publish_new_file(draft, dest_path)
+            except FileExistsError:
+                raise OverwriteRefuseError(os.path.basename(dest_path), dest_path) from None
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -5562,12 +5604,15 @@ class Luggage:
         do not exist on the copy (enroll them again there), and this machine's rollback and
         signing records belong to this Luggage only. The copy is built in a temporary sibling
         file and moved into place only once complete, so a failure never leaves a half-written
-        file (or destroys an existing one) at dest_path.
+        file (or destroys an existing one) at dest_path. With overwrite=True, a
+        dest_path-journal, -wal or -shm goes with the file that is replaced: sqlite would apply
+        it to the copy.
 
         :raises OverwriteRefuseError: if overwrite is False and anything is at dest_path (a
           symbolic link included, also a dangling one), or a sqlite side file of it is, or
           something appears there while the copy is being made.
-        :raises ValueError: if dest_path is this Luggage's own file.
+        :raises ValueError: if dest_path is this Luggage's own file, or overwrite is True and a
+          directory has the name of one of dest_path's sqlite side files.
         """
         dest_path = os.path.abspath(dest_path)
         if os.path.exists(dest_path) and os.path.samefile(dest_path, self.path):
@@ -5611,7 +5656,7 @@ class Luggage:
                 copy.encrypted_fs._replace_root_dumps(
                     cursor=copy.db_conn.cursor(), commit=True)
             if overwrite:
-                os.replace(temp_path, dest_path)
+                _replace_with_finished_copy(temp_path, dest_path, staging, keep=self.path)
             else:
                 try:
                     publish_new_file(temp_path, dest_path)

@@ -80,8 +80,13 @@
   and a `-journal` file or link already at the path was deleted by sqlite. New: a leftover `<path>-journal`, `-wal` or
   `-shm` is refused; a creation that fails leaves no file.
 - `backup` and `luggage backup` (`clone_to`) without force: a dangling link at the destination was replaced (`backup`
-  also deleted whatever appeared between its check and its write). With force, what is there is now replaced only once
-  the copy is complete.
+  also deleted whatever appeared between its check and its write).
+- With force, `backup()` destroys what it did before: it removes the file at the destination, then writes the copy
+  there (a copy that fails leaves no good file). `luggage backup --force` (`clone_to`) still replaces the destination
+  only once the copy is complete.
+- `luggage backup --force` onto a destination with a leftover `-journal` or `-wal` reported success and left a file that
+  did not open (also in earlier versions): the destination's `-journal`, `-wal` and `-shm` now go with the file that is
+  replaced.
 - Compaction no longer replaces a symbolic link with a regular file (a Luggage opened through a link was left stale at
   the link's destination); it also no longer replaces a file that was put at the path while the Luggage was open.
 - `secret export` and `sign` without force create their output exclusively: they truncated a file that appeared after

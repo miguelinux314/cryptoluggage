@@ -6714,7 +6714,7 @@ class Luggage:
             _discard_replacement_directory(staging, temp_path)
 
     @classmethod
-    def inspect(cls, path: str) -> dict:
+    def inspect(cls, path: str, fingerprint: bool = True) -> dict:
         """Return publicly-visible information about the Luggage at path, without needing
         (or asking for) a passphrase - everything here comes from the plaintext parameters
         row (id=-1, "Parameters are public - no password" - see create_new) and the raw
@@ -6760,13 +6760,21 @@ class Luggage:
           no verifiable local record to compare against at all (new machine, cleared local
           state, or a passphrase change since - same permissive framing
           check_rollback_detector() uses, never a verdict on the Luggage itself).
+        :param fingerprint: False leaves out "sha256" (and "rollback_quick_status" stays
+          None, since it compares it). The file is then read through sqlite only, which is
+          safe beside a connection this process has open on it. Hashing opens and closes
+          the file itself, and closing any descriptor of a file drops the process's POSIX
+          locks on it, which are the ones sqlite takes.
         :raises FileNotFoundError: if path does not exist.
         """
         if not os.path.exists(path):
             raise FileNotFoundError(f"Luggage file {path} does not exist.")
 
-        info = {"name": os.path.basename(path), "file_size_bytes": os.path.getsize(path),
-               "sha256": _file_sha256(path)}
+        info = {"name": os.path.basename(path), "file_size_bytes": os.path.getsize(path)}
+        if fingerprint:
+            info["sha256"] = _file_sha256(path)
+        elif not stat.S_ISREG(os.stat(path).st_mode):      # what hashing refuses too: sqlite would wait on a FIFO
+            raise OSError(f"{path} is not a regular file.")
         conn = sqlite3.connect(path)
         try:
             cursor = conn.cursor()
@@ -6833,7 +6841,7 @@ class Luggage:
                 # for exactly what each means. Reuses the "sha256" already computed above -
                 # never hashes the file twice.
                 info["rollback_quick_status"] = None
-                if params.luggage_id is not None:
+                if params.luggage_id is not None and fingerprint:
                     verified, stored_info = _read_rollback_record_unauthenticated(
                         params.luggage_id)
                     if verified:

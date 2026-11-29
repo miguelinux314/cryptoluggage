@@ -41,6 +41,9 @@
   library, `dir_from_path("/")` and `dir_from_path("")` are the root (with `create=True` they made a folder named "").
   A virtual path starting with `//` (what "+ Dir" sends for a name typed with a leading `/` under the root) no longer
   loops for ever, using up memory.
+- The unlock page's state (`/api/gate/state`, which needs no token) no longer reads the GUI luggage's raw bytes to hash
+  them: that dropped the database locks of the GUI's own open copy. It shows the same as before. The library's
+  `Luggage.inspect(path, fingerprint=False)` reads through sqlite only.
 
 ### Deleting removes the data; big Luggages stay usable
 - Deleting files and folders in a format_version 2 Luggage now removes their rows from the file, in the same

@@ -127,7 +127,8 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   or write (`Server.disk_guard`). While a worker runs a request, opens or closes, the file now at its luggage's path
   counts as held too (compaction puts a new one there). An open claims its path under the same lock, after waiting up to
   5 s for a read or write of that file (`busy`). While any luggage is open, a file whose public id cannot be read is
-  not opened (`busy`).
+  not opened (`busy`). The gate state looks at the GUI's own luggage through SQLite only (no fingerprint of the file),
+  because its worker may have it open.
 - **Opening what is open**: a path whose file is the very file one of the workers holds (device and inode of the locked
   descriptor, looked at again after every request, because compaction puts a new file at the path) returns that id with
   `already_open: true` and tries no secret. Another file with the same `luggage_id` (a copy) is `copy_open`, checked

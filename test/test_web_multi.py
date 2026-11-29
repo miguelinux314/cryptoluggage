@@ -548,9 +548,11 @@ class TestFilesOfHeldLuggagesAreNotTouched(Multi):
                                  (409, False, "open_luggage"), reply)
 
     @contextlib.contextmanager
-    def writing(self, lid):
-        """The worker of `lid` is inside a write transaction of its database, so it holds SQLite's locks."""
-        server = self.backend(lid).server
+    def writing(self, lid=None, backend=None):
+        """The worker of `lid` (or `backend`) is inside a write transaction of its database, so it holds SQLite's
+        locks."""
+        backend = backend or self.backend(lid)
+        server = backend.server
         entered, release = threading.Event(), threading.Event()
         handlers = server._handlers
 
@@ -567,7 +569,7 @@ class TestFilesOfHeldLuggagesAreNotTouched(Multi):
             table["secrets.list"] = in_write
             return table
         server._handlers = patched
-        thread, _ = self.in_thread(lambda: self.reply("secrets.list", lid))
+        thread, _ = self.in_thread(lambda: backend.call("secrets.list"))
         self.addCleanup(release.set)
         self.assertTrue(entered.wait(20))
         try:
@@ -669,6 +671,35 @@ class TestFilesOfHeldLuggagesAreNotTouched(Multi):
             ("luggage.info", None, {"path": self.webui_path}),
             ("luggage.open", None, {"path": self.webui_path, "passphrase": tw.WEBUI_PASS})])
         self.assertEqual(raw_bytes(self.webui_path), before)
+
+    def test_the_gate_state_leaves_the_gui_workers_locks_and_stays_right(self):
+        """The gate endpoints need no token, also during a session, while the GUI's own worker may be writing."""
+        def state():
+            status, reply, _ = self.get("/api/gate/state", token=None)
+            self.assertEqual(status, 200, reply)
+            return reply["result"]
+        before = state()
+        self.assertEqual((before["session_active"], before["webui"]["has_passphrase"], before["webui"]["error"]),
+                         (True, True, None), before)
+        with self.writing(backend=self.app._webui):
+            held = posix_locks_on(self.webui_path)
+            if held is not None:
+                self.assertTrue(held)
+            self.assertEqual(state(), before)
+            self.assertEqual(posix_locks_on(self.webui_path), held)
+            for path in ("/api/gate/auto", "/api/gate/try_empty"):
+                status, reply, _ = self.post(path, {}, token=None)
+                self.assertEqual((status, reply["result"]["opened"]), (200, False), reply)
+                self.assertEqual(posix_locks_on(self.webui_path), held, path)
+        self.ok("/api/session.lock")                                  # nothing holds it: what a full look says
+        full = serve.Server(None, None, log=io.StringIO()).luggage_info(self.webui_path)
+        shown = {key: value for key, value in state()["webui"].items() if key != "empty_passphrase"}
+        self.assertEqual(shown, {key: full.get(key) for key in shown})
+        self.assertIn("sha256", full)                                 # `cl gui`'s luggage.info still gives it
+        fifo = os.path.join(self.dir, "fifo")
+        os.mkfifo(fifo)
+        with self.assertRaisesRegex(OSError, "not a regular file"):
+            Luggage.inspect(fifo, fingerprint=False)
 
     def test_one_that_is_locked_but_still_finishing_is_not_touched(self):
         _, id_a = self.open_new("a.lug")

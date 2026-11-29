@@ -523,9 +523,14 @@ class Server:
 
     def luggage_info(self, path):
         """Public information only: nothing here needs (or asks for) a passphrase."""
+        return self.public_info(self._expand(path))
+
+    def public_info(self, path: str, fingerprint: bool = True) -> dict:
+        """luggage_info's answer. Without `fingerprint` the file is read through sqlite only and there is no "sha256"
+        (see Luggage.inspect): for the web layer, to look at a file that one of its workers has open. Not a method of
+        the protocol."""
         from cryptoluggage.__main__ import _format_luggage_id_display, _format_version_label
-        path = self._expand(path)
-        info = Luggage.inspect(path)
+        info = Luggage.inspect(path, fingerprint=fingerprint)
         out = {key: info[key] for key in (
             "name", "file_size_bytes", "sha256", "error", "params_error", "format_version", "kdf",
             "argon2_memory_cost_kib", "argon2_time_cost", "argon2_parallelism", "generation",

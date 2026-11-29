@@ -912,7 +912,9 @@ class App:
             out["program"] = self.program
         if exists:
             try:
-                info = self._helper.luggage_info(self.webui_path)
+                # Its worker may have it open and be writing: through sqlite only, so no fingerprint of the file (which
+                # opens and closes it, dropping the locks that sqlite holds; the gate does not show one).
+                info = self._helper.public_info(self.webui_path, fingerprint=False)
                 out["webui"] = {k: info.get(k) for k in
                                   ("has_passphrase", "has_fido2", "has_tpm", "has_passkey", "passkeys", "passkey_rp_id", "pin_likely", "error")}
                 out["webui"]["empty_passphrase"] = self._empty_works

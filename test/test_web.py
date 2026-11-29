@@ -1342,7 +1342,7 @@ class TestRemovalByHand(Base):
     def test_a_file_that_cannot_be_looked_at_is_reported(self):
         self.first_run()
         self.ok("/api/session.lock", {})
-        with unittest.mock.patch.object(self.app._helper, "luggage_info", side_effect=OSError("cannot read")):
+        with unittest.mock.patch.object(self.app._helper, "public_info", side_effect=OSError("cannot read")):
             state = self.state()
         self.assertEqual(state["state"], "locked")
         self.assertIn("error", state["webui"])

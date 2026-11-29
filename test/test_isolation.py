@@ -7,7 +7,9 @@ import errno
 import glob
 import importlib.util
 import os
+import pwd
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ from unittest import mock
 
 import isolated_env
 
+import account_home_isolation as ahi
 import hardware_isolation as hi
 from cryptoluggage import tpm_keyslot
 from cryptoluggage.tpmd import protocol
@@ -142,6 +145,73 @@ class TestNothingReachesRealHardware(unittest.TestCase):
                                        "sys.modules['hardware_isolation'].blocking())"],
                 env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(done.stdout.strip(), "True True", done.stderr)
+
+
+# What a Python process started by a test does with a stand-in for the forbidden folder; prints "ok" or fails.
+_CHILD_FOLDER_CHECK = """
+import os, pwd, sys
+isolation = sys.modules["account_home_isolation"]
+assert isolation.real_folder and os.path.isabs(isolation.real_folder)
+home = pwd.getpwuid(os.getuid()).pw_dir
+assert os.path.join(home, ".config", "cryptoluggage") != isolation.real_folder, "the child has the real account home"
+isolation.extra_forbidden.add(sys.argv[1])
+try:
+    os.stat(os.path.join(sys.argv[1], "x"))
+except isolation.RealUserFolderTouched:
+    print("ok")
+"""
+
+
+class TestNothingReachesTheRealUserFolder(unittest.TestCase):
+    """The web UI luggage of `cl gui` has its place under the account's home directory, which no environment variable
+    moves: account_home_isolation redirects it and refuses the real folder. The refusal is checked with a stand-in
+    directory: the real one is not named in any access."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = directory.name
+        self.folder = os.path.join(self.dir, "stand-in")
+        os.mkdir(self.folder)
+        with open(os.path.join(self.folder, "x"), "w"):
+            pass
+        ahi.extra_forbidden.add(self.folder)
+        self.addCleanup(ahi.extra_forbidden.discard, self.folder)
+
+    def test_the_account_home_the_tests_see_is_not_the_real_one(self):
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        self.assertEqual(home, os.environ[ahi.VARIABLE])
+        self.assertTrue(ahi.real_folder.endswith(os.path.join(".config", "cryptoluggage")))
+        self.assertNotEqual(os.path.join(home, ".config", "cryptoluggage"), ahi.real_folder)
+
+    def test_every_way_of_reaching_into_a_forbidden_folder_is_refused(self):
+        inside = os.path.join(self.folder, "x")
+        outside = os.path.join(self.dir, "other")
+        for name, attempt in (("open", lambda: open(inside)), ("os.open", lambda: os.open(inside, os.O_RDONLY)),
+                              ("stat", lambda: os.stat(inside)), ("lstat", lambda: os.lstat(self.folder)),
+                              ("listdir", lambda: os.listdir(self.folder)),
+                              ("scandir", lambda: os.scandir(self.folder)),
+                              ("mkdir", lambda: os.mkdir(os.path.join(self.folder, "new"))),
+                              ("remove", lambda: os.remove(inside)),
+                              ("rename out", lambda: os.rename(inside, outside)),
+                              ("replace into", lambda: os.replace(__file__ + ".none", inside)),
+                              ("chmod", lambda: os.chmod(inside, 0o600)),
+                              ("sqlite", lambda: sqlite3.connect(inside)),
+                              ("sqlite URI", lambda: sqlite3.connect(f"file:{inside}?mode=ro", uri=True))):
+            with self.subTest(name), self.assertRaises(ahi.RealUserFolderTouched):
+                attempt()
+        ahi.extra_forbidden.discard(self.folder)
+        self.assertEqual(os.listdir(self.folder), ["x"])
+
+    def test_what_is_beside_it_is_not_refused(self):
+        neighbour = self.folder + "-not"
+        os.mkdir(neighbour)
+        self.assertEqual(os.listdir(neighbour), [])
+
+    def test_python_processes_started_by_the_tests_refuse_it_too(self):
+        done = subprocess.run([sys.executable, "-c", _CHILD_FOLDER_CHECK, self.folder], env=dict(os.environ),
+                              cwd=_REPO, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "ok"), done.stderr)
 
 
 class TestOptIn(unittest.TestCase):

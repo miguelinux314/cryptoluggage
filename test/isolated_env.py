@@ -39,6 +39,12 @@ if not os.environ.get(account_home_isolation.VARIABLE):
     os.environ[account_home_isolation.VARIABLE] = _ACCOUNT_HOME
     atexit.register(shutil.rmtree, _ACCOUNT_HOME, True)
 
+if not os.environ.get(account_home_isolation.REFUSED_LOG_VARIABLE):
+    _handle, _REFUSED_LOG = tempfile.mkstemp(prefix="cl-test-refused-", suffix=".log")
+    os.close(_handle)
+    os.environ[account_home_isolation.REFUSED_LOG_VARIABLE] = _REFUSED_LOG
+    atexit.register(lambda path=_REFUSED_LOG: os.path.exists(path) and os.remove(path))
+
 account_home_isolation.install()
 hardware_isolation.install()
 os.environ["PYTHONPATH"] = child_pythonpath(*os.environ.get("PYTHONPATH", "").split(os.pathsep))

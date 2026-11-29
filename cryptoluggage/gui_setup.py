@@ -133,13 +133,21 @@ def command_to_type(words: str) -> str:
 
 # --- which GUI luggage --------------------------------------------------------------------------------------------
 
-def record_location(webui_path: str, luggage_id: "str | None") -> None:
+def record_location(webui_path: str, luggage_id: "str | None", said: "set | None" = None) -> None:
     """Put on record (see gui_record.py) that the GUI uses `webui_path`, with the environment of this process. Never
-    fails: a record that cannot be written is only said."""
+    fails: a record that cannot be written is only said.
+
+    :param said: for a caller that tries again and again (the server): what has been said already, kept here, so that
+        each distinct error is said once."""
     anchor = os.environ.get("CRYPTOLUGGAGE_ANCHOR_DIR") or None
     try:
         gui_record.write(_absolute(webui_path), None if anchor is None else _absolute(anchor), luggage_id)
     except OSError as ex:
+        if said is not None:
+            error = (type(ex).__name__, ex.errno, ex.strerror)     # not the file name: a draft's is new every time
+            if error in said:
+                return
+            said.add(error)
         print(f"Note: where the GUI is could not be put on record ({ex}): `cl gui reset` run from a shell with other "
               "settings may not find it.", file=sys.stderr)
 
@@ -337,6 +345,30 @@ def _environment_of(place: Place):
 
 # --- creation -----------------------------------------------------------------------------------------------------
 
+_STAGING_PREFIX = ".gui-setup-"            # of the private directory next to the GUI luggage that a creation works in
+_ASIDE_NAME = "previous-webui.lug"         # in it: the old GUI luggage, while `cl gui reset` puts the new one in place
+
+
+def _set_aside(directory: str) -> list:
+    """The old GUI setups that a reset moved out of the way in `directory` and that are still there."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    found = [os.path.join(directory, name, _ASIDE_NAME) for name in sorted(names) if name.startswith(_STAGING_PREFIX)]
+    return [path for path in found if os.path.lexists(path)]
+
+
+def _say_set_aside(path: str) -> None:
+    """Where the old GUI setups are that were moved away from `path` and are still there: a reset that was killed, or
+    could not put its old one back, leaves it so. Only said: such a file is never moved or deleted for the user."""
+    for kept in _set_aside(os.path.dirname(path)):
+        print("Note: a GUI setup that a `cl gui reset` set aside is still there (left by one that was cut short, or in "
+              f"use by one that is running right now):\n  {_shown(kept)}\n"
+              f"It is never moved or deleted for you. To have it back, move it to {_shown(path)} yourself, after "
+              "looking at what is there; if you do not need it, delete it.")
+
+
 class Created:
     """A GUI luggage this process has just made: what undo() may remove, and nothing else."""
 
@@ -525,17 +557,31 @@ def _put_back(aside: str, path: str) -> bool:
 
 @contextlib.contextmanager
 def _uninterrupted():
-    """A second Ctrl+C must not cut a clean-up short."""
-    previous = None
+    """A second Ctrl+C, SIGTERM or SIGHUP must not cut a clean-up short. Ctrl+C is dropped. A SIGTERM or SIGHUP is held:
+    once the clean-up is over it is delivered to whatever handled it before."""
+    held, previous = [], {}
+
+    def hold(signum, frame):
+        if signum != signal.SIGINT and signum not in held:
+            held.append(signum)
     try:
-        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    except ValueError:                  # not the main thread
-        pass
-    try:
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                try:
+                    previous[number] = signal.signal(number, hold)
+                except ValueError:                  # not the main thread
+                    pass
         yield
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
+        for number, handler in previous.items():
+            if handler is not None:
+                signal.signal(number, handler)
+        if held:
+            with contextlib.suppress(OSError, ValueError):
+                sys.stdout.flush()                  # the default action ends the process without doing it
+            for number in held:
+                signal.raise_signal(number)
 
 
 def _roll_back(path, created, ids, made, staging, aside) -> None:
@@ -601,7 +647,7 @@ def create_gui_luggage(path: str, record=None, replacing: "Found | None" = None)
         kind = ask_kind()
         if info.st_mode & 0o077:
             os.chmod(directory, 0o700)
-        staging = tempfile.mkdtemp(prefix=".gui-setup-", dir=directory)
+        staging = tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=directory)
         draft = os.path.join(staging, os.path.basename(path))
         old_umask = os.umask(0o077)
         try:
@@ -614,7 +660,7 @@ def create_gui_luggage(path: str, record=None, replacing: "Found | None" = None)
         if record is not None:
             record(created)
         if replacing is not None:
-            aside = os.path.join(staging, "previous-webui.lug")
+            aside = os.path.join(staging, _ASIDE_NAME)
             os.rename(path, aside)                   # whatever is there at this instant: looked at before anything else
             _refuse_changed(aside, replacing, name=path)
             _refuse_occupied(path)
@@ -665,11 +711,22 @@ def check_gui_opens(path: str) -> str:
     return f"Kept the GUI's setup at {path} (checked: it opens)."
 
 
+def _identity_of(path: str) -> "tuple | None":
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _say_what_is_left(path: str, old: Found, new_id: "str | None") -> bool:
-    """After a reset that did not end normally: what is at `path` now. True when it is the new setup."""
+    """After a reset that did not end normally: what is at `path` now, and where a set-aside old setup is. True when
+    what is at `path` is the new setup."""
     now = examine(path)
     if now is not None and new_id is not None and now.luggage_id == new_id:
-        print(f"The NEW GUI setup is in place: {_shown(path)}. The old one has been removed.")
+        removed = all(_identity_of(kept) != old.identity for kept in _set_aside(os.path.dirname(path)))
+        print(f"The NEW GUI setup is in place: {_shown(path)}." + (" The old one has been removed." if removed else ""))
+        _say_set_aside(path)
         return True
     same_file = now is not None and now.identity == old.identity
     if now is not None and (
@@ -680,6 +737,7 @@ def _say_what_is_left(path: str, old: Found, new_id: "str | None") -> bool:
         print(f"There is NO GUI setup at {_shown(path)} now.")
     else:
         print(f"What is at {_shown(path)} now is not what this reset started with; it was left as it is.")
+    _say_set_aside(path)
     return False
 
 
@@ -774,6 +832,8 @@ def main(argv) -> int:
         return 1
     try:
         places, why = find_places(config_home)
+        for place in places:
+            _say_set_aside(place.path)
         if all(os.path.lexists(place.path) for place in places):
             return already(places)
         place = _choose_place(places, why)
@@ -828,6 +888,8 @@ def reset_main(argv) -> int:
         return 1
     try:
         places, why = find_places(config_home)
+        for place in places:
+            _say_set_aside(place.path)
         place = _choose_place(places, why)
         old = examine(place.path)
         if old is not None:

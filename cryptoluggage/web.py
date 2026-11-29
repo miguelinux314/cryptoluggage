@@ -376,6 +376,7 @@ class App:
         # (see gui_record.py), which is what lets `cl gui reset` find it from any terminal.
         self.records_location = False
         self._record_lock = threading.Lock()
+        self._record_errors = set()      # why the record could not be written: each is said once, not per request
         self.root = os.path.abspath(root or os.getcwd())
         self.initial_path = os.path.abspath(os.path.expanduser(initial_path)) if initial_path else None
         self.clock = clock
@@ -592,7 +593,8 @@ class App:
         identity = self._gui_identity
         with self._record_lock:
             try:
-                gui_setup.record_location(self.webui_path, identity if isinstance(identity, str) else None)
+                gui_setup.record_location(self.webui_path, identity if isinstance(identity, str) else None,
+                                          said=self._record_errors)
             except Exception as ex:                    # never in the way of serving
                 self.debug(f"could not record where the GUI is: {type(ex).__name__}")
 

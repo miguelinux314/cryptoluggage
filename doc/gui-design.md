@@ -82,7 +82,11 @@ browser tab  <-- HTTP, localhost:10099 -->  ThreadingHTTPServer  -->  App (gate,
   the reset. Order: the new luggage is made as a draft and proven to open; the old file is moved into the private draft
   directory; what was moved is checked again (inode and `luggage_id`); the draft is published with a hard link, which
   cannot replace anything; only then is the old one deleted. Any failure or interrupt before that puts the old one back
-  the same way (never over anything); if that is impossible it stays in the draft directory and its path is printed. The
+  the same way (never over anything); if that is impossible it stays in the draft directory and its path is printed.
+  Ctrl+C, SIGTERM and SIGHUP do not cut that roll-back short (a SIGTERM or SIGHUP takes effect after it). A reset
+  that is killed (SIGKILL) can leave the old one in its `.gui-setup-*/previous-webui.lug`: `cl gui setup` and
+  `cl gui reset` look for one in the directory of every place considered and print its path; they never move or delete
+  it. The
   set-up runs with `XDG_CONFIG_HOME` of the chosen place (and the record's `anchor_dir`), so the machine's records about
   the new luggage, the TPM keyslot's among them, are where that server looks.
 - `cl gui setup` finds the place the same way; if a set-up is there it says so and suggests `cl gui reset`.

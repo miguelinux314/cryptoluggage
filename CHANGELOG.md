@@ -160,6 +160,10 @@
 - The warning for a GUI that opens without typing (no passphrase, TPM) now says what that gives away: anyone who can
   reach the port, other accounts and sandboxed apps with network access included, can read and overwrite your files as
   you and open luggages that need no typing. The behaviour is unchanged.
+- A further SIGTERM or SIGHUP no longer cuts short the roll-back of an interrupted set-up or reset. `cl gui setup` and
+  `cl gui reset`, and a reset that fails, say where an old set-up that a reset set aside is still there (after a killed
+  reset, say); it is never moved or deleted for you. A server that cannot record where the GUI is says so once for each
+  distinct error, not at every request.
 
 ### `cl tray install` / `cl tray uninstall`
 - `cl gui` with its tray icon as a systemd user service, from any installation (replaces `systemd/install.sh`, which only

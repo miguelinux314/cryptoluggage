@@ -3,6 +3,8 @@
 ## v4.0.1 - Under development
 
 ### Fixes
+- `cl gui`'s tray icon follows lock and unlock at once. The helper rebuilt the whole icon for every property the tray
+  read (over a second each, many reads per change); each icon is now built once.
 - `cl tpm install` no longer prints the System info box (`cl info` shows it). With `--print-only`, standard output of
   `cl tpm install` and `cl tpm uninstall` is the script alone, so a saved script parses and `sha256sum` gives the hash
   that `cl tpm install` announces.

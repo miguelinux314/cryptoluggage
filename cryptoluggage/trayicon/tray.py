@@ -78,10 +78,21 @@ def pixmaps(state):
     return result
 
 
+def pixmap_variant(images):
+    """`images` (what pixmaps() returns) as the D-Bus value a(iiay). The pixels go in as one block: letting GLib.Variant
+    convert them from Python takes them byte by byte, over a second per icon."""
+    byte_array = GLib.VariantType.new("ay")
+    return GLib.Variant.new_array(GLib.VariantType.new("(iiay)"), [
+        GLib.Variant.new_tuple(GLib.Variant.new_int32(width), GLib.Variant.new_int32(height),
+                               GLib.Variant.new_from_bytes(byte_array, GLib.Bytes.new(data), True))
+        for width, height, data in images])
+
+
 class Tray:
     def __init__(self, url, state):
         self.url, self.state = url, state
-        self.pixmaps = {name: pixmaps(name) for name in ICON_FILES}
+        # Built once: the tray host reads the properties many times at every change.
+        self.icons = {name: pixmap_variant(pixmaps(name)) for name in ICON_FILES}
         self.loop = GLib.MainLoop()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
@@ -99,12 +110,11 @@ class Tray:
             print(f"tray: could not register: {error.message}", file=sys.stderr)
 
     def _get(self, connection, sender, path, interface, prop):
-        pix = GLib.Variant("a(iiay)", [(w, h, data) for w, h, data in self.pixmaps[self.state]])
         empty = GLib.Variant("a(iiay)", [])
         return {
             "Category": GLib.Variant("s", "ApplicationStatus"), "Id": GLib.Variant("s", "cryptoluggage"),
             "Title": GLib.Variant("s", TITLE), "Status": GLib.Variant("s", "Active"), "WindowId": GLib.Variant("u", 0),
-            "IconName": GLib.Variant("s", ""), "IconPixmap": pix, "OverlayIconName": GLib.Variant("s", ""),
+            "IconName": GLib.Variant("s", ""), "IconPixmap": self.icons[self.state], "OverlayIconName": GLib.Variant("s", ""),
             "OverlayIconPixmap": empty, "AttentionIconName": GLib.Variant("s", ""), "AttentionIconPixmap": empty,
             "AttentionMovieName": GLib.Variant("s", ""),
             "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], TITLE, TOOLTIP[self.state])),

@@ -101,18 +101,13 @@ class TestCompactionDirectory(unittest.TestCase):
             os.symlink(self.path("victim"), name)
             return self.path("victim")
 
-        def a_directory_others_can_read(name):
-            os.mkdir(name)
-            os.chmod(name, 0o755)
-            return name
-
         def contents(directory):
             found = {}
             for each in os.listdir(directory):
                 with open(os.path.join(directory, each)) as handle:
                     found[each] = handle.read()
             return found
-        for number, plant in enumerate((a_directory_with_files, a_link_to_a_directory, a_directory_others_can_read)):
+        for number, plant in enumerate((a_directory_with_files, a_link_to_a_directory)):
             with self.subTest(plant.__name__):
                 lug = self.due_for_compaction(f"{number}.lug")
                 real_mkdtemp, planted = L.tempfile.mkdtemp, []
@@ -133,6 +128,13 @@ class TestCompactionDirectory(unittest.TestCase):
                 self.assertEqual(os.stat(lug.path).st_ino, before)
                 self.assert_still_usable(lug)
                 shutil.rmtree(self.path("victim"), True)
+
+    def test_the_mode_is_not_required_of_the_new_directory(self):
+        """A file system without POSIX modes (FAT, some network mounts) shows another mode than the 0700 asked for."""
+        made = self.path("work")
+        os.mkdir(made)
+        os.chmod(made, 0o755)
+        self.assertEqual(L._claim_new_compaction_dir(made).st_ino, os.stat(made).st_ino)
 
     def test_a_directory_of_another_user_is_not_taken_for_the_new_one(self):
         made = self.path("work")

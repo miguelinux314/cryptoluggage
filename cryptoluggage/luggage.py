@@ -2582,8 +2582,8 @@ class _HeldDirectory:
 def _claim_new_compaction_dir(directory: str) -> os.stat_result:
     """What compact() records as the directory that mkdtemp has just made for it, and may later empty and remove. Whoever
     can write to the parent can put something else under the name at once: so the directory is opened right away, never
-    through a link, and accepted only if it is empty and, where the system keeps owners and modes, this user's with mode
-    0700.
+    through a link, and accepted only if it is empty and, where the system keeps owners, this user's. Its mode is not
+    required: file systems without POSIX modes (FAT, some network mounts) do not show the 0700 mkdtemp asked for.
 
     :return: the stat result of what was opened.
     :raises LuggageIntegrityError: otherwise (OSError when it cannot even be opened so); nothing there is touched."""
@@ -2592,12 +2592,12 @@ def _claim_new_compaction_dir(directory: str) -> os.stat_result:
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         found = os.lstat(directory) if descriptor is None else os.fstat(descriptor)
-        private = os.name != "posix" or (found.st_uid == os.geteuid() and found.st_mode & 0o777 == 0o700)
-        if not (stat.S_ISDIR(found.st_mode) and private
+        ours = os.name != "posix" or found.st_uid == os.geteuid()
+        if not (stat.S_ISDIR(found.st_mode) and ours
                 and not os.listdir(directory if descriptor is None else descriptor)):
             raise LuggageIntegrityError(
-                f"{directory}, just made for the compacted copy, is not an empty private directory of this user (mode "
-                f"0700). Nothing was compacted, and nothing there was touched.")
+                f"{directory}, just made for the compacted copy, is not an empty directory of this user. Nothing was "
+                f"compacted, and nothing there was touched.")
     finally:
         if descriptor is not None:
             os.close(descriptor)

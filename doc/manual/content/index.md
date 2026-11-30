@@ -15,11 +15,11 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 - **Post-GPU and post-quantion** crypto choices: see [security model](security/index.md).
 
 - **Configurable key slots**: you choose how to unlock.
-    - Passphrases
-    - FIDO2 hardware keys
-    - TPM bindings: session, OS, machine
+    - Passphrases.
+    - FIDO2 hardware keys.
+    - TPM bindings: session, OS, machine.
     
-- **CLI and GUI** interfaces
+- **CLI and GUI** interfaces.
 </div>
 
 === "0. Install cl"
@@ -89,7 +89,7 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 === "5. Hardware key"
 
-    [Enrol](using/fido2.md) a FIDO2 security key, then open the luggage with a touch and the key's PIN instead of a passphrase.
+    [Enrol a FIDO2 hardware key](using/fido2.md), then open the luggage with a touch and the key's PIN instead of a passphrase.
 
     ```cl-example
     @fido2

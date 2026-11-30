@@ -3,6 +3,9 @@
 ## v4.0.1 - Under development
 
 ### Fixes
+- `cl gui`'s tray icon has a menu (right click): **Open** and **Exit**. Exit stops every `cl gui` of the user, closing
+  the luggages they hold, kills one that does not stop in time, and ends this one; the user service then starts a new,
+  locked one. `cl` processes other than `cl gui` are left alone.
 - `cl gui`'s tray icon follows lock and unlock at once. The helper rebuilt the whole icon for every property the tray
   read (over a second each, many reads per change); each icon is now built once.
 - `cl tpm install` no longer prints the System info box (`cl info` shows it). With `--print-only`, standard output of

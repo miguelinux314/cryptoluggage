@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """The tray icon of `cl gui`: a padlock, green while the GUI is closed (locked) and orange while it is open (unlocked).
-Clicking it opens a new browser tab on the GUI's address.
+Clicking it opens a new browser tab on the GUI's address. Its menu (right click) has "Open" and "Exit".
 
 Started and fed by `cl gui` itself (cryptoluggage/web.py): it reads one word per line on its standard input, `open` or
-`closed`, and quits when that input ends (so it never outlives `cl gui`). It must run under the system interpreter
+`closed`, and quits when that input ends (so it never outlives `cl gui`). It writes one word, `exit`, on its standard
+output when "Exit" is chosen: `cl gui` then does the stopping. It must run under the system interpreter
 (/usr/bin/python3, python3-gi and librsvg: the bindings are not in a virtual environment), which is why it is a script of its own
 that imports nothing from cryptoluggage.
 
@@ -36,6 +37,10 @@ TOOLTIP = {"open": "Cryptoluggage GUI: open", "closed": "Cryptoluggage GUI: clos
 PATH = "/StatusNotifierItem"
 IFACE = "org.kde.StatusNotifierItem"
 WATCHER = "org.kde.StatusNotifierWatcher"
+MENU_PATH = "/MenuBar"
+MENU_IFACE = "com.canonical.dbusmenu"
+MENU_OPEN, MENU_EXIT = 1, 2
+MENU_ITEMS = {MENU_OPEN: "Open", MENU_EXIT: "Exit"}     # the entries under the root (id 0), in this order
 
 INTROSPECTION = """<node><interface name="org.kde.StatusNotifierItem">
   <property name="Category" type="s" access="read"/>
@@ -52,12 +57,50 @@ INTROSPECTION = """<node><interface name="org.kde.StatusNotifierItem">
   <property name="AttentionMovieName" type="s" access="read"/>
   <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
   <property name="ItemIsMenu" type="b" access="read"/>
+  <property name="Menu" type="o" access="read"/>
   <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
   <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
   <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
   <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
   <signal name="NewIcon"/><signal name="NewToolTip"/><signal name="NewStatus"><arg type="s"/></signal>
 </interface></node>"""
+
+
+MENU_INTROSPECTION = """<node><interface name="com.canonical.dbusmenu">
+  <property name="Version" type="u" access="read"/>
+  <property name="TextDirection" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="IconThemePath" type="as" access="read"/>
+  <method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/>
+    <arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
+  <method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/>
+    <arg type="a(ia{sv})" direction="out"/></method>
+  <method name="GetProperty"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+  <method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/>
+    <arg type="u" direction="in"/></method>
+  <method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method>
+  <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/>
+    <arg type="ai" direction="out"/></method>
+  <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+  <signal name="ItemsPropertiesUpdated"><arg type="a(ia{sv})"/><arg type="a(ias)"/></signal>
+</interface></node>"""
+
+
+def menu_properties(item):
+    """The properties of one menu entry, as the a{sv} the dbusmenu protocol carries; the root is id 0."""
+    if item == 0:
+        return {"children-display": GLib.Variant("s", "submenu")}
+    if item not in MENU_ITEMS:
+        return {}
+    return {"label": GLib.Variant("s", MENU_ITEMS[item]), "enabled": GLib.Variant("b", True),
+            "visible": GLib.Variant("b", True)}
+
+
+def menu_layout(parent):
+    """GetLayout's answer: (revision, (id, properties, children)) from `parent` down."""
+    children = [GLib.Variant("(ia{sv}av)", (item, menu_properties(item), [])) for item in MENU_ITEMS] if parent == 0 else []
+    return GLib.Variant("(u(ia{sv}av))", (1, (parent, menu_properties(parent), children)))
 
 
 def pixmaps(state):
@@ -98,6 +141,8 @@ class Tray:
         self.name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
         node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
         self.bus.register_object(PATH, node.interfaces[0], self._method, self._get, None)
+        menu = Gio.DBusNodeInfo.new_for_xml(MENU_INTROSPECTION)
+        self.bus.register_object(MENU_PATH, menu.interfaces[0], self._menu_method, self._menu_get, None)
         Gio.bus_own_name_on_connection(self.bus, self.name, Gio.BusNameOwnerFlags.NONE, None, None)
         Gio.bus_watch_name_on_connection(self.bus, WATCHER, Gio.BusNameWatcherFlags.NONE, self._watcher_appeared, None)
 
@@ -118,13 +163,51 @@ class Tray:
             "OverlayIconPixmap": empty, "AttentionIconName": GLib.Variant("s", ""), "AttentionIconPixmap": empty,
             "AttentionMovieName": GLib.Variant("s", ""),
             "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], TITLE, TOOLTIP[self.state])),
-            "ItemIsMenu": GLib.Variant("b", False),
+            "ItemIsMenu": GLib.Variant("b", False),     # a left click is Activate; the menu is for the right one
+            "Menu": GLib.Variant("o", MENU_PATH),
         }.get(prop)
 
     def _method(self, connection, sender, path, interface, method, parameters, invocation):
         if method in ("Activate", "SecondaryActivate"):
             self.open_page()
         invocation.return_value(None)
+
+    def _menu_get(self, connection, sender, path, interface, prop):
+        return {"Version": GLib.Variant("u", 3), "TextDirection": GLib.Variant("s", "ltr"),
+                "Status": GLib.Variant("s", "normal"), "IconThemePath": GLib.Variant("as", [])}.get(prop)
+
+    def _menu_method(self, connection, sender, path, interface, method, parameters, invocation):
+        args = parameters.unpack()
+        clicked, reply = [], None
+        if method == "GetLayout":
+            reply = menu_layout(args[0])
+        elif method == "GetGroupProperties":
+            wanted = args[0] or [0, *MENU_ITEMS]
+            reply = GLib.Variant("(a(ia{sv}))", ([(item, menu_properties(item)) for item in wanted],))
+        elif method == "GetProperty":
+            value = menu_properties(args[0]).get(args[1], GLib.Variant("s", ""))
+            reply = GLib.Variant("(v)", (value,))
+        elif method == "Event":
+            clicked = [args[0]] if args[1] == "clicked" else []
+        elif method == "EventGroup":
+            clicked = [event[0] for event in args[0] if event[1] == "clicked"]
+            reply = GLib.Variant("(ai)", ([],))
+        elif method == "AboutToShow":
+            reply = GLib.Variant("(b)", (False,))
+        elif method == "AboutToShowGroup":
+            reply = GLib.Variant("(aiai)", ([], []))
+        invocation.return_value(reply)
+        for item in clicked:
+            self.choose(item)
+
+    def choose(self, item):
+        if item == MENU_OPEN:
+            self.open_page()
+        elif item == MENU_EXIT:
+            try:
+                print("exit", flush=True)               # to `cl gui`, which stops every instance, itself last
+            except OSError as error:
+                print(f"tray: cannot ask cl gui to exit: {error}", file=sys.stderr)
 
     def open_page(self):
         try:

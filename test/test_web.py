@@ -1449,7 +1449,7 @@ class TestTrayLink(unittest.TestCase):
         app = web.App(port=0, webui_path="/nonexistent/webui.lug", root="/tmp", log=open(os.devnull, "w"))
         link = web.TrayLink(app, "http://localhost:1/")
         commands = []
-        with unittest.mock.patch.object(web.subprocess, "Popen", side_effect=lambda command, **kw: commands.append(command)), \
+        with unittest.mock.patch.object(web.subprocess, "Popen", side_effect=lambda command, **kw: commands.append(command) or unittest.mock.DEFAULT), \
                 unittest.mock.patch.object(web.threading, "Thread"), \
                 unittest.mock.patch.object(web.os.path, "exists", return_value=True), \
                 unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}):

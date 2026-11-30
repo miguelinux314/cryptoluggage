@@ -134,7 +134,10 @@ start using it.
 
 `cl gui` shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
 green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on
-`http://localhost:10099/`. The icon is drawn by a small helper process that `cl gui` starts, feeds, and starts again if it
+`http://localhost:10099/`. A right click shows **Open** and **Exit**. **Exit** stops every `cl gui` of your user, which
+closes the luggages they hold, so that `cl` can open them again; one that does not stop in time is killed, and text you
+had not saved in a page is lost. With the background service below, a new, locked GUI starts a couple of seconds later.
+Other `cl` commands, such as an open prompt in a terminal, are not touched. The icon is drawn by a small helper process that `cl gui` starts, feeds, and starts again if it
 stops; it needs `python3-gi` and `librsvg` for `/usr/bin/python3` and quits when `cl gui` does. Without them (or without
 a tray) there is just no icon, and `cl gui` runs as before. `--no-tray`, or the environment variable
 `CRYPTOLUGGAGE_NO_TRAY`, turns it off.

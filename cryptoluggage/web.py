@@ -32,6 +32,7 @@ import os
 import queue
 import secrets as _secrets
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -2043,10 +2044,85 @@ TRAY_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trayicon
 SYSTEM_PYTHON = "/usr/bin/python3"        # the interpreter with the GTK/GLib bindings the tray script needs
 
 
+STOP_WAIT_SECONDS = 5           # how long another instance gets to close its luggages before it is killed
+EXIT_WAIT_SECONDS = 15          # ... and how long this one gets
+
+
+def _is_gui_command(words: list) -> bool:
+    """Whether the command line `words` is a running `cl gui` (not `cl gui setup` or `cl gui reset`, which a person is
+    typing into): the `cl` script or `-m cryptoluggage`, run directly or by a python interpreter."""
+    if words and os.path.basename(words[0]).startswith("python"):
+        words = words[1:]
+        while words and words[0].startswith("-") and words[0] != "-m":
+            words = words[1:]
+        if words[:2] == ["-m", "cryptoluggage"]:
+            words = ["cl", *words[2:]]
+    return (len(words) >= 2 and os.path.basename(words[0]) == "cl" and words[1] == "gui"
+            and words[2:3] not in (["setup"], ["reset"]))
+
+
+def other_gui_pids(proc: str = "/proc") -> list:
+    """The process ids of this user's other running `cl gui` instances. Empty where there is no /proc."""
+    found = []
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            if os.stat(os.path.join(proc, name)).st_uid != os.getuid():
+                continue
+            with open(os.path.join(proc, name, "cmdline"), "rb") as handle:
+                words = [os.fsdecode(word) for word in handle.read().split(b"\0") if word]
+        except OSError:
+            continue                    # it ended meanwhile
+        if _is_gui_command(words):
+            found.append(int(name))
+    return found
+
+
+def stop_other_guis(find=other_gui_pids, kill=os.kill, wait=time.sleep, patience: float = STOP_WAIT_SECONDS) -> list:
+    """Ask every other `cl gui` of this user to stop (SIGTERM: it closes its luggages) and kill the ones still there
+    after `patience` seconds. Returns the ids it signalled."""
+    def send(pid, number):
+        try:
+            kill(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    asked = find()
+    for pid in asked:
+        send(pid, signal.SIGTERM)
+    left, waited = set(asked), 0.0
+    while left and waited < patience:
+        wait(0.2)
+        waited += 0.2
+        left &= set(find())             # looked up again each time: a number that is no longer a cl gui is left alone
+    for pid in left:
+        send(pid, signal.SIGKILL)
+    return asked
+
+
+def exit_all(httpd, stop_others=stop_other_guis, force_exit=os._exit, patience: float = EXIT_WAIT_SECONDS) -> None:
+    """The tray's "Exit": stop every other instance, then this one, which closes its luggages on the way out. Should
+    that take longer than `patience` seconds (a worker waiting for a key), the process is ended all the same, so it
+    never stays behind holding a luggage. Called from a thread that is not serving."""
+    try:
+        stop_others()
+    finally:
+        watchdog = threading.Timer(patience, force_exit, args=(1,))
+        watchdog.daemon = True          # does not keep a process that has finished
+        watchdog.start()
+        httpd.shutdown()
+
+
 class TrayLink:
     """The tray icon of `cl gui`, run as a small helper process (cryptoluggage/trayicon/tray.py, under the system
     interpreter: python3-gi is not in a virtual environment) that this process feeds: a green padlock while the GUI is closed
-    (locked, no session), an orange one while it is open (unlocked). Clicking the icon opens `url` in the browser. A missing
+    (locked, no session), an orange one while it is open (unlocked). Clicking the icon opens `url` in the browser; "Exit" in
+    its menu calls `on_exit` (the helper writes `exit` on its standard output). A missing
     helper, interpreter or tray never stops `cl gui`: the reason goes to stderr and there is just no icon. A helper
     that stops is started again, so the icon comes back; after RESTART_DELAYS has been used up without one staying
     up for STABLE_SECONDS, that is given up. `command` replaces the helper's command line (tests)."""
@@ -2054,8 +2130,9 @@ class TrayLink:
     RESTART_DELAYS = (2, 10, 30, 60, 300)
     STABLE_SECONDS = 600
 
-    def __init__(self, app, url, command=None):
+    def __init__(self, app, url, command=None, on_exit=None):
         self.app, self.url, self.command = app, url, command
+        self.on_exit = on_exit
         self.process = None
         self._thread = None
         self._pass_state = False
@@ -2086,11 +2163,23 @@ class TrayLink:
             if self._stopped:
                 return False
             try:
-                self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+                self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                                errors="replace")
             except OSError as ex:
                 print(f"cl gui: no tray icon ({ex})", file=sys.stderr)
                 return False
+            threading.Thread(target=self._listen, args=(self.process.stdout,), name="tray-listen", daemon=True).start()
         return True
+
+    def _listen(self, output) -> None:
+        """What the helper says, until it stops: the one word that means something is `exit`."""
+        try:
+            with output:
+                for line in output:
+                    if line.strip() == "exit" and self.on_exit is not None:
+                        self.on_exit()
+        except (OSError, ValueError):
+            pass
 
     def _feed(self) -> None:
         last, failures, started = None, 0, time.monotonic()
@@ -2194,8 +2283,6 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
     real_stdout = sys.stdout
     sys.stdout = open(os.devnull, "w")             # library code prints from the worker threads
     try:
-        import signal
-
         def _terminate(signum, frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, _terminate)
@@ -2203,7 +2290,7 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         pass
     reaper = threading.Thread(target=_reaper, args=(httpd,), daemon=True)
     reaper.start()
-    tray_link = TrayLink(app, url) if tray else None
+    tray_link = TrayLink(app, url, on_exit=lambda: exit_all(httpd)) if tray else None
     if tray_link is not None:
         tray_link.start()
     if open_browser:

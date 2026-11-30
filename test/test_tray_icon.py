@@ -25,6 +25,10 @@ for Item.state in raw:
     for prop in names:
         assert tray.Tray._get(Item(), None, None, None, None, prop) is not None, prop
 print(time.monotonic() - start)
+assert Item.state and tray.Tray._get(Item(), None, None, None, None, "Menu").get_string() == tray.MENU_PATH
+revision, (root, root_properties, children) = tray.menu_layout(0).unpack()
+assert root == 0 and root_properties == {"children-display": "submenu"}
+assert [(item, properties["label"]) for item, properties, _ in children] == [(1, "Open"), (2, "Exit")]
 """
 
 

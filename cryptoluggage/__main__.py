@@ -52,6 +52,7 @@ from packaging.version import parse as parse_version
 
 import cryptography
 import cryptoluggage
+from cryptoluggage import boot_media
 from cryptoluggage import autofire
 from cryptoluggage import model
 from cryptoluggage import cli_groups
@@ -3361,6 +3362,10 @@ class Main:
             message += "\n• It also stops working at the next reboot (session)."
         if closing:
             message += "\n" + closing
+        if confirm and bind != "none":
+            drive_warning = boot_media.enrolment_warning()
+            if drive_warning:
+                message += "\n• " + drive_warning
         if confirm:       # `cl create --tpm-*` asks its own, stronger HARDWARE confirmation instead
             _print_message_box(message, style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
@@ -4094,11 +4099,14 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
                "anyone with the plugged-in key and its PIN can open it")
               if keyslot == "fido" else
               "anyone who can run commands as you on this machine can open it, unattended")
-    _print_message_box(
-        warning or (f"NO passphrase: only {what} will open this Luggage.\n"
-                    f"• {access[0].upper() + access[1:]}.\n"
-                    f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good."),
-        style="", title="Warning")
+    box = warning or (f"NO passphrase: only {what} will open this Luggage.\n"
+                      f"• {access[0].upper() + access[1:]}.\n"
+                      f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.")
+    if keyslot != "fido":       # --tpm-machine and --tpm-os: both bound to the PCRs
+        drive_warning = boot_media.enrolment_warning()
+        if drive_warning:
+            box += "\n• " + drive_warning
+    _print_message_box(box, style="", title="Warning")
     if keyslot == "fido":
         pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
     else:

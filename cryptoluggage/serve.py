@@ -29,6 +29,7 @@ import threading
 import traceback
 
 import cryptoluggage
+from cryptoluggage import boot_media
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
     Luggage, PassphraseFactor, KeyslotError, BadPathException, OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
@@ -168,6 +169,12 @@ class EventInteraction(Fido2Interaction):
 def _reject_pin_if_needed(interaction, ex) -> None:
     from cryptoluggage.__main__ import _reject_pin_if_needed as cli_version
     cli_version(interaction, ex)
+
+
+def _with_boot_drive_warning(kind: str, text: str) -> str:
+    """`text`, and for a PCR-bound TPM kind what a bootable drive plugged in now means for it."""
+    warning = boot_media.enrolment_warning() if kind in ("tpm-machine", "tpm-os") else None
+    return f"{text}\n• {warning}" if warning else text
 
 
 class Server:
@@ -810,9 +817,10 @@ class Server:
             access = "anyone who can run commands as you on this machine can open it, unattended"
             lapse = ("a TPM reset or a firmware change" if kind == "tpm-machine"
                      else "a TPM reset or a boot-chain (bootloader/Secure Boot) change")
-        return (f"NO passphrase: only {what} will open this Luggage.\n"
-                f"• {access[0].upper() + access[1:]}.\n"
-                f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.")
+        return _with_boot_drive_warning(kind, (
+            f"NO passphrase: only {what} will open this Luggage.\n"
+            f"• {access[0].upper() + access[1:]}.\n"
+            f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good."))
 
     def _create_hardware_only(self, path, kind, pin=None):
         """Same steps as __main__._create_hardware_only_luggage, with events instead of the terminal and
@@ -1254,7 +1262,7 @@ class Server:
         if kind not in self._KEY_WARNINGS:
             raise ServeError("bad_params", f"kind must be one of {list(ADD_KINDS)}.")
         text, word = self._KEY_WARNINGS[kind]
-        return {"warning": text, "word": word}
+        return {"warning": _with_boot_drive_warning(kind, text), "word": word}
 
     def keys_add(self, kind, passphrase=None, confirm=None, allow_empty=False, passkey=None):
         """Enrols a key. Hardware kinds need `confirm` to be the CLI's typed word (see keys.warning);
@@ -1273,7 +1281,8 @@ class Server:
             return {"slot_id": slot_id, "output": "", "enrolled": True}
         text, word = self._KEY_WARNINGS[kind]
         if kind != "passkey" and confirm != word:
-            raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word, warning=text)
+            raise ServeError("confirmation_required", f"Type {word} to confirm.", word=word,
+                             warning=_with_boot_drive_warning(kind, text))
         if kind == "passkey":
             factor = self._passkey_enrol_factor(passkey)
             try:

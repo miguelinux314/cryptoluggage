@@ -24,6 +24,7 @@ import time
 
 import portalocker
 
+from cryptoluggage import boot_media
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
     KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic,
@@ -616,9 +617,12 @@ class Tpm2Factor(KeyslotFactor):
         if not protocol.is_pcr_bound(container):
             return "authorization failed (the local key does not match)"
         if protocol.container_requires_auth(container):
-            return ("policy check failed (the boot state changed, or the local key does not "
-                    "match)")
-        return "policy check failed (the boot state changed)"
+            reason = ("policy check failed (the boot state changed, or the local key does not "
+                      "match)")
+        else:
+            reason = "policy check failed (the boot state changed)"
+        hint = boot_media.refusal_hint()
+        return f"{reason}; {hint}" if hint else reason
 
     def unwrap(self, wrapped: bytes, luggage_id, slot_id: str, slot_params: dict):
         """Never raises - always None (an ordinary miss/refusal) or the master key. See

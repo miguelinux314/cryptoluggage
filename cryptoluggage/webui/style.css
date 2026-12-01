@@ -17,6 +17,7 @@ input:focus, textarea:focus, select:focus { outline: 1px solid var(--accent); bo
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
 .error { color: var(--bad); } .okmsg { color: var(--ok); } .warn { color: var(--warn); }
+.drivemark { color: var(--accent); font-weight: 700; }
 h2 { color: var(--head); margin: 0 0 12px; font-weight: 600; }
 
 /* front page */

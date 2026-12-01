@@ -11,11 +11,17 @@ No root needed: only what `lsblk` reports. No drive is opened or mounted, no dir
     python3 -m cryptoluggage.boot_media        # the same list, as JSON
 """
 import json
+import re
 import subprocess
 import sys
 
 LSBLK_COLUMNS = "PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,MODEL,FSTYPE,PTTYPE,PARTTYPE,PARTFLAGS,MOUNTPOINTS"
 LSBLK_TIMEOUT_SECONDS = 5
+# Typed to confirm a PCR-bound enrolment while enrolment_warning() has something to say, instead of the usual word.
+CONFIRM_WORD = "BOOTUSB"
+
+# The words of both warnings that a screen should set apart (bold, accent colour), so they do not read as boilerplate.
+HEADLINE = re.compile(r"(?:possibly )?bootable drive plugged in", re.IGNORECASE)
 
 _EFI_SYSTEM_PARTITION = ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef")      # GPT, MBR
 _SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/usr"}

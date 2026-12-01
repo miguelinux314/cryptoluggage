@@ -126,14 +126,41 @@ class TestWarnings(unittest.TestCase):
         with self.plugged(self.DRIVE):
             self.assertEqual(reason({}, TimedOut()), "the TPM operation timed out")
 
+    def test_the_page_is_asked_for_bootusb_with_a_drive_in(self):
+        server = serve.Server(None, None)
+        server._luggage = object()
+        for kind, usual in (("tpm-machine", "MACHINE"), ("tpm-os", "OS"), ("tpm-session", "REBOOT")):
+            word = usual if kind == "tpm-session" else "BOOTUSB"
+            with self.plugged(self.DRIVE):
+                self.assertEqual(server.keys_warning(kind)["word"], word, kind)
+                with self.assertRaises(serve.ServeError) as refused:      # the usual word is not enough
+                    server.keys_add(kind, confirm=None if kind == "tpm-session" else usual)
+                self.assertEqual(refused.exception.data["word"], word, kind)
+            with self.plugged([]):
+                self.assertEqual(server.keys_warning(kind)["word"], usual, kind)
+                with self.assertRaises(serve.ServeError):                 # nor BOOTUSB without a drive
+                    server.keys_add(kind, confirm="BOOTUSB")
+        server._luggage = None
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "c.lug")
+            for drives, wrong, word in ((self.DRIVE, "HARDWARE", "BOOTUSB"), ([], "BOOTUSB", "HARDWARE")):
+                with self.plugged(drives):
+                    with self.assertRaises(serve.ServeError) as refused:
+                        server.luggage_create(path, "tpm-machine", confirm=wrong)
+                    self.assertEqual(refused.exception.data["word"], word)
+                    self.assertEqual(server.luggage_create_warning("tpm-machine")["word"], word)
+            self.assertFalse(os.path.exists(path))
+        with open(os.path.join(os.path.dirname(serve.__file__), "webui", "app.js"), encoding="utf-8") as handle:
+            self.assertIn(f"const BOOT_DRIVE_WORD = '{boot_media.CONFIRM_WORD}';", handle.read())
+
     def test_the_page_is_warned_for_machine_and_os_only(self):
         server = serve.Server(None, None)
         with self.plugged(self.DRIVE):
             for kind, expected in (("tpm-machine", True), ("tpm-os", True), ("tpm-session", False),
                                    ("fido2-nopin", False)):
                 self.assertEqual("/dev/sdb" in server.keys_warning(kind)["warning"], expected, kind)
-            self.assertIn("/dev/sdb", server._hardware_create_warning("tpm-os"))
-            self.assertNotIn("/dev/sdb", server._hardware_create_warning("fido2-pin"))
+            self.assertIn("/dev/sdb", server.luggage_create_warning("tpm-os")["warning"])
+            self.assertNotIn("/dev/sdb", server.luggage_create_warning("fido2-pin")["warning"])
         with self.plugged([]):
             self.assertNotIn("drive", server.keys_warning("tpm-machine")["warning"])
 
@@ -143,13 +170,14 @@ class TestTheCommandLineWarns(unittest.TestCase):
     so nothing is sealed or created."""
 
     def shown(self, drives, action):
-        boxes = []
+        boxes, self.asked = [], []
         environment = {"CRYPTOLUGGAGE_TPM_BACKEND": "direct", "CRYPTOLUGGAGE_NO_TPM": "",
                        "CRYPTOLUGGAGE_TPMD_TOOLDIR": os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_tpm2")}
         with unittest.mock.patch.dict(os.environ, environment), \
                 unittest.mock.patch.object(boot_media, "bootable_external_drives", return_value=drives), \
                 unittest.mock.patch.object(cli, "_print_message_box", side_effect=lambda text, **kw: boxes.append(text)), \
                 unittest.mock.patch.object(cli.prompt_toolkit, "prompt", return_value="no"), \
+                unittest.mock.patch.object(cli, "_confirm_prompt", side_effect=lambda word: self.asked.append(word) or ""), \
                 contextlib.redirect_stdout(io.StringIO()):
             action()
         return "\n".join(boxes)
@@ -162,7 +190,9 @@ class TestTheCommandLineWarns(unittest.TestCase):
                 text = self.shown(TestWarnings.DRIVE, lambda: cli.Main(luggage=luggage).add_tpm(**{level: True}))
                 self.assertIn("It stops working", text, level)
                 self.assertEqual("/dev/sdb" in text, level != "session", level)
+                self.assertEqual(self.asked, [{"machine": "BOOTUSB", "os": "BOOTUSB", "session": "REBOOT"}[level]])
             self.assertNotIn("drive", self.shown([], lambda: cli.Main(luggage=luggage).add_tpm(machine=True)))
+            self.assertEqual(self.asked, ["MACHINE"])
             self.assertEqual(len(luggage.list_keyslots()), 1)
 
     def test_create_with_a_tpm_key_only(self):
@@ -174,6 +204,9 @@ class TestTheCommandLineWarns(unittest.TestCase):
                     cli._create_hardware_only_luggage(path, "tpm", "machine", False)
 
             self.assertIn("/dev/sdb", self.shown(TestWarnings.DRIVE, create))
+            self.assertEqual(self.asked, ["BOOTUSB"])
+            self.shown([], create)
+            self.assertEqual(self.asked, ["HARDWARE"])
             self.assertFalse(os.path.exists(path))
 
 

@@ -6,7 +6,9 @@
 - TPM: a USB or removable drive that boots, or may, and is plugged in is now pointed out before a PCR-bound slot is
   sealed (`key add --tpm-machine|--tpm-os`, `cl create` with those, and the same in `cl gui`) and in the reason when
   such a slot is refused. Such a drive, left in while the computer starts, can change the boot measurements. New:
-  `cryptoluggage.boot_media` (no root; `python3 -m cryptoluggage.boot_media` prints what it sees).
+  `cryptoluggage.boot_media` (no root; `python3 -m cryptoluggage.boot_media` prints what it sees). While such a drive
+  is in, the word to type for a PCR-bound enrolment is `BOOTUSB` (in `cl gui` too, which otherwise asks for a click),
+  and the words "Bootable drive plugged in" are bold in the accent colour.
 - `cl gui`'s tray icon has a menu (right click): **Open** and **Exit**. Exit stops every `cl gui` of the user, closing
   the luggages they hold, kills one that does not stop in time, and ends this one; the user service then starts a new,
   locked one. `cl` processes other than `cl gui` are left alone.

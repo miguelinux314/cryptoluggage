@@ -829,6 +829,8 @@ def _print_message_box(text: str, style: str = None, title: str = None) -> None:
     max_width = min(max(shutil.get_terminal_size().columns - 4, 20), 100)
     lines = []
     for paragraph in text.splitlines() or [""]:
+        # The bootable-drive words stay on one line (textwrap does not break at a no-break space), to be accented below.
+        paragraph = boot_media.HEADLINE.sub(lambda found: found.group().replace(" ", "\u00a0"), paragraph)
         if paragraph.startswith("• "):
             lines.extend(textwrap.wrap(paragraph, width=max_width, subsequent_indent="  ") or [""])
         else:
@@ -839,8 +841,13 @@ def _print_message_box(text: str, style: str = None, title: str = None) -> None:
         fragments += [(_BOX_ACCENT_STYLE, "│ "), (_KEY_STYLE, title.ljust(content_width)),
                       (_BOX_ACCENT_STYLE, " │\n")]
     for line in lines:
+        line = line.ljust(content_width).replace("\u00a0", " ")
         fragments.append((_BOX_ACCENT_STYLE, "│ "))
-        fragments.append((style, line.ljust(content_width)))
+        position = 0
+        for found in boot_media.HEADLINE.finditer(line):
+            fragments += [(style, line[position:found.start()]), (_BOX_ACCENT_STYLE, found.group())]
+            position = found.end()
+        fragments.append((style, line[position:]))
         fragments.append((_BOX_ACCENT_STYLE, " │\n"))
     fragments.append((_BOX_ACCENT_STYLE, "╰" + "─" * (content_width + 2) + "╯"))
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText(fragments), file=sys.stdout)
@@ -1734,6 +1741,8 @@ class _Working:
         self._halt()
         if _ACTIVE_WORKING is self:
             _ACTIVE_WORKING = None
+        if self._animate:       # a real terminal: the bootable-drive words of a TPM refusal, bold in the accent colour
+            text = boot_media.HEADLINE.sub("\x1b[1;38;2;255;85;0m\\g<0>\x1b[0m", text)
         if self._paused or not self._animate:
             self._stream.write(text + "\n")
         else:
@@ -3366,6 +3375,7 @@ class Main:
             drive_warning = boot_media.enrolment_warning()
             if drive_warning:
                 message += "\n• " + drive_warning
+                confirm_text = boot_media.CONFIRM_WORD
         if confirm:       # `cl create --tpm-*` asks its own, stronger HARDWARE confirmation instead
             _print_message_box(message, style=_BOX_VALUE_STYLE, title="Warning")
             typed = prompt_toolkit.prompt(
@@ -4102,15 +4112,16 @@ def _create_hardware_only_luggage(create_path: str, keyslot: str, mode: "str | N
     box = warning or (f"NO passphrase: only {what} will open this Luggage.\n"
                       f"• {access[0].upper() + access[1:]}.\n"
                       f"• {lapse[0].upper() + lapse[1:]} means the data is gone for good.")
+    confirm_text = "HARDWARE"
     if keyslot != "fido":       # --tpm-machine and --tpm-os: both bound to the PCRs
         drive_warning = boot_media.enrolment_warning()
         if drive_warning:
             box += "\n• " + drive_warning
+            confirm_text = boot_media.CONFIRM_WORD
     _print_message_box(box, style="", title="Warning")
     if keyslot == "fido":
         pass            # the touch is the confirmation: nothing is created until the key is touched (Ctrl-C to back out)
     else:
-        confirm_text = "HARDWARE"
         typed = prompt_toolkit.prompt(_confirm_prompt(confirm_text))
         if typed != confirm_text:
             print("Typed text did not match. Nothing was created.")

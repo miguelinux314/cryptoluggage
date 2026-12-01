@@ -83,7 +83,9 @@ library-only: `Tpm2Factor(bind="none")`.
 !!! warning "Unplug bootable drives"
     A USB stick or other removable drive that boots, left in while the computer starts, can change the boot
     measurements, and a `machine` or `os` slot opens only with the ones it was sealed to. `cl` says so when such a drive
-    is plugged in, before sealing a slot and when a slot is refused. It sees only what is plugged in **now**: what counts
+    is plugged in, before sealing a slot and when a slot is refused. While one is plugged in, sealing a `machine` or `os`
+    slot is confirmed by typing **`BOOTUSB`** instead of the word above (or `HARDWARE` for `cl create`), in `cl` and in
+    `cl gui` alike. It sees only what is plugged in **now**: what counts
     is what was in at the last start, so after unplugging a drive, restart before trying again, and a drive already
     pulled out gives no warning. `python3 -m cryptoluggage.boot_media` lists the drives it sees (USB and removable ones,
     without root; a plain FAT or ISO 9660 drive is listed as possibly bootable).

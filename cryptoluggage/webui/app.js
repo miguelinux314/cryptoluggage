@@ -38,6 +38,12 @@ function el(tag, attrs, ...children) {
   }
   return node;
 }
+// `text` with the bootable-drive words of a TPM warning (cryptoluggage/boot_media.py, HEADLINE) set apart, so they do not
+// read as boilerplate. Strings and elements for el() or append(): the text itself only ever becomes text nodes.
+function marked(text) {
+  return String(text ?? '').split(/((?:possibly )?bootable drive plugged in)/i)
+    .map((part, i) => (i % 2 ? el('strong', { class: 'drivemark', text: part }) : part));
+}
 const $app = () => document.getElementById('app');
 function render(...nodes) { $app().replaceChildren(...nodes); }
 
@@ -62,7 +68,7 @@ function status(text, ms = 4000, spinning = false) {
   document.getElementById('status').className = '';
   clearTimeout(statusTimer);
   if (!text) { box.className = slot ? 'framestatus' : ''; return; }
-  box.replaceChildren(...(spinning ? [el('span', { class: 'spinner' })] : []), text);
+  box.replaceChildren(...(spinning ? [el('span', { class: 'spinner' })] : []), el('span', {}, marked(text)));
   box.className = slot ? 'framestatus show' : 'show';
   if (ms) statusTimer = setTimeout(() => { box.className = slot ? 'framestatus' : ''; }, ms);
 }
@@ -124,7 +130,7 @@ function rightPanel({ title, text, label, note, input = false, initial = '', pas
     if (field && empty) field.addEventListener('input', sync);
     const panel = el('div', { class: 'askpanel' },
       title ? el('div', { class: 'fname', text: title }) : null,
-      text ? el('div', { class: 'asktext', text }) : null,
+      text ? el('div', { class: 'asktext' }, marked(text)) : null,
       label ? el('div', { class: 'siglabel', text: label }) : null,
       field ? el('div', { class: 'sigrow' }, field, chooser) : null,
       note ? el('div', { class: 'muted', text: note }) : null,
@@ -167,13 +173,16 @@ function messageDialog(text, title = 'Notice') {
   return modal((close) => el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box', text }),
     el('div', { class: 'actions' }, el('button', { class: 'primary', text: 'OK', onclick: () => close(true) }))));
 }
+// The word the server asks for while a bootable drive is plugged in (boot_media.CONFIRM_WORD): this one the user types,
+// a click is not enough.
+const BOOT_DRIVE_WORD = 'BOOTUSB';
 function typedDialog(warning, word, title = 'Warning') {
   return modal((close) => {
     const input = el('input', { class: 'mono', autocomplete: 'off', spellcheck: 'false' });
     const go = el('button', { class: 'primary', text: 'Confirm', disabled: true, onclick: () => close(input.value) });
     input.addEventListener('input', () => { go.disabled = input.value !== word; });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && input.value === word) close(input.value); });
-    return el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box', text: warning }),
+    return el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box' }, marked(warning)),
       el('div', { class: 'row' }, el('span', {}, 'Type exactly ', el('b', { class: 'mono', text: word }), ' to proceed:'), input),
       el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }), go));
   });
@@ -181,8 +190,9 @@ function typedDialog(warning, word, title = 'Warning') {
 // A warning with Cancel and Confirm, nothing to type: for setting up hardware keys, the TPM or "No passphrase". The click
 // is the confirmation; the page sends the server the word it asks for (the API keeps the word so scripts cannot skip it).
 function warningDialog(warning, word, title = 'Warning') {
+  if (word === BOOT_DRIVE_WORD) return typedDialog(warning, word, title);
   if (rightIsLive()) return rightPanel({ title, text: warning, yes: 'Confirm', kind: 'warning', word });
-  return modal((close) => el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box', text: warning }),
+  return modal((close) => el('div', { class: 'panel' }, el('h2', { text: title }), el('div', { class: 'box' }, marked(warning)),
     el('div', { class: 'actions' }, el('button', { text: 'Cancel', onclick: () => close(null) }),
       el('button', { text: 'Confirm', onclick: () => close(word) }))));
 }
@@ -746,7 +756,7 @@ function frameAsk({ text, input = false, password = true, confirmText = 'OK', ca
     const cancel = el('button', { class: 'block back', text: cancelText, onclick: () => done(null) });
     if (field) field.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') cancel.click(); });
     const inputs = field ? [touch ? el('div', { class: 'pinrow' }, field, touchLabel()) : field] : [];
-    slot.replaceChildren(el('div', { class: 'frameprompt-text', text }), ...inputs,
+    slot.replaceChildren(el('div', { class: 'frameprompt-text' }, marked(text)), ...inputs,
       el('div', { class: 'actionrow' }, cancel, ok));
     if (field) field.focus();
   });
@@ -756,6 +766,7 @@ async function askSecret(text, title, touch = false) {
   return inFrame === undefined ? promptText(text, '', { password: true, title }) : inFrame;
 }
 async function askConfirm(warning, word, title = 'Warning') {
+  if (word === BOOT_DRIVE_WORD) return typedDialog(warning, word, title);
   const inFrame = frameAsk({ text: warning, confirmText: 'Confirm', value: word });
   return inFrame === undefined ? warningDialog(warning, word, title) : inFrame;
 }
@@ -908,7 +919,7 @@ function unlockMethodsView(cfg) {
   const mgr = cfg.info;
   const message = cfg.message;
   const input = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
-  const errorLine = el('div', { class: 'error' }, message || '');
+  const errorLine = el('div', { class: 'error' }, marked(message));
   const detail = el('div', { class: 'firstdetail' });
   const go = el('button', { class: 'block', text: 'Unlock' });
   const actions = el('div', { class: 'actionrow', style: 'display:none' }, go);
@@ -943,7 +954,7 @@ function unlockMethodsView(cfg) {
       setTouch('idle');                                  // back to "Don't touch the key yet"
       go.disabled = false;
       if (cfg.onError && await cfg.onError(err, () => attempt(params, pending))) return;
-      errorLine.textContent = err.retry_after ? `${err.message} Wait ${err.retry_after} s.` : err.message;
+      errorLine.replaceChildren(...marked(err.retry_after ? `${err.message} Wait ${err.retry_after} s.` : err.message));
     } finally { wipePasskey(params.passkey); }
   }
   // Each way: its button text, a tooltip, the controls it needs (a secret input or not), and what Unlock does.
@@ -966,7 +977,7 @@ function unlockMethodsView(cfg) {
       let passkey;
       const here = screenNumber;
       try { passkey = await PasskeyUI.getSecret(mgr.passkeys); } catch (err) {
-        if (here === screenNumber) { status(''); errorLine.textContent = err.message; }
+        if (here === screenNumber) { status(''); errorLine.replaceChildren(...marked(err.message)); }
         return;
       }
       if (here !== screenNumber) { wipePasskey(passkey); return; }
@@ -1154,7 +1165,7 @@ function unlockSetupView(cfg) {
         params.passkey = await PasskeyUI.enrol({ label: 'Cryptoluggage', onStep: (n, total, text) => status(`Step ${n} of ${total}: ${text}`, 0) });
         if (here !== screenNumber) { wipePasskey(params.passkey); return; }
         status('');
-      } catch (err) { if (here === screenNumber) { status(''); errorLine.textContent = err.message; } return; }
+      } catch (err) { if (here === screenNumber) { status(''); errorLine.replaceChildren(...marked(err.message)); } return; }
     }
     create.disabled = true;
     // A passkey that verified the user (PIN or fingerprint) needs no warning; the server asks for the typed word only when it did not.

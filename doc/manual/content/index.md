@@ -23,19 +23,13 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 - **Developer and agent ready**: [embed in your projects](using/agents/projects.md) and workflows.
 
-<div class="cl-views" role="group" aria-label="What to show on the right" markdown>
-[GUI](#gui){ data-cl-view=gui role=button }
-[CLI](#cli){ data-cl-view=cli role=button }
+<div class="cl-views" role="group" aria-label="Walkthrough and anatomy open on the right; the manual and the security model are pages of their own" markdown>
 [Walkthrough](#walkthrough){ data-cl-view=walk role=button }
 [Anatomy](#anatomy){ data-cl-view=anatomy role=button }
+[User manual](using/index.md){ role=button }
+[Security model](security/index.md){ role=button }
 </div>
 
-</div>
-
-<div class="cl-view cl-view-gui" markdown>
-<figure class="cl-intro">
-<img src="assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected: its name, size and buttons" width="734" height="834">
-</figure>
 </div>
 
 <div class="cl-view cl-view-anatomy" markdown>
@@ -226,14 +220,3 @@ Every part links to the page that explains it. [All of it, in detail](security/i
 
     </div>
 
-<div class="cl-view cl-view-cli" markdown>
-```cl-example
-@fresh
-! cl create luggage.lug
-! cl open luggage.lug
-^ secret set example.org
-^| user: me@example.org{enter}pass: correct-horse-1{enter}{ctrl+s}
-^ quit
-$ cl secret cat luggage.lug example.org
-```
-</div>

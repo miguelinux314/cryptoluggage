@@ -80,7 +80,7 @@ pre.cl-logo .md-code__nav { display: none; }
 .md-content__inner:has(.cl-hero) > .tabbed-set { margin: 0; }
 .md-content__inner:has(.cl-hero) .tabbed-block > p:first-child { margin: .7em 0 .6em; color: var(--md-default-fg-color--light); }
 .md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; margin: 0; overflow: hidden;
-  min-height: min(260px, calc(100vh - 340px)); max-height: min(720px, calc(100vh - 340px)); }
+  min-height: min(260px, calc(100vh - 290px)); max-height: min(720px, calc(100vh - 290px)); }
 .md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0; }
 .cl-tagline { margin-top: 1.4rem; }
 
@@ -160,7 +160,7 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-content__inner:has(.cl-hero) .cl-shot { margin-bottom: .6em; }
 .md-content__inner:has(.cl-hero) .cl-shot-title { display: none; }
 /* The right column scrolls by itself: the page never grows taller than the window. */
-.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content { max-height: calc(100vh - 250px); overflow-y: auto;
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content { max-height: calc(100vh - 200px); overflow-y: auto;
   scrollbar-width: auto; scrollbar-color: #4a4a4a #1e1e1e; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content::-webkit-scrollbar { width: 18px; background: #1e1e1e; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 9px; border: 3px solid #1e1e1e; }
@@ -249,15 +249,19 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-diagram-inline a.cl-dlink { cursor: pointer; }
 .cl-diagram-inline a.cl-dlink:hover { filter: brightness(1.5) drop-shadow(0 0 2px #ff5600); }
 
-/* ---- Front page: the left column is always there; the right one shows one of four views ---------------------------
-   html[data-cl-view] is "gui" (a picture of the GUI), "cli" (one command), "walk" (the walkthrough) or "anatomy" (the infogram), set by
-   front-modes.js; without the script every view is shown. */
+/* ---- Front page: the left column is always there; the right one shows nothing until a button asks for the walkthrough or the anatomy --
+   html[data-cl-view] is "none", "walk" (the walkthrough) or "anatomy" (the infogram), set by front-modes.js; without the script every
+   view is shown. The top menu is not shown here: its entries are buttons of the page (User manual, Security model). */
 :root[data-cl-view] .cl-view { display: none; }
-:root[data-cl-view="gui"] .cl-view-gui, :root[data-cl-view="cli"] .cl-view-cli, :root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
+:root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
+body:has(.cl-hero) .md-tabs { display: none; }
+@media screen and (min-width: 1620px) {
+  :root[data-cl-view="none"] .md-content__inner:has(.cl-hero) { grid-template-columns: 680px; justify-content: center; }
+}
 :root[data-cl-view]:not([data-cl-view="walk"]) .md-content__inner > :is(.cl-switch, .tabbed-set) { display: none; }
-.cl-views { display: flex; gap: .8rem; margin: 1.2rem 0 .2rem; justify-content: center; }
-.cl-views a { padding: .4em 1.3em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .85rem;
-  letter-spacing: .04em; color: var(--cl-accent, #ff5600); text-decoration: none; }
+.cl-views { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.2rem 0 .2rem; justify-content: center; }
+.cl-views a { white-space: nowrap; padding: .4em .95em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .8rem;
+  letter-spacing: .03em; color: var(--cl-accent, #ff5600); text-decoration: none; }
 .cl-views a:hover { background: rgba(255, 86, 0, .18); }
 .cl-views a[aria-pressed="true"] { background: var(--cl-accent, #ff5600); color: #111; }
 .md-typeset .cl-intro { display: flex; width: 100%; gap: 18px; align-items: flex-start; margin: 0; }

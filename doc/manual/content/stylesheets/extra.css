@@ -255,9 +255,6 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 :root[data-cl-view] .cl-view { display: none; }
 :root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
 body:has(.cl-hero) .md-tabs { display: none; }
-@media screen and (min-width: 1620px) {
-  :root[data-cl-view="none"] .md-content__inner:has(.cl-hero) { grid-template-columns: 680px; justify-content: center; }
-}
 :root[data-cl-view]:not([data-cl-view="walk"]) .md-content__inner > :is(.cl-switch, .tabbed-set) { display: none; }
 .cl-views { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.2rem 0 .2rem; justify-content: center; }
 .cl-views a { white-space: nowrap; padding: .4em .95em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .8rem;

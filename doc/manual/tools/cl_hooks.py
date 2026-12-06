@@ -35,6 +35,11 @@ $ cl key list demo.lug
     ``@clean-env`` runs the commands without this checkout on PYTHONPATH and without the `cl` shim (for a real install).
     ``@boxes`` keeps the System/Luggage info boxes the CLI prints (the logo is still cut). ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
 
+The copy button of a command block copies the commands only: the typed lines without the ``$`` prompt, one per line,
+never the output (the theme copies a ``data-copy`` attribute of an enclosing element instead of the text). A
+``cl-example`` knows its commands; any other highlighted block (``console``, ``text``, plain) gives its lines that
+start with ``$ `` (and a line they end with a backslash goes on with). The text stays selectable as ever.
+
 Results are cached under ``.cache/cl-example`` by (code digest, page history, block), so editing prose
 or unrelated pages does not re-run anything.
 """
@@ -44,6 +49,7 @@ import hashlib
 import json
 import logging
 import os
+import html as _html
 import re
 import shutil
 import socket
@@ -370,6 +376,41 @@ def _run_page(page_key: str, blocks: list[Block]) -> list[list[dict]]:
     return results
 
 
+def _copy_attribute(text: str) -> str:
+    """` data-copy="..."` for an element: what the copy button of the block inside puts on the clipboard. Newlines are
+    written as character references, so that indenting the block (inside tabs) does not change them. Nothing when
+    there is no text."""
+    if not text.strip():
+        return ""
+    return ' data-copy="' + _html.escape(text, quote=True).replace("\n", "&#10;") + '"'
+
+
+def _typed_lines(text: str) -> str:
+    """The commands of a shell session as shown: the lines that start with `$ `, without it, and the lines that go on
+    after a trailing backslash. Empty when there are none."""
+    typed, continuing = [], False
+    for line in text.splitlines():
+        if line.startswith("$ "):
+            line, continuing = line[2:], True
+        elif not continuing:
+            continue
+        typed.append(line)
+        continuing = line.rstrip().endswith("\\")
+    return "\n".join(typed)
+
+
+_HIGHLIGHTED_RE = re.compile(r'<div class="([^"]*\bhighlight\b[^"]*)">(.*?)</pre>', re.DOTALL)
+
+
+def on_page_content(content: str, page, config, files):
+    """Give every highlighted block that shows `$ command` lines a data-copy attribute (see the module docstring)."""
+    def mark(found):
+        text = _html.unescape(re.sub(r"<[^>]+>", "", found.group(2)))
+        copy = _copy_attribute(_typed_lines(text))
+        return f'<div class="{found.group(1)}"{copy}>{found.group(2)}</pre>' if copy else found.group(0)
+    return _HIGHLIGHTED_RE.sub(mark, content)
+
+
 def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
     parts = []
     for step in shown:
@@ -397,7 +438,8 @@ def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
     body = re.sub(r"(?m)^([ \t]*)([#>+\-|=~:!?]|\d+[.)])", lambda m: m.group(1) + "".join(f"&#{ord(c)};" for c in m.group(2)), body)
     # the terminal is as wide as the widest line of the page's examples (the pty caps that at 96 columns)
     width = f' style="width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
-    html_block = f'<div class="cl-term"{width}><pre><code>{body}</code></pre></div>'
+    typed = "\n".join(ansi.strip(step["cmd"]) for step in shown)
+    html_block = f'<div class="cl-term"{width}{_copy_attribute(typed)}><pre><code>{body}</code></pre></div>'
     return "\n".join(indent + l for l in html_block.split("\n"))
 
 

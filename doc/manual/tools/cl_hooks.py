@@ -119,7 +119,7 @@ def _protect_blank(text: str) -> str:
 # ----------------------------------------------------------------------------- CLI / GUI switch and GUI pictures
 
 SWITCH_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-switch::[ \t]*$", re.MULTILINE)
-GUI_PANE_RE = re.compile(r'^(?P<indent>[ \t]*)<div class="cl-pane cl-pane-gui" markdown>[ \t]*$', re.MULTILINE)
+GUI_START_RE = re.compile(r"^(?P<indent>[ \t]*)::gui-start::[ \t]*$", re.MULTILINE)      # only where starting the GUI applies
 GUI_START_HTML = (
     '<div class="cl-start" data-copy="cl gui"><pre><code>'
     '<span class="cl-cmd"><span class="cl-ps">$</span> cl gui</span>&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;'
@@ -515,7 +515,7 @@ def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
         body = body.replace(ch, f"&#{ord(ch)};")
     # ...and a line that starts like a Markdown block (a # heading, a - list, a > quote, a table row, "1.") is not one
     body = re.sub(r"(?m)^([ \t]*)([#>+\-|=~:!?]|\d+[.)])", lambda m: m.group(1) + "".join(f"&#{ord(c)};" for c in m.group(2)), body)
-    # the terminal is as wide as the widest line of the page's examples (the pty caps that at 96 columns)
+    # the terminal is as wide as the widest line of the page's examples (the pty caps that at 80 columns)
     width = f' style="width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
     typed = "\n".join(ansi.strip(step["cmd"]) for step in shown)
     html_block = f'<div class="cl-term"{width}{_copy_attribute(typed)}><pre><code>{body}</code></pre></div>'
@@ -612,8 +612,7 @@ def on_config(config):
 def on_page_markdown(markdown: str, page, config, files):
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
-    markdown = GUI_PANE_RE.sub(lambda m: f'{m.group("indent")}<div class="cl-pane cl-pane-gui" markdown>\n\n'
-                                         f'{m.group("indent")}{GUI_START_HTML}\n', markdown)
+    markdown = GUI_START_RE.sub(lambda m: m.group("indent") + GUI_START_HTML, markdown)
     if SHOT_RE.search(markdown):
         marks = _gui_marks(Path(config["docs_dir"]))
         src = Path(page.file.src_path)

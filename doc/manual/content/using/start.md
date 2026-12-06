@@ -31,6 +31,8 @@ $ cl info vault.lug --quiet
 
 <div class="cl-pane cl-pane-gui" markdown>
 
+::gui-start::
+
 Press **Create luggage**, give the folder and the name, choose **Passphrase** and type it twice. The luggage is made and
 closed again; open it once, with that passphrase, to prove that it works.
 

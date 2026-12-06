@@ -434,3 +434,7 @@ svg.padlockicon .body { fill: currentColor; stroke: none; }
 .qrone { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 canvas.qrcanvas { background: #fff; image-rendering: pixelated; max-width: 100%; height: auto; border-radius: 4px; }
 .detailbody.qrshown > .reservebox, .detailbody.qrshown > .secretview, .detailbody.qrshown > .crudgroup, .detailbody.qrshown > .btngroup { display: none !important; }
+
+/* In a window narrower than the main view's usual width, the name in the header shrinks to fit between the version and the edge. */
+.logoframe.wide { container-type: inline-size; }
+.logoframe.wide .headrow .logo { font-size: clamp(6px, calc((100cqw - 262px) / 46.6), 13.31px); }

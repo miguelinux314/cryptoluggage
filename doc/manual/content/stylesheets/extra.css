@@ -64,6 +64,7 @@ pre.cl-logo .md-code__nav { display: none; }
     column-gap: 44px; justify-content: center; align-items: start; grid-template-rows: auto 1fr; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
   .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1 / span 2; max-width: 24rem; }
+  .md-content__inner:has(.cl-hero) > .cl-view { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
   .md-content__inner:has(.cl-hero) > .cl-switch { grid-column: 2; grid-row: 1; align-self: end; margin: 0; }
   .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 2; margin-top: 0; }
 }
@@ -100,7 +101,7 @@ pre.cl-logo .md-code__nav { display: none; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .5em .7em; white-space: nowrap; }
 /* only the page content gets the extra width: header and tab menu stay exactly as on every other page */
-body:has(.cl-hero) .md-main .md-grid { max-width: 1620px; }
+body:has(.cl-hero) .md-main .md-grid { max-width: 1900px; }
 body:has(.cl-hero) .md-main__inner { margin-top: 0; margin-bottom: 0; }
 body:has(.cl-hero) .md-content__inner { margin-bottom: 0; padding-bottom: 0; }
 body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap between the header and the front-page content */
@@ -111,7 +112,7 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-hero ul ul { margin: .1em 0; }
 .cl-hero .cl-tagline { margin: .4rem auto .8rem; max-width: none; text-wrap: balance; }
 @media screen and (min-width: 1620px) {
-  .md-content__inner:has(.cl-hero) { grid-template-columns: 680px max-content; column-gap: 40px; }
+  .md-content__inner:has(.cl-hero) { grid-template-columns: 560px minmax(0, 1fr); column-gap: 36px; }
   .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }
 }
 
@@ -233,7 +234,28 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-term .cl-copied::after { content: "  copied"; font-weight: 400; font-size: .85em; color: #35c0ff; }
 
 /* Front page: the GUI pictures at about two thirds of the pane (the manual's own pages show them at the full width). */
-.md-content__inner:has(.cl-hero) .cl-shot { width: 68%; }
+.md-content__inner:has(.cl-hero) .cl-shot { width: min(68%, 600px); }
 
 /* The security model's infograms (tools/diagrams.py): the full width of the text. */
 .md-typeset img.cl-diagram { display: block; width: 100%; max-width: 100%; height: auto; margin: 1em auto; }
+
+/* Infograms drawn inline (their parts are links to the pages that explain them) */
+.cl-diagram-inline { margin: 1em auto; max-width: 100%; }
+.cl-diagram-inline svg { display: block; width: 100%; height: auto; }
+.cl-diagram-inline a.cl-dlink { cursor: pointer; }
+.cl-diagram-inline a.cl-dlink:hover { filter: brightness(1.5) drop-shadow(0 0 2px #ff5600); }
+
+/* ---- Front page: the left column is always there; the right one shows one of three views ---------------------------
+   html[data-cl-view] is "intro" (two pictures of the GUI), "walk" (the walkthrough) or "anatomy" (the infogram), set by
+   front-modes.js; without the script every view is shown. */
+:root[data-cl-view] .cl-view { display: none; }
+:root[data-cl-view="intro"] .cl-view-intro, :root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
+:root[data-cl-view]:not([data-cl-view="walk"]) .md-content__inner > :is(.cl-switch, .tabbed-set) { display: none; }
+.cl-views { display: flex; gap: .8rem; margin: 1.2rem 0 .2rem; justify-content: center; }
+.cl-views a { padding: .4em 1.3em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .85rem;
+  letter-spacing: .04em; color: var(--cl-accent, #ff5600); text-decoration: none; }
+.cl-views a:hover { background: rgba(255, 86, 0, .18); }
+.cl-views a[aria-pressed="true"] { background: var(--cl-accent, #ff5600); color: #111; }
+.md-typeset .cl-intro { display: flex; width: 100%; gap: 18px; align-items: flex-start; margin: 0; }
+.cl-intro img { flex: 0 1 auto; min-width: 0; max-width: 100%; height: auto; border-radius: 6px; }
+.cl-view-anatomy .cl-diagram-inline { margin-top: 0; }

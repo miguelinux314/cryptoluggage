@@ -38,6 +38,15 @@
 - Gone: the note of the GUI's place (`gui-location.json`; an existing one is left alone), the choice between several
   places, and `--config-home` of `cl gui setup` and `cl gui reset`.
 
+### Manual front page and README
+
+- The front page now shows the left column (what it is, key points) and, on the right, two pictures of the GUI; the
+  **Walkthrough** and **Anatomy** buttons switch the right column to the step-by-step walkthrough or to the infogram of a
+  luggage, whose parts link to the pages of the manual that explain them (the same for the infogram of the keyslots).
+  `#walkthrough` and `#anatomy` in the address open those views directly. New key point: developer and agent ready.
+- The README's front is that left column, with links to the published manual.
+- `cl gui`: in a narrow window the name in the header of the main view shrinks to fit.
+
 ### `cl gui`: secrets as a CSV, QR codes, the root folder
 
 - **Export secrets** and **Import secrets** (under the list of the Secrets tab) do what `cl secret export` and

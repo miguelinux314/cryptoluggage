@@ -28,13 +28,26 @@
      ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩
 ```
 
-**Encrypted vaults for secrets and files, in one portable `.lug` file.**
+**Encrypted secrets and files in discrete and discreet `.lug` files.**
 
-- Structured secrets and an encrypted file tree, one file to back up.
-- Several independent ways in: passphrase, FIDO2 key, TPM. Any one unlocks.
-- An open vault allows key changes without re-authentication (add, remove, change the passphrase): do not leave one unattended.
-- Safe at rest: someone holding every copy of your vaults gets nothing of value, now or against a quantum computer.
-- Scriptable: every command also works one-shot, `cl secret cat vault.lug github`.
+- One (encrypted) file per luggage, command-line (`cl`) and graphical (`cl gui`) clients.
+- **Post-GPU and post-quantum** crypto choices: see the [security model](https://miguelinux314.github.io/cryptoluggage/security/).
+- **Configurable key slots**: you choose [how to unlock](https://miguelinux314.github.io/cryptoluggage/using/keyslots/).
+    - Passphrases.
+    - FIDO2 hardware keys.
+    - TPM bindings: session, OS, machine.
+- **[Developer and agent ready](https://miguelinux314.github.io/cryptoluggage/using/agents/)**: [embed in your projects](https://miguelinux314.github.io/cryptoluggage/using/agents/projects/) and workflows.
+
+<p align="center">
+  <a href="https://miguelinux314.github.io/cryptoluggage/#walkthrough"><b>Walkthrough</b></a> &nbsp;·&nbsp; <a href="https://miguelinux314.github.io/cryptoluggage/#anatomy"><b>Anatomy</b></a> &nbsp;·&nbsp; <a href="https://miguelinux314.github.io/cryptoluggage/"><b>Manual</b></a>
+</p>
+
+<p align="center">
+  <img src="doc/manual/content/assets/gui/gui-hero-open.png" alt="The GUI, ready to open or create a luggage" height="430">
+  <img src="doc/manual/content/assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected" height="430">
+</p>
+
+<a href="https://miguelinux314.github.io/cryptoluggage/#anatomy"><img src="doc/manual/content/assets/diagrams/anatomy.svg" alt="Anatomy of a luggage: what you have opens a keyslot, which gives the master key, which opens the index, which says where the secrets and documents are"></a>
 
 ```bash
 pip install cryptoluggage

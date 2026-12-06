@@ -119,6 +119,7 @@ def _protect_blank(text: str) -> str:
 # ----------------------------------------------------------------------------- CLI / GUI switch and GUI pictures
 
 SWITCH_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-switch::[ \t]*$", re.MULTILINE)
+DIAGRAM_RE = re.compile(r"^(?P<indent>[ \t]*)::diagram (?P<name>[a-z0-9-]+)::[ \t]*$", re.MULTILINE)      # an infogram, inline so its parts link
 GUI_START_RE = re.compile(r"^(?P<indent>[ \t]*)::gui-start::[ \t]*$", re.MULTILINE)      # only where starting the GUI applies
 GUI_START_HTML = (
     '<div class="cl-start" data-copy="cl gui"><pre><code>'
@@ -609,7 +610,25 @@ def on_config(config):
     return config
 
 
+def _diagram_html(name: str, docs_dir: Path, page_src: str) -> str:
+    """The infogram assets/diagrams/NAME.svg inline (links in an <img> do not work); its @@page.md#anchor@@ links become
+    the addresses of those pages, seen from this page (directory URLs)."""
+    svg = (docs_dir / "assets" / "diagrams" / f"{name}.svg").read_text(encoding="utf-8")
+    src = Path(page_src)
+    base = "../" * (len(src.parent.parts) + (0 if src.name == "index.md" else 1))
+
+    def address(found):
+        target, _, anchor = found.group(1).partition("#")
+        path = Path(target)
+        url = base + (str(path.parent) + "/" if path.name == "index.md" else str(path.with_suffix("")) + "/")
+        return url.replace("./", "", 1) if url.startswith(base + "./") else url + (f"#{anchor}" if anchor else "")
+    svg = re.sub(r"@@([^@]+)@@", address, svg)
+    svg = re.sub(r"</?title>|<title>[^<]*</title>", lambda m: m.group(0), svg)
+    return '<div class="cl-diagram-inline">' + "".join(line.strip() for line in svg.splitlines()) + "</div>"
+
+
 def on_page_markdown(markdown: str, page, config, files):
+    markdown = DIAGRAM_RE.sub(lambda m: m.group("indent") + _diagram_html(m.group("name"), Path(config["docs_dir"]), page.file.src_path), markdown)
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text")), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
     markdown = GUI_START_RE.sub(lambda m: m.group("indent") + GUI_START_HTML, markdown)

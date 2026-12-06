@@ -16,11 +16,31 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 - **Post-GPU and post-quantum** crypto choices: see the [security model](security/index.md).
 
-- **Configurable key slots**: you choose how to unlock.
+- **Configurable key slots**: you choose [how to unlock](using/keyslots.md).
     - Passphrases.
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
-    
+
+- **[Developer and agent ready](using/agents/index.md)**: [embed in your projects](using/agents/projects.md) and workflows.
+
+<div class="cl-views" role="group" aria-label="What to show on the right" markdown>
+[Walkthrough](#walkthrough){ data-cl-view=walk role=button }
+[Anatomy](#anatomy){ data-cl-view=anatomy role=button }
+</div>
+
+</div>
+
+<div class="cl-view cl-view-intro" markdown>
+<figure class="cl-intro">
+<img src="assets/gui/gui-hero-open.png" alt="The GUI, ready to open or create a luggage" width="553" height="856">
+<img src="assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected: its name, size and buttons" width="756" height="856">
+</figure>
+</div>
+
+<div class="cl-view cl-view-anatomy" markdown>
+::diagram anatomy::
+
+Every part links to the page that explains it. [All of it, in detail](security/index.md).
 </div>
 
 ::cl-switch::

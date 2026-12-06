@@ -314,5 +314,17 @@
    "w": 0.2846405967450271,
    "h": 0.0305928738317757
   }
+ },
+ "gui-hero-open.png": {
+  "title": "Open or create a luggage",
+  "width": 553,
+  "height": 856,
+  "press": null
+ },
+ "gui-hero-secret.png": {
+  "title": "A secret, shown on demand",
+  "width": 756,
+  "height": 856,
+  "press": null
  }
 }

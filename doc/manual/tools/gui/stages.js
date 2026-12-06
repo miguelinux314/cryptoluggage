@@ -81,6 +81,31 @@ module.exports = [
     await click('Close');
   }],
 
+  // The pictures of the front page's left column: the screen that opens or creates a luggage, and a secret on screen. No arrows.
+  ['hero', async ({ click, until, ev, sleep, shot, button, tab, item, send }) => {
+    const toggle = `document.querySelector('.switchbtn')`;
+    await ev(`${toggle}.click(), 1`);
+    await click('Open or create a luggage...');
+    await until(button('Create luggage'), 'the front page');
+    await sleep(500);
+    await shot('gui-hero-open.png', { title: 'Open or create a luggage' });
+    await ev(`${toggle}.click(), 1`);
+    await until(`document.querySelector('.luggagemenu .menupick')`, 'the list of open luggages');
+    await ev(`[...document.querySelectorAll('.menupick')].find((b) => b.textContent.includes('vault.lug')).click(), 1`);
+    await until(`document.querySelector('.tabs')`, 'the luggage again');
+    await ev(`${tab('Secrets')}.click(), 1`);
+    await sleep(500);
+    await ev(`${item('example.org')}.click(), 1`);
+    await click('Show');
+    await ev(`typeof note === 'function' && note(''), 1`);
+    // a narrower window, so that this picture and the first one fit side by side on the front page
+    await send('Emulation.setDeviceMetricsOverride', { width: 780, height: 860, deviceScaleFactor: 1, mobile: false });
+    await sleep(900);
+    await shot('gui-hero-secret.png', { title: 'A secret, shown on demand' });
+    await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 860, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+  }],
+
   ['files', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
     await ev(`${tab('Files')}.click(), 1`);
     await sleep(500);

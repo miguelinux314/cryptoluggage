@@ -7,7 +7,7 @@ hide:
 
 Envelope encryption, as LUKS does it.
 
-![Each factor makes a key-encryption key with its own algorithm; any one keyslot unwraps the master key, which decrypts the index, secrets and documents, and also seeds a signing identity](../assets/diagrams/keyslots.svg){ .cl-diagram }
+::diagram keyslots::
 
 - The **master key** is `secrets.token_bytes(32)`. Nothing derives it; it never changes for the life of the Luggage.
 - A **keyslot** holds the master key wrapped (AES-256-GCM) under a key-encryption key from one factor, plus its

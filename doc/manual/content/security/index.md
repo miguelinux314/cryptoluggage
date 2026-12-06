@@ -22,7 +22,7 @@ can be used.
 A luggage is one SQLite file. Read the picture from the left: what you have opens a keyslot, which gives the master key,
 which opens the index, which says where everything else is.
 
-![From a passphrase, the TPM or a security key, through a keyslot, to the master key; the master key opens the index, and the index says where the secrets and documents are among the chunks](../assets/diagrams/anatomy.svg){ .cl-diagram }
+::diagram anatomy::
 
 | Part | What is in it | Readable without a key? |
 |---|---|---|

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1264 895"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs>
-<rect width="1264" height="895" rx="10" fill="#1b1b1b"/>
+
 <g transform="translate(70 0)"><text x="60" y="112" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">any ONE of these opens the file</text>
 <text x="502" y="34" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">luggage.lug</text>
 <text x="652" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">single encrypted file</text>
@@ -155,31 +155,31 @@
 </a>
 <path d="M100 185 L308 185" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M522 185 L486 185" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
-<circle cx="312" cy="185" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
-<circle cx="482" cy="185" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
+<circle cx="312" cy="185" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
+<circle cx="482" cy="185" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
 <path d="M100 281 L308 281" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M522 281 L486 281" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
-<circle cx="312" cy="281" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
-<circle cx="482" cy="281" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
+<circle cx="312" cy="281" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
+<circle cx="482" cy="281" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
 <path d="M100 377 L308 377" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M522 377 L486 377" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
-<circle cx="312" cy="377" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
-<circle cx="482" cy="377" r="4.5" fill="#1b1b1b" stroke="#ff5500" stroke-width="2"/>
+<circle cx="312" cy="377" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
+<circle cx="482" cy="377" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
 <a href="@@security/crypto.md#argon2id-and-the-passphrase@@" class="cl-dlink"><title>Argon2id: turns your passphrase into a key.&#10;It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.&#10;An attacker who wants a billion guesses per second (about one second per guess) needs a billion&#10;2 GiB runs at once: about 2 million terabytes of fast memory.&#10;GPUs and special chips gain little, because memory is what they lack.&#10;A weak passphrase is still the weak point.</title>
-<rect x="139.0" y="173" width="82" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<rect x="139.0" y="173" width="82" height="24" rx="12" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/>
 <text x="180.0" y="190" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">Argon2id</text>
 </a>
 <a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM 2.0 unseal: the chip hands the key out only on this machine&#10;(and, if you choose, only in this boot state).&#10;A copy of the file on another computer cannot use this keyslot.</title>
-<rect x="123.0" y="269" width="134" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<rect x="123.0" y="269" width="134" height="24" rx="12" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/>
 <text x="190.0" y="286" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">TPM 2.0 unseal</text>
 </a>
-<rect x="112" y="333" width="193" height="88" rx="10" fill="#1b1b1b" stroke="#a2501f" stroke-width="1.4"/>
+<rect x="112" y="333" width="193" height="88" rx="10" fill="#0c0c0c" stroke="#a2501f" stroke-width="1.4"/>
 <a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,&#10;and only after a touch (and the PIN, if set).&#10;Stealing the file gives nothing; stealing the key alone still needs the PIN.</title>
-<rect x="128.0" y="341" width="160" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<rect x="128.0" y="341" width="160" height="24" rx="12" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/>
 <text x="208.0" y="358" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">FIDO2 hmac-secret</text>
 </a>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title>
-<rect x="154.0" y="389" width="108" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<rect x="154.0" y="389" width="108" height="24" rx="12" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/>
 <text x="208.0" y="406" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">HKDF-SHA256</text>
 </a>
 <path d="M208 366 L208 387" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>

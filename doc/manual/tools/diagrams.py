@@ -110,13 +110,13 @@ class Svg:
         if code not in self.used:
             self.used.append(code)
         self.go(ALGO_PAGES[code], TIPS[code])
-        self.add(f'<rect x="{x - 22}" y="{y - 15}" width="44" height="30" rx="15" fill="#1b1b1b" stroke="{ACC}" stroke-width="1.8"/>')
+        self.add(f'<rect x="{x - 22}" y="{y - 15}" width="44" height="30" rx="15" fill="#0c0c0c" stroke="{ACC}" stroke-width="1.8"/>')
         self.text(x, y + 6, code, size=12.5, fill=ACC, weight=700)
         self.end()
 
     def number(self, x, y, n):
         self.add(f'<circle cx="{x}" cy="{y}" r="11" fill="{ACC}"/>')
-        self.text(x, y + 5, str(n), size=13, fill="#1b1b1b", weight=700)
+        self.text(x, y + 5, str(n), size=13, fill="#0c0c0c", weight=700)
 
     # ---- icons (centred at x, y, about 60 px) --------------------------------------------------------
     def human(self, x, y):
@@ -176,7 +176,7 @@ class Svg:
                       f'<circle cx="{x - 4}" cy="{y - 4}" r="6" fill="none" stroke="{ACC}" stroke-width="2.4"/>'
                       f'<text x="{x + 28}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">key material</text>')
         legend.append(hint) if False else None
-        bg = f'<rect width="{self.w}" height="{self.h}" rx="10" fill="#1b1b1b"/>'
+        bg = ""                                         # transparent: the page puts it on a black, bordered panel
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}">{defs}\n{bg}\n{body}\n'
                 + ("\n".join(legend) if self.legend else "") + "\n</svg>\n")
 
@@ -204,7 +204,7 @@ def pill(s, x, y, text, code=None, color=ACC, fill="none"):
 def pillc(s, cx, cy, code):
     """The full name of an algorithm in a pill centred at cx, cy: sits on an arrow, hiding the part behind it."""
     w = 14 + int(8.6 * len(ALGOS[code]))
-    pill(s, cx - w / 2, cy + 2, ALGOS[code], code, fill="#1b1b1b")
+    pill(s, cx - w / 2, cy + 2, ALGOS[code], code, fill="#0c0c0c")
     return w
 
 
@@ -318,9 +318,9 @@ def anatomy() -> str:
         s.line([(100, y), (sx - 4, y)], stroke=ACC, width=2.2)
         s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         for cxx in (sx, rc):
-            s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#1b1b1b" stroke="{ACC}" stroke-width="2"/>')
+            s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{ACC}" stroke-width="2"/>')
     pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP")
-    s.box(112, ys[2] - 44, 193, 88, stroke=ACC_DIM, fill="#1b1b1b", r=10, width=1.4)      # FIDO2 and HKDF in one block
+    s.box(112, ys[2] - 44, 193, 88, stroke=ACC_DIM, fill="#0c0c0c", r=10, width=1.4)      # FIDO2 and HKDF in one block
     pillc(s, 208, ys[2] - 24, "HM"); pillc(s, 208, ys[2] + 24, "HK")
     s.line([(208, ys[2] - 11), (208, ys[2] + 10)], arrow="acc", stroke=ACC)                # FIDO2's secret goes through HKDF
     s.line([(bx0 + 12, 82), (180, 82), (180, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1

@@ -18,23 +18,34 @@
 <text x="60" y="322" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>
 </a>
 <path d="M100 70 L248 70" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
-<a href="@@security/crypto.md#argon2id-and-the-passphrase@@" class="cl-dlink"><title>Argon2id</title>
+<a href="@@security/crypto.md#argon2id-and-the-passphrase@@" class="cl-dlink"><title>Argon2id: turns your passphrase into a key.
+It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.
+An attacker who wants a billion guesses per second (about one second per guess) needs a billion
+2 GiB runs at once: about 2 million terabytes of fast memory.
+GPUs and special chips gain little, because memory is what they lack.
+A weak passphrase is still the weak point.</title>
 <rect x="154" y="55" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="176" y="76" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text>
 </a>
 <text x="176" y="48" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">2 GiB, 4 lanes + salt</text>
 <path d="M100 170 L248 170" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
-<a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM 2.0 unseal</title>
+<a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM 2.0 unseal: the chip hands the key out only on this machine
+(and, if you choose, only in this boot state).
+A copy of the file on another computer cannot use this keyslot.</title>
 <rect x="154" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="176" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text>
 </a>
 <text x="176" y="148" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">chip and boot state</text>
 <path d="M100 270 L248 270" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
-<a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret</title>
+<a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,
+and only after a touch (and the PIN, if set).
+Stealing the file gives nothing; stealing the key alone still needs the PIN.</title>
 <rect x="116" y="255" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="138" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text>
 </a>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256</title>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.
+The key that signs is never the key that decrypts.
+SHA-256 keeps about 128 bits of strength even against a quantum computer.</title>
 <rect x="178" y="255" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="200" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text>
 </a>
@@ -69,7 +80,12 @@
 <path d="M500 270 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M540 70 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M540 170 L627 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.
+A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion
+billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.
+Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).
+A quantum computer only halves it, to 128 bits: still out of reach.
+Any change to a row is detected.</title>
 <rect x="560" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="582" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
 </a>
@@ -78,7 +94,12 @@
 <g transform="translate(660 170) scale(1.0)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
 <text x="660" y="224" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#ff5500" text-anchor="middle" font-weight="700">master key</text>
 <path d="M693 170 L808 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.
+A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion
+billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.
+Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).
+A quantum computer only halves it, to 128 bits: still out of reach.
+Any change to a row is detected.</title>
 <rect x="729.5" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="751.5" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
 </a>
@@ -89,23 +110,46 @@
 <text x="890" y="200" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">documents</text>
 </a>
 <path d="M660 244 L660 385 L808 385" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256</title>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.
+The key that signs is never the key that decrypts.
+SHA-256 keeps about 128 bits of strength even against a quantum computer.</title>
 <rect x="712" y="370" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="734" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text>
 </a>
 <rect x="810" y="361" width="160" height="48" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
 <text x="890" y="383" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">identity key</text>
 <text x="890" y="400" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">signs, never decrypts</text>
-<a href="@@security/post-quantum.md@@" class="cl-dlink"><title>ML-DSA-87</title>
+<a href="@@security/post-quantum.md@@" class="cl-dlink"><title>ML-DSA-87 (FIPS 204, the strongest level): the signature of the luggage.
+Built to resist quantum computers, which will break RSA and elliptic curves (Shor).
+Signs and verifies; it never decrypts anything.</title>
 <rect x="983" y="370" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="1005" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text>
 </a>
 <path d="M970 385 L986 385" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<rect x="20" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text>
-<rect x="152" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text>
-<rect x="336" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text>
-<rect x="546" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text>
-<rect x="704" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text>
-<rect x="862" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="877" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text><text x="900" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">ML-DSA-87</text>
+<g><title>Argon2id: turns your passphrase into a key.
+It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.
+An attacker who wants a billion guesses per second (about one second per guess) needs a billion
+2 GiB runs at once: about 2 million terabytes of fast memory.
+GPUs and special chips gain little, because memory is what they lack.
+A weak passphrase is still the weak point.</title><rect x="20" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text></g>
+<g><title>TPM 2.0 unseal: the chip hands the key out only on this machine
+(and, if you choose, only in this boot state).
+A copy of the file on another computer cannot use this keyslot.</title><rect x="152" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text></g>
+<g><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,
+and only after a touch (and the PIN, if set).
+Stealing the file gives nothing; stealing the key alone still needs the PIN.</title><rect x="336" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text></g>
+<g><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.
+The key that signs is never the key that decrypts.
+SHA-256 keeps about 128 bits of strength even against a quantum computer.</title><rect x="546" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text></g>
+<g><title>AES-256-GCM: encrypts and authenticates every row.
+A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion
+billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.
+Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).
+A quantum computer only halves it, to 128 bits: still out of reach.
+Any change to a row is detected.</title><rect x="704" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text></g>
+<g><title>ML-DSA-87 (FIPS 204, the strongest level): the signature of the luggage.
+Built to resist quantum computers, which will break RSA and elliptic curves (Shor).
+Signs and verifies; it never decrypts anything.</title><rect x="862" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="877" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text><text x="900" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">ML-DSA-87</text></g>
 <path d="M1003 502 h18 M1013 502 v5 M1020 502 v5" stroke="#ff5500" stroke-width="2.4" fill="none"/><circle cx="999" cy="502" r="6" fill="none" stroke="#ff5500" stroke-width="2.4"/><text x="1031" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">key material</text>
+<text x="1100" y="480" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#9a9a9a" text-anchor="end" font-style="italic">rest the pointer on a monogram to see why that algorithm was chosen</text>
 </svg>

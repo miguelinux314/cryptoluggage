@@ -24,6 +24,34 @@ MONO = "font-family=\"'Roboto Mono', 'DejaVu Sans Mono', monospace\""
 # monogram -> (what it is). The legend lists exactly the ones a picture uses.
 CHUNK_PAGES = {"secrets": "using/secrets.md", "file tree": "using/files.md", "file contents": "using/files.md",
                "decoy": "security/privacy.md"}
+# What a monogram says when the pointer rests on it (an SVG <title>): why that algorithm was chosen. Every figure is
+# arithmetic on the numbers named in the text (2**256 keys; 2 GiB per guess), not a measurement of anything.
+TIPS = {
+    "A2": "Argon2id: turns your passphrase into a key.\n"
+          "It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.\n"
+          "An attacker who wants a billion guesses per second (about one second per guess) needs a billion\n"
+          "2 GiB runs at once: about 2 million terabytes of fast memory.\n"
+          "GPUs and special chips gain little, because memory is what they lack.\n"
+          "A weak passphrase is still the weak point.",
+    "TP": "TPM 2.0 unseal: the chip hands the key out only on this machine\n"
+          "(and, if you choose, only in this boot state).\n"
+          "A copy of the file on another computer cannot use this keyslot.",
+    "HM": "FIDO2 hmac-secret: the security key computes a secret that never leaves it,\n"
+          "and only after a touch (and the PIN, if set).\n"
+          "Stealing the file gives nothing; stealing the key alone still needs the PIN.",
+    "HK": "HKDF-SHA256: derives the signing identity from the master key with a fixed label.\n"
+          "The key that signs is never the key that decrypts.\n"
+          "SHA-256 keeps about 128 bits of strength even against a quantum computer.",
+    "AE": "AES-256-GCM: encrypts and authenticates every row.\n"
+          "A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion\n"
+          "billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.\n"
+          "Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).\n"
+          "A quantum computer only halves it, to 128 bits: still out of reach.\n"
+          "Any change to a row is detected.",
+    "ML": "ML-DSA-87 (FIPS 204, the strongest level): the signature of the luggage.\n"
+          "Built to resist quantum computers, which will break RSA and elliptic curves (Shor).\n"
+          "Signs and verifies; it never decrypts anything.",
+}
 ALGO_PAGES = {
     "A2": "security/crypto.md#argon2id-and-the-passphrase",
     "TP": "using/tpm.md",
@@ -79,7 +107,7 @@ class Svg:
         """A monogram centred at x, y (it sits on an arrow, hiding the part of it behind); it links to its explanation."""
         if code not in self.used:
             self.used.append(code)
-        self.go(ALGO_PAGES[code], ALGOS[code])
+        self.go(ALGO_PAGES[code], TIPS[code])
         self.add(f'<rect x="{x - 22}" y="{y - 15}" width="44" height="30" rx="15" fill="#1b1b1b" stroke="{ACC}" stroke-width="1.8"/>')
         self.text(x, y + 6, code, size=12.5, fill=ACC, weight=700)
         self.end()
@@ -138,13 +166,16 @@ class Svg:
         # the legend: the monograms this picture uses, and what the orange is
         y, x, legend = self.h - 14, 20, []
         for code in self.used:
-            legend.append(f'<rect x="{x}" y="{y - 14}" width="30" height="20" rx="10" fill="none" stroke="{ACC}" stroke-width="1.5"/>'
+            legend.append(f'<g><title>{TIPS[code]}</title><rect x="{x}" y="{y - 14}" width="30" height="20" rx="10" fill="none" stroke="{ACC}" stroke-width="1.5"/>'
                           f'<text x="{x + 15}" y="{y + 1}" {FONT} font-size="13.5" fill="{ACC}" text-anchor="middle" font-weight="700">{code}</text>'
-                          f'<text x="{x + 38}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">{ALGOS[code]}</text>')
+                          f'<text x="{x + 38}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">{ALGOS[code]}</text></g>')
             x += 38 + int(8.6 * len(ALGOS[code])) + 26
         legend.append(f'<path d="M{x} {y - 4} h18 M{x + 10} {y - 4} v5 M{x + 17} {y - 4} v5" stroke="{ACC}" stroke-width="2.4" fill="none"/>'
                       f'<circle cx="{x - 4}" cy="{y - 4}" r="6" fill="none" stroke="{ACC}" stroke-width="2.4"/>'
                       f'<text x="{x + 28}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">key material</text>')
+        hint = (f'<text x="{self.w - 20}" y="{self.h - 40}" {FONT} font-size="14" fill="{DIM}" text-anchor="end" font-style="italic">'
+                "rest the pointer on a monogram to see why that algorithm was chosen</text>")
+        legend.append(hint)
         bg = f'<rect width="{self.w}" height="{self.h}" rx="10" fill="#1b1b1b"/>'
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}">{defs}\n{bg}\n{body}\n'
                 + "\n".join(legend) + "\n</svg>\n")

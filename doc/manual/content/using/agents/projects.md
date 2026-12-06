@@ -1,7 +1,8 @@
 # In other projects
 
 How we use cryptoluggage from other programs: the Python library for code, the `cl` command for people. The examples
-use made-up names; every one of them has been run against this version.
+use made-up names; the code has been run against this version, with a software TPM and a software security key
+where hardware is involved (the only change is that on a real machine the key and TPM are found by themselves).
 
 ## Install
 

@@ -80,6 +80,7 @@ nav:
           - Agent skill: using/agents/skill.md
       - Command line and web interface:
           - Install: using/install.md
+          - Operating systems: using/platforms.md
           - Interactive shell: using/shell.md
           - Help and system info: using/utilities.md
           - Web interface: using/gui.md

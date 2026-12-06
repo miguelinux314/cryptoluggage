@@ -1,5 +1,10 @@
 # Web interface
 
+!!! os "Tested on Linux only"
+    The web interface is developed and tested on Linux only. On Windows it does not work yet: its set-up and reset use
+    Unix-only calls. macOS has not been tried. The tray icon and the background service are
+    [Linux only](#tray-icon-and-background-service) (D-Bus and systemd). See [Operating systems](platforms.md).
+
 `cl gui [<luggage_path>]` starts a small web server inside the `cl` process and opens your browser at
 `http://localhost:10099/`. Nothing else is installed: only Python and cryptoluggage. `--no-browser` only prints the address.
 Ctrl+C stops it and closes everything. The server also stops after 30 minutes without use (`--no-idle-exit`, which the
@@ -135,6 +140,10 @@ say) cannot be opened beside the original: lock the original first. This keeps t
 start using it.
 
 ## Tray icon and background service
+
+!!! os "Linux only"
+    The tray icon is a D-Bus StatusNotifierItem and the background service a systemd user service, so both exist on Linux
+    only. Without them `cl gui` still runs from a terminal. See [Operating systems](platforms.md).
 
 `cl gui` shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
 green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on

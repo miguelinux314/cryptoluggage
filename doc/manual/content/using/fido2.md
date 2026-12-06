@@ -1,5 +1,9 @@
 # Hardware key (FIDO2)
 
+!!! os "Tested on Linux only"
+    Tested with a real key on Linux. The library it uses supports macOS and Windows, but nothing here has been run on
+    them (on Windows, access to a key normally needs administrator rights). See [Operating systems](platforms.md).
+
 ::cl-switch::
 
 ## What it is for

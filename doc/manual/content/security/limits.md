@@ -93,4 +93,4 @@ Two best-effort mitigations, neither a guarantee:
 
 The `.lug`, exported CSVs and extracted files are created `0600`. That is real protection on Linux and macOS. **On
 Windows it is effectively a no-op**: `os.chmod` modes do not implement Unix permission semantics there, and ACLs are
-not set. This is an accepted, documented gap; Windows is a last-resort platform.
+not set. This is an accepted, documented gap; Windows is a last-resort platform (see [Operating systems](../using/platforms.md)).

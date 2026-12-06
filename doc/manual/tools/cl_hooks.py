@@ -38,8 +38,9 @@ $ cl key list demo.lug
 ``::cl-switch::``
     on a line of its own: the CLI | GUI buttons of a front-page stage (see javascripts/front-modes.js).
 ``::gui-shot NAME.png::``
-    on a line of its own: the GUI picture NAME with the manual's own highlights over it (numbered dashed boxes and a
-    legend; where they go is in content/assets/gui/gui-marks.json, written with the pictures by tools/gui/shots.py).
+    on a line of its own: the GUI picture NAME under its caption, with an arrow of this page pointing at the one button that
+    is pushed in it, when there is one (where it is, is in content/assets/gui/gui-marks.json, written with the pictures by
+    tools/gui/shots.py).
 
 The copy button of a command block copies the commands only: the typed lines without the ``$`` prompt, one per line,
 never the output (the theme copies a ``data-copy`` attribute of an enclosing element instead of the text). A
@@ -118,6 +119,14 @@ def _protect_blank(text: str) -> str:
 # ----------------------------------------------------------------------------- CLI / GUI switch and GUI pictures
 
 SWITCH_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-switch::[ \t]*$", re.MULTILINE)
+GUI_PANE_RE = re.compile(r'^(?P<indent>[ \t]*)<div class="cl-pane cl-pane-gui" markdown>[ \t]*$', re.MULTILINE)
+GUI_START_HTML = (
+    '<div class="cl-start" data-copy="cl gui"><pre><code>'
+    '<span class="cl-cmd"><span class="cl-ps">$</span> cl gui</span>&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;'
+    'opens the interface in your browser&#10;'
+    '<span class="cl-cmd"><span class="cl-ps">$</span> cl tray install</span>&#32;&#32;'
+    'keeps it running from login on, with a tray icon'
+    '</code></pre></div>')
 SHOT_RE = re.compile(r"^(?P<indent>[ \t]*)::gui-shot (?P<name>[A-Za-z0-9_.-]+)::[ \t]*$", re.MULTILINE)
 GUI_ASSETS = Path("assets") / "gui"
 
@@ -143,27 +152,40 @@ def _gui_marks(docs_dir: Path) -> dict:
         return {}
 
 
+ARROW = 56      # length of the arrow, in CSS pixels (its width is half of that)
+GUTTER = 52     # free space to the right of every GUI picture, where the arrows stand (extra.css: .cl-shot-frame)
+
+
+def _arrow_html(press: dict) -> str:
+    """An arrow that points at the button pushed in a GUI picture (`press`, in fractions of the picture). It stands to the
+    right of the button, in the free gutter beside the picture and the empty margin of the GUI's own frame, so it never
+    lies over another part of the GUI, and points left at the button's edge. Only an arrow: no box, no text; the picture's
+    caption says what to do."""
+    gap = 4
+    place = (f"left:calc({(press['x'] + press['w']) * 100:.3f}% + {gap}px);"
+             f"top:calc({(press['y'] + press['h'] / 2) * 100:.3f}% - {ARROW // 4}px)")
+    path = "M53 14H10M22 4L4 14L22 24"
+    return (f'<span class="cl-arrow" style="{place}"><svg viewBox="0 0 {ARROW} {ARROW // 2}" width="{ARROW}" '
+            f'height="{ARROW // 2}" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" '
+            f'aria-label="Arrow: the button to press">'
+            f'<path d="{path}" stroke="#000" stroke-opacity=".75" stroke-width="9"/>'
+            f'<path d="{path}" stroke="#35c0ff" stroke-width="5"/></svg></span>')
+
+
 def _gui_shot_html(name: str, marks: dict, base: str) -> str:
-    """A GUI picture with the manual's own highlights drawn over it. The picture is the GUI's, untouched; the numbered
-    dashed boxes are an overlay of this page, in a colour the GUI does not use, and the legend says what each one is."""
+    """A GUI picture, untouched, under a caption saying what is done in it. Where one button is pushed in that step, an
+    arrow of this page (a colour the GUI does not use) points at it."""
     shot = marks.get(name)
     if shot is None:
         raise PluginError(f"::gui-shot {name}::: no such picture in {GUI_ASSETS / 'gui-marks.json'} "
                           "(run doc/manual/tools/gui/shots.py)")
     src = f"{base}{GUI_ASSETS.as_posix()}/{name}"
-    boxes, items = [], []
-    for number, mark in enumerate(shot["marks"], 1):
-        pad = 4     # the box is a little larger than the thing it points at
-        style = (f"left:calc({mark['x'] * 100:.3f}% - {pad}px);top:calc({mark['y'] * 100:.3f}% - {pad}px);"
-                 f"width:calc({mark['w'] * 100:.3f}% + {2 * pad}px);height:calc({mark['h'] * 100:.3f}% + {2 * pad}px)")
-        boxes.append(f'<span class="cl-mark" style="{style}"><b>{number}</b></span>')
-        items.append(f"<li>{_neutralise(mark['label'])}</li>")
     title = _neutralise(shot.get("title", ""))
-    legend = f'<ol class="cl-shot-legend">{"".join(items)}</ol>' if items else ""
+    arrow = _arrow_html(shot["press"]) if shot.get("press") else ""
     return (f'<figure class="cl-shot"><figcaption class="cl-shot-title">{title}</figcaption>'
             f'<a class="cl-shot-link" href="{src}" target="_blank" rel="noopener" title="Open the picture alone">'
             f'<span class="cl-shot-frame"><img src="{src}" alt="The GUI: {title}" width="{shot["width"]}" '
-            f'height="{shot["height"]}" loading="lazy">{"".join(boxes)}</span></a>{legend}</figure>')
+            f'height="{shot["height"]}" loading="lazy">{arrow}</span></a></figure>')
 
 
 # ----------------------------------------------------------------------------- sandbox
@@ -590,6 +612,8 @@ def on_config(config):
 def on_page_markdown(markdown: str, page, config, files):
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
+    markdown = GUI_PANE_RE.sub(lambda m: f'{m.group("indent")}<div class="cl-pane cl-pane-gui" markdown>\n\n'
+                                         f'{m.group("indent")}{GUI_START_HTML}\n', markdown)
     if SHOT_RE.search(markdown):
         marks = _gui_marks(Path(config["docs_dir"]))
         src = Path(page.file.src_path)

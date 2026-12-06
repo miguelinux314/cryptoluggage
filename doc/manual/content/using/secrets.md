@@ -1,5 +1,7 @@
 # Secrets
 
+::cl-switch::
+
 A secret is a **name** and a piece of **text**; the usual shape is `key: value` lines (`user: me`, `pass: ...`).
 Names can contain spaces; a `/` in a name is only a convention for grouping (`secret ls` lines them up).
 The `[n]` index can be used instead of the name anywhere a name is accepted.
@@ -7,8 +9,6 @@ The `[n]` index can be used instead of the name anywhere a name is accepted.
 A secret is stored encrypted and read back only when you ask: listing shows names, never values.
 
 ## Keep a secret, find it, show it
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

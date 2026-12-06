@@ -1,13 +1,13 @@
 # Files
 
+::cl-switch::
+
 An encrypted file tree lives next to the secrets. Names, folders and sizes are all inside the encryption.
 Paths *inside* the Luggage start at `/`; the syntax mirrors `cp`.
 
 Names, folders and sizes are encrypted too, and a file you view is shown from memory, not written to disk.
 
 ## Put files in, look at them, take one out
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

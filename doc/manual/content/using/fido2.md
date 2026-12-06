@@ -1,5 +1,7 @@
 # Hardware key (FIDO2)
 
+::cl-switch::
+
 ## What it is for
 
 A hardware key is a way in that needs **you, physically**: it opens the luggage only while it is plugged in and touched
@@ -17,8 +19,6 @@ luggages, losing or resetting it affects all of them at once: always keep a [pas
 A FIDO2 key (YubiKey or similar) can be enrolled **alongside** your passphrase. It is used purely as a
 non-extractable PRF through the `hmac-secret` extension: the same touch that unlocks a LUKS disk with
 `systemd-cryptenroll --fido2-device` derives cryptoluggage's key-encryption key, per Luggage.
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

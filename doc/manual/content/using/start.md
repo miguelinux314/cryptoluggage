@@ -1,5 +1,7 @@
 # Create and open
 
+::cl-switch::
+
 A Luggage is one `.lug` file. These commands live in the `luggage` group; `create`, `open` and `info` are also
 available at the top level (`cl create` is `cl luggage create`). The rest of the group
 (`upgrade`, `compact`, `check`, `backup`) is in [Maintenance](maintenance.md).
@@ -8,8 +10,6 @@ Everything in a luggage is **encrypted at rest, always**. When you open one, wha
 memory**: nothing is written out unless you choose to extract it.
 
 ## Make one, then open it
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

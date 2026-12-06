@@ -84,6 +84,9 @@ module.exports = [
     await shot('gui-files-display.png', {
       title: 'View a file without writing it to disk',
       marks: [{ at: item('cryptoluggage.png'), label: 'The stored picture' }, { at: `document.querySelector('.previewbox')`, label: 'Shown here, from memory' }] });
+    await shot('gui-files-extract.png', {
+      title: 'Take a file out: Extract writes the decrypted copy where you choose',
+      marks: [{ at: button('Extract...'), label: 'Extract it (you choose the place)' }] });
     await ev(`${item('notes.txt')}.click(), 1`);
     await click('Delete');
     await sleep(700);
@@ -93,6 +96,66 @@ module.exports = [
     await click('Delete');
     await until(`!(${item('notes.txt')})`, 'the file to be gone');
     await sleep(400);
+  }],
+
+  ['passphrase', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
+    await ev(`${tab('Keyslots')}.click(), 1`);
+    await sleep(500);
+    await ev(`${item('we:tb:ra:in')}.click(), 1`);
+    await until(button('Change passphrase...'), 'the passphrase slot');
+    await sleep(400);
+    await shot('gui-pass-slot.png', {
+      title: 'Select the passphrase keyslot',
+      marks: [{ at: item('we:tb:ra:in'), label: 'The passphrase keyslot' }, { at: button('Change passphrase...'), label: 'Change its passphrase' }] });
+    await click('Change passphrase...');
+    await until(`document.querySelector('input[type=password]')`, 'the new passphrase prompt');
+    await type(`document.querySelector('input[type=password]')`, 'new horse battery');
+    await sleep(400);
+    await shot('gui-pass-change.png', {
+      title: 'Type the new passphrase, then again to confirm it',
+      marks: [{ at: `document.querySelector('input[type=password]')`, label: 'The new passphrase' }] });
+    await enter(`document.querySelector('input[type=password]')`);
+    await sleep(500);
+    await type(`document.querySelector('input[type=password]')`, 'new horse battery');
+    await enter(`document.querySelector('input[type=password]')`);
+    await until(`/Passphrase changed/.test(document.body.innerText)`, 'the change', 120000);
+    await sleep(400);
+    await click('Back').catch(() => {});
+    await sleep(300);
+    await click('Add keyslot');
+    await until(button('Passphrase'), 'the kinds');
+    await click('Passphrase');
+    await until(`document.querySelector('input[type=password]')`, 'the second passphrase prompt');
+    await type(`document.querySelector('input[type=password]')`, 'second horse staple');
+    await enter(`document.querySelector('input[type=password]')`);
+    await sleep(500);
+    await type(`document.querySelector('input[type=password]')`, 'second horse staple');
+    await enter(`document.querySelector('input[type=password]')`);
+    await until(`/Enrolled keyslot/.test(document.body.innerText)`, 'the second passphrase slot', 120000);
+    await sleep(500);
+    await shot('gui-pass-added.png', {
+      title: 'Two passphrase keyslots: either opens the luggage',
+      marks: [{ at: `[...document.querySelectorAll('.list .item, .list .row')].filter((x) => /we:tb:ra:in/.test(x.textContent))`, label: 'Passphrase keyslots' }] });
+  }],
+
+  ['sign', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
+    await ev(`${tab('Signatures')}.click(), 1`);
+    await sleep(500);
+    await click('Sign', `document.querySelector('.sigactions')`);
+    await until(`document.querySelector('.sigform input')`, 'the sign form');
+    await type(`document.querySelectorAll('.sigform input')[0]`, '~/Documents/report.txt');
+    await sleep(300);
+    await dump('sign form');
+    await shot('gui-sign-form.png', {
+      title: 'Sign a file with the luggage\'s identity',
+      marks: [{ at: `document.querySelectorAll('.sigform input')[0]`, label: 'The file to sign' }, { at: button('Sign', `document.querySelector('.sigform')`), label: 'Sign it' }] });
+    await click('Sign', `document.querySelector('.sigform')`);
+    await until(`document.querySelector('.sigresult')`, 'the signature', 120000);
+    await sleep(500);
+    await dump('signed');
+    await shot('gui-sign-done.png', {
+      title: 'The signature is written next to it; anyone can verify it with just the luggage file',
+      marks: [{ at: `document.querySelector('.sigresult')`, label: 'Signed' }] });
   }],
 
   ['fido', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {

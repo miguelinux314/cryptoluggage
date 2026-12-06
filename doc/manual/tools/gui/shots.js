@@ -68,8 +68,11 @@ async function connect() {
   // here: the picture stays the GUI's own, and the rectangles go into gui-marks.json for the manual to draw over it, in a
   // colour the GUI does not use.
   const registry = {};
-  const rect = (expr) => ev(`(() => { const b = (${expr}).getBoundingClientRect();
-    return { x: b.left, y: b.top + scrollY, width: b.width, height: b.height }; })()`);
+  const rect = (expr) => ev(`(() => { const e = (${expr}); const els = (Array.isArray(e) ? e : [e]);
+    const boxes = els.map((x) => x.getBoundingClientRect());
+    const x0 = Math.min(...boxes.map((b) => b.left)), y0 = Math.min(...boxes.map((b) => b.top));
+    const x1 = Math.max(...boxes.map((b) => b.right)), y1 = Math.max(...boxes.map((b) => b.bottom));
+    return { x: x0, y: y0 + scrollY, width: x1 - x0, height: y1 - y0 }; })()`);
   const shot = async (name, { title = '', marks = [] } = {}) => {
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     await ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(), 1`);

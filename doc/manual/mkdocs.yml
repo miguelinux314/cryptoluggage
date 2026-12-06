@@ -58,20 +58,28 @@ markdown_extensions:
 nav:
   - TL;DR: index.md
   - User manual:
-      - Create and open: using/start.md
-      - Interactive shell: using/shell.md
-      - Secrets: using/secrets.md
-      - Files: using/files.md
-      - Keys and unlocking:
-          - Keyslots: using/keyslots.md
+      - Overview: using/index.md
+      - Store and retrieve:
+          - Create and open: using/start.md
+          - Secrets: using/secrets.md
+          - Files: using/files.md
+          - Passphrase and export: using/own-your-data.md
+      - Keyslots:
+          - Why keyslots: using/keyslots.md
+          - Passphrase: using/passphrase.md
           - Hardware key (FIDO2): using/fido2.md
           - TPM: using/tpm.md
-      - Maintenance: using/maintenance.md
       - Signing: using/signing.md
-      - Export and import: using/export.md
-      - Web interface: using/gui.md
-      - Help and system info: using/utilities.md
-      - Command examples: using/examples.md
+      - For maintainers and agents:
+          - Overview: using/agents/index.md
+          - In other projects: using/agents/projects.md
+          - Agent skill: using/agents/skill.md
+      - Tools and reference:
+          - Interactive shell: using/shell.md
+          - Web interface: using/gui.md
+          - Maintenance: using/maintenance.md
+          - Help and system info: using/utilities.md
+          - Command examples: using/examples.md
   - Security model:
       - Model: security/index.md
       - Cryptography: security/crypto.md

@@ -3,6 +3,50 @@
 An encrypted file tree lives next to the secrets. Names, folders and sizes are all inside the encryption.
 Paths *inside* the Luggage start at `/`; the syntax mirrors `cp`.
 
+Names, folders and sizes are encrypted too, and a file you view is shown from memory, not written to disk.
+
+## Put files in, look at them, take one out
+
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-cli" markdown>
+
+```cl-example
+@fresh
+! echo "meeting notes" > notes.txt
+! cp "$CL_DOCS_ASSETS/cryptoluggage.png" cryptoluggage.png
+! cl create vault.lug
+$ cl open vault.lug
+^ file import notes.txt /notes.txt
+^ file import cryptoluggage.png /img/cryptoluggage.png
+^ file ls
+^ file cat /notes.txt
+^~ file icat /img/cryptoluggage.png | assets/cryptoluggage.png
+^ file rm /notes.txt
+^ 1
+^ file ls
+^ quit
+```
+
+</div>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+**Files** (or **Dir**) opens the system's chooser, then shows what will be imported and lets you pick the folder inside
+the luggage. **Display** shows a file in the page; **Extract...** writes a decrypted copy where you choose.
+
+::gui-shot gui-files-import.png::
+
+::gui-shot gui-files-display.png::
+
+::gui-shot gui-files-delete.png::
+
+</div>
+
+</div>
+
 ## Command group `file`
 
 ```cl-example

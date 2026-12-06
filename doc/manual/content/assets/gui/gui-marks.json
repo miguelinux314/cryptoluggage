@@ -294,7 +294,7 @@
    {
     "label": "The new TPM keyslot",
     "x": 0.04553903345724907,
-    "y": 0.2960535922897196,
+    "y": 0.32197356892523366,
     "w": 0.289614312267658,
     "h": 0.025919976635514017
    }
@@ -322,9 +322,107 @@
    {
     "label": "Opened with this slot",
     "x": 0.04553903345724907,
-    "y": 0.2960535922897196,
+    "y": 0.32197356892523366,
     "w": 0.289614312267658,
     "h": 0.025919976635514017
+   }
+  ]
+ },
+ "gui-files-extract.png": {
+  "title": "Take a file out: Extract writes the decrypted copy where you choose",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Extract it (you choose the place)",
+    "x": 0.35931691449814124,
+    "y": 0.36141939252336447,
+    "w": 0.5960734200743495,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-pass-slot.png": {
+  "title": "Select the passphrase keyslot",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The passphrase keyslot",
+    "x": 0.04553903345724907,
+    "y": 0.21829366238317757,
+    "w": 0.289614312267658,
+    "h": 0.025919976635514017
+   },
+   {
+    "label": "Change its passphrase",
+    "x": 0.35931691449814124,
+    "y": 0.34225321261682246,
+    "w": 0.5960734200743495,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-pass-change.png": {
+  "title": "Type the new passphrase, then again to confirm it",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The new passphrase",
+    "x": 0.35931691449814124,
+    "y": 0.23806220794392524,
+    "w": 0.5960734200743495,
+    "h": 0.03924503504672897
+   }
+  ]
+ },
+ "gui-pass-added.png": {
+  "title": "Two passphrase keyslots: either opens the luggage",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Passphrase keyslots",
+    "x": 0.04553903345724907,
+    "y": 0.21829366238317757,
+    "w": 0.289614312267658,
+    "h": 0.051839953271028034
+   }
+  ]
+ },
+ "gui-sign-form.png": {
+  "title": "Sign a file with the luggage's identity",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The file to sign",
+    "x": 0.35931691449814124,
+    "y": 0.2649313668224299,
+    "w": 0.5029187964684015,
+    "h": 0.03924503504672897
+   },
+   {
+    "label": "Sign it",
+    "x": 0.35931691449814124,
+    "y": 0.4184068341121495,
+    "w": 0.5960734200743495,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-sign-done.png": {
+  "title": "The signature is written next to it; anyone can verify it with just the luggage file",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Signed",
+    "x": 0.35931691449814124,
+    "y": 0.4733133761682243,
+    "w": 0.5960734200743495,
+    "h": 0.04859082943925234
    }
   ]
  }

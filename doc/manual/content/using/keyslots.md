@@ -1,5 +1,19 @@
 # Keyslots
 
+## Why more than one way in
+
+A luggage has to open for you, and for nobody else, in the situations you really are in. Those differ: you at your
+desk, a service that starts at three in the morning, you on a borrowed laptop, you after losing a key. No single kind of
+secret suits all of them, so a luggage can have several **keyslots**, each a different way in, and **any one opens it**.
+
+| You want... | Use | Because |
+|---|---|---|
+| to open it anywhere, and always be able to recover | [a passphrase](passphrase.md) | nothing but what you remember |
+| to prove you are present, once | [a hardware key](fido2.md) | it needs your touch (and PIN), and nothing stays on the machine |
+| a program on one machine to open it unattended | [the TPM](tpm.md) | the machine itself is the key, and only while its boot state is unchanged |
+
+Most luggages keep a passphrase and add one more. Keyslots are cheap to add and remove, and you decide which ones exist.
+
 A Luggage is encrypted under a random **master key**. Each **keyslot** holds a copy of it, wrapped by one
 independent way in. **Any single keyslot opens the whole Luggage**; none is "primary".
 

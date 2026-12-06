@@ -4,6 +4,16 @@
 post-quantum). The Luggage's `luggage_id` *is* the public key, so verifying needs **no passphrase**, only the `.lug`
 file; producing a signature needs the luggage to be unlocked.
 
+## In the web interface
+
+The **Signatures** tab does the same: choose the file and **Sign**; the signature is written next to it.
+
+::gui-shot gui-sign-form.png::
+
+::gui-shot gui-sign-done.png::
+
+## Command line
+
 ## sign
 
 `cl sign <luggage> <file> <signature>` writes the record (JSON) to the signature file and refuses to overwrite an

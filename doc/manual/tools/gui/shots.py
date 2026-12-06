@@ -56,6 +56,7 @@ def main() -> int:
         })
         (tmp / "runtime").mkdir(mode=0o700)
         (docs / "notes.txt").write_text("Meeting notes\n\n- renew the passport\n- back up vault.lug\n")
+        (docs / "report.txt").write_text("Release notes: version 2 is out.\n")
         shutil.copy(HERE.parents[1] / "content" / "assets" / "cryptoluggage.png", docs / "cryptoluggage.png")
 
         import platform
@@ -69,6 +70,8 @@ def main() -> int:
         def chooser(start=None, folder=False, any_file=False, save_name=None, title=None, multiple=False):
             """The system's file chooser would open a window on the machine this runs on: say what it would pick."""
             picked = [str(docs / "notes.txt"), str(docs / "cryptoluggage.png")]
+            if save_name:
+                return {"path": str(docs / save_name)}
             return {"paths": picked} if multiple else {"path": str(docs) if folder else picked[0]}
         web.choose_file = chooser
 

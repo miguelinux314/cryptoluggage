@@ -3,7 +3,9 @@ hide:
   - toc
 ---
 
-# User manual
+# User manual { .cl-hide }
+
+::cl-logo::
 
 <div class="cl-rows" markdown>
 

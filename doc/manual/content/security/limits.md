@@ -47,9 +47,9 @@ Measured at 1 GiB of content, plus 1000 secrets, in two shapes:
 For comparison, changing a secret took 0.07 to 0.10 s with 60 MiB stored (16 files, or 3,840) and 0.25 to 0.4 s with
 250 MiB (16 files, or 16,000).
 
-**The machine:** one fast desktop (a recent 12-core processor, plenty of RAM, fast NVMe storage), Linux,
-Python 3.13. It was busy with other work all along. Times on an
-idle machine, a slower one, a hard disk, a network folder, Windows or macOS were not measured. In the table, open, and
+**The machine:** one fast desktop (a recent 12-core processor, plenty of RAM, fast NVMe storage), Linux, Python 3.13.
+It was busy with other work all along. Times on an idle machine, a slower one, a hard disk, a network folder, Windows or
+macOS were not measured. In the table, open, and
 changing a secret, adding, moving and deleting one file, are the median of 3 runs; the rest ran once. **Read the times
 as rough:** runs of the same change differed by as much as sevenfold, and an earlier series of single runs on the same
 machine was slower, with up to 3.4 s to change a secret, 7.7 s to add a small file and 16 s for the one-time first

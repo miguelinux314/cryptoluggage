@@ -1582,7 +1582,7 @@ async function guardedLockGui() {
 // Left: search, the tree of secrets (on "/" in their names), "New secret". Right: the selected secret's meta information,
 // then Show / Copy user / Copy pass, then Edit / Rename / Delete; its text appears only after Show or Edit.
 function secretsTab(view, leftRoot, rightRoot) {
-  const { confirmDialog, promptText, note, guarded } = view.ui;
+  const { confirmDialog, promptText, note, guarded, writeFollowingLink } = view.ui;
   const s = { names: [], filter: '', current: null, original: '', open: new Set(), mode: 'hidden', view: uiSettings.secrets_view === 'flat' ? 'flat' : 'tree' };
   const search = el('input', { placeholder: 'Search by name (* ? [ for a glob)', spellcheck: 'false' });
   const list = el('div', { class: 'list' });
@@ -1611,6 +1611,19 @@ function secretsTab(view, leftRoot, rightRoot) {
   }
   const dirty = () => s.current !== null && s.mode === 'edit' && editor.value !== s.original;
   const b = {};
+  const qrBox = el('div', { class: 'qrbox' });       // QR codes of fields of the shown secret (on request; dropped with the selection)
+  let qrFor = null;
+  const panel = el('div', { class: 'sigform secretspanel' });       // Export / Import: they take over the right column
+  const body = el('div', { class: 'detailbody' });
+  // The "key:" fields of a secret, like the viewer reads them (the first colon splits; "://" is part of a link).
+  const fieldKeys = (text) => {
+    const keys = [];
+    for (const line of (text || '').split('\n')) {
+      const m = /^\s*([^:\s][^:]*?:)(?!\/\/)\s*(\S.*)$/.exec(line);
+      if (m && !keys.includes(m[1])) keys.push(m[1]);
+    }
+    return keys;
+  };
 
   const FIELD = { user: /^\s*user(name)?\s*:\s*(.*)$/im, pass: /^\s*pass(word)?\s*:\s*(.*)$/im };
   const field = (kind) => { const m = FIELD[kind].exec(s.original || ''); return m ? m[2].trimEnd() : ''; };
@@ -1628,6 +1641,8 @@ function secretsTab(view, leftRoot, rightRoot) {
     b.show.textContent = s.mode === 'show' ? 'Hide' : 'Show';
     b.show.disabled = edit && dirty();
     b.user.disabled = !field('user'); b.pass.disabled = !field('pass');
+    b.qr.disabled = !fieldKeys(s.original).length;
+    if (qrFor !== s.current) clearQr();
     // The box below the buttons is always there (the rest of the column is reserved for it): the view does not change size
     // as secrets are selected, shown or hidden. While hidden it is empty and disabled.
     editor.disabled = !on || s.mode === 'hidden';
@@ -1700,6 +1715,7 @@ function secretsTab(view, leftRoot, rightRoot) {
   function clearSelection() { editor.value = ''; s.current = null; s.original = ''; s.mode = 'hidden'; }
   async function select(name) {
     dismissRightPanel();
+    closePanel();
     if (name === s.current) return;
     if (!(await leave())) return;
     await guarded(async () => {
@@ -1710,6 +1726,7 @@ function secretsTab(view, leftRoot, rightRoot) {
     }, { what: 'Opening the secret' });
   }
   function showOrHide() {
+    clearQr();
     if (s.mode === 'show' || s.mode === 'edit') { s.mode = 'hidden'; editor.value = ''; }
     else { s.mode = 'show'; editor.value = s.original; }
     refreshDetail();
@@ -1753,6 +1770,120 @@ function secretsTab(view, leftRoot, rightRoot) {
     await api.copyWithExpiry(value, CLIPBOARD_SECONDS);
     note(`The ${kind === 'user' ? 'user' : 'password'} is copied. The clipboard is cleared in ${CLIPBOARD_SECONDS} s.`);
   }
+  function clearQr() { qrBox.replaceChildren(); qrFor = null; body.classList.remove('qrshown'); }
+  function closePanel() { panel.replaceChildren(); body.classList.remove('paneled'); }
+  function openPanel(...nodes) { panel.replaceChildren(...nodes); body.classList.add('paneled'); }
+  const pathInput = (placeholder) => el('input', { class: 'mono', placeholder, spellcheck: 'false', autocomplete: 'off' });
+  const pathRow = (label, input, browse) => el('div', { class: 'sigfield' }, el('div', { class: 'siglabel', text: label }),
+    el('div', { class: 'sigrow' }, input, browse));
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  async function startPanel() {                      // the user may be editing: ask first; nothing stays shown
+    if (!(await leave())) return false;
+    clearSelection(); clearQr(); drawList(); refreshDetail();
+    return true;
+  }
+  // Export: an UNENCRYPTED csv of the secrets, where the user says (the right column asks for it, as for the files).
+  async function openExport() {
+    const current = s.current;
+    if (!(await startPanel())) return;
+    const path = pathInput('Path of the csv file to write');
+    path.value = (state.root || '.').replace(/\/$/, '') + '/secrets.csv';
+    const scope = el('select', { class: 'importdest', title: 'Which secrets go into the file' },
+      el('option', { value: '', text: `All the secrets (${s.names.length})` }),
+      ...(current ? [el('option', { value: current, text: `Only ${current}` })] : []));
+    const out = el('div', { class: 'sigresult' });
+    const browse = el('button', { text: 'Browse...', title: 'Choose the folder; the file name stays', onclick: () => guarded(async () => {
+      const r = await view.wait(http('POST', '/api/disk.choose_folder', { start: path.value ? dirname(path.value) : state.root }));
+      if (r.path) path.value = r.path.replace(/\/$/, '') + '/' + (basename(path.value) || 'secrets.csv');
+    }, { what: 'Opening the folder chooser' }) });
+    const go = el('button', { class: 'block danger', text: 'Export, UNENCRYPTED', onclick: () => guarded(async () => {
+      const target0 = path.value.trim();
+      if (!target0) throw new Error('Give the path of the csv file to write.');
+      let result = null;
+      const call = (target, overwrite) => view.call('secrets.export_csv', { disk_path: target, name: scope.value || null, overwrite });
+      const written = await writeFollowingLink(target0, async (target) => {
+        try { result = await call(target, false); } catch (err) {
+          if (err.code !== 'exists') throw err;
+          if (!(await confirmDialog(`${err.message}\nOverwrite?`, { yes: 'Overwrite', danger: true }))) return false;
+          result = await call(target, true);
+        }
+      });
+      if (written === null) return;
+      out.className = 'sigresult warn';
+      out.textContent = `${plural(result.count, 'secret')} written, UNENCRYPTED, to ${written}. Delete the file when you are done with it.`;
+    }, { what: 'Exporting' }) });
+    openPanel(el('div', { class: 'fname', text: 'Export secrets' }),
+      el('div', { class: 'box unenc' }, el('b', { text: 'The file is NOT encrypted. ' }),
+        'It holds the names and the full text of the secrets, passwords included, readable by anyone who can read the file. It is made for your user only; delete it as soon as you no longer need it.'),
+      el('div', { class: 'sigfield' }, el('div', { class: 'siglabel', text: 'Secrets to export' }), scope),
+      pathRow('Destination file (csv: name, text)', path, browse),
+      el('div', { class: 'rgroup' }, go, el('button', { class: 'block', text: 'Close', onclick: closePanel })), out);
+  }
+  // Import: a csv (two columns per row, name and text); what already exists is overwritten only after asking.
+  async function openImport() {
+    if (!(await startPanel())) return;
+    const path = pathInput('Path of the csv file to read');
+    const out = el('div', { class: 'sigresult' });
+    const browse = el('button', { text: 'Browse...', onclick: () => guarded(async () => {
+      const r = await view.wait(http('POST', '/api/disk.choose_file', { any: true, start: path.value ? dirname(path.value) : state.root }));
+      if (r.path) path.value = r.path;
+    }, { what: 'Opening the file chooser' }) });
+    const go = el('button', { class: 'block', text: 'Import', onclick: () => guarded(async () => {
+      const file = path.value.trim();
+      if (!file) throw new Error('Give the path of the csv file to read.');
+      const info = await view.call('secrets.import_csv', { disk_path: file, dry_run: true });
+      if (!info.count) throw new Error('The file holds no secrets (two columns per row: name and text). Nothing was imported.');
+      if (info.overwrite) {
+        const names = info.overwrite_names.join(', ') + (info.overwrite > info.overwrite_names.length ? ', ...' : '');
+        if (!(await confirmDialog(`${info.overwrite} of the ${info.count} secrets in the file already exist and would be OVERWRITTEN:\n${names}`,
+          { yes: 'Overwrite and import', danger: true }))) return;
+      }
+      const r = await view.call('secrets.import_csv', { disk_path: file, replace: info.overwrite > 0 });
+      await reload();
+      out.className = 'sigresult okmsg';
+      out.textContent = `Imported ${plural(r.imported, 'secret')}` + (r.skipped_count ? `; ${plural(r.skipped_count, 'row')} skipped (fewer than two columns, or no name)` : '') + '.';
+    }, { what: 'Importing' }) });
+    openPanel(el('div', { class: 'fname', text: 'Import secrets' }),
+      el('div', { class: 'muted', text: 'A csv file with two columns per row: the name and the text of each secret (what Export secrets writes).' }),
+      pathRow('Source file', path, browse),
+      el('div', { class: 'rgroup' }, go, el('button', { class: 'block', text: 'Close', onclick: closePanel })), out);
+  }
+  // QR code of one field of the shown secret (pass: by default): drawn here from the server's matrix, never written anywhere.
+  function drawQr(codes, key) {
+    qrBox.replaceChildren(...codes.map((c, i) => {
+      const n = c.rows.length, cell = Math.max(3, Math.floor(210 / n));
+      const canvas = el('canvas', { class: 'qrcanvas', width: n * cell, height: n * cell, title: `QR code of ${key}` });
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, n * cell, n * cell); g.fillStyle = '#000';
+      c.rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') g.fillRect(x * cell, y * cell, cell, cell); });
+      return el('div', { class: 'qrone' }, el('div', { class: 'muted', text: codes.length > 1 ? `${key} (${i + 1} of ${codes.length})` : key }), canvas);
+    }), el('button', { text: 'Hide QR', onclick: clearQr }));
+    qrFor = s.current; body.classList.add('qrshown');
+  }
+  async function showQr(key) {
+    await guarded(async () => {
+      const r = await view.call('secrets.qr', { name: s.current, prefix: key });
+      if (!r.codes.length) { note(`No ${key} line to make a QR code from.`); return; }
+      drawQr(r.codes, key);
+    }, { what: 'Making the QR code' });
+  }
+  function popMenu(anchor, items) {
+    const pop = el('div', { class: 'pop' }, ...items.map((it) => el('div', { onclick: () => { pop.remove(); it.run(); } }, it.label)));
+    pop.style.position = 'fixed'; pop.style.visibility = 'hidden';
+    anchor.parentNode.append(pop);
+    const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, m = 8;
+    const left = Math.max(m, Math.min(r.left, window.innerWidth - w - m));
+    const top = r.bottom + 2 + h <= window.innerHeight - m ? r.bottom + 2 : Math.max(m, r.top - h - 2);
+    pop.style.left = `${left}px`; pop.style.top = `${top}px`; pop.style.bottom = 'auto'; pop.style.visibility = '';
+    const away = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', away, true); } };
+    setTimeout(() => document.addEventListener('mousedown', away, true), 0);
+  }
+  function qrMenu() {
+    const keys = fieldKeys(s.original);
+    if (!keys.length) return;
+    if (keys.length === 1) return showQr(keys[0]);
+    popMenu(b.qr, keys.map((key) => ({ label: key, run: () => showQr(key) })));
+  }
   function genMenu() {
     const pop = el('div', { class: 'pop' }, ...GENERATE_KINDS.map(([kind, label], i) =>
       el('div', { onclick: async () => {
@@ -1777,14 +1908,15 @@ function secretsTab(view, leftRoot, rightRoot) {
   b.show = el('button', { class: 'block', text: 'Show', onclick: showOrHide });
   b.user = el('button', { class: 'block', text: 'Copy user', title: 'Copy the first user: line', onclick: () => copyField('user') });
   b.pass = el('button', { class: 'block', text: 'Copy pass', title: 'Copy the first pass: line', onclick: () => copyField('pass') });
+  b.qr = el('button', { class: 'block', text: 'QR code...', title: 'Show a QR code of a "name: value" line, to scan it with a phone', onclick: qrMenu });
   b.edit = el('button', { class: 'block', text: 'Edit', onclick: startEdit });
   b.rename = el('button', { class: 'block', text: 'Rename', onclick: rename });
   b.del = el('button', { class: 'block danger', text: 'Delete', onclick: del });
   b.save = el('button', { text: 'Save', onclick: save });
   b.revert = el('button', { text: 'Revert', title: 'Discard the changes and leave the edit mode', onclick: () => { editor.value = s.original; s.mode = 'show'; refreshDetail(); } });
   b.gen = el('button', { text: 'Generate...', onclick: genMenu });
-  b.groupShow = el('div', { class: 'rgroup' }, b.show, b.user, b.pass);
-  b.groupCrud = el('div', { class: 'rgroup' }, b.edit, b.rename, b.del);
+  b.groupShow = el('div', { class: 'rgroup' }, b.show, b.user, b.pass, b.qr);
+  b.groupCrud = el('div', { class: 'rgroup crudgroup' }, b.edit, b.rename, b.del);
   b.editBar = el('div', { class: 'btngroup' }, b.save, b.revert, el('span', { class: 'menu' }, b.gen));
   editor.addEventListener('input', refreshDetail);
   editor.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's' && s.mode === 'edit') { e.preventDefault(); if (dirty()) save(); } });
@@ -1798,10 +1930,13 @@ function secretsTab(view, leftRoot, rightRoot) {
   viewBtn.addEventListener('click', () => { s.view = s.view === 'tree' ? 'flat' : 'tree'; saveSetting('secrets_view', s.view); drawViewBtn(); drawList(); });
   drawViewBtn();
   leftRoot.append(el('div', { class: 'head' }, search, viewBtn), list,
-    el('div', { class: 'head addbar' }, el('button', { text: 'New secret', onclick: newSecret })));
-  rightRoot.append(el('div', { class: 'detailbody' }, meta, b.groupShow, b.groupCrud, newNoteSlot(), editor, viewer, b.editBar));
+    el('div', { class: 'head addbar' }, el('button', { text: 'New secret', onclick: newSecret }),
+      el('button', { text: 'Import secrets', title: 'Read secrets from a csv file', onclick: openImport }),
+      el('button', { text: 'Export secrets', title: 'Write the secrets to an UNENCRYPTED csv file', onclick: openExport })));
+  body.append(meta, b.groupShow, b.groupCrud, newNoteSlot(), qrBox, editor, viewer, b.editBar, panel);
+  rightRoot.append(body);
   const wipe = () => {                      // the text is dropped when leaving the tab, the luggage, or locking
-    clearSelection();
+    clearSelection(); clearQr(); closePanel();
     viewer.replaceChildren(); meta.replaceChildren(); list.replaceChildren(); s.names = [];
     return true;
   };
@@ -1818,7 +1953,9 @@ function filesTab(view, leftRoot, rightRoot) {
   const preview = el('div', { class: 'previewbox' });
   const detail = el('div', { class: 'filedetail' });
   const metaBox = el('div', { class: 'metabox' });
-  const rowOf = (p) => f.rows.find((r) => r.path === p);
+  const ROOT = { path: '/', type: 'dir', size: 0 };         // the root folder: a row of its own, selectable and extractable
+  const rowOf = (p) => (p === '/' ? ROOT : f.rows.find((r) => r.path === p));
+  const nameOf = (r) => (r.path === '/' ? '/ (root)' : basename(r.path));
 
   function visibleRows() {
     const match = nameMatcher(f.filter);
@@ -1829,14 +1966,14 @@ function filesTab(view, leftRoot, rightRoot) {
     }
     const children = new Map();
     for (const r of f.rows) { const p = parentOf(r.path); (children.get(p) || children.set(p, []).get(p)).push(r); }
-    const out = [];
+    const out = [[ROOT, 0]];
     (function walk(dir, depth) {
       for (const r of (children.get(dir) || []).sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === 'dir' ? -1 : 1))) {
         if (f.filter && !keep.has(r.path)) continue;
         out.push([r, depth]);
         if (r.type === 'dir' && (f.filter || f.expanded.has(r.path))) walk(r.path, depth + 1);
       }
-    })('/', 0);
+    })('/', 1);
     return out;
   }
   // The icon view (like a file manager's icons): the folder being looked at as tiles, a folder icon, a PDF icon, an image icon
@@ -1875,22 +2012,22 @@ function filesTab(view, leftRoot, rightRoot) {
     const rows = visibleRows();
     tree.replaceChildren(
       ...rows.map(([r, depth]) => {
-        const open = r.type === 'dir' && (f.filter || f.expanded.has(r.path));
+        const open = r.type === 'dir' && (f.filter || r.path === '/' || f.expanded.has(r.path));      // the root is always open
         const row = el('div', {
           class: 'item row' + (r.path === f.selected ? ' sel' : ''),
           onclick: () => {
             dismissRightPanel();
             f.selected = r.path;
-            if (r.type === 'dir' && !f.filter) { f.expanded.has(r.path) ? f.expanded.delete(r.path) : f.expanded.add(r.path); }
+            if (r.type === 'dir' && !f.filter && r.path !== '/') { f.expanded.has(r.path) ? f.expanded.delete(r.path) : f.expanded.add(r.path); }
             showFile(r);
             drawTree();
           },
           ondblclick: () => { if (r.type === 'file') display(r); },
-        }, '  '.repeat(depth) + (r.type === 'dir' ? (open ? '▾ ' : '▸ ') : '  ') + basename(r.path),
+        }, '  '.repeat(depth) + (r.type === 'dir' ? (open ? '▾ ' : '▸ ') : '  ') + nameOf(r),
         el('span', { class: 'size', text: r.type === 'file' ? humanSize(r.size) : '' }));
         return row;
       }));
-    if (!rows.length) tree.append(el('div', { class: 'item muted', text: f.filter ? 'No files match.' : 'No files stored.' }));
+    if (f.filter ? rows.length <= 1 : !f.rows.length) tree.append(el('div', { class: 'item muted', text: f.filter ? 'No files match.' : 'No files stored.' }));
     refreshButtons();
   }
   function targetDir() { const r = rowOf(f.selected); return !r || r.type === 'dir' ? f.selected : parentOf(r.path); }
@@ -2014,16 +2151,17 @@ function filesTab(view, leftRoot, rightRoot) {
     if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
     preview.replaceChildren();
     const isFile = r.type === 'file';
+    const isRoot = r.path === '/';
     metaBox.replaceChildren(el('div', { class: 'meta' },
-        el('div', { class: 'fname', text: basename(r.path) }),
+        el('div', { class: 'fname', text: nameOf(r) }),
         kvTable([['Path', r.path], ['Type', isFile ? kindOf(r.path) : 'folder'], ['Size', isFile ? humanSize(r.size) : '']])));
     detail.replaceChildren(
       el('div', { class: 'rgroup' },
         ...(isFile ? [dispBtn = el('button', { class: 'block', text: 'Display', onclick: () => (preview.childNodes.length ? showFile(r) : display(r)) })] : []),
-        el('button', { class: 'block', text: 'Extract...', onclick: () => { f.selected = r.path; extract(); } })),
-      el('div', { class: 'rgroup' },
+        el('button', { class: 'block', text: isFile ? 'Extract file...' : 'Extract directory...', onclick: () => { f.selected = r.path; extract(); } })),
+      ...(isRoot ? [] : [el('div', { class: 'rgroup' },
         el('button', { class: 'block', text: 'Rename / move', onclick: () => { f.selected = r.path; rename(); } }),
-        el('button', { class: 'block danger', text: 'Delete', onclick: () => { f.selected = r.path; del(); } })));
+        el('button', { class: 'block danger', text: 'Delete', onclick: () => { f.selected = r.path; del(); } }))]));
   }
   let blobUrl = null;
   let dispBtn = null;                // Display <-> Hide: one button, whichever applies
@@ -2080,7 +2218,12 @@ function filesTab(view, leftRoot, rightRoot) {
       shown(box);
     }, { what: 'Displaying' });
   }
-  function clearPreview() { if (importPanel) { importPanel.setDest(targetDir()); return; } preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' })); }
+  function clearPreview() {
+    if (importPanel) { importPanel.setDest(targetDir()); return; }
+    const r = rowOf(f.selected);
+    if (r) { showFile(r); return; }
+    preview.replaceChildren(); detail.replaceChildren(); metaBox.replaceChildren(el('div', { class: 'meta muted', text: 'Select a file or folder, or import some.' }));
+  }
 
   // Extract with the system's own dialog (on the machine running this server): "save as" for a file, a folder chooser
   // for a folder (extracted inside the chosen one). Nothing is replaced before the server has said that something is
@@ -2091,10 +2234,14 @@ function filesTab(view, leftRoot, rightRoot) {
     await guarded(async () => {
       const start = f.lastDir || state.root;
       const file = r.type === 'file';
+      const isRoot = r.path === '/';
       const chosen = await view.wait(http('POST', file ? '/api/disk.choose_file' : '/api/disk.choose_folder',
-        file ? { start, save_name: basename(r.path), title: 'Extract ' + basename(r.path) } : { start, title: 'Extract ' + basename(r.path) + ' into' }));
+        file ? { start, save_name: basename(r.path), title: 'Extract ' + basename(r.path) }
+          : { start, title: isRoot ? 'Extract everything into' : 'Extract ' + basename(r.path) + ' into' }));
       if (!chosen.path) return;
-      const dest = file ? chosen.path : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
+      // A folder is extracted inside the chosen one; the root, which has no name, straight into it.
+      const dest = file ? chosen.path : isRoot ? (chosen.path.replace(/\/+$/, '') || '/') : chosen.path.replace(/\/$/, '') + '/' + basename(r.path);
+      if (isRoot && !(await confirmDialog(`Extract everything in the luggage into ${dest}?`, { yes: 'Extract' }))) return;
       f.lastDir = file ? dirname(dest) : chosen.path;
       const written = await writeFollowingLink(dest, async (target) => {
         try { await view.call('files.extract', { virtual_path: r.path, disk_path: target, overwrite: false }); } catch (err) {
@@ -2109,14 +2256,14 @@ function filesTab(view, leftRoot, rightRoot) {
   }
   async function rename() {
     const r = rowOf(f.selected);
-    if (!r) return;
+    if (!r || r.path === '/') return;
     const next = await promptText('New path (rename or move)', r.path, { title: 'Rename / move', yes: 'Move' });
     if (!next || next === r.path) return;
     await guarded(async () => { await view.call('files.move', { source_path: r.path, target_path: next }); f.selected = next; await reload(); }, { what: 'Moving' });
   }
   async function del() {
     const r = rowOf(f.selected);
-    if (!r) return;
+    if (!r || r.path === '/') return;
     await guarded(async () => {
       const { count } = await view.call('files.delete', { virtual_path: r.path, dry_run: true });
       if (!(await confirmDialog(`Delete ${r.path}? ${count} element${count === 1 ? '' : 's'} will go. This cannot be undone.`, { yes: 'Delete', danger: true }))) return;
@@ -2127,11 +2274,11 @@ function filesTab(view, leftRoot, rightRoot) {
   const btn = {};
   btn.files = el('button', { title: 'Import files from this machine into the luggage', onclick: () => chooseForImport(false) }, svgIcon('download'), 'Files');
   btn.folder = el('button', { title: 'Import a folder from this machine into the luggage', onclick: () => chooseForImport(true) }, svgIcon('download'), 'Dir');
-  btn.extract = el('button', { text: 'Extract...', onclick: extract });
+  btn.extract = el('button', { text: 'Extract...', onclick: extract });      // (not on the page: Extract file... / Extract directory... are in the right column)
   btn.mkdir = el('button', { text: '+ Dir', title: 'Create an empty folder in the luggage', onclick: showNewDirPanel });
   btn.rename = el('button', { text: 'Rename / move', onclick: rename });
   btn.del = el('button', { class: 'danger', text: 'Delete', onclick: del });
-  function refreshButtons() { const on = f.selected !== '/' && !!rowOf(f.selected); btn.extract.disabled = btn.rename.disabled = btn.del.disabled = !on; }
+  function refreshButtons() { const r = rowOf(f.selected); btn.extract.disabled = !r; btn.rename.disabled = btn.del.disabled = !r || r.path === '/'; }
   search.addEventListener('input', () => { f.filter = search.value; drawTree(); });
 
   const viewBtn = el('button', { class: 'squarebtn' });

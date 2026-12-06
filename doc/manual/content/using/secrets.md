@@ -39,6 +39,22 @@ press **Show** to read it. The `user:` and `pass:` lines can be copied in one cl
 
 ::gui-shot gui-secret-show.png::
 
+**QR code...** shows a QR code of one `name: value` line of the secret (`pass:` for a Wi-Fi password, say) to scan with a phone.
+It is drawn in the page and never written anywhere; **Hide QR**, selecting another secret or locking removes it.
+
+::gui-shot gui-secret-qr.png::
+
+**Export secrets** and **Import secrets** (under the list) move many secrets at once as a CSV, two columns: the name and the
+text. They take over the right column. Export says in red that the file is **not encrypted**, offers all the secrets or only
+the selected one, and never replaces a file without asking. Import checks the file first and asks before overwriting secrets
+that already exist; either all of the file goes in or nothing does.
+
+::gui-shot gui-secrets-export.png::
+
+::gui-shot gui-secrets-import.png::
+
+::gui-shot gui-secrets-overwrite.png::
+
 </div>
 
 </div>

@@ -79,8 +79,13 @@ $ cl file extract vault.lug / dump
 
 <div class="cl-pane cl-pane-gui" markdown>
 
-**Files**: select one in the **Files** tab and press **Extract...**. You choose where it goes; the page never keeps a
-copy.
+**Secrets**: **Export secrets** (under the list in the **Secrets** tab) writes the CSV: all of them, or only the selected one.
+The page says in red that the file is **not encrypted**. The same CSV is what **Import secrets** reads back.
+
+::gui-shot gui-secrets-export.png::
+
+**Files**: select a file in the **Files** tab and press **Extract file...** (a folder says **Extract directory...**, and
+the root of the luggage is a folder too: it takes everything out). You choose where it goes; the page never keeps a copy.
 
 ::gui-shot gui-files-extract.png::
 

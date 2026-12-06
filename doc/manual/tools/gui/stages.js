@@ -46,6 +46,39 @@ module.exports = [
     await ev(`typeof note === 'function' && note(''), 1`);
     await sleep(500);
     await shot('gui-secret-show.png', { title: 'Find it by name, then show it on demand', press: button('Hide') });
+    await click('QR code...');
+    await until(`document.querySelector('.pop')`, 'the field menu');
+    await ev(`[...document.querySelectorAll('.pop div')].find((d) => d.textContent === 'pass:').click(), 1`);
+    await until(`document.querySelector('canvas.qrcanvas')`, 'the QR code');
+    await sleep(400);
+    await shot('gui-secret-qr.png', { title: 'QR code of a line, to scan it with a phone (nothing is written anywhere)', press: button('QR code...') });
+    await click('Hide QR');
+  }],
+
+  ['secrets-csv', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
+    await ev(`${tab('Secrets')}.click(), 1`);
+    await sleep(400);
+    const addbar = `document.querySelector('.addbar')`;
+    await click('Export secrets', addbar);
+    await until(`document.querySelector('.secretspanel input')`, 'the export panel');
+    await type(`document.querySelector('.secretspanel input')`, '~/Documents/secrets.csv');
+    await sleep(400);
+    await shot('gui-secrets-export.png', { title: 'Export secrets: the file is NOT encrypted', press: button('Export, UNENCRYPTED') });
+    await click('Export, UNENCRYPTED');
+    await until(`/written, UNENCRYPTED/.test(document.body.innerText)`, 'the export');
+    await click('Import secrets', addbar);
+    await until(`document.querySelector('.secretspanel input')`, 'the import panel');
+    await type(`document.querySelector('.secretspanel input')`, '~/Documents/secrets.csv');
+    await sleep(400);
+    await shot('gui-secrets-import.png', { title: 'Import secrets: the csv that Export writes', press: button('Import', `document.querySelector('.secretspanel')`) });
+    await click('Import', `document.querySelector('.secretspanel')`);
+    await until(button('Overwrite and import'), 'the overwrite question');
+    await sleep(400);
+    await shot('gui-secrets-overwrite.png', { title: 'Secrets that already exist are only overwritten if you say so', press: button('Overwrite and import') });
+    await click('Overwrite and import');
+    await until(`/Imported 1 secret/.test(document.body.innerText)`, 'the import');
+    await sleep(400);
+    await click('Close');
   }],
 
   ['files', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
@@ -65,7 +98,7 @@ module.exports = [
     await ev(`typeof note === 'function' && note(''), 1`);
     await sleep(500);
     await shot('gui-files-display.png', { title: 'View a file without writing it to disk', press: button('Hide') });
-    await shot('gui-files-extract.png', { title: 'Take a file out: Extract writes the decrypted copy where you choose', press: button('Extract...') });
+    await shot('gui-files-extract.png', { title: 'Take a file out: Extract file writes the decrypted copy where you choose', press: button('Extract file...') });
     await ev(`${item('notes.txt')}.click(), 1`);
     await click('Delete');
     await sleep(700);
@@ -73,6 +106,10 @@ module.exports = [
     await click('Delete');
     await until(`!(${item('notes.txt')})`, 'the file to be gone');
     await sleep(400);
+    await ev(`${item('/ (root)')}.click(), 1`);
+    await until(button('Extract directory...'), 'the root folder');
+    await sleep(400);
+    await shot('gui-files-root.png', { title: 'The root is a folder like any other: select it to extract everything', press: button('Extract directory...') });
   }],
 
   ['passphrase', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
@@ -184,6 +221,38 @@ module.exports = [
     await until(`document.querySelector('.tabs')`, 'the opened luggage', 90000);
     await sleep(600);
     await shot('gui-tpm-opened.png', { title: 'Open, without typing anything' });
+  }],
+
+  // Several luggages open at once (after the others: it adds a second luggage and leaves the front page on screen).
+  ['multi', async ({ click, type, enter, until, ev, sleep, shot, button, dump, LUGGAGE_PASSPHRASE }) => {
+    const toggle = `document.querySelector('.switchbtn')`;
+    await ev(`${toggle}.click(), 1`);
+    await click('Open or create a luggage...');
+    await until(button('Create luggage'), 'the front page');
+    await click('Create luggage');
+    await type(`document.querySelectorAll('input.mono')[0]`, '~/Documents');
+    await type(`document.querySelectorAll('input.mono')[1]`, 'work.lug');
+    await sleep(800);
+    await click('Passphrase');
+    await type(`document.querySelectorAll('.firstdetail input')[0]`, LUGGAGE_PASSPHRASE);
+    await type(`document.querySelectorAll('.firstdetail input')[1]`, LUGGAGE_PASSPHRASE);
+    await sleep(600);
+    await click('Create luggage');
+    await until(button('Open work.lug'), 'the open button', 120000);
+    await click('Open work.lug');
+    await until(`document.querySelector('input[type=password]')`, 'the unlock view');
+    await type(`document.querySelector('input[type=password]')`, LUGGAGE_PASSPHRASE);
+    await enter(`document.querySelector('input[type=password]')`);
+    await until(`document.querySelector('.tabs')`, 'the opened luggage', 120000);
+    await sleep(600);
+    await ev(`${toggle}.click(), 1`);
+    await until(`document.querySelector('.luggagemenu .menurow')`, 'the list of open luggages');
+    await sleep(400);
+    await shot('gui-multi-list.png', { title: 'Two luggages open: click a name to switch, the padlock locks only that one', press: toggle });
+    await click('Open or create a luggage...');
+    await until(button('Create luggage'), 'the front page');
+    await sleep(500);
+    await shot('gui-multi-front.png', { title: 'On the front page the button counts what is open and takes you back', press: toggle });
   }],
 
 ];

@@ -14,7 +14,7 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 - One (encrypted) file per luggage, [CLI](#){ data-cl-mode=cli } and [GUI](#){ data-cl-mode=gui } clients.
 
-- **Post-GPU and post-quantion** crypto choices: see [security model](security/index.md).
+- **Post-GPU and post-quantum** crypto choices: see the [security model](security/index.md).
 
 - **Configurable key slots**: you choose how to unlock.
     - Passphrases.
@@ -30,8 +30,11 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
 
     <div class="cl-gui-only" markdown>
-    Installing is done from the command line for now. The GUI is not a separate install: it is part of the same package
-    and starts with `cl gui` (a tray icon and a background service are optional: `cl tray install`).
+    Installing is done from the command line for now. The GUI is not a separate install: it is part of the same package.
+    Start it with:
+
+    ::gui-start::
+
     </div>
 
     ```cl-example
@@ -62,8 +65,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     </div>
 
     <div class="cl-pane cl-pane-gui" markdown>
-
-    ::gui-start::
 
     ::gui-shot gui-create-form.png::
 

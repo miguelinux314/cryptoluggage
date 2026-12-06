@@ -231,3 +231,9 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-term .cl-cmd, .cl-term .cl-in { cursor: pointer; border-radius: 3px; }
 .cl-term .cl-cmd:hover, .cl-term .cl-in:hover { background: rgba(255, 85, 0, .2); }
 .cl-term .cl-copied::after { content: "  copied"; font-weight: 400; font-size: .85em; color: #35c0ff; }
+
+/* Front page: the GUI pictures at about two thirds of the pane (the manual's own pages show them at the full width). */
+.md-content__inner:has(.cl-hero) .cl-shot { width: 68%; }
+
+/* The security model's infograms (tools/diagrams.py): the full width of the text. */
+.md-typeset img.cl-diagram { display: block; width: 100%; max-width: 100%; height: auto; margin: 1em auto; }

@@ -35,13 +35,18 @@ $ cl open vault.lug
 <div class="cl-pane cl-pane-gui" markdown>
 
 **Files** (or **Dir**) opens the system's chooser, then shows what will be imported and lets you pick the folder inside
-the luggage. **Display** shows a file in the page; **Extract...** writes a decrypted copy where you choose.
+the luggage. **Display** shows a file in the page. **Extract file...** writes a decrypted copy where you choose; for a
+folder the button reads **Extract directory...** and writes the folder, with everything in it, inside the folder you choose.
+The root (`/ (root)`, at the top of the tree) is a folder like any other: select it and **Extract directory...** takes
+everything out, straight into the folder you choose (after asking).
 
 ::gui-shot gui-files-import.png::
 
 ::gui-shot gui-files-display.png::
 
 ::gui-shot gui-files-delete.png::
+
+::gui-shot gui-files-root.png::
 
 </div>
 

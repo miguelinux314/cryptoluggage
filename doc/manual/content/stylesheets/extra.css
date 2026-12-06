@@ -281,3 +281,19 @@ body:has(.cl-hero) .md-tabs { display: none; }
 #cl-tip b { display: block; margin-bottom: .25rem; color: var(--cl-accent, #ff5600); font-size: .78rem; letter-spacing: .02em; }
 
 /* The CLI view of the front page is one short command: the terminal is as tall as its text. */
+
+/* ---- Front page: the GUI pictures of a stage as a carousel (carousel.js) ----------------------------------------------- */
+.cl-step-title { margin: .1rem 0 .4rem; text-align: center; font-size: .85rem; font-weight: 700; white-space: pre; color: var(--cl-term-fg, #e6e6e6); }
+.cl-stage { display: flex; align-items: center; gap: .5rem; }
+.cl-stage > .cl-track { flex: 1 1 auto; min-width: 0; }
+.cl-step-arrow { flex: none; width: 2.2rem; height: 2.2rem; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 50%; background: none; cursor: pointer;
+  color: var(--cl-accent, #ff5600); font: inherit; font-size: 1.5rem; line-height: 1; padding: 0 0 .2rem; }
+.cl-step-arrow:hover:not(:disabled) { background: rgba(255, 86, 0, .18); }
+.cl-step-arrow:disabled { opacity: .25; cursor: default; }
+.cl-dots { display: flex; justify-content: center; gap: .6rem; margin: .5rem 0 0; }
+.cl-dot { width: .8rem; height: .8rem; padding: 0; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 50%; background: none; cursor: pointer; }
+.cl-dot:hover { background: rgba(255, 86, 0, .35); }
+.cl-dot[aria-current="step"] { background: var(--cl-accent, #ff5600); }
+.cl-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.cl-track::-webkit-scrollbar { display: none; }
+.md-typeset .cl-track > .cl-shot { flex: 0 0 100%; width: auto; max-width: none; margin: 0; display: flex; justify-content: center; scroll-snap-align: center; }

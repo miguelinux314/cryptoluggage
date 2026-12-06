@@ -44,14 +44,6 @@ Every part links to the page that explains it. [All of it, in detail](security/i
 
     Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
 
-    <div class="cl-gui-only" markdown>
-    Installing is done from the command line for now. The GUI is not a separate install: it is part of the same package.
-    Start it with:
-
-    ::gui-start::
-
-    </div>
-
     ```cl-example
     @recorded pip-install
     @fake-tpm-install
@@ -61,6 +53,13 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     $ cl info --quiet
     $ cl help
     ```
+
+    <div class="cl-gui-only" markdown>
+    Once installed, the GUI is part of the same package. Start it with:
+
+    ::gui-start::
+
+    </div>
 
 ===+ "1. Create luggages"
 

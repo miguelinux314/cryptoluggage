@@ -1,0 +1,84 @@
+/* Front page: the GUI pictures of a stage are a horizontal carousel, one picture at a time: a < and a > at its sides (also the
+   left and right keys), the step's title above it, and a dot for every picture below it. Without the script the pictures
+   stay in a column. */
+(function () {
+  if (!document.querySelector(".cl-hero")) return;
+  var root = document.documentElement;
+
+  function build(pane) {
+    var shots = [].slice.call(pane.querySelectorAll("figure.cl-shot"));
+    if (shots.length < 2) return;
+    var track = document.createElement("div");
+    track.className = "cl-track";
+    shots[0].parentNode.insertBefore(track, shots[0]);
+    shots.forEach(function (shot) { track.appendChild(shot); });
+
+    var titles = shots.map(function (shot, i) {
+      var caption = shot.querySelector(".cl-shot-title");
+      return caption ? caption.textContent.trim() : "Step " + (i + 1);
+    });
+    var title = document.createElement("div");
+    title.className = "cl-step-title";
+    var stage = document.createElement("div");
+    stage.className = "cl-stage";
+    var prev = button("cl-step-arrow cl-step-prev", "\u2039", "Previous step"), next = button("cl-step-arrow cl-step-next", "\u203a", "Next step");
+    var dots = document.createElement("div");
+    dots.className = "cl-dots";
+    var dotButtons = shots.map(function (shot, i) {
+      var dot = button("cl-dot", "", (i + 1) + ". " + titles[i]);
+      dot.setAttribute("aria-label", "Step " + (i + 1) + " of " + shots.length + ": " + titles[i]);
+      dot.addEventListener("click", function () { go(i); });
+      dots.appendChild(dot);
+      return dot;
+    });
+    track.parentNode.insertBefore(title, track);
+    track.parentNode.insertBefore(stage, track);
+    stage.appendChild(prev); stage.appendChild(track); stage.appendChild(next);
+    stage.parentNode.insertBefore(dots, stage.nextSibling);
+    pane.classList.add("cl-carousel");
+
+    var current = 0;
+    function show(i) {
+      current = Math.max(0, Math.min(shots.length - 1, i));
+      title.textContent = (current + 1) + " / " + shots.length + "   " + titles[current];
+      dotButtons.forEach(function (dot, k) { dot.setAttribute("aria-current", k === current ? "step" : "false"); });
+      prev.disabled = current === 0;
+      next.disabled = current === shots.length - 1;
+    }
+    function go(i) {
+      show(i);
+      if (track.clientWidth) track.scrollTo({ left: current * track.clientWidth, behavior: "smooth" });
+    }
+    prev.addEventListener("click", function () { go(current - 1); });
+    next.addEventListener("click", function () { go(current + 1); });
+    var timer = null;
+    track.addEventListener("scroll", function () {      // the picture was dragged or scrolled to: follow it
+      clearTimeout(timer);
+      timer = setTimeout(function () { if (track.clientWidth) show(Math.round(track.scrollLeft / track.clientWidth)); }, 80);
+    });
+    window.addEventListener("resize", function () { if (track.clientWidth) track.scrollLeft = current * track.clientWidth; });
+    pane.clCarousel = { go: go, index: function () { return current; } };
+    show(0);
+  }
+
+  function button(cls, text, title) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = cls; b.textContent = text; b.title = title;
+    return b;
+  }
+
+  [].forEach.call(document.querySelectorAll(".cl-pane-gui"), build);
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    var tag = event.target && event.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (root.getAttribute("data-cl-view") !== "walk" || root.getAttribute("data-cl-mode") !== "gui") return;
+    var panes = [].filter.call(document.querySelectorAll(".cl-pane-gui.cl-carousel"), function (p) { return p.offsetParent !== null; });
+    if (!panes.length) return;
+    var c = panes[0].clCarousel;
+    c.go(c.index() + (event.key === "ArrowRight" ? 1 : -1));
+    event.preventDefault();
+  });
+})();

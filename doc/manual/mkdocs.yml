@@ -33,6 +33,7 @@ extra_css:
 extra_javascript:
   - javascripts/tab-keys.js
   - javascripts/front-modes.js
+  - javascripts/carousel.js
   - javascripts/copy-lines.js
   - javascripts/diagram-tips.js
 

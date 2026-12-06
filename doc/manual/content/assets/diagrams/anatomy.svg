@@ -61,13 +61,13 @@
 <text x="191" y="366" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>File format</title>
-<rect x="262" y="40" width="270" height="50" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="397" y="61" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">open configuration</text>
-<text x="397" y="80" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="middle" font-weight="400">salt · key-derivation settings</text>
+<rect x="300" y="40" width="270" height="50" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<text x="435" y="61" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">open configuration</text>
+<text x="435" y="80" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="middle" font-weight="400">salt · key-derivation settings</text>
 </a>
-<circle cx="272" cy="40" r="11" fill="#ff5500"/>
-<text x="272" y="45" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">1</text>
-<path d="M262 65 L165 65 L165 114" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#head-anatomy)"/>
+<circle cx="310" cy="40" r="11" fill="#ff5500"/>
+<text x="310" y="45" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">1</text>
+<path d="M300 65 L165 65 L165 114" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#head-anatomy)"/>
 <path d="M368 130 L402 130" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M368 245 L402 245" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M368 360 L402 360" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>

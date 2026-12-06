@@ -186,12 +186,12 @@ def anatomy() -> str:
 
     # ① open configuration: feeds the passphrase step
     s.go("security/format.md", "File format")
-    s.box(262, 40, 270, 50, stroke=INK, r=8)
-    s.text(397, 61, "open configuration", size=13)
-    s.text(397, 80, "salt · key-derivation settings", size=11, fill=DIM)
+    s.box(300, 40, 270, 50, stroke=INK, r=8)
+    s.text(435, 61, "open configuration", size=13)
+    s.text(435, 80, "salt · key-derivation settings", size=11, fill=DIM)
     s.end()
-    s.number(272, 40, 1)
-    s.line([(262, 65), (165, 65), (165, rows[0] - 16)], arrow=True, dash="4 4")
+    s.number(310, 40, 1)
+    s.line([(300, 65), (165, 65), (165, rows[0] - 16)], arrow=True, dash="4 4")
 
     # keyslots -> master key
     bus = kx + kw + 34

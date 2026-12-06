@@ -5,7 +5,7 @@ hide:
 
 # User manual { .cl-hide }
 
-::cl-logo::
+::cl-logo-text::
 
 <div class="cl-rows" markdown>
 

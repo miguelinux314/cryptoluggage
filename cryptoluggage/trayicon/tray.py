@@ -1,10 +1,11 @@
 #!/usr/bin/python3
 """The tray icon of `cl gui`: a padlock, green while the GUI is closed (locked) and orange while it is open (unlocked).
-Clicking it opens a new browser tab on the GUI's address. Its menu (right click) has "Open" and "Exit".
+Clicking it opens a new browser tab on the GUI's address. Its menu (right click) has "Open", "Lock GUI" and "Exit".
 
 Started and fed by `cl gui` itself (cryptoluggage/web.py): it reads one word per line on its standard input, `open` or
-`closed`, and quits when that input ends (so it never outlives `cl gui`). It writes one word, `exit`, on its standard
-output when "Exit" is chosen: `cl gui` then does the stopping. It must run under the system interpreter
+`closed`, and quits when that input ends (so it never outlives `cl gui`). It writes one word on its standard
+output when a menu entry is chosen: `exit` for "Exit" (`cl gui` then does the stopping) and `lock` for "Lock GUI" (`cl gui` then
+ends the session, which a closed browser tab leaves behind). It must run under the system interpreter
 (/usr/bin/python3, python3-gi and librsvg: the bindings are not in a virtual environment), which is why it is a script of its own
 that imports nothing from cryptoluggage.
 
@@ -39,8 +40,8 @@ IFACE = "org.kde.StatusNotifierItem"
 WATCHER = "org.kde.StatusNotifierWatcher"
 MENU_PATH = "/MenuBar"
 MENU_IFACE = "com.canonical.dbusmenu"
-MENU_OPEN, MENU_EXIT = 1, 2
-MENU_ITEMS = {MENU_OPEN: "Open", MENU_EXIT: "Exit"}     # the entries under the root (id 0), in this order
+MENU_OPEN, MENU_EXIT, MENU_LOCK = 1, 2, 3
+MENU_ITEMS = {MENU_OPEN: "Open", MENU_LOCK: "Lock GUI", MENU_EXIT: "Exit"}     # the entries under the root (id 0), in this order
 
 INTROSPECTION = """<node><interface name="org.kde.StatusNotifierItem">
   <property name="Category" type="s" access="read"/>
@@ -203,6 +204,11 @@ class Tray:
     def choose(self, item):
         if item == MENU_OPEN:
             self.open_page()
+        elif item == MENU_LOCK:
+            try:
+                print("lock", flush=True)               # to `cl gui`, which ends the session
+            except OSError as error:
+                print(f"tray: cannot ask cl gui to lock: {error}", file=sys.stderr)
         elif item == MENU_EXIT:
             try:
                 print("exit", flush=True)               # to `cl gui`, which stops every instance, itself last

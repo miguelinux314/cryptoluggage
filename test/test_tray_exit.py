@@ -102,7 +102,7 @@ class TestExitAll(unittest.TestCase):
 
 
 class TestTrayAsksToExit(unittest.TestCase):
-    def link(self, says):
+    def link(self, says, lock=False):
         asked = threading.Event()
 
         class App:
@@ -110,7 +110,8 @@ class TestTrayAsksToExit(unittest.TestCase):
             stop_requested = threading.Event()
 
         program = f"import sys; print({says!r}, flush=True); sys.stdin.read()"
-        link = web.TrayLink(App(), "http://localhost:1/", command=[sys.executable, "-c", program], on_exit=asked.set)
+        link = web.TrayLink(App(), "http://localhost:1/", command=[sys.executable, "-c", program], on_exit=None if lock else asked.set,
+                            on_lock=asked.set if lock else None)
         with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""}):
             self.assertTrue(link.start())
         self.addCleanup(link.stop)
@@ -119,6 +120,13 @@ class TestTrayAsksToExit(unittest.TestCase):
 
     def test_exit_from_the_helper_calls_on_exit(self):
         self.assertTrue(self.link("exit").wait(20))
+
+    def test_lock_from_the_helper_calls_on_lock(self):
+        self.assertTrue(self.link("lock", lock=True).wait(20))
+
+    def test_exit_does_not_lock_and_lock_does_not_exit(self):
+        self.assertFalse(self.link("exit", lock=True).wait(2))
+        self.assertFalse(self.link("lock").wait(2))
 
     def test_anything_else_it_prints_does_not(self):
         self.assertFalse(self.link("exiting soon").wait(2))

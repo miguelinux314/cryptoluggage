@@ -138,7 +138,8 @@ start using it.
 
 `cl gui` shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
 green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on
-`http://localhost:10099/`. A right click shows **Open** and **Exit**. **Exit** stops every `cl gui` of your user, which
+`http://localhost:10099/`. A right click shows **Open**, **Lock GUI** and **Exit**. **Lock GUI** ends the session at once and closes the luggages it holds: use it when you closed the tab
+without locking (a closed tab does not lock; a new tab is refused until the session is locked or expires). **Exit** stops every `cl gui` of your user, which
 closes the luggages they hold, so that `cl` can open them again; one that does not stop in time is killed, and text you
 had not saved in a page is lost. With the background service below, a new, locked GUI starts a couple of seconds later.
 Other `cl` commands, such as an open prompt in a terminal, are not touched. The icon is drawn by a small helper process that `cl gui` starts, feeds, and starts again if it

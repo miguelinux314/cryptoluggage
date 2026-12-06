@@ -2122,7 +2122,7 @@ class TrayLink:
     """The tray icon of `cl gui`, run as a small helper process (cryptoluggage/trayicon/tray.py, under the system
     interpreter: python3-gi is not in a virtual environment) that this process feeds: a green padlock while the GUI is closed
     (locked, no session), an orange one while it is open (unlocked). Clicking the icon opens `url` in the browser; "Exit" in
-    its menu calls `on_exit` (the helper writes `exit` on its standard output). A missing
+    its menu calls `on_exit`, "Lock GUI" calls `on_lock` (the helper writes `exit` or `lock` on its standard output). A missing
     helper, interpreter or tray never stops `cl gui`: the reason goes to stderr and there is just no icon. A helper
     that stops is started again, so the icon comes back; after RESTART_DELAYS has been used up without one staying
     up for STABLE_SECONDS, that is given up. `command` replaces the helper's command line (tests)."""
@@ -2130,9 +2130,9 @@ class TrayLink:
     RESTART_DELAYS = (2, 10, 30, 60, 300)
     STABLE_SECONDS = 600
 
-    def __init__(self, app, url, command=None, on_exit=None):
+    def __init__(self, app, url, command=None, on_exit=None, on_lock=None):
         self.app, self.url, self.command = app, url, command
-        self.on_exit = on_exit
+        self.on_exit, self.on_lock = on_exit, on_lock
         self.process = None
         self._thread = None
         self._pass_state = False
@@ -2172,12 +2172,15 @@ class TrayLink:
         return True
 
     def _listen(self, output) -> None:
-        """What the helper says, until it stops: the one word that means something is `exit`."""
+        """What the helper says, until it stops: the words that mean something are `exit` and `lock`."""
         try:
             with output:
                 for line in output:
-                    if line.strip() == "exit" and self.on_exit is not None:
+                    word = line.strip()
+                    if word == "exit" and self.on_exit is not None:
                         self.on_exit()
+                    elif word == "lock" and self.on_lock is not None:
+                        self.on_lock()
         except (OSError, ValueError):
             pass
 
@@ -2290,7 +2293,7 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         pass
     reaper = threading.Thread(target=_reaper, args=(httpd,), daemon=True)
     reaper.start()
-    tray_link = TrayLink(app, url, on_exit=lambda: exit_all(httpd)) if tray else None
+    tray_link = TrayLink(app, url, on_exit=lambda: exit_all(httpd), on_lock=app.lock) if tray else None
     if tray_link is not None:
         tray_link.start()
     if open_browser:

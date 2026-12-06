@@ -26,10 +26,7 @@ flowchart LR
 - **Structural privacy.** A change to the secrets or the tree writes the real entry to fresh random ids and moves two
   decoys, chosen at random, to fresh ids with fresh random content, so which of the rows that changed are real cannot
   be told from outside. Stored file content stays where it was written.
-- **The decoy pool** holds 8 to 32 decoys. A new Luggage starts with 8; see [Deleting](#deleting) for how it grows.
-  32 is the cap: four times the starting pool, so that deletes can leave cover behind, at a small and fixed price
-  (about 150 KiB of file, and next to no time). A bigger pool would not hide a single write any better: that depends
-  on the number of decoys moved per write.
+- **The decoy pool** holds 8 to 32 decoys, and the index lists them: see [Decoys and extra privacy](privacy.md).
 - **The index** is the one entry that is rewritten, whole, on every write.
 - **Secrets** are a JSON dictionary of name to text. **No pickle** anywhere.
 - **`luggage_id`** is the hex of an ML-DSA-87 public key (5184 hex characters), derived from the master key and never
@@ -49,15 +46,3 @@ While the pool is below its cap, a fresh decoy takes the place of each row of a 
 the number of rows as it was. Past the cap **the number of rows drops**. Someone who compares copies of the file taken
 before and after can see that, and roughly how much was removed (overwriting a long secret with a short one already
 showed the same).
-
-## The decoy list
-
-The index lists which rows are decoys, so that a write can pick some without reading everything else. The list is
-never taken at its word: a row is deleted as a decoy only after it has been decrypted and found to hold one, a kind of
-block that is never part of any content. A file's rows are deleted only if they form a chain exactly as one is written;
-anything else makes cryptoluggage follow every chain first and delete only what none of them reaches. Rows it cannot
-decrypt or does not recognise are never deleted.
-
-Luggages written before cryptoluggage kept this list, or last written by a version that does not know it (such a
-version drops it), have none. The next change by a current version then reads the whole Luggage once, removes the
-deleted content that earlier versions left in the file, and records the list.

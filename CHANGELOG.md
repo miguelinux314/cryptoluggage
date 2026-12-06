@@ -3,6 +3,8 @@
 ## v4.0.1 - Under development
 
 ### Fixes
+- `cl gui`, Keyslots tab: the **Compact** button shows only when at least 10% of the file can be reclaimed (the same
+  threshold as the automatic compaction); the space-efficiency bar is always there.
 - TPM: a USB or removable drive that boots, or may, and is plugged in is now pointed out before a PCR-bound slot is
   sealed (`key add --tpm-machine|--tpm-os`, `cl create` with those, and the same in `cl gui`) and in the reason when
   such a slot is refused. Such a drive, left in while the computer starts, can change the boot measurements. New:

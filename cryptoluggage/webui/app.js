@@ -2455,15 +2455,19 @@ function keysTab(view, leftRoot, rightRoot) {
     if (isDefault) return '';
     return i.kdf + (i.argon2_memory_cost_kib ? ` (${Math.round(i.argon2_memory_cost_kib / 1024)} MiB, t=${i.argon2_time_cost}, p=${i.argon2_parallelism})` : '');
   }
-  // "Space efficiency": how much of the file is live data (full bar = nothing to reclaim), with the Compact button in the same row.
+  // "Space efficiency": how much of the file is live data (full bar = nothing to reclaim). The Compact button shows only when the
+  // reclaimable share reaches the library's own automatic-compaction threshold (Luggage.compaction_min_reclaimable_fraction, 10%).
+  const COMPACT_MIN_RECLAIMABLE = 0.10;
   function efficiencyRow(i) {
     const size = i.file_size_bytes || 0, reclaimable = i.reclaimable_bytes || 0;
     const fraction = size > 0 ? Math.max(0, Math.min(1, 1 - reclaimable / size)) : 1;
     const fill = el('span', { class: 'efffill' }); fill.style.width = Math.round(fraction * 100) + '%';
     return el('div', { class: 'effrow' },
       el('span', { class: 'efftrack', title: `${Math.round(fraction * 100)}% of the file is in use; ${humanSize(reclaimable)} can be reclaimed` }, fill),
-      el('button', { class: 'effbtn', text: 'Compact', onclick: compactLuggage,
-        title: 'Rewrite the file without the space freed by deleted secrets and files' }));
+      (1 - fraction >= COMPACT_MIN_RECLAIMABLE)
+        ? el('button', { class: 'effbtn', text: 'Compact', onclick: compactLuggage,
+          title: 'Rewrite the file without the space freed by deleted secrets and files' })
+        : '');
   }
   async function compactLuggage() {
     await guarded(async () => {

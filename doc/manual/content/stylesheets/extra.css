@@ -244,7 +244,7 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-typeset img.cl-diagram { display: block; width: 100%; max-width: 100%; height: auto; margin: 1em auto; }
 
 /* Infograms drawn inline (their parts are links to the pages that explain them) */
-.cl-diagram-inline { margin: 1em auto; max-width: 100%; box-sizing: border-box; padding: .8em 1em; background: var(--cl-term-bg);
+.cl-diagram-inline { margin: 1em auto; max-width: 100%; box-sizing: border-box; padding: 0; overflow: hidden; background: var(--cl-term-bg);
   border: 1px solid #3a3a3a; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
 .cl-diagram-inline svg { display: block; width: 100%; height: auto; }
 .cl-diagram-inline a.cl-dlink { cursor: pointer; }

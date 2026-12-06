@@ -34,6 +34,7 @@ module.exports = [
     await until(`document.querySelector('.detail textarea') && !document.querySelector('.detail textarea').readOnly`, 'the secret editor');
     await type(`document.querySelector('.detail textarea')`, 'user: me@example.org\npass: correct-horse-1');
     await ev(`typeof fitTextarea === 'function' && fitTextarea(document.querySelector('.detail textarea')), 1`);
+    await ev(`(() => { const t = document.querySelector('.detail textarea'); t.style.height = '70px'; t.style.minHeight = '0'; return 1; })()`);
     await shot('gui-secret-edit.png', { title: 'Write the secret: free text, here a user and a password', press: button('Save') });
     await click('Save');
     await until(`!${button('Save')} || ${button('Save')}.disabled`, 'the save');
@@ -201,6 +202,7 @@ module.exports = [
     await until(`document.querySelector('input[type=password]')`, 'the PIN prompt');
     await type(`document.querySelector('input[type=password]')`, '1234');
     await sleep(500);
+    await ev(`(() => { const a = document.querySelector('.openlock'); if (a) a.style.fontSize = (parseFloat(getComputedStyle(a).fontSize) * 0.62) + 'px'; return 1; })()`);   // a shorter padlock: nothing of the page behind the dialog is cut
     await shot('gui-fido-pin.png', { title: 'Touch the key when it asks, and give its PIN', press: button('OK') });
     await enter(`document.querySelector('input[type=password]')`);
     await until(`/Enrolled keyslot/.test(document.body.innerText)`, 'the key slot', 90000);

@@ -75,6 +75,7 @@ class Svg:
     def __init__(self, width: int, height: int, name: str):
         self.w, self.h, self.parts, self.used, self.name = width, height, [], [], name
         self.legend = True                              # the monograms used, and the key, at the bottom
+        self.view = None                                # (x, y, w, h): crop the picture to this part of the canvas, after the shift
         self.shift = 0                                  # the drawing is moved right by this much (room for more on the left)
 
     def go(self, href: str, title: str = ""):
@@ -177,7 +178,7 @@ class Svg:
                       f'<text x="{x + 28}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">key material</text>')
         legend.append(hint) if False else None
         bg = ""                                         # transparent: the page puts it on a black, bordered panel
-        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}">{defs}\n{bg}\n{body}\n'
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{' '.join(str(v) for v in (self.view or (0, 0, self.w, self.h)))}">{defs}\n{bg}\n{body}\n'
                 + ("\n".join(legend) if self.legend else "") + "\n</svg>\n")
 
 
@@ -224,16 +225,17 @@ def anatomy() -> str:
     Right: braces with what each part is, how it is protected and what it holds."""
     bx0, bw = 502, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
-    shift = 70
+    shift = 160
     W, H = tx + 270 + shift, 895
+    xh = -30                                            # the human-readable column: you, the secret, the document
     s = Svg(W, H, "anatomy")
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
+    s.view = (14, 14, 1302, 866)                         # cropped to the drawing: no margin of the canvas around it
     ys = (185, 281, 377)                                # passphrase, TPM, security key = the three keyslot boxes
     inner = bx0 + 16
 
     # headings
-    s.text(60, 112, "any ONE of these opens the file", size=12.5, fill=ACC, weight=700)
     s.text(bx0, 34, "luggage.lug", size=14, anchor="start", weight=700, mono=True)
     s.text(bx0 + 150, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
     s.box(bx0, 46, bw, 830, stroke="#8a8a8a", r=14, width=1.8)               # the file
@@ -266,10 +268,10 @@ def anatomy() -> str:
     s.end()
     s.line([(bx0 + 112, 494), (bx0 + 112, 518)], arrow=True)
     # ④ the chunks: rows that all look alike
-    chunk = (("7c3a…e1", "4a e9 07 c2 91 3d b6", "file"), ("d90f…42", "b1 5c d8 20 e7 49 0f", ""),
-             ("05be…9a", "77 03 ae f4 1b 9d 62", "file"), ("f21c…07", "c2 6e 18 b9 4d a0 f3", "file"),
-             ("a8d4…63", "0d f7 93 4a 2b e1 ac", ""), ("3e77…b0", "e8 24 5b 90 d3 7f 0a", "secret"),
-             ("c609…1d", "39 a6 f1 0e 8c 52 d7", ""))
+    chunk = (("d90f…42", "b1 5c d8 20 e7 49 0f", ""), ("a8d4…63", "0d f7 93 4a 2b e1 ac", ""),
+             ("3e77…b0", "e8 24 5b 90 d3 7f 0a", "secret"), ("7c3a…e1", "4a e9 07 c2 91 3d b6", "file"),
+             ("f21c…07", "c2 6e 18 b9 4d a0 f3", ""), ("05be…9a", "77 03 ae f4 1b 9d 62", "file"),
+             ("c609…1d", "39 a6 f1 0e 8c 52 d7", "file"))
     cy = [544 + k * 44 for k in range(len(chunk))]
     for (rid, data, kind), y in zip(chunk, cy):
         s.go("security/format.md", "File format")
@@ -303,11 +305,16 @@ def anatomy() -> str:
             s.text(tx, top + 58 + 18 * n, line, size=12, fill=DIM, anchor="start")
 
     # LEFT. What you have, and how it unlocks a keyslot
-    s.go("using/passphrase.md", "Passphrase"); s.human(60, ys[0]); s.text(60, ys[0] + 46, "passphrase", size=12, fill=DIM); s.end()
     s.go("using/tpm.md", "TPM"); s.tpm(60, ys[1]); s.text(60, ys[1] + 46, "this machine", size=12, fill=DIM); s.end()
-    s.human(-14, ys[2]); s.text(-14, ys[2] + 46, "you", size=12, fill=DIM)
-    s.line([(14, ys[2]), (34, ys[2])], arrow=True)
-    s.text(23, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
+    # you: the one human, with the two things you give (passphrase, key touch and PIN); the TPM needs nothing from you
+    s.go("using/passphrase.md", "Passphrase")
+    s.human(xh, ys[1]); s.text(xh, ys[1] - 46, "you", size=12, fill=DIM)
+    s.end()
+    s.line([(xh + 24, ys[1]), (8, ys[1])])
+    s.line([(8, ys[0]), (8, ys[2])])
+    s.text(54, ys[0] - 14, "passphrase", size=12, fill=DIM)
+    s.line([(8, ys[2]), (30, ys[2])], arrow=True)
+    s.text(13, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2]); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
     # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
     sx = 312                                            # contacts of your keys
@@ -315,7 +322,7 @@ def anatomy() -> str:
     rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
     assert rc + 20 == bx0
     for y in ys:
-        s.line([(100, y), (sx - 4, y)], stroke=ACC, width=2.2)
+        s.line([(8 if y == ys[0] else 100, y), (sx - 4, y)], stroke=ACC, width=2.2)
         s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         for cxx in (sx, rc):
             s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{ACC}" stroke-width="2"/>')
@@ -349,21 +356,25 @@ def anatomy() -> str:
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
     sec_y = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "secret"][0]
     doc_y = doc_rows[len(doc_rows) // 2]                # the document block sits among its rows
-    bus, ax, dx = bx0 - 30, 360, 275                    # the document block is right of the key's line down to the secret
+    bus, ax = bx0 - 30, 360
     for y in doc_rows:                                  # several rows make the document
         s.line([(bx0 + 12, y), (bus, y)])
     s.line([(bus, doc_rows[0]), (bus, doc_rows[-1])])
-    s.line([(bus, doc_y), (ax + 32, doc_y)], arrow=True)
-    s.line([(bx0 + 12, sec_y), (mx + 32, sec_y)], arrow=True)
-    dec(s, ax, doc_y, "contents"); dec(s, mx, sec_y, "contents")
+    s.line([(bus, doc_y), (mx + 32, doc_y)], arrow=True)             # the document: below the secret, left
+    s.line([(bx0 + 12, sec_y), (ax + 32, sec_y)], arrow=True)        # the secret: above, right
+    dec(s, mx, doc_y, "contents"); dec(s, ax, sec_y, "contents")
     # two arrows from the master key, one to each block
     ky = my + 46
-    s.line([(mx, my + 33), (mx, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    s.line([(mx, ky), (ax, ky), (ax, doc_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    s.line([(ax - 32, doc_y), (dx + 22, doc_y)], arrow=True)
-    s.line([(mx - 32, sec_y), (156, sec_y)], arrow=True)
-    s.go("using/files.md", "Files"); s.document(dx, doc_y); s.text(dx, doc_y + 42, "document", size=12, fill=DIM); s.end()
-    s.go("using/secrets.md", "Secrets"); s.secret_card(-46, sec_y); s.text(52, sec_y + 44, "secret", size=12, fill=DIM); s.end()
+    s.line([(mx, my + 33), (mx, doc_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    s.line([(mx, ky), (ax, ky), (ax, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    # what comes out is human-readable and goes back to you, in the one column
+    ret = xh - 112
+    s.line([(ax - 32, sec_y), (xh + 98, sec_y)], arrow=True)
+    s.line([(mx - 32, doc_y), (xh + 20, doc_y)], arrow=True)
+    s.go("using/secrets.md", "Secrets"); s.secret_card(xh - 98, sec_y); s.text(xh, sec_y + 44, "secret", size=12, fill=DIM); s.end()
+    s.go("using/files.md", "Files"); s.document(xh, doc_y); s.text(xh, doc_y + 42, "document", size=12, fill=DIM); s.end()
+    s.line([(xh - 98, sec_y), (ret, sec_y), (ret, ys[1] + 8), (xh - 26, ys[1] + 8)], arrow=True)
+    s.line([(xh - 20, doc_y), (ret, doc_y), (ret, sec_y)])
     return s.render()
 
 

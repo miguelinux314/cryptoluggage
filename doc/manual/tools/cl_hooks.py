@@ -496,7 +496,7 @@ def on_page_content(content: str, page, config, files):
     return _HIGHLIGHTED_RE.sub(mark, content)
 
 
-def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
+def _render(shown: list[dict], indent: str, cols: int = 0, base: str = "") -> str:
     parts = []
     for step in shown:
         cmd = ansi.to_html(step["cmd"])
@@ -508,13 +508,13 @@ def _render(shown: list[dict], indent: str, cols: int = 0) -> str:
                     if buf:
                         parts.append(_protect_blank(ansi.to_html("\n".join(buf))))
                         buf = []
-                    parts.append(f'<img class="cl-icat" src="{line[len(clrun.IMAGE_MARK):]}" alt="">')
+                    parts.append(f'<img class="cl-icat" src="{base}{line[len(clrun.IMAGE_MARK):]}" alt="">')
                 else:
                     buf.append(line)
             if buf:
                 parts.append(_protect_blank(ansi.to_html("\n".join(buf))))
         if step.get("image"):
-            parts.append(f'<img class="cl-icat" src="{step["image"]}" alt="">')
+            parts.append(f'<img class="cl-icat" src="{base}{step["image"]}" alt="">')
     body = "\n".join(parts)
     # inside indented content (tabs) Markdown still sees inline syntax in raw HTML: neutralise it
     for ch in "*_`[]\\":
@@ -632,6 +632,12 @@ def _diagram_html(name: str, docs_dir: Path, page_src: str) -> str:
     return '<div class="cl-diagram-inline">' + "".join(line.strip() for line in svg.splitlines()) + "</div>"
 
 
+def _page_base(src_path: str) -> str:
+    """The way up from a page to the docs root (directory URLs), for the assets its examples show."""
+    src = Path(src_path)
+    return "../" * (len(src.parent.parts) + (0 if src.name == "index.md" else 1))
+
+
 def on_page_markdown(markdown: str, page, config, files):
     markdown = DIAGRAM_RE.sub(lambda m: m.group("indent") + _diagram_html(m.group("name"), Path(config["docs_dir"]), page.file.src_path), markdown)
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text")), m.group("indent")), markdown)
@@ -652,7 +658,7 @@ def on_page_markdown(markdown: str, page, config, files):
     out, last = [], 0
     for m, shown in zip(matches, results):
         out.append(markdown[last:m.start()])
-        out.append(_render(shown, m.group("indent"), min(cols, 100)))
+        out.append(_render(shown, m.group("indent"), min(cols, 100), _page_base(page.file.src_path)))
         last = m.end()
     out.append(markdown[last:])
     return "".join(out)

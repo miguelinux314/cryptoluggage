@@ -231,7 +231,7 @@ def anatomy() -> str:
     s = Svg(W, H, "anatomy")
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
-    s.view = (14, 14, 1302, 866)                         # cropped to the drawing: no margin of the canvas around it
+    s.view = (92, 14, 1224, 866)                         # cropped to the drawing: no margin of the canvas around it
     ys = (185, 281, 377)                                # passphrase, TPM, security key = the three keyslot boxes
     inner = bx0 + 16
 

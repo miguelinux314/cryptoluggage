@@ -28,6 +28,11 @@
      ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩
 ```
 
+**[Walkthrough](https://miguelinux314.github.io/cryptoluggage/#walkthrough)** &nbsp;·&nbsp;
+**[Anatomy](https://miguelinux314.github.io/cryptoluggage/#anatomy)** &nbsp;·&nbsp;
+**[User manual](https://miguelinux314.github.io/cryptoluggage/using/)** &nbsp;·&nbsp;
+**[Security model](https://miguelinux314.github.io/cryptoluggage/security/)**
+
 **Encrypted secrets and files in discrete and discreet `.lug` files.**
 
 - **One (encrypted) file** per luggage, [command-line](https://miguelinux314.github.io/cryptoluggage/using/shell/) (`cl`) and [graphical](https://miguelinux314.github.io/cryptoluggage/using/gui/) (`cl gui`) clients.
@@ -37,10 +42,3 @@
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
 - **Developer and agent ready**: [embed in your projects](https://miguelinux314.github.io/cryptoluggage/using/agents/projects/) and workflows.
-
-<p align="center">
-  <a href="https://miguelinux314.github.io/cryptoluggage/#walkthrough"><b>Walkthrough</b></a> &nbsp;·&nbsp;
-  <a href="https://miguelinux314.github.io/cryptoluggage/#anatomy"><b>Anatomy</b></a> &nbsp;·&nbsp;
-  <a href="https://miguelinux314.github.io/cryptoluggage/using/"><b>User manual</b></a> &nbsp;·&nbsp;
-  <a href="https://miguelinux314.github.io/cryptoluggage/security/"><b>Security model</b></a>
-</p>

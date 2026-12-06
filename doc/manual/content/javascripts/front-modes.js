@@ -17,7 +17,7 @@
   // that the tallest first picture (889 px at full size) fits the scrolling column with its sentence above it.
   function zoom() {
     if (!document.querySelector(".cl-hero")) return;
-    var k = Math.max(0.4, Math.min(1, (window.innerHeight - 340) / 889));
+    var k = Math.max(0.4, Math.min(1, (window.innerHeight - 356) / 889));
     root.style.setProperty("--cl-zoom", k.toFixed(3));
   }
   zoom();

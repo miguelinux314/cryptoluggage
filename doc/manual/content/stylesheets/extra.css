@@ -298,3 +298,6 @@ body:has(.cl-hero) .md-tabs { display: none; }
 .cl-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
 .cl-track::-webkit-scrollbar { display: none; }
 .md-typeset .cl-track > .cl-shot { flex: 0 0 100%; width: auto; max-width: none; margin: 0; display: flex; justify-content: center; scroll-snap-align: center; }
+
+/* GUI mode, Install tab: the terminal and the note about starting the GUI share the column; the terminal scrolls inside itself, so the column never needs a bar */
+:root[data-cl-mode="gui"] .md-content__inner:has(.cl-hero) .tabbed-block:has(.cl-gui-only) .cl-term { max-height: calc(100vh - 420px); }

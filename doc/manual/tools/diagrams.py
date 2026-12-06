@@ -315,7 +315,6 @@ def anatomy() -> str:
     s.line([(8, ys[0]), (138, ys[0])], arrow=True)                       # into the Argon2id pill
     s.text(54, ys[0] - 14, "passphrase", size=12, fill=DIM)
     s.line([(8, ys[2]), (30, ys[2])], arrow=True)
-    s.text(13, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2]); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
     # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
     sx = 312                                            # contacts of your keys

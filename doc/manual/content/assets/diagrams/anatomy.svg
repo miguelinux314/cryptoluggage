@@ -149,7 +149,6 @@
 <path d="M8 185 L138 185" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <text x="54" y="171" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text>
 <path d="M8 377 L30 377" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<text x="13" y="445" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="middle" font-weight="400">touch · PIN</text>
 <a href="@@using/fido2.md@@" class="cl-dlink"><title>Hardware key (FIDO2)</title>
 <rect x="48" y="347" width="24" height="16" rx="2" fill="none" stroke="#e6e6e6" stroke-width="2"/><rect x="44" y="363" width="32" height="44" rx="8" fill="none" stroke="#e6e6e6" stroke-width="2"/><circle cx="60" cy="387" r="8" fill="none" stroke="#e6e6e6" stroke-width="2"/>
 <text x="60" y="423" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>

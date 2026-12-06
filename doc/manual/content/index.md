@@ -78,7 +78,7 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     @fresh
     @boxes
     @show-passphrase
-    $ cl create vault.lug
+    $ cl create luggage.lug
     ```
 
     </div>
@@ -104,12 +104,12 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     <div class="cl-pane cl-pane-cli" markdown>
 
     ```cl-example
-    $ cl open vault.lug
+    $ cl open luggage.lug
     ^ secret set example.org
     ^| user: me@example.org{enter}pass: correct-horse-1{enter}{ctrl+s}
     ^ secret ls *.org
     ^ quit
-    $ cl secret cat vault.lug example.org
+    $ cl secret cat luggage.lug example.org
     ```
 
     </div>
@@ -135,7 +135,7 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     ```cl-example
     ! echo "meeting notes" > notes.txt
     ! cp "$CL_DOCS_ASSETS/cryptoluggage.png" cryptoluggage.png
-    $ cl open vault.lug
+    $ cl open luggage.lug
     ^ file import notes.txt /notes.txt
     ^ file import cryptoluggage.png /img/cryptoluggage.png
     ^ file ls
@@ -201,9 +201,9 @@ Every part links to the page that explains it. [All of it, in detail](security/i
 
     ```cl-example
     @fido2
-    $ cl key add vault.lug --fido2-pin
+    $ cl key add luggage.lug --fido2-pin
     > TRUST
-    $ cl secret cat vault.lug example.org
+    $ cl secret cat luggage.lug example.org
     ```
 
     </div>

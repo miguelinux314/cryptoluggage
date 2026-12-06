@@ -5,7 +5,7 @@ module.exports = [
   ['create', async ({ click, type, enter, until, ev, sleep, shot, button, dump, LUGGAGE_PASSPHRASE }) => {
     await click('Create luggage');
     await type(`document.querySelectorAll('input.mono')[0]`, '~/Documents');
-    await type(`document.querySelectorAll('input.mono')[1]`, 'vault.lug');
+    await type(`document.querySelectorAll('input.mono')[1]`, 'luggage.lug');
     await sleep(800);
     await click('Passphrase');
     await type(`document.querySelectorAll('.firstdetail input')[0]`, LUGGAGE_PASSPHRASE);
@@ -13,10 +13,10 @@ module.exports = [
     await sleep(600);
     await shot('gui-create-form.png', { title: 'Create luggage: choose where and how it unlocks', press: button('Create luggage') });
     await click('Create luggage');
-    await until(button('Open vault.lug'), 'the open button', 120000);
+    await until(button('Open luggage.lug'), 'the open button', 120000);
     await sleep(500);
-    await shot('gui-create-done.png', { title: 'Created; open it once to prove the passphrase works', press: button('Open vault.lug') });
-    await click('Open vault.lug');
+    await shot('gui-create-done.png', { title: 'Created; open it once to prove the passphrase works', press: button('Open luggage.lug') });
+    await click('Open luggage.lug');
     await until(`document.querySelector('input[type=password]')`, 'the unlock view');
     await type(`document.querySelector('input[type=password]')`, LUGGAGE_PASSPHRASE);
     await shot('gui-create-unlock.png', { title: 'Unlock it with the passphrase', press: button('Unlock') });
@@ -91,7 +91,7 @@ module.exports = [
     await shot('gui-hero-open.png', { title: 'Open or create a luggage' });
     await ev(`${toggle}.click(), 1`);
     await until(`document.querySelector('.luggagemenu .menupick')`, 'the list of open luggages');
-    await ev(`[...document.querySelectorAll('.menupick')].find((b) => b.textContent.includes('vault.lug')).click(), 1`);
+    await ev(`[...document.querySelectorAll('.menupick')].find((b) => b.textContent.includes('luggage.lug')).click(), 1`);
     await until(`document.querySelector('.tabs')`, 'the luggage again');
     await ev(`${tab('Secrets')}.click(), 1`);
     await sleep(500);
@@ -206,10 +206,10 @@ module.exports = [
     await until(`/Enrolled keyslot/.test(document.body.innerText)`, 'the key slot', 90000);
     await sleep(500);
     await shot('gui-fido-added.png', { title: 'The luggage now also opens with the key' });
-    await click('vault.lug');
-    await click('Lock vault.lug');
-    await until(button('Open vault.lug'), 'the recent list');
-    await click('Open vault.lug');
+    await click('luggage.lug');
+    await click('Lock luggage.lug');
+    await until(button('Open luggage.lug'), 'the recent list');
+    await click('Open luggage.lug');
     await until(button('FIDO2 key (touch + PIN)'), 'the ways to unlock', 60000);
     await sleep(500);
     await shot('gui-fido-unlock.png', { title: 'Opening: choose the key instead of the passphrase', press: button('FIDO2 key (touch + PIN)') });
@@ -237,12 +237,12 @@ module.exports = [
     await until(`/Enrolled keyslot/.test(document.body.innerText)`, 'the TPM keyslot', 90000);
     await sleep(500);
     await shot('gui-tpm-added.png', { title: 'The luggage now also opens with this machine\'s TPM' });
-    await click('vault.lug');
-    await click('Lock vault.lug');
-    await until(button('Open vault.lug'), 'the recent list');
+    await click('luggage.lug');
+    await click('Lock luggage.lug');
+    await until(button('Open luggage.lug'), 'the recent list');
     await sleep(500);
-    await shot('gui-tpm-reopen.png', { title: 'Lock it, then open it again', press: button('Open vault.lug') });
-    await click('Open vault.lug');
+    await shot('gui-tpm-reopen.png', { title: 'Lock it, then open it again', press: button('Open luggage.lug') });
+    await click('Open luggage.lug');
     await until(`document.querySelector('.tabs')`, 'the opened luggage', 90000);
     await sleep(600);
     await shot('gui-tpm-opened.png', { title: 'Open, without typing anything' });

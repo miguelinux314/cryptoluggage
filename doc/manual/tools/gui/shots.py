@@ -55,7 +55,7 @@ def main() -> int:
             "CRYPTOLUGGAGE_TPMD_TOOLDIR": str(REPO / "test" / "fake_tpm2"),
         })
         (tmp / "runtime").mkdir(mode=0o700)
-        (docs / "notes.txt").write_text("Meeting notes\n\n- renew the passport\n- back up vault.lug\n")
+        (docs / "notes.txt").write_text("Meeting notes\n\n- renew the passport\n- back up luggage.lug\n")
         (docs / "report.txt").write_text("Release notes: version 2 is out.\n")
         shutil.copy(HERE.parents[1] / "content" / "assets" / "cryptoluggage.png", docs / "cryptoluggage.png")
 

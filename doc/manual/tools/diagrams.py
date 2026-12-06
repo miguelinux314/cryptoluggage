@@ -155,9 +155,9 @@ def anatomy() -> str:
     s = Svg(W, H, "anatomy")
     s.shift = 70
     rows = (130, 245, 360)                              # passphrase, TPM, security key
-    # the file: everything inside the dashed frame is in vault.lug
+    # the file: everything inside the dashed frame is in luggage.lug
     s.box(170, 12, W - 184 - s.shift, 466, stroke="#6a6a6a", dash="6 6", r=14, width=1.4)
-    s.text(188, 33, "vault.lug", size=14, fill=DIM, anchor="start", weight=700)
+    s.text(188, 33, "luggage.lug", size=14, fill=DIM, anchor="start", weight=700)
     s.text(W - 30 - s.shift, 33, "one file, readable by anyone", size=12.5, fill=DIM, anchor="end")
 
     # what you have

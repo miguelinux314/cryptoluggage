@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1490 530"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs>
 <rect width="1490" height="530" rx="10" fill="#1b1b1b"/>
 <g transform="translate(70 0)"><rect x="170" y="12" width="1236" height="466" rx="14" fill="none" stroke="#6a6a6a" stroke-width="1.4" stroke-dasharray="6 6"/>
-<text x="188" y="33" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#9a9a9a" text-anchor="start" font-weight="700">vault.lug</text>
+<text x="188" y="33" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#9a9a9a" text-anchor="start" font-weight="700">luggage.lug</text>
 <text x="1390" y="33" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#9a9a9a" text-anchor="end" font-weight="400">one file, readable by anyone</text>
 <a href="@@using/passphrase.md@@" class="cl-dlink"><title>Passphrase</title>
 <circle cx="60" cy="116" r="11" fill="none" stroke="#e6e6e6" stroke-width="2"/><path d="M38 156 C38 134 82 134 82 156 Z" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"/>

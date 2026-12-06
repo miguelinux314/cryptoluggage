@@ -50,7 +50,7 @@
 
 ```bash
 pip install cryptoluggage
-cl create vault.lug
+cl create luggage.lug
 ```
 
 ## Documentation

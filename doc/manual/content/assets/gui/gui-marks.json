@@ -1,0 +1,331 @@
+{
+ "gui-create-form.png": {
+  "title": "Create luggage: choose where and how it unlocks",
+  "width": 553,
+  "height": 911,
+  "marks": [
+   {
+    "label": "Folder and file name",
+    "x": 0.0867992766726944,
+    "y": 0.3622295801952341,
+    "w": 0.8264014466546112,
+    "h": 0.1113074508054693
+   },
+   {
+    "label": "The passphrase, typed twice",
+    "x": 0.0867992766726944,
+    "y": 0.6217125015011409,
+    "w": 0.8264014466546112,
+    "h": 0.133266997203589
+   },
+   {
+    "label": "Create it",
+    "x": 0.0867992766726944,
+    "y": 0.8581550549846455,
+    "w": 0.8264014466546112,
+    "h": 0.03623325155689753
+   }
+  ]
+ },
+ "gui-create-done.png": {
+  "title": "Created; open it once to prove the passphrase works",
+  "width": 553,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Open the new luggage",
+    "x": 0.0867992766726944,
+    "y": 0.6144129672897196,
+    "w": 0.8264014466546112,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-create-unlock.png": {
+  "title": "Unlock it with the passphrase",
+  "width": 553,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The passphrase",
+    "x": 0.0867992766726944,
+    "y": 0.6424503504672897,
+    "w": 0.8264014466546112,
+    "h": 0.03924503504672897
+   },
+   {
+    "label": "Unlock",
+    "x": 0.0867992766726944,
+    "y": 0.6887047313084113,
+    "w": 0.8264014466546112,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-secret-edit.png": {
+  "title": "Write the secret: free text, here a user and a password",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The secret, as text",
+    "x": 0.35931691449814124,
+    "y": 0.6681877920560748,
+    "w": 0.5960734200743495,
+    "h": 0.17154643691588786
+   },
+   {
+    "label": "Save it",
+    "x": 0.35931691449814124,
+    "y": 0.849080023364486,
+    "w": 0.20178903345724908,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-secret-show.png": {
+  "title": "Find it by name, then show it on demand",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Search by name",
+    "x": 0.04460966542750929,
+    "y": 0.15663332359813084,
+    "w": 0.25429832713754646,
+    "h": 0.0397196261682243
+   },
+   {
+    "label": "Show / hide the text",
+    "x": 0.35931691449814124,
+    "y": 0.3158586448598131,
+    "w": 0.5960734200743495,
+    "h": 0.038551401869158876
+   },
+   {
+    "label": "The secret, \"user:\" and \"pass:\" copyable",
+    "x": -0.011152416356877323,
+    "y": -0.002336448598130841,
+    "w": 0,
+    "h": 0
+   }
+  ]
+ },
+ "gui-files-import.png": {
+  "title": "Import files: pick them, then choose the folder inside the luggage",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "What will be imported",
+    "x": 0.35931691449814124,
+    "y": 0.20746933411214954,
+    "w": 0.5960734200743495,
+    "h": 0.05560017523364486
+   },
+   {
+    "label": "Where in the luggage",
+    "x": 0.35931691449814124,
+    "y": 0.4177132009345794,
+    "w": 0.5960734200743495,
+    "h": 0.04088785046728972
+   },
+   {
+    "label": "Import them",
+    "x": 0.35931691449814124,
+    "y": 0.4843019859813084,
+    "w": 0.5960734200743495,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-files-display.png": {
+  "title": "View a file without writing it to disk",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The stored picture",
+    "x": 0.04553903345724907,
+    "y": 0.20453051985981308,
+    "w": 0.289614312267658,
+    "h": 0.025919976635514017
+   },
+   {
+    "label": "Shown here, from memory",
+    "x": 0.35931691449814124,
+    "y": 0.5817391939252337,
+    "w": 0.5960734200743495,
+    "h": 0.3058922313084112
+   }
+  ]
+ },
+ "gui-files-delete.png": {
+  "title": "Delete asks first",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Confirm the deletion",
+    "x": 0.6610710966542751,
+    "y": 0.23654716705607476,
+    "w": 0.2943192379182156,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-fido-warning.png": {
+  "title": "The warning says what opening will need",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "What the key slot means",
+    "x": 0.35931691449814124,
+    "y": 0.20279643691588786,
+    "w": 0.5960734200743495,
+    "h": 0.03946407710280374
+   },
+   {
+    "label": "Confirm",
+    "x": 0.6610710966542751,
+    "y": 0.25627920560747663,
+    "w": 0.2943192379182156,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-fido-pin.png": {
+  "title": "Touch the key when it asks, and give its PIN",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The security key's own PIN",
+    "x": 0.05855018587360595,
+    "y": 0.7853022780373832,
+    "w": 0.8828996282527881,
+    "h": 0.03924503504672897
+   }
+  ]
+ },
+ "gui-fido-added.png": {
+  "title": "The luggage now also opens with the key",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The new key slot",
+    "x": 0.04553903345724907,
+    "y": 0.19237368574766356,
+    "w": 0.289614312267658,
+    "h": 0.025919976635514017
+   }
+  ]
+ },
+ "gui-fido-unlock.png": {
+  "title": "Opening: choose the key instead of the passphrase",
+  "width": 553,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Open with the key",
+    "x": 0.0867992766726944,
+    "y": 0.6989814544392523,
+    "w": 0.8264014466546112,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-fido-unlock-pin.png": {
+  "title": "Touch the key, and give its PIN",
+  "width": 553,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The key's PIN",
+    "x": 0.0867992766726944,
+    "y": 0.6424503504672897,
+    "w": 0.8264014466546112,
+    "h": 0.03924503504672897
+   }
+  ]
+ },
+ "gui-tpm-kinds.png": {
+  "title": "Add a keyslot: the TPM kinds",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Machine, OS or session binding",
+    "x": 0.35931691449814124,
+    "y": 0.4240289135514019,
+    "w": 0.5960734200743495,
+    "h": 0.14369158878504673
+   }
+  ]
+ },
+ "gui-tpm-warning.png": {
+  "title": "The warning says what this binding means",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "What unlocking without a passphrase means",
+    "x": 0.35931691449814124,
+    "y": 0.20279643691588786,
+    "w": 0.5960734200743495,
+    "h": 0.17758834696261683
+   },
+   {
+    "label": "Confirm",
+    "x": 0.6610710966542751,
+    "y": 0.3944034754672897,
+    "w": 0.2943192379182156,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-tpm-added.png": {
+  "title": "The luggage now also opens with this machine's TPM",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "The new TPM keyslot",
+    "x": 0.04553903345724907,
+    "y": 0.2960535922897196,
+    "w": 0.289614312267658,
+    "h": 0.025919976635514017
+   }
+  ]
+ },
+ "gui-tpm-reopen.png": {
+  "title": "Lock it, then open it again",
+  "width": 553,
+  "height": 856,
+  "marks": [
+   {
+    "label": "No passphrase to type: the TPM opens it",
+    "x": 0.0867992766726944,
+    "y": 0.623758761682243,
+    "w": 0.8264014466546112,
+    "h": 0.038551401869158876
+   }
+  ]
+ },
+ "gui-tpm-opened.png": {
+  "title": "Open, without typing anything",
+  "width": 1076,
+  "height": 856,
+  "marks": [
+   {
+    "label": "Opened with this slot",
+    "x": 0.04553903345724907,
+    "y": 0.2960535922897196,
+    "w": 0.289614312267658,
+    "h": 0.025919976635514017
+   }
+  ]
+ }
+}

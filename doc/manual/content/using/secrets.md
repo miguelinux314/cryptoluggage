@@ -14,7 +14,7 @@ A secret is stored encrypted and read back only when you ask: listing shows name
 
 <div class="cl-pane cl-pane-cli" markdown>
 
-Open the luggage, write the secret in the editor (`Ctrl+S` saves; the line shows the keys pressed), list by pattern, and
+Open the luggage, write the secret in the editor (`Ctrl+S` saves; the example shows the key where it was pressed), list by pattern, and
 read it back.
 
 ```cl-example

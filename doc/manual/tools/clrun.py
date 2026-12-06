@@ -28,25 +28,13 @@ SECRET_PROMPT_RE = re.compile(r"(passphrase|password|PIN|Repeat it|code)[^\[\]?]
 NEW_PROMPT_RE = re.compile(r"\bnew\b|Repeat it", re.IGNORECASE)
 # A prompt that wants a typed word or a yes/no: answered from the block's "> ..." lines, in order
 EDITOR_KEYS = {"enter": "\r", "tab": "\t", "ctrl+s": "\x13", "ctrl+g": "\x07", "ctrl+c": "\x03"}
-# Keys typed into a full-screen editor leave no trace on the final screen: a note under the command that opened it says what
-# was pressed (the text as typed, Enter as a symbol, the Ctrl combinations as keys).
-KEY_LABELS = {"enter": "⏎", "tab": "⇥"}
-KEY_NOTE_LABEL = "\x1b[38;2;150;150;150m  keys:\x1b[0m"
-_KEY_STYLE = "\x1b[1;38;2;120;190;255m"
-_KEY_DIM = "\x1b[38;2;150;150;150m"
+# A Ctrl combination typed into a full-screen editor leaves no trace on the final screen: it is written there, as a key
+# ("[Ctrl+S]"), where the cursor was when it was pressed (at the end of what had been typed).
+_KEY_COLOUR = "78beff"
 
 
-def key_note(keys: str) -> str:
-    """`keys` ("text{enter}{ctrl+s}") as the styled line shown under the command that opened the editor."""
-    parts = []
-    for piece in re.split(r"(\{[a-z+]+\})", keys):
-        name = piece[1:-1] if piece.startswith("{") and piece.endswith("}") else None
-        if name is not None:
-            parts.append(f"{_KEY_DIM}{KEY_LABELS[name]}\x1b[0m" if name in KEY_LABELS
-                         else f"{_KEY_STYLE}[Ctrl+{name.split('+', 1)[1].upper()}]\x1b[0m")
-        elif piece:
-            parts.append(f"{INPUT_STYLE}{piece}\x1b[0m")
-    return " ".join(parts)
+def key_label(name: str) -> str:
+    return f"[Ctrl+{name.split('+', 1)[1].upper()}]"
 
 
 EDITOR_KEYS_RE = re.compile(r"\{(" + "|".join(re.escape(k) for k in EDITOR_KEYS) + r")\}")
@@ -76,7 +64,8 @@ def _sgr(char) -> str:
     return "\x1b[%sm" % ";".join(codes) if codes else "\x1b[0m"
 
 
-INPUT_STYLE = "\x1b[1;38;2;255;85;0m"          # what the user types: bold, in the accent colour
+INPUT_STYLE = "\x1b[1;38;2;255;86;0m"          # what the user types: bold, in the accent colour (one step off the CLI's own
+                                                # accent: ansi.to_html marks it as typed input, which a click copies)
 
 
 def _row(screen: pyte.Screen, y: int, typed_cells: frozenset = frozenset()) -> str:
@@ -98,11 +87,14 @@ IMAGE_MARK = "\x00IMG\x00"
 
 
 def render(screen: pyte.Screen, insertions: list | None = None, typed: list | None = None,
-           secrets: list | None = None) -> str:
+           secrets: list | None = None, keys: list | None = None) -> str:
     """The screen as text: one line per row, SGR codes where the style changes, trailing blanks dropped.
 
     insertions: (row, ansi_prefix, text, image) tuples - a command shown as typed at that row without having been
     run (e.g. kitty's icat), followed by its picture as a marker line."""
+    for y, x, label in keys or []:                  # a key pressed, shown where the cursor was
+        for i, ch in enumerate(label[: screen.columns - x]):
+            screen.buffer[y][x + i] = screen.buffer[y][x + i]._replace(data=ch, fg=_KEY_COLOUR, bold=True)
     cells = set()
     for y, x, word in typed or []:                  # highlight typed echo, only where the screen really shows it
         shown = "".join(screen.buffer[y][i].data for i in range(x, min(x + len(word), screen.columns)))
@@ -134,6 +126,7 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
     insertions: list = []
     shown_secrets: list = []                        # (row, text): passphrases, to be drawn after their prompt
     typed_at: list = []                             # (row, col, text) of every non-secret thing we typed
+    key_marks: list = []                            # (row, col, label) of the Ctrl keys pressed in an editor
     env = dict(env, COLUMNS=str(columns), LINES="50")
     pid, fd = pty.fork()
     if pid == 0:                                    # child
@@ -192,11 +185,20 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             at_prompt = shown.endswith((":", "◑")) and not SECRET_PROMPT_RE.search(shown)
             if script and idle >= 0.8 and script[0].startswith("\x01"):    # keys for an editor: any idle screen
                 keys = script.pop(0)[1:]
-                note_row = (typed_at[-1][0] if typed_at else screen.cursor.y) + 1       # under the command that opened it
-                insertions.append((note_row, KEY_NOTE_LABEL, key_note(keys), ""))
-                typed_at.append((screen.cursor.y, screen.cursor.x, re.sub(r"\{[a-z+]+\}", "", keys)))
+                first_ctrl = re.search(r"\{ctrl\+[a-z]\}", keys)
+                head, tail = (keys[:first_ctrl.start()], keys[first_ctrl.start():]) if first_ctrl else (keys, "")
+                typed_at.append((screen.cursor.y, screen.cursor.x, re.sub(r"\{[a-z+]+\}", "", head)))
                 typed.append(keys)
-                os.write(fd, EDITOR_KEYS_RE.sub(lambda m: EDITOR_KEYS[m.group(1)], keys).encode())
+                os.write(fd, EDITOR_KEYS_RE.sub(lambda m: EDITOR_KEYS[m.group(1)], head).encode())
+                if tail:
+                    while select.select([fd], [], [], 0.5)[0]:       # let the editor draw what was typed
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        pump(chunk)
+                    key_marks.append((screen.cursor.y, screen.cursor.x, "".join(
+                        key_label(name) for name in re.findall(r"\{(ctrl\+[a-z])\}", tail))))
+                    os.write(fd, EDITOR_KEYS_RE.sub(lambda m: EDITOR_KEYS[m.group(1)], tail).encode())
                 idle = 0.0
                 continue
             if script and idle >= 0.8 and at_prompt:
@@ -238,4 +240,4 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
     code = os.waitstatus_to_exitcode(status)
     if timed_out and code == 0:
         code = -9
-    return Result(render(screen, insertions, typed_at, shown_secrets), code, typed)
+    return Result(render(screen, insertions, typed_at, shown_secrets, key_marks), code, typed)

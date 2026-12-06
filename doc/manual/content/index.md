@@ -21,7 +21,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
     
-- **CLI and GUI** interfaces.
 </div>
 
 ::cl-switch::

@@ -19,7 +19,7 @@ module.exports = [
     await click('Open luggage.lug');
     await until(`document.querySelector('input[type=password]')`, 'the unlock view');
     await type(`document.querySelector('input[type=password]')`, LUGGAGE_PASSPHRASE);
-    await shot('gui-create-unlock.png', { title: 'Unlock it with the passphrase', press: button('Unlock') });
+    await shot('gui-create-unlock.png', { title: 'Unlock it with the passphrase or your hardware key', press: button('Unlock') });
     await enter(`document.querySelector('input[type=password]')`);
     await until(`document.querySelector('.tabs')`, 'the opened luggage', 120000);
     await sleep(600);

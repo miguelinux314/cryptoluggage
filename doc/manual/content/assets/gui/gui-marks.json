@@ -22,7 +22,7 @@
   }
  },
  "gui-create-unlock.png": {
-  "title": "Unlock it with the passphrase",
+  "title": "Unlock it with the passphrase or your hardware key",
   "width": 531,
   "height": 834,
   "press": {

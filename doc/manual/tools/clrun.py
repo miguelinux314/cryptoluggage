@@ -116,7 +116,7 @@ def render(screen: pyte.Screen, insertions: list | None = None, typed: list | No
 
 
 def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[str],
-        new_passphrase: str = "second horse staple", columns: int = 96, timeout: float = 60.0,
+        new_passphrase: str = "second horse staple", columns: int = 80, timeout: float = 60.0,
         script: list[str] | None = None, show_passphrase: bool = False) -> Result:
     """Run argv under a pty. Passphrase prompts get `passphrase` (`new_passphrase` for "new ..." prompts);
     "> " and [y/N] prompts get the next of `answers`."""

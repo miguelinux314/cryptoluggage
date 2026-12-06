@@ -158,8 +158,8 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-content__inner:has(.cl-hero) .cl-pane-gui { height: 720px; overflow-y: auto; box-sizing: border-box; max-width: 100%;
   border: 1px solid #333; border-radius: 3px; background: var(--cl-term-bg); padding: .7em .8em .2em;
   scrollbar-width: auto; scrollbar-color: #c8c8c8 #262626; }
-.md-typeset .cl-shot { margin: 0 auto 1.4em; text-align: left; }
-.md-typeset .cl-shot-title { font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
+.md-typeset .cl-shot { display: block; width: 100%; margin: 0 0 1.4em; text-align: left; }   /* not Material's shrink-wrapped table: the caption would wrap short of the picture */
+.md-typeset .cl-shot-title { max-width: none; font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
 .cl-shot-link { display: block; }
 .cl-shot-frame { position: relative; display: block; line-height: 0; margin-right: 52px; }   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
 .cl-shot-frame img { display: block; width: 100%; height: auto; border-radius: 6px; }

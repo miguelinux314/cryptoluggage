@@ -84,8 +84,6 @@ copy.
 
 ::gui-shot gui-files-extract.png::
 
-**Secrets as CSV** is a command-line feature for now (`cl secret export`).
-
 </div>
 
 </div>

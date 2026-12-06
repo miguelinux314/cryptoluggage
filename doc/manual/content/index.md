@@ -63,6 +63,8 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
     <div class="cl-pane cl-pane-gui" markdown>
 
+    ::gui-start::
+
     ::gui-shot gui-create-form.png::
 
     ::gui-shot gui-create-done.png::

@@ -106,9 +106,14 @@ def _digest_of_code() -> str:
 
 def _logo_html(extra_class: str = "", padlock: bool = True) -> str:
     from cryptoluggage import __main__ as cli
-    lines = [*cli._LOGO_LINES, "", *cli._LOGO_PADLOCK_LOCKED] if padlock else list(cli._LOGO_LINES)
-    body = ansi.to_html("\n".join(lines))
-    return f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code>{_protect_blank(body)}</code></pre>'
+    word = _protect_blank(ansi.to_html("\n".join(cli._LOGO_LINES)))
+    lock = ""
+    if padlock:                                   # its own block, so that its size can differ from the wordmark's
+        rows = list(cli._LOGO_PADLOCK_LOCKED)
+        lead = min(len(row) - len(row.lstrip(" ")) for row in rows if row.strip())
+        lock = f'<code class="cl-padlock">{_protect_blank(ansi.to_html(chr(10).join(row[lead:] for row in rows)))}</code>'
+    return (f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code class="cl-wordmark">{word}</code>'
+            f'{lock}</pre>')
 
 
 def _protect_blank(text: str) -> str:

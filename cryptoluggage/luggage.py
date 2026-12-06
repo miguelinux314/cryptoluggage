@@ -3497,6 +3497,10 @@ class EncryptedFS(model.Dir):
 
 class Luggage:
     """Luggage (encrypted database for secrets and files).
+
+    An OPEN Luggage is fully trusted: its holder can read everything and change the keys (enrol or remove a keyslot,
+    change the passphrase) without being asked for the passphrase or a key again. See enroll_keyslot,
+    revoke_keyslot and change_passphrase. Rollback to an older file is detected only on this machine, at open time.
     """
     # Negative IDs are reserved for special entries. Non-negative IDs are for secret file contents.
     # (format_version 1 only now - the ORIGINAL format_version 2 used to share this same
@@ -4720,6 +4724,10 @@ class Luggage:
         :raises KeyslotError: if this Luggage has no envelope (format_version 1), or factor is
           already enrolled (silently adding a second slot for the same passphrase would just be
           a footgun).
+
+        NO RE-AUTHENTICATION: whoever holds this OPEN Luggage object can enrol a keyslot of its own - the passphrase
+        or key that opened it is not asked for again. A program that lets someone else drive an open Luggage (a web
+        page, a server, an agent) has to decide who may do that: this library will not stop them.
         """
         if not self.envelope_active:
             raise KeyslotError(
@@ -4779,6 +4787,10 @@ class Luggage:
 
         :raises KeyslotError: if there is no envelope (format_version 1), no such slot, or it is
           the last one.
+
+        NO RE-AUTHENTICATION: whoever holds this OPEN Luggage object can remove yours - the passphrase or key that
+        opened it is not asked for again. A program that lets someone else drive an open Luggage (a web page, a
+        server, an agent) has to decide who may do that: this library will not stop them.
         """
         if not self.envelope_active:
             raise KeyslotError(
@@ -6190,6 +6202,10 @@ class Luggage:
           preserved (never changed by this method, with or without params - see ROADMAP.md
           item 10 for the real v1->v2 migration path); passing params with a different
           format_version than the current one raises.
+
+        NO RE-AUTHENTICATION: whoever holds this OPEN Luggage object can change the passphrase - the passphrase or
+        key that opened it is not asked for again. A program that lets someone else drive an open Luggage (a web
+        page, a server, an agent) has to decide who may do that: this library will not stop them.
         """
         # Update the params and re-encrypt every token inside a single transaction, so that a
         # crash/interrupt between the two never leaves new params committed with old

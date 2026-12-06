@@ -84,7 +84,7 @@ DEFAULT_NEW_PASSPHRASE = "second horse staple"
 FENCE_RE = re.compile(
     r"^(?P<indent>[ \t]*)```cl-example[^\n]*\n(?P<body>.*?)^(?P=indent)```[ \t]*$",
     re.MULTILINE | re.DOTALL)
-LOGO_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-logo::[ \t]*$", re.MULTILINE)
+LOGO_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-logo(?P<text>-text)?::[ \t]*$", re.MULTILINE)      # -text: the wordmark alone
 
 _code_digest: str | None = None
 
@@ -104,9 +104,9 @@ def _digest_of_code() -> str:
 
 # ----------------------------------------------------------------------------- logo
 
-def _logo_html(extra_class: str = "") -> str:
+def _logo_html(extra_class: str = "", padlock: bool = True) -> str:
     from cryptoluggage import __main__ as cli
-    lines = [*cli._LOGO_LINES, "", *cli._LOGO_PADLOCK_LOCKED]
+    lines = [*cli._LOGO_LINES, "", *cli._LOGO_PADLOCK_LOCKED] if padlock else list(cli._LOGO_LINES)
     body = ansi.to_html("\n".join(lines))
     return f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code>{_protect_blank(body)}</code></pre>'
 
@@ -610,7 +610,7 @@ def on_config(config):
 
 
 def on_page_markdown(markdown: str, page, config, files):
-    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
+    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text")), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
     markdown = GUI_START_RE.sub(lambda m: m.group("indent") + GUI_START_HTML, markdown)
     if SHOT_RE.search(markdown):

@@ -245,11 +245,11 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-diagram-inline a.cl-dlink { cursor: pointer; }
 .cl-diagram-inline a.cl-dlink:hover { filter: brightness(1.5) drop-shadow(0 0 2px #ff5600); }
 
-/* ---- Front page: the left column is always there; the right one shows one of three views ---------------------------
-   html[data-cl-view] is "intro" (two pictures of the GUI), "walk" (the walkthrough) or "anatomy" (the infogram), set by
+/* ---- Front page: the left column is always there; the right one shows one of four views ---------------------------
+   html[data-cl-view] is "gui" (a picture of the GUI), "cli" (one command), "walk" (the walkthrough) or "anatomy" (the infogram), set by
    front-modes.js; without the script every view is shown. */
 :root[data-cl-view] .cl-view { display: none; }
-:root[data-cl-view="intro"] .cl-view-intro, :root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
+:root[data-cl-view="gui"] .cl-view-gui, :root[data-cl-view="cli"] .cl-view-cli, :root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
 :root[data-cl-view]:not([data-cl-view="walk"]) .md-content__inner > :is(.cl-switch, .tabbed-set) { display: none; }
 .cl-views { display: flex; gap: .8rem; margin: 1.2rem 0 .2rem; justify-content: center; }
 .cl-views a { padding: .4em 1.3em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .85rem;
@@ -264,3 +264,12 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 @media screen and (min-width: 1620px) {
   .cl-hero .cl-tagline, .cl-hero li { white-space: nowrap; text-wrap: nowrap; }
 }
+
+/* The styled tooltip of the infograms (diagram-tips.js) */
+#cl-tip { position: fixed; z-index: 1000; display: none; max-width: 360px; padding: .6rem .8rem; border: 1px solid var(--cl-accent, #ff5600);
+  border-radius: 8px; background: #262626; color: #e6e6e6; font-size: .72rem; line-height: 1.45; pointer-events: none;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .55); }
+#cl-tip b { display: block; margin-bottom: .25rem; color: var(--cl-accent, #ff5600); font-size: .78rem; letter-spacing: .02em; }
+
+/* The CLI view of the front page is one short command: the terminal is as tall as its text. */
+.md-content__inner:has(.cl-hero) .cl-view-cli .cl-term { height: auto; }

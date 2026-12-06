@@ -17,18 +17,18 @@
   try { saved = window.localStorage.getItem(KEY); } catch (e) { /* private window: no memory */ }
   show(saved === "gui" ? "gui" : "cli");
 
-  // The right column: pictures of the GUI (nothing pressed), the walkthrough, or the anatomy of a luggage. Pressing the
-  // pressed button again goes back to the pictures. #walkthrough and #anatomy in the address open those views directly.
-  var VIEWS = { walk: "walkthrough", anatomy: "anatomy" };
+  // The right column: pictures of the GUI (nothing pressed), the walkthrough, or the anatomy of a luggage.  #walkthrough and #anatomy in the address open those views directly.
+  var VIEWS = { gui: "gui", cli: "cli", walk: "walkthrough", anatomy: "anatomy" };
+  var BY_HASH = { "#gui": "gui", "#cli": "cli", "#walkthrough": "walk", "#anatomy": "anatomy" };
   function view(name) {
     root.setAttribute("data-cl-view", name);
     var buttons = document.querySelectorAll("a[data-cl-view]");
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute("aria-pressed", buttons[i].getAttribute("data-cl-view") === name ? "true" : "false");
-    try { history.replaceState(null, "", name === "intro" ? location.pathname + location.search : "#" + VIEWS[name]); } catch (e) { /* no history */ }
+    try { history.replaceState(null, "", name === "gui" ? location.pathname + location.search : "#" + VIEWS[name]); } catch (e) { /* no history */ }
   }
-  view(location.hash === "#walkthrough" ? "walk" : location.hash === "#anatomy" ? "anatomy" : "intro");
+  view(BY_HASH[location.hash] || "gui");
   window.addEventListener("hashchange", function () {
-    view(location.hash === "#walkthrough" ? "walk" : location.hash === "#anatomy" ? "anatomy" : "intro");
+    view(BY_HASH[location.hash] || "gui");
   });
 
   document.addEventListener("click", function (event) {
@@ -36,7 +36,7 @@
     if (pick) {
       event.preventDefault();
       var name = pick.getAttribute("data-cl-view");
-      view(root.getAttribute("data-cl-view") === name ? "intro" : name);
+      view(name);
       return;
     }
     var button = event.target.closest && event.target.closest("a[data-cl-mode]");

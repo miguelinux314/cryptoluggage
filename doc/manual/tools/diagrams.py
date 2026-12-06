@@ -241,7 +241,7 @@ def anatomy() -> str:
     s.box(bx0, 46, bw, 830, stroke=ACC, r=14, width=2)                     # the file: the GUI's own frame (2px accent, radius 14)
 
     # ① row -1: the open configuration, in the clear
-    s.go("security/format.md", "File format")
+    s.go("security/format.md", "Public parameters (id -1)\nNot encrypted, on purpose: the format version, the\nkey-derivation settings and the salt. They are needed\nto open the file, so they cannot be inside it.")
     s.box(bx0 + 12, 58, bw - 24, 48, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 78, "id -1", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 100, 78, "public parameters", size=12.5, anchor="start", weight=700)
@@ -259,7 +259,7 @@ def anatomy() -> str:
         s.text(inner + 190, y + 9, "wrapped", size=10, fill=ACC, anchor="start")
         s.end()
     # ③ row 1: the central index
-    s.go("security/format.md", "File format")
+    s.go("security/format.md", "Central index (id 1)\nEncrypted with the master key. Says which random id holds\nwhich secret or file, and which rows are decoys.")
     s.box(bx0 + 12, 436, bw - 24, 48, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.6)
     s.lock(bx0 + 32, 457)
     s.text(bx0 + 52, 456, "id 1", size=11.5, anchor="start", mono=True, weight=700)
@@ -274,7 +274,9 @@ def anatomy() -> str:
              ("c609…1d", "39 a6 f1 0e 8c 52 d7", "file"))
     cy = [544 + k * 44 for k in range(len(chunk))]
     for (rid, data, kind), y in zip(chunk, cy):
-        s.go("security/format.md", "File format")
+        s.go("security/format.md", {"file": "Chunk of a file (id " + rid + ")\nEncrypted with the master key and bound to its own id.\nSeveral rows together make one document.",
+                                    "secret": "Chunk holding a secret (id " + rid + ")\nEncrypted with the master key and bound to its own id.",
+                                    "": "Decoy (id " + rid + ")\nLooks exactly like a real row, but holds nothing:\nnothing in the index refers to it."}[kind])
         s.box(bx0 + 12, y - 18, bw - 24, 36, stroke=ACC_DIM, fill="#2a1a10", dash="3 3", r=7, width=1.4)
         s.lock(bx0 + 32, y - 3)
         s.text(bx0 + 52, y + 4, "id " + rid, size=11, anchor="start", mono=True, weight=700)
@@ -418,7 +420,7 @@ def keyslots() -> str:
     # it decrypts the content
     ox = mx + 150
     s.line([(mx + 33, my), (ox - 2, my)], arrow="acc", stroke=ACC); s.badge((mx + 33 + ox) / 2, my, "AE")
-    s.go("security/format.md", "File format")
+    s.go("security/format.md", "The encrypted content\nThe index, the secrets and the documents, all encrypted\nwith the master key (AES-256-GCM).")
     s.box(ox, my - 50, 160, 100, stroke=INK, r=8)
     for dy, label in ((-22, "index"), (2, "secrets"), (26, "documents")):
         s.text(ox + 80, my + dy + 4, label, size=13)

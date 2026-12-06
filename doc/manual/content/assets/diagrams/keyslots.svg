@@ -82,7 +82,7 @@
 <rect x="729.5" y="155" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/>
 <text x="751.5" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
 </a>
-<a href="@@security/format.md@@" class="cl-dlink"><title>File format</title>
+<a href="@@security/format.md@@" class="cl-dlink"><title>The encrypted content&#10;The index, the secrets and the documents, all encrypted&#10;with the master key (AES-256-GCM).</title>
 <rect x="810" y="120" width="160" height="100" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
 <text x="890" y="152" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">index</text>
 <text x="890" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">secrets</text>

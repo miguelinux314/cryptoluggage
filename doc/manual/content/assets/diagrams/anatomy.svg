@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1620 530"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs>
-<rect width="1620" height="530" rx="10" fill="#1b1b1b"/>
-<g transform="translate(70 0)"><rect x="170" y="12" width="1366" height="466" rx="14" fill="none" stroke="#6a6a6a" stroke-width="1.4" stroke-dasharray="6 6"/>
-<text x="188" y="33" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#9a9a9a" text-anchor="start" font-weight="700">luggage.lug</text>
-<text x="1520" y="33" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#9a9a9a" text-anchor="end" font-weight="400">one file, readable by anyone</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1404 665"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs>
+<rect width="1404" height="665" rx="10" fill="#1b1b1b"/>
+<g transform="translate(70 0)"><text x="60" y="40" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#9a9a9a" text-anchor="middle" font-weight="700">you and your keys</text>
+<text x="725.0" y="40" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#9a9a9a" text-anchor="middle" font-weight="700">luggage.lug: one file, readable by anyone</text>
+<text x="894" y="40" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#9a9a9a" text-anchor="start" font-weight="700">how each row is protected, and what it holds</text>
 <a href="@@using/passphrase.md@@" class="cl-dlink"><title>Passphrase</title>
 <circle cx="60" cy="116" r="11" fill="none" stroke="#e6e6e6" stroke-width="2"/><path d="M38 156 C38 134 82 134 82 156 Z" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"/>
 <text x="60" y="182" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text>
@@ -75,132 +75,171 @@
 <text x="482" y="299" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#ff5500" text-anchor="middle" font-weight="700">master key</text>
 <text x="482" y="315" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">in memory only</text>
 </a>
-<text x="612" y="52" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">id</text>
-<text x="672" y="52" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">block</text>
-<text x="832" y="52" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">encrypted with</text>
-<text x="980" y="52" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">holds</text>
+<path d="M482 213 L482 142.0 L598 142.0" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<rect x="519.0" y="127.0" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="541.0" y="148.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
+</a>
+<rect x="600" y="58" width="250" height="392" rx="10" fill="none" stroke="#e6e6e6" stroke-width="2"/>
 <a href="@@security/format.md@@" class="cl-dlink"><title>public parameters</title>
-<rect x="600" y="64" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="83" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">-1</text>
-<text x="672" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">public parameters</text>
-<text x="832" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">none (plain)</text>
-<text x="980" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">salt, key derivation</text>
+<text x="614" y="83" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">-1</text>
+<text x="676" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">public parameters</text>
 </a>
-<circle cx="1202" cy="78.0" r="11" fill="#ff5500"/>
-<text x="1202" y="83.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">1</text>
+<circle cx="830" cy="78.0" r="11" fill="#ff5500"/>
+<text x="830" y="83.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">1</text>
+<path d="M600 94.0 L850 94.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round"/>
 <a href="@@security/keyslots.md@@" class="cl-dlink"><title>keyslots</title>
-<rect x="600" y="96" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="115" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">0</text>
-<text x="672" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslots</text>
-<text x="832" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">one per way in</text>
+<text x="614" y="115" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">0</text>
+<text x="676" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslots</text>
 </a>
-<circle cx="1202" cy="110.0" r="11" fill="#ff5500"/>
-<text x="1202" y="115.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">2</text>
+<circle cx="830" cy="110.0" r="11" fill="#ff5500"/>
+<text x="830" y="115.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">2</text>
+<path d="M600 126.0 L850 126.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round"/>
 <a href="@@security/format.md@@" class="cl-dlink"><title>index</title>
-<rect x="600" y="128" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="147" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">1</text>
-<text x="672" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">index</text>
-<text x="832" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">which id holds what</text>
+<text x="614" y="147" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">1</text>
+<text x="676" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">index</text>
 </a>
-<circle cx="1202" cy="142.0" r="11" fill="#ff5500"/>
-<text x="1202" y="147.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">3</text>
-<a href="@@using/secrets.md@@" class="cl-dlink"><title>secrets</title>
-<rect x="600" y="160" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="179" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">3c91</text>
-<text x="672" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">secrets</text>
-<text x="832" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">names and their text</text>
-</a>
-<circle cx="1202" cy="174.0" r="11" fill="#ff5500"/>
-<text x="1202" y="179.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">4</text>
+<circle cx="830" cy="142.0" r="11" fill="#ff5500"/>
+<text x="830" y="147.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">3</text>
+<path d="M600 158.0 L850 158.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
-<rect x="600" y="192" width="620" height="28" rx="5" fill="none" stroke="#5a5a5a" stroke-width="1.6" stroke-dasharray="4 4"/>
-<text x="612" y="211" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">e07b</text>
-<text x="672" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
-<text x="832" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">random, moves at each write</text>
+<text x="614" y="179" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">e07b</text>
+<text x="676" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
 </a>
+<circle cx="830" cy="174.0" r="11" fill="#ff5500"/>
+<text x="830" y="179.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#1b1b1b" text-anchor="middle" font-weight="700">4</text>
+<path d="M600 190.0 L850 190.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
-<rect x="600" y="224" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="243" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">41d2</text>
-<text x="672" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
-<text x="832" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+<text x="614" y="211" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">41d2</text>
+<text x="676" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
 </a>
+<path d="M600 222.0 L850 222.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
-<rect x="600" y="256" width="620" height="28" rx="5" fill="none" stroke="#5a5a5a" stroke-width="1.6" stroke-dasharray="4 4"/>
-<text x="612" y="275" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">9a5e</text>
-<text x="672" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
-<text x="832" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">random, moves at each write</text>
+<text x="614" y="243" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">9a5e</text>
+<text x="676" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
 </a>
+<path d="M600 254.0 L850 254.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@using/files.md@@" class="cl-dlink"><title>file tree</title>
-<rect x="600" y="288" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="307" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">b8f0</text>
-<text x="672" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file tree</text>
-<text x="832" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">folders and file names</text>
+<text x="614" y="275" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">b8f0</text>
+<text x="676" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file tree</text>
 </a>
+<path d="M600 286.0 L850 286.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round"/>
 <a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
-<rect x="600" y="320" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="339" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">2d77</text>
-<text x="672" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
-<text x="832" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+<text x="614" y="307" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">2d77</text>
+<text x="676" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
 </a>
+<path d="M600 318.0 L850 318.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
-<rect x="600" y="352" width="620" height="28" rx="5" fill="none" stroke="#5a5a5a" stroke-width="1.6" stroke-dasharray="4 4"/>
-<text x="612" y="371" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">f63c</text>
-<text x="672" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
-<text x="832" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">random, moves at each write</text>
+<text x="614" y="339" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">f63c</text>
+<text x="676" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
 </a>
+<path d="M600 350.0 L850 350.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
-<rect x="600" y="384" width="620" height="28" rx="5" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
-<text x="612" y="403" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">c4e1</text>
-<text x="672" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
-<text x="832" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
-<text x="980" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+<text x="614" y="371" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">c4e1</text>
+<text x="676" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">file contents</text>
 </a>
-<text x="910.0" y="432" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">ids other than -1, 0 and 1 are random, new at every write</text>
-<path d="M514 245 L566 245 L566 142.0 L598 142.0" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
+<path d="M600 382.0 L850 382.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
+<a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
+<text x="614" y="403" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">7b2f</text>
+<text x="676" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">decoy</text>
+</a>
+<path d="M600 414.0 L850 414.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3 3"/>
+<a href="@@using/secrets.md@@" class="cl-dlink"><title>secrets</title>
+<text x="614" y="435" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#9a9a9a" text-anchor="start" font-weight="400">3c91</text>
+<text x="676" y="435" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#e6e6e6" text-anchor="start" font-weight="400">secrets</text>
+</a>
+<text x="725.0" y="472" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">ids other than -1, 0 and 1 are random,</text>
+<text x="725.0" y="488" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">new at every write</text>
+<path d="M854 78.0 L884 78.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/format.md@@" class="cl-dlink"><title>public parameters</title>
+<text x="894" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">none (plain)</text>
+<text x="1014" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">salt and key-derivation settings</text>
+</a>
+<path d="M854 110.0 L884 110.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/keyslots.md@@" class="cl-dlink"><title>keyslots</title>
+<text x="894" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="115" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">one per way in: the master key, wrapped</text>
+</a>
+<path d="M854 142.0 L884 142.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/format.md@@" class="cl-dlink"><title>index</title>
+<text x="894" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="147" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">which id holds what</text>
+</a>
+<path d="M854 174.0 L884 174.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
+<text x="894" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="179" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">random content, moves at each write</text>
+</a>
+<path d="M854 206.0 L884 206.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
+<text x="894" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="211" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+</a>
+<path d="M854 238.0 L884 238.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
+<text x="894" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="243" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">random content, moves at each write</text>
+</a>
+<path d="M854 270.0 L884 270.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@using/files.md@@" class="cl-dlink"><title>file tree</title>
+<text x="894" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="275" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">folders and file names</text>
+</a>
+<path d="M854 302.0 L884 302.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
+<text x="894" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="307" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+</a>
+<path d="M854 334.0 L884 334.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
+<text x="894" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="339" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">random content, moves at each write</text>
+</a>
+<path d="M854 366.0 L884 366.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@using/files.md@@" class="cl-dlink"><title>file contents</title>
+<text x="894" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="371" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">pieces of your files</text>
+</a>
+<path d="M854 398.0 L884 398.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@security/privacy.md@@" class="cl-dlink"><title>decoy</title>
+<text x="894" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="403" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">random content, moves at each write</text>
+</a>
+<path d="M854 430.0 L884 430.0" fill="none" stroke="#3a3a3a" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 4"/>
+<a href="@@using/secrets.md@@" class="cl-dlink"><title>secrets</title>
+<text x="894" y="435" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="400">AES-256-GCM</text>
+<text x="1014" y="435" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="start" font-weight="400">names and their text</text>
+</a>
+<path d="M600 206.0 L544 206.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M600 270.0 L544 270.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M600 302.0 L544 302.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M600 366.0 L544 366.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M544 206.0 L544 496 L452 496" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
-<rect x="518.0" y="230" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
-<text x="540.0" y="251" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
-</a>
-<path d="M482 331 L482 462 L1272 462 L1272 174.0" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/>
-<path d="M1220 174.0 L1323 174.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
-<rect x="1250" y="159.0" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
-<text x="1272" y="180.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
-</a>
-<a href="@@using/secrets.md@@" class="cl-dlink"><title>Secrets</title>
-<rect x="1325" y="148.0" width="150" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
-<text x="1337" y="170.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me</text>
-<text x="1337" y="189.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#ff5500" text-anchor="start" font-weight="400">pass: ••••••</text>
-<text x="1401" y="211.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">secrets</text>
-</a>
-<path d="M1220 238.0 L1242 238.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M1220 302.0 L1242 302.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M1220 334.0 L1242 334.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M1220 398.0 L1242 398.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M1242 238.0 L1242 398.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M1242 318.0 L1303 318.0" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
-<rect x="1250" y="303.0" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
-<text x="1272" y="324.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
+<rect x="460" y="481" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="482" y="502" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
 </a>
 <a href="@@using/files.md@@" class="cl-dlink"><title>Files</title>
-<g transform="translate(1351 306.0)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
-<g transform="translate(1393 318.0)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
-<text x="1431" y="322.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">documents</text>
-</a></g>
-<rect x="20" y="502" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text>
-<rect x="152" y="502" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text>
-<rect x="336" y="502" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text>
-<rect x="546" y="502" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text>
-<rect x="704" y="502" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text>
-<path d="M862 512 h18 M872 512 v5 M879 512 v5" stroke="#ff5500" stroke-width="2.4" fill="none"/><circle cx="858" cy="512" r="6" fill="none" stroke="#ff5500" stroke-width="2.4"/><text x="890" y="517" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">key material</text>
+<g transform="translate(276 484)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
+<g transform="translate(318 496)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
+<text x="356" y="500" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">documents</text>
+</a>
+<path d="M600 430.0 L570 430.0 L570 562 L412 562" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<rect x="460" y="547" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="482" y="568" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
+</a>
+<a href="@@using/secrets.md@@" class="cl-dlink"><title>Secrets</title>
+<rect x="250" y="536" width="150" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
+<text x="262" y="558" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me</text>
+<text x="262" y="577" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#ff5500" text-anchor="start" font-weight="400">pass: ••••••</text>
+<text x="326" y="600" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">secrets</text>
+</a>
+<path d="M482 331 L482 562" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/></g>
+<rect x="20" y="637" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text>
+<rect x="152" y="637" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text>
+<rect x="336" y="637" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text>
+<rect x="546" y="637" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text>
+<rect x="704" y="637" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text>
+<path d="M862 647 h18 M872 647 v5 M879 647 v5" stroke="#ff5500" stroke-width="2.4" fill="none"/><circle cx="858" cy="647" r="6" fill="none" stroke="#ff5500" stroke-width="2.4"/><text x="890" y="652" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">key material</text>
 </svg>

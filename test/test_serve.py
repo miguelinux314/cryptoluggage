@@ -10,6 +10,7 @@ import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/crypt
 import base64
 import contextlib
 import io
+import csv
 import json
 import os
 os.environ.setdefault("CRYPTOLUGGAGE_NO_UPDATE_CHECK", "1")
@@ -215,6 +216,77 @@ class TestPassphraseLuggage(Base):
         c.ok("luggage.close")
         c.ok("luggage.open", path=self.path, passphrase=PASS)
         self.assertEqual(c.ok("secrets.get", name="zeta/site"), "user: me\npass: s3cr3t")
+
+    def test_export_secrets_as_csv(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        c.ok("secrets.set", name="a/site", text='user: me\npass: "s3,cr3t"')
+        c.ok("secrets.set", name="b", text="plain")
+        out = os.path.join(self.dir, "out.csv")
+        self.assertEqual(c.ok("secrets.export_csv", disk_path=out)["count"], 2)
+        self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o600")
+        with open(out, newline="") as f:
+            self.assertEqual(list(csv.reader(f)), [["a/site", 'user: me\npass: "s3,cr3t"'], ["b", "plain"]])
+        self.assertEqual(c.err("secrets.export_csv", disk_path=out)["code"], "exists")       # never overwrites by itself
+        self.assertEqual(c.ok("secrets.export_csv", disk_path=out, name="b", overwrite=True)["count"], 1)
+        with open(out, newline="") as f:
+            self.assertEqual(list(csv.reader(f)), [["b", "plain"]])
+        self.assertEqual(c.err("secrets.export_csv", disk_path=out, name="nope", overwrite=True)["code"], "not_found")
+        link = os.path.join(self.dir, "link.csv")
+        os.symlink(os.path.join(self.dir, "elsewhere.csv"), link)
+        self.assertEqual(c.err("secrets.export_csv", disk_path=link)["code"], "symlink")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "elsewhere.csv")))
+
+    def test_import_secrets_from_csv(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        c.ok("secrets.set", name="old", text="keep me")
+        src = os.path.join(self.dir, "in.csv")
+        with open(src, "w", newline="") as f:
+            csv.writer(f).writerows([["new", "multi\nline"], ["old", "replaced"], ["short"], ["", "no name"]])
+        preview = c.ok("secrets.import_csv", disk_path=src, dry_run=True)
+        self.assertEqual((preview["count"], preview["overwrite"], preview["overwrite_names"], preview["skipped"]),
+                         (2, 1, ["old"], [3, 4]))
+        self.assertEqual([s["name"] for s in c.ok("secrets.list")], ["old"])                  # a preview changes nothing
+        self.assertEqual(c.err("secrets.import_csv", disk_path=src)["code"], "exists")
+        self.assertEqual(c.ok("secrets.get", name="old"), "keep me")                           # all or nothing
+        self.assertNotIn("new", [s["name"] for s in c.ok("secrets.list")])
+        self.assertEqual(c.ok("secrets.import_csv", disk_path=src, replace=True)["imported"], 2)
+        self.assertEqual(c.ok("secrets.get", name="old"), "replaced")
+        self.assertEqual(c.ok("secrets.get", name="new"), "multi\nline")
+        empty = os.path.join(self.dir, "empty.csv")
+        open(empty, "w").close()
+        self.assertEqual(c.err("secrets.import_csv", disk_path=empty)["code"], "bad_params")
+        self.assertEqual(c.err("secrets.import_csv", disk_path=os.path.join(self.dir, "none.csv"))["code"], "io_error")
+
+    def test_secret_qr(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        c.ok("secrets.set", name="wifi", text="ssid: home\npass: correct horse\nPass: another")
+        codes = c.ok("secrets.qr", name="wifi")["codes"]
+        self.assertEqual([x["value"] for x in codes], ["correct horse", "another"])
+        rows = codes[0]["rows"]
+        self.assertTrue(len(rows) > 20 and all(len(r) == len(rows) and set(r) <= {"0", "1"} for r in rows))
+        self.assertEqual(c.ok("secrets.qr", name="wifi", prefix="ssid:")["codes"][0]["value"], "home")
+        self.assertEqual(c.ok("secrets.qr", name="wifi", prefix="pin:")["codes"], [])
+        self.assertEqual(c.err("secrets.qr", name="nope")["code"], "not_found")
+        self.assertEqual(c.err("secrets.qr", name="wifi", prefix=" ")["code"], "bad_params")
+
+    def test_extracting_the_root_folder(self):
+        c = self.start()
+        c.ok("luggage.create", path=self.path, kind="password", passphrase=PASS)
+        src = os.path.join(self.dir, "src")
+        os.makedirs(os.path.join(src, "d"))
+        for rel in ("top.txt", os.path.join("d", "in.txt")):
+            with open(os.path.join(src, rel), "w") as f:
+                f.write(rel)
+        c.ok("files.import_many", disk_paths=[os.path.join(src, "top.txt"), os.path.join(src, "d")], virtual_path="/")
+        out = os.path.join(self.dir, "all")
+        os.makedirs(out)
+        c.ok("files.extract", virtual_path="/", disk_path=out)
+        self.assertEqual(sorted(os.listdir(out)), ["d", "top.txt"])          # the contents, straight into the folder
+        with open(os.path.join(out, "d", "in.txt")) as f:
+            self.assertEqual(f.read(), os.path.join("d", "in.txt"))
 
     def test_generate_kinds(self):
         c = self.start()

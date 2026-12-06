@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""The security model's two infograms, drawn as static SVG (the manual embeds them as pictures).
+
+    python3 doc/manual/tools/diagrams.py            # writes doc/manual/content/assets/diagrams/*.svg
+
+anatomy.svg  - from what you have (passphrase, TPM, security key) through the keyslots to the master key, the index, the
+               chunks and what comes out (secrets, documents). Used in security/index.md.
+keyslots.svg - the same first half with the algorithm of every step. Used in security/keyslots.md.
+
+Only the cryptography is drawn: no sizes of rows or blocks. Every algorithm is a monogram on the arrow it belongs to.
+Every part links to the page of the manual about it: the links are written as `@@path/to/page.md#anchor@@` and
+resolved when the page is built (cl_hooks.py, `::diagram NAME::`); the .svg files are the source, not for viewing alone.
+"""
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parents[1] / "content" / "assets" / "diagrams"
+
+TEXT_SCALE = 1.25                  # the pictures are shown at about 70 % of their size: text must stay readable
+INK, DIM, LINE = "#e6e6e6", "#9a9a9a", "#8a8a8a"
+ACC, ACC_FILL = "#ff5500", "#5a2000"
+FONT = "font-family=\"Roboto, 'Helvetica Neue', Arial, sans-serif\""
+MONO = "font-family=\"'Roboto Mono', 'DejaVu Sans Mono', monospace\""
+
+# monogram -> (what it is). The legend lists exactly the ones a picture uses.
+CHUNK_PAGES = {"secrets": "using/secrets.md", "file tree": "using/files.md", "file contents": "using/files.md",
+               "decoy": "security/privacy.md"}
+ALGO_PAGES = {
+    "A2": "security/crypto.md#argon2id-and-the-passphrase",
+    "TP": "using/tpm.md",
+    "HM": "security/keyslots.md#the-fido2-slot",
+    "HK": "security/crypto.md#primitives",
+    "AE": "security/crypto.md#primitives",
+    "ML": "security/post-quantum.md",
+}
+ALGOS = {
+    "A2": "Argon2id",
+    "TP": "TPM 2.0 unseal",
+    "HM": "FIDO2 hmac-secret",
+    "HK": "HKDF-SHA256",
+    "AE": "AES-256-GCM",
+    "ML": "ML-DSA-87",
+}
+
+
+class Svg:
+    def __init__(self, width: int, height: int, name: str):
+        self.w, self.h, self.parts, self.used, self.name = width, height, [], [], name
+
+    def go(self, href: str, title: str = ""):
+        """Everything drawn until `end()` links to `href` (a page of the manual)."""
+        t = f"<title>{title}</title>" if title else ""
+        self.add(f'<a href="@@{href}@@" class="cl-dlink">{t}')
+
+    def end(self):
+        self.add("</a>")
+
+    def add(self, text: str) -> None:
+        self.parts.append(text)
+
+    # ---- primitives --------------------------------------------------------------------------------
+    def text(self, x, y, s, size=14, fill=INK, anchor="middle", weight=400, mono=False):
+        size = round(size * TEXT_SCALE, 1)
+        self.add(f'<text x="{x}" y="{y}" {MONO if mono else FONT} font-size="{size}" fill="{fill}" '
+                 f'text-anchor="{anchor}" font-weight="{weight}">{s}</text>')
+
+    def box(self, x, y, w, h, stroke=LINE, fill="none", dash=None, r=8, width=1.6):
+        d = f' stroke-dasharray="{dash}"' if dash else ""
+        self.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{fill}" stroke="{stroke}" '
+                 f'stroke-width="{width}"{d}/>')
+
+    def line(self, points, arrow=False, stroke=LINE, width=1.8, dash=None):
+        d = "M" + " L".join(f"{x} {y}" for x, y in points)
+        m = (f' marker-end="url(#head-acc-{self.name})"' if arrow == "acc" else f' marker-end="url(#head-{self.name})"' if arrow else "")
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        self.add(f'<path d="{d}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linejoin="round"{da}{m}/>')
+
+    def badge(self, x, y, code):
+        """A monogram centred at x, y (it sits on an arrow, hiding the part of it behind); it links to its explanation."""
+        if code not in self.used:
+            self.used.append(code)
+        self.go(ALGO_PAGES[code], ALGOS[code])
+        self.add(f'<rect x="{x - 22}" y="{y - 15}" width="44" height="30" rx="15" fill="#1b1b1b" stroke="{ACC}" stroke-width="1.8"/>')
+        self.text(x, y + 6, code, size=12.5, fill=ACC, weight=700)
+        self.end()
+
+    def number(self, x, y, n):
+        self.add(f'<circle cx="{x}" cy="{y}" r="11" fill="{ACC}"/>')
+        self.text(x, y + 5, str(n), size=13, fill="#1b1b1b", weight=700)
+
+    # ---- icons (centred at x, y, about 60 px) --------------------------------------------------------
+    def human(self, x, y):
+        self.add(f'<circle cx="{x}" cy="{y - 14}" r="11" fill="none" stroke="{INK}" stroke-width="2"/>'
+                 f'<path d="M{x - 22} {y + 26} C{x - 22} {y + 4} {x + 22} {y + 4} {x + 22} {y + 26} Z" fill="none" '
+                 f'stroke="{INK}" stroke-width="2" stroke-linejoin="round"/>')
+
+    def tpm(self, x, y):
+        self.add(f'<rect x="{x - 20}" y="{y - 20}" width="40" height="40" rx="4" fill="none" stroke="{INK}" stroke-width="2"/>')
+        for k in (-12, 0, 12):
+            self.add(f'<path d="M{x + k} {y - 20} v-7 M{x + k} {y + 20} v7 M{x - 20} {y + k} h-7 M{x + 20} {y + k} h7" '
+                     f'stroke="{INK}" stroke-width="2"/>')
+        self.text(x, y + 4, "TPM", size=11, weight=700)
+        self.add(f'<circle cx="{x - 14}" cy="{y - 14}" r="2" fill="{INK}"/>')
+
+    def fido(self, x, y):
+        self.add(f'<rect x="{x - 12}" y="{y - 30}" width="24" height="16" rx="2" fill="none" stroke="{INK}" stroke-width="2"/>'
+                 f'<rect x="{x - 16}" y="{y - 14}" width="32" height="44" rx="8" fill="none" stroke="{INK}" stroke-width="2"/>'
+                 f'<circle cx="{x}" cy="{y + 10}" r="8" fill="none" stroke="{INK}" stroke-width="2"/>')
+
+    def key(self, x, y, size=1.0, color=ACC):
+        s = size
+        self.add(f'<g transform="translate({x} {y}) scale({s})" fill="none" stroke="{color}" stroke-width="3" stroke-linecap="round" '
+                 f'stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>')
+
+    def lock(self, x, y):
+        self.add(f'<g transform="translate({x} {y})" fill="none" stroke="{DIM}" stroke-width="2" stroke-linecap="round">'
+                 f'<rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>')
+
+    def document(self, x, y):
+        self.add(f'<g transform="translate({x} {y})" fill="none" stroke="{INK}" stroke-width="2" stroke-linejoin="round">'
+                 f'<path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" '
+                 f'stroke-linecap="round"/></g>')
+
+    def secret_card(self, x, y, w=150):
+        self.box(x, y - 26, w, 52, stroke=INK, r=6, width=1.8)
+        self.text(x + 12, y - 4, "user: me", size=13, anchor="start", mono=True)
+        self.text(x + 12, y + 15, "pass: ••••••", size=13, anchor="start", mono=True, fill=ACC)
+
+    # ---- output --------------------------------------------------------------------------------------
+    def render(self) -> str:
+        defs = (f'<defs><marker id="head-{self.name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">'
+                f'<path d="M0 0 L10 5 L0 10 z" fill="{LINE}"/></marker>'
+                f'<marker id="head-acc-{self.name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">'
+                f'<path d="M0 0 L10 5 L0 10 z" fill="{ACC}"/></marker></defs>')
+        body = "\n".join(self.parts)
+        # the legend: the monograms this picture uses, and what the orange is
+        y, x, legend = self.h - 14, 20, []
+        for code in self.used:
+            legend.append(f'<rect x="{x}" y="{y - 14}" width="30" height="20" rx="10" fill="none" stroke="{ACC}" stroke-width="1.5"/>'
+                          f'<text x="{x + 15}" y="{y + 1}" {FONT} font-size="13.5" fill="{ACC}" text-anchor="middle" font-weight="700">{code}</text>'
+                          f'<text x="{x + 38}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">{ALGOS[code]}</text>')
+            x += 38 + int(8.6 * len(ALGOS[code])) + 26
+        legend.append(f'<path d="M{x} {y - 4} h18 M{x + 10} {y - 4} v5 M{x + 17} {y - 4} v5" stroke="{ACC}" stroke-width="2.4" fill="none"/>'
+                      f'<circle cx="{x - 4}" cy="{y - 4}" r="6" fill="none" stroke="{ACC}" stroke-width="2.4"/>'
+                      f'<text x="{x + 28}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">key material</text>')
+        bg = f'<rect width="{self.w}" height="{self.h}" rx="10" fill="#1b1b1b"/>'
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}">{defs}\n{bg}\n{body}\n'
+                + "\n".join(legend) + "\n</svg>\n")
+
+
+def anatomy() -> str:
+    W, H = 1250, 530
+    s = Svg(W, H, "anatomy")
+    rows = (130, 245, 360)                              # passphrase, TPM, security key
+    # the file: everything inside the dashed frame is in vault.lug
+    s.box(170, 12, W - 184, 466, stroke="#6a6a6a", dash="6 6", r=14, width=1.4)
+    s.text(188, 33, "vault.lug", size=14, fill=DIM, anchor="start", weight=700)
+    s.text(W - 30, 33, "one file, readable by anyone", size=12.5, fill=DIM, anchor="end")
+
+    # what you have
+    s.go("using/passphrase.md", "Passphrase"); s.human(60, rows[0]); s.text(60, rows[0] + 52, "passphrase", size=13, fill=DIM); s.end()
+    s.go("using/tpm.md", "TPM"); s.tpm(60, rows[1]); s.text(60, rows[1] + 52, "this machine", size=13, fill=DIM); s.end()
+    s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, rows[2]); s.text(60, rows[2] + 52, "security key", size=13, fill=DIM); s.end()
+
+    # ② keyslots
+    kx, kw = 226, 142
+    for i, y in enumerate(rows, 1):
+        s.go("security/keyslots.md", "Keyslots and the master key")
+        s.box(kx, y - 28, kw, 56, stroke=INK, r=8)
+        s.lock(kx + 24, y); s.text(kx + 40, y + 5, f"keyslot {i}", size=13, anchor="start")
+        s.end()
+    s.number(kx + kw - 4, rows[0] - 28, 2)
+
+    # factor -> keyslot arrows with the algorithms on them
+    ax0, ax1 = 100, kx - 2
+    s.line([(ax0, rows[0]), (ax1, rows[0])], arrow=True); s.badge(165, rows[0], "A2")
+    s.line([(ax0, rows[1]), (ax1, rows[1])], arrow=True); s.badge(165, rows[1], "TP")
+    s.line([(ax0, rows[2]), (ax1, rows[2])], arrow=True); s.badge(139, rows[2], "HM"); s.badge(191, rows[2], "HK")
+
+    # ① open configuration: feeds the passphrase step
+    s.go("security/format.md", "File format")
+    s.box(262, 40, 270, 50, stroke=INK, r=8)
+    s.text(397, 61, "open configuration", size=13)
+    s.text(397, 80, "salt · key-derivation settings", size=11, fill=DIM)
+    s.end()
+    s.number(272, 40, 1)
+    s.line([(262, 65), (165, 65), (165, rows[0] - 16)], arrow=True, dash="4 4")
+
+    # keyslots -> master key
+    bus = kx + kw + 34
+    mx, my = bus + 94, rows[1]
+    for y in rows:
+        s.line([(kx + kw, y), (bus, y)], stroke=ACC)
+    s.line([(bus, rows[0]), (bus, rows[2])], stroke=ACC)
+    s.line([(bus, rows[1]), (mx - 33, my)], arrow="acc", stroke=ACC)
+    s.badge(bus + 30, my, "AE")
+    s.go("security/keyslots.md", "Keyslots and the master key")
+    s.add(f'<circle cx="{mx}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
+    s.key(mx, my, size=1.0)
+    s.text(mx, my + 54, "master key", size=13, fill=ACC, weight=700)
+    s.text(mx, my + 70, "in memory only", size=11.5, fill=DIM)
+    s.end()
+
+    # ③ index
+    ix, iw = mx + 100, 100
+    s.go("security/format.md", "File format")
+    s.box(ix, my - 30, iw, 60, stroke=INK, r=8)
+    s.lock(ix + 20, my - 8); s.text(ix + iw / 2, my + 17, "index", size=14)
+    s.end()
+    s.number(ix + iw - 4, my - 30, 3)
+    s.line([(mx + 32, my), (ix - 2, my)], arrow="acc", stroke=ACC); s.badge((mx + 32 + ix) / 2, my, "AE")
+
+    # ④ chunks, at random positions
+    cx, cw = ix + iw + 62, 140
+    chunk_y = (70, 160, 275, 370)
+    names = ("secrets", "file tree", "file contents", "decoy")
+    s.number(cx + cw - 4, chunk_y[0] - 8, 4)
+    cbus = ix + iw + 30
+    s.line([(ix + iw, my), (cbus, my)], stroke=LINE)
+    s.line([(cbus, chunk_y[0] + 15), (cbus, chunk_y[3] + 15)], stroke=LINE)
+    s.text((ix + iw + cx) / 2 - 6, my - 8, "where", size=11.5, fill=DIM)
+    for y, name in zip(chunk_y, names):
+        decoy = name == "decoy"
+        s.line([(cbus, y + 15), (cx - 2, y + 15)], arrow=True, stroke="#5a5a5a" if decoy else LINE)
+        s.go(CHUNK_PAGES[name], name)
+        s.box(cx, y, cw, 30, stroke="#5a5a5a" if decoy else INK, dash="4 4" if decoy else None, r=6)
+        s.text(cx + cw / 2, y + 20, name, size=13, fill=DIM if decoy else INK)
+        s.end()
+    s.text(cx + cw / 2, chunk_y[3] + 56, "at random positions", size=11.5, fill=DIM)
+
+    # the key opens the chunks (an orange line under the picture), and the content comes out
+    ox = cx + cw + 130
+    bx = cx + cw + 62
+    s.line([(mx, my + 86), (mx, 452), (bx, 452), (bx, chunk_y[0] + 15)], stroke=ACC, dash="2 6", width=2.2)
+    s.go("using/secrets.md", "Secrets"); s.secret_card(ox, chunk_y[0] + 15)
+    s.line([(cx + cw, chunk_y[0] + 15), (ox - 2, chunk_y[0] + 15)], arrow=True); s.badge(bx, chunk_y[0] + 15, "AE")
+    s.text(ox + 76, chunk_y[0] + 52, "secrets", size=13, fill=DIM); s.end()
+    s.go("using/files.md", "Files"); s.document(ox + 26, 296); s.document(ox + 68, 308); s.text(ox + 106, 312, "documents", size=13, anchor="start"); s.end()
+    s.line([(cx + cw, chunk_y[1] + 15), (cx + cw + 24, chunk_y[1] + 15), (cx + cw + 24, 305)], stroke=LINE)
+    s.line([(cx + cw, chunk_y[2] + 15), (cx + cw + 24, chunk_y[2] + 15)], stroke=LINE)
+    s.line([(cx + cw + 24, 305), (ox - 22, 305)], arrow=True); s.badge(bx, 305, "AE")
+    return s.render()
+
+
+def keyslots() -> str:
+    W, H = 1120, 520
+    s = Svg(W, H, "keyslots")
+    rows = (70, 170, 270)
+    for y, n, draw, page in zip(rows, ("passphrase", "this machine", "security key"), (s.human, s.tpm, s.fido),
+                                ("using/passphrase.md", "using/tpm.md", "using/fido2.md")):
+        s.go(page, n); draw(60, y); s.text(60, y + 52, n, size=13, fill=DIM); s.end()
+    # a key-encryption key from each factor: the algorithm is on the arrow
+    kx = 268
+    s.line([(100, rows[0]), (kx - 20, rows[0])], arrow=True); s.badge(176, rows[0], "A2")
+    s.text(176, rows[0] - 22, "2 GiB, 4 lanes + salt", size=11.5, fill=DIM)
+    s.line([(100, rows[1]), (kx - 20, rows[1])], arrow=True); s.badge(176, rows[1], "TP")
+    s.text(176, rows[1] - 22, "chip and boot state", size=11.5, fill=DIM)
+    s.line([(100, rows[2]), (kx - 20, rows[2])], arrow=True); s.badge(138, rows[2], "HM"); s.badge(200, rows[2], "HK")
+    s.text(168, rows[2] - 22, "touch (and PIN)", size=11.5, fill=DIM)
+    for y in rows:
+        s.key(kx, y, size=0.85)
+    s.text(kx - 10, rows[0] - 50, "key-encryption key", size=12.5, fill=ACC, weight=700, anchor="start")
+    # the keyslot it unwraps
+    sx, sw = 340, 160
+    for i, y in enumerate(rows, 1):
+        s.line([(kx + 22, y), (sx - 2, y)], arrow="acc", stroke=ACC)
+        s.go("using/keyslots.md", "Keyslots")
+        s.box(sx, y - 30, sw, 60, stroke=INK, r=8)
+        s.lock(sx + 22, y - 6); s.text(sx + 38, y - 1, f"keyslot {i}", size=13, anchor="start")
+        s.text(sx + sw / 2, y + 19, "wrapped master key", size=10.5, fill=DIM)
+        s.end()
+    bus = sx + sw + 40
+    for y in rows:
+        s.line([(sx + sw, y), (bus, y)], stroke=ACC)
+    s.line([(bus, rows[0]), (bus, rows[2])], stroke=ACC)
+    mx, my = bus + 120, rows[1]
+    s.line([(bus, my), (mx - 33, my)], arrow="acc", stroke=ACC); s.badge(bus + 42, my, "AE")
+    s.text(bus + 6, rows[0] - 22, "any ONE of them", size=12.5, fill=ACC, anchor="start", weight=700)
+    s.add(f'<circle cx="{mx}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
+    s.key(mx, my, size=1.0)
+    s.text(mx, my + 54, "master key", size=13, fill=ACC, weight=700)
+    # it decrypts the content
+    ox = mx + 150
+    s.line([(mx + 33, my), (ox - 2, my)], arrow="acc", stroke=ACC); s.badge((mx + 33 + ox) / 2, my, "AE")
+    s.go("security/format.md", "File format")
+    s.box(ox, my - 50, 160, 100, stroke=INK, r=8)
+    for dy, label in ((-22, "index"), (2, "secrets"), (26, "documents")):
+        s.text(ox + 80, my + dy + 4, label, size=13)
+    s.end()
+    # ...and, through HKDF, a signing identity that never decrypts
+    iy = 385
+    s.line([(mx, my + 74), (mx, iy), (ox - 2, iy)], arrow="acc", stroke=ACC); s.badge(mx + 74, iy, "HK")
+    s.box(ox, iy - 24, 160, 48, stroke=INK, r=8)
+    s.text(ox + 80, iy - 2, "identity key", size=13); s.text(ox + 80, iy + 15, "signs, never decrypts", size=11.5, fill=DIM)
+    s.badge(ox + 195, iy, "ML")
+    s.line([(ox + 160, iy), (ox + 176 - 0, iy)], stroke=LINE)
+    return s.render()
+
+
+def main() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, make in (("anatomy", anatomy), ("keyslots", keyslots)):
+        (OUT / f"{name}.svg").write_text(make(), encoding="utf-8")
+        print("wrote", OUT / f"{name}.svg")
+
+
+if __name__ == "__main__":
+    main()

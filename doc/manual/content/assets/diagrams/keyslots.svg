@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 520"><defs><marker id="head-keyslots" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-keyslots" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs>
+<rect width="1120" height="520" rx="10" fill="#1b1b1b"/>
+<a href="@@using/passphrase.md@@" class="cl-dlink"><title>passphrase</title>
+<circle cx="60" cy="56" r="11" fill="none" stroke="#e6e6e6" stroke-width="2"/><path d="M38 96 C38 74 82 74 82 96 Z" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"/>
+<text x="60" y="122" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text>
+</a>
+<a href="@@using/tpm.md@@" class="cl-dlink"><title>this machine</title>
+<rect x="40" y="150" width="40" height="40" rx="4" fill="none" stroke="#e6e6e6" stroke-width="2"/>
+<path d="M48 150 v-7 M48 190 v7 M40 158 h-7 M80 158 h7" stroke="#e6e6e6" stroke-width="2"/>
+<path d="M60 150 v-7 M60 190 v7 M40 170 h-7 M80 170 h7" stroke="#e6e6e6" stroke-width="2"/>
+<path d="M72 150 v-7 M72 190 v7 M40 182 h-7 M80 182 h7" stroke="#e6e6e6" stroke-width="2"/>
+<text x="60" y="174" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#e6e6e6" text-anchor="middle" font-weight="700">TPM</text>
+<circle cx="46" cy="156" r="2" fill="#e6e6e6"/>
+<text x="60" y="222" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">this machine</text>
+</a>
+<a href="@@using/fido2.md@@" class="cl-dlink"><title>security key</title>
+<rect x="48" y="240" width="24" height="16" rx="2" fill="none" stroke="#e6e6e6" stroke-width="2"/><rect x="44" y="256" width="32" height="44" rx="8" fill="none" stroke="#e6e6e6" stroke-width="2"/><circle cx="60" cy="280" r="8" fill="none" stroke="#e6e6e6" stroke-width="2"/>
+<text x="60" y="322" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>
+</a>
+<path d="M100 70 L248 70" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
+<a href="@@security/crypto.md#argon2id-and-the-passphrase@@" class="cl-dlink"><title>Argon2id</title>
+<rect x="154" y="55" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="176" y="76" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text>
+</a>
+<text x="176" y="48" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">2 GiB, 4 lanes + salt</text>
+<path d="M100 170 L248 170" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
+<a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM 2.0 unseal</title>
+<rect x="154" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="176" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text>
+</a>
+<text x="176" y="148" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">chip and boot state</text>
+<path d="M100 270 L248 270" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/>
+<a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret</title>
+<rect x="116" y="255" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="138" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text>
+</a>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256</title>
+<rect x="178" y="255" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="200" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text>
+</a>
+<text x="168" y="248" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">touch (and PIN)</text>
+<g transform="translate(268 70) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
+<g transform="translate(268 170) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
+<g transform="translate(268 270) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
+<text x="258" y="20" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="start" font-weight="700">key-encryption key</text>
+<path d="M290 70 L338 70" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@using/keyslots.md@@" class="cl-dlink"><title>Keyslots</title>
+<rect x="340" y="40" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<g transform="translate(362 64)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="378" y="69" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 1</text>
+<text x="420.0" y="89" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text>
+</a>
+<path d="M290 170 L338 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@using/keyslots.md@@" class="cl-dlink"><title>Keyslots</title>
+<rect x="340" y="140" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<g transform="translate(362 164)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="378" y="169" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 2</text>
+<text x="420.0" y="189" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text>
+</a>
+<path d="M290 270 L338 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@using/keyslots.md@@" class="cl-dlink"><title>Keyslots</title>
+<rect x="340" y="240" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<g transform="translate(362 264)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="378" y="269" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 3</text>
+<text x="420.0" y="289" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text>
+</a>
+<path d="M500 70 L540 70" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M500 170 L540 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M500 270 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M540 70 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M540 170 L627 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<rect x="560" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="582" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
+</a>
+<text x="546" y="48" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="start" font-weight="700">any ONE of them</text>
+<circle cx="660" cy="170" r="32" fill="#5a2000" stroke="#ff5500" stroke-width="2"/>
+<g transform="translate(660 170) scale(1.0)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
+<text x="660" y="224" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#ff5500" text-anchor="middle" font-weight="700">master key</text>
+<path d="M693 170 L808 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM</title>
+<rect x="729.5" y="155" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="751.5" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text>
+</a>
+<a href="@@security/format.md@@" class="cl-dlink"><title>File format</title>
+<rect x="810" y="120" width="160" height="100" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<text x="890" y="152" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">index</text>
+<text x="890" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">secrets</text>
+<text x="890" y="200" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">documents</text>
+</a>
+<path d="M660 244 L660 385 L808 385" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/>
+<a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256</title>
+<rect x="712" y="370" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="734" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text>
+</a>
+<rect x="810" y="361" width="160" height="48" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/>
+<text x="890" y="383" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">identity key</text>
+<text x="890" y="400" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">signs, never decrypts</text>
+<a href="@@security/post-quantum.md@@" class="cl-dlink"><title>ML-DSA-87</title>
+<rect x="983" y="370" width="44" height="30" rx="15" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="1005" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text>
+</a>
+<path d="M970 385 L986 385" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="20" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text>
+<rect x="152" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text>
+<rect x="336" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text>
+<rect x="546" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text>
+<rect x="704" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text>
+<rect x="862" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="877" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text><text x="900" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">ML-DSA-87</text>
+<path d="M1003 502 h18 M1013 502 v5 M1020 502 v5" stroke="#ff5500" stroke-width="2.4" fill="none"/><circle cx="999" cy="502" r="6" fill="none" stroke="#ff5500" stroke-width="2.4"/><text x="1031" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">key material</text>
+</svg>

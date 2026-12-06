@@ -1,3 +1,8 @@
+---
+hide:
+  - toc
+---
+
 # Security model
 
 !!! warning "Not covered: an open session, or write access"
@@ -14,29 +19,17 @@ can be used.
 
 ## Anatomy
 
-A luggage is one SQLite file. It has four kinds of content:
+A luggage is one SQLite file. Read the picture from the left: what you have opens a keyslot, which gives the master key,
+which opens the index, which says where everything else is.
 
-```mermaid
-flowchart TB
-  F["vault.lug: one SQLite file"]
-  F --> C["① open configuration<br/>format · key-derivation settings · salt · public identity<br/><i>readable, on purpose</i>"]
-  F --> K["② keyslots<br/>one entry per way in<br/><i>shape readable, contents not</i>"]
-  F --> I["③ index<br/><i>encrypted</i>"]
-  F --> D["④ chunks at random positions<br/>secrets · file tree · file blocks · decoys<br/><i>encrypted</i>"]
-  W["a passphrase, a key, or the TPM"] -- "any ONE" --> K
-  K -- "unwraps" --> M(["master key"])
-  M -- "decrypts" --> I
-  I -- "says where" --> D
-  classDef acc fill:#5a2000,stroke:#ff5500,stroke-width:2px;
-  class M acc;
-```
+::diagram anatomy::
 
 | Part | What is in it | Readable without a key? |
 |---|---|---|
-| ① **Open configuration** | format version, the key-derivation settings and salt, the public identity key (`luggage_id`) | **yes**, on purpose: it is needed to start |
-| ② **Keyslots** | one entry per way in: the master key, wrapped by what that way in provides, and a small encrypted label (type, device, host, date), padded so every kind looks alike | the entry's shape, yes; the key and the label, **no** |
-| ③ **Index** | which random position holds which item | **no** |
-| ④ **Chunks** | the secrets, the file tree, the file contents (in ~4 KiB blocks) and **decoys**, each at a random 64-bit position that changes on every write | **no** |
+| ① **Open configuration** | format version, key-derivation settings, salt, public identity key | **yes**, on purpose: it is needed to start |
+| ② **Keyslots** | one per way in: the master key, wrapped by what that way in provides | its shape only |
+| ③ **Index** | which random position holds what | **no** |
+| ④ **Chunks** | secrets, file tree, file contents and **decoys**, each at a random position that changes on every write | **no** |
 
 All content is AES-256-GCM under one random **master key**; each block is bound to its own identity, so rows cannot be
 swapped or moved unnoticed. Details: [File format](format.md), [Keyslots and the master key](keyslots.md),

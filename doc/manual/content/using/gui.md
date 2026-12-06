@@ -118,6 +118,10 @@ the list of open luggages above it:
 - **Open or create a luggage...** takes you to the front page. Nothing is closed; the same button there (for example
   "2 open luggages") brings you back.
 
+::gui-shot gui-multi-list.png::
+
+::gui-shot gui-multi-front.png::
+
 **Lock GUI** locks all of them and the GUI. So do 5 minutes without use, reloading the page, resetting the GUI and
 stopping `cl gui`. With the page left idle inside a luggage, all open luggages are locked.
 

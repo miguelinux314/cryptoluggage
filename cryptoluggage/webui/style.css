@@ -422,3 +422,19 @@ svg.padlockicon .body { fill: currentColor; stroke: none; }
   .logoframe.wide .bottomrow .luggagebar { flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; margin-right: 0; }
   .logoframe.wide .bottomrow .switchwrap { flex: 1 1 100%; max-width: 100%; }
 }
+
+/* Secrets tab: Export / Import take over the right column; QR codes of a field of the shown secret. */
+.detailbody.paneled > :not(.secretspanel):not(.resultnote) { display: none !important; }
+.secretspanel { display: none; }
+.detailbody.paneled > .secretspanel { display: flex; }
+.box.unenc { border-color: var(--bad); border-left-color: var(--bad); background: #2a1212; text-align: left; }
+.box.unenc b { color: var(--bad); }
+.qrbox { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
+.qrbox:empty { display: none; }
+.qrone { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+canvas.qrcanvas { background: #fff; image-rendering: pixelated; max-width: 100%; height: auto; border-radius: 4px; }
+.detailbody.qrshown > .reservebox, .detailbody.qrshown > .secretview, .detailbody.qrshown > .crudgroup, .detailbody.qrshown > .btngroup { display: none !important; }
+
+/* In a window narrower than the main view's usual width, the name in the header shrinks to fit between the version and the edge. */
+.logoframe.wide { container-type: inline-size; }
+.logoframe.wide .headrow .logo { font-size: clamp(6px, calc((100cqw - 262px) / 46.6), 13.31px); }

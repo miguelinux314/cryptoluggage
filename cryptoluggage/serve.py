@@ -17,6 +17,7 @@ Logging: this module logs method names and error codes to stderr, never params, 
 """
 import base64
 import contextlib
+import csv
 import hmac
 import io
 import json
@@ -502,6 +503,9 @@ class Server:
             "secrets.rename": self.secrets_rename,
             "secrets.delete": self.secrets_delete,
             "secrets.generate": self.secrets_generate,
+            "secrets.export_csv": self.secrets_export_csv,
+            "secrets.import_csv": self.secrets_import_csv,
+            "secrets.qr": self.secrets_qr,
             "files.tree": self.files_tree,
             "files.import": self.files_import,
             "files.import_many": self.files_import_many,
@@ -998,6 +1002,89 @@ class Server:
             raise ServeError("bad_params", f"kind must be one of {list(GENERATE_KINDS)}.")
         length, alphabet = GENERATE_KINDS[kind]
         return _generate_password(length=length, alphabet_type=alphabet)
+
+    def secrets_export_csv(self, disk_path, name=None, overwrite=False):
+        """Write the secrets (or just `name`) as an UNENCRYPTED csv, two columns: name and text. The file is created with
+        mode 0600; an existing one is refused with the code "exists" unless `overwrite`, a link at the path with "symlink"."""
+        secrets = self._lug().secrets
+        if name is not None and name not in secrets:
+            raise ServeError("not_found", f"Secret {name!r} not found. Nothing was exported.")
+        rows = [(n, secrets[n]) for n in sorted(secrets) if name is None or n == name]
+        path = os.path.expanduser(disk_path)
+        with _luggage_module._disk_file(path, writing=True):
+            try:
+                fd = open_plaintext_for_write(path, overwrite=bool(overwrite), mode=0o600, regular_only=True)
+            except OverwriteRefuseError:
+                raise ServeError("exists", f"{disk_path!r} already exists; it is not overwritten.")
+            except SymlinkRefusedError as ex:
+                raise _symlink_error(ex)
+            except OSError as ex:
+                raise ServeError("io_error", f"Cannot write {disk_path!r}: {ex.strerror or ex}.")
+            with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                for row in rows:
+                    writer.writerow(row)
+        return {"written": os.path.abspath(path), "count": len(rows)}
+
+    def secrets_import_csv(self, disk_path, replace=False, dry_run=False):
+        """Read a csv of secrets (two columns per row: name and text) into the luggage, all or nothing. Names that already
+        exist are overwritten only with `replace`; otherwise nothing is imported and the code is "exists". With `dry_run`
+        nothing is imported: the reply says how many secrets the file holds, how many exist already, and what rows were
+        skipped (fewer than two columns, or an empty name)."""
+        secrets = self._lug().secrets
+        try:
+            text = self._read_bytes(disk_path).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ServeError("bad_params", f"{disk_path!r} is not UTF-8 text.")
+        except OSError as ex:
+            raise ServeError("io_error", f"Cannot read {disk_path!r}: {ex.strerror or ex}.")
+        found, skipped = {}, []
+        try:
+            for number, row in enumerate(csv.reader(io.StringIO(text, newline="")), start=1):
+                if len(row) < 2 or not row[0].strip():
+                    skipped.append(number)
+                    continue
+                found[row[0]] = row[1]
+        except csv.Error as ex:
+            raise ServeError("bad_params", f"{disk_path!r} is not a valid csv: {ex}")
+        clashes = sorted(n for n in found if n in secrets)
+        info = {"count": len(found), "overwrite": len(clashes), "overwrite_names": clashes[:20], "skipped": skipped[:50],
+                "skipped_count": len(skipped)}
+        if dry_run:
+            return info
+        if not found:
+            raise ServeError("bad_params", "The file holds no secrets (two columns per row: name and text). Nothing was imported.")
+        if clashes and not replace:
+            raise ServeError("exists", f"{len(clashes)} of these secrets already exist; they are not overwritten. Nothing was imported.",
+                             overwrite=len(clashes))
+        secrets.set_many(found)                 # one write: all of it, or nothing
+        return {**info, "imported": len(found)}
+
+    def secrets_qr(self, name, prefix="pass:"):
+        """The QR code of every line `<prefix> <value>` of a secret, like `cl secret qr`: for each, the value and the
+        code as rows of "0" and "1" (the quiet zone included). Nothing is written anywhere."""
+        import qrcode
+        import qrcode.exceptions
+        secrets = self._lug().secrets
+        if name not in secrets:
+            raise ServeError("not_found", f"Secret {name!r} not found.")
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise ServeError("bad_params", "prefix must be a non-empty string.")
+        expression = re.compile(r"\s*" + r"\s*".join(re.escape(part) for part in prefix.strip().split(" ")) + r"\s*(.+)\s*", re.IGNORECASE)
+        codes = []
+        for line in secrets[name].splitlines():
+            match = expression.match(line)
+            if not match:
+                continue
+            value = match.group(1).strip()
+            code = qrcode.QRCode()
+            code.add_data(value)
+            try:
+                code.make(fit=True)
+            except qrcode.exceptions.DataOverflowError:
+                raise ServeError("too_long", "A value is too long for a QR code.")
+            codes.append({"value": value, "rows": ["".join("1" if cell else "0" for cell in row) for row in code.get_matrix()]})
+        return {"codes": codes}
 
     # ---- files -----------------------------------------------------------------------------------
     def files_tree(self):

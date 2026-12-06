@@ -38,7 +38,7 @@
   "height": 856,
   "press": {
    "x": 0.35931691449814124,
-   "y": 0.849080023364486,
+   "y": 0.86328125,
    "w": 0.20178903345724908,
    "h": 0.038551401869158876
   }
@@ -183,7 +183,7 @@
   "press": null
  },
  "gui-files-extract.png": {
-  "title": "Take a file out: Extract writes the decrypted copy where you choose",
+  "title": "Take a file out: Extract file writes the decrypted copy where you choose",
   "width": 1076,
   "height": 856,
   "press": {
@@ -235,6 +235,95 @@
  "gui-sign-done.png": {
   "title": "The signature is written next to it; anyone can verify it with just the luggage file",
   "width": 1076,
+  "height": 856,
+  "press": null
+ },
+ "gui-secret-qr.png": {
+  "title": "QR code of a line, to scan it with a phone (nothing is written anywhere)",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.35931691449814124,
+   "y": 0.4525408878504673,
+   "w": 0.5960734200743495,
+   "h": 0.038551401869158876
+  }
+ },
+ "gui-secrets-export.png": {
+  "title": "Export secrets: the file is NOT encrypted",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.35931691449814124,
+   "y": 0.5735251168224299,
+   "w": 0.5960734200743495,
+   "h": 0.038551401869158876
+  }
+ },
+ "gui-secrets-import.png": {
+  "title": "Import secrets: the csv that Export writes",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.35931691449814124,
+   "y": 0.4263653621495327,
+   "w": 0.5960734200743495,
+   "h": 0.038551401869158876
+  }
+ },
+ "gui-secrets-overwrite.png": {
+  "title": "Secrets that already exist are only overwritten if you say so",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.6610710966542751,
+   "y": 0.25627920560747663,
+   "w": 0.2943192379182156,
+   "h": 0.038551401869158876
+  }
+ },
+ "gui-files-root.png": {
+  "title": "The root is a folder like any other: select it to extract everything",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.35931691449814124,
+   "y": 0.28946407710280375,
+   "w": 0.5960734200743495,
+   "h": 0.038551401869158876
+  }
+ },
+ "gui-multi-list.png": {
+  "title": "Two luggages open: click a name to switch, the padlock locks only that one",
+  "width": 1076,
+  "height": 856,
+  "press": {
+   "x": 0.04460966542750929,
+   "y": 0.943706191588785,
+   "w": 0.09537639405204461,
+   "h": 0.0305928738317757
+  }
+ },
+ "gui-multi-front.png": {
+  "title": "On the front page the button counts what is open and takes you back",
+  "width": 553,
+  "height": 856,
+  "press": {
+   "x": 0.0867992766726944,
+   "y": 0.903767523364486,
+   "w": 0.2846405967450271,
+   "h": 0.0305928738317757
+  }
+ },
+ "gui-hero-open.png": {
+  "title": "Open or create a luggage",
+  "width": 553,
+  "height": 856,
+  "press": null
+ },
+ "gui-hero-secret.png": {
+  "title": "A secret, shown on demand",
+  "width": 756,
   "height": 856,
   "press": null
  }

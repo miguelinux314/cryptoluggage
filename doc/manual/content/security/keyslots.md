@@ -1,22 +1,13 @@
+---
+hide:
+  - toc
+---
+
 # Keyslots and the master key
 
 Envelope encryption, as LUKS does it.
 
-```mermaid
-flowchart LR
-  subgraph factors["factors"]
-    PW["passphrase<br/>→ Argon2id"]
-    FK["FIDO2 hmac-secret"]
-    TP["TPM unseal"]
-  end
-  PW --> K1["keyslot 1<br/>wrap"]
-  FK --> K2["keyslot 2<br/>wrap"]
-  TP --> K3["keyslot 3<br/>wrap"]
-  K1 & K2 & K3 --> M(["master key<br/>256 random bits"])
-  M --> D["secrets · files · index<br/>AES-256-GCM"]
-  classDef acc fill:#5a2000,stroke:#ff5500,stroke-width:2px;
-  class M acc;
-```
+::diagram keyslots::
 
 - The **master key** is `secrets.token_bytes(32)`. Nothing derives it; it never changes for the life of the Luggage.
 - A **keyslot** holds the master key wrapped (AES-256-GCM) under a key-encryption key from one factor, plus its

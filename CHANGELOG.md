@@ -38,6 +38,28 @@
 - Gone: the note of the GUI's place (`gui-location.json`; an existing one is left alone), the choice between several
   places, and `--config-home` of `cl gui setup` and `cl gui reset`.
 
+### Manual front page and README
+
+- The front page now shows the left column (what it is, key points) and, on the right, two pictures of the GUI; the
+  **Walkthrough** and **Anatomy** buttons switch the right column to the step-by-step walkthrough or to the infogram of a
+  luggage, whose parts link to the pages of the manual that explain them (the same for the infogram of the keyslots).
+  `#walkthrough` and `#anatomy` in the address open those views directly. New key point: developer and agent ready.
+- The README's front is that left column, with links to the published manual.
+- `cl gui`: in a narrow window the name in the header of the main view shrinks to fit.
+
+### `cl gui`: secrets as a CSV, QR codes, the root folder
+
+- **Export secrets** and **Import secrets** (under the list of the Secrets tab) do what `cl secret export` and
+  `cl secret import` do, in the right column. Export says in red that the file is **not encrypted**, can take all the
+  secrets or only the selected one, creates the file for the user only (mode 600) and never replaces a file without asking
+  (nor writes through a symbolic link without saying where it leads). Import reads the file first, asks before
+  overwriting secrets that exist, and puts in all of it or nothing. New server methods: `secrets.export_csv`,
+  `secrets.import_csv` (with `dry_run`), `secrets.qr`.
+- **QR code...** (Secrets tab) shows a QR code of one `name: value` line of the shown secret, like `cl secret qr`. It is
+  drawn in the page and never written anywhere; it goes away on Hide QR, on selecting another secret and on locking.
+- Files tab: the root folder `/ (root)` is a row of its own, selectable and extractable (its contents go straight into
+  the folder you choose, after asking). The **Extract...** button reads **Extract file...** or **Extract directory...**.
+
 ### `cl gui`: several luggages open at once
 - The page can hold several luggages open in one session. The name at the bottom left is now a control with a small
   triangle: it opens, upwards, the list of open luggages (the one on screen marked; a click switches) and the entry "Open

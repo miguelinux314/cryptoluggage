@@ -3,6 +3,8 @@ hide:
   - toc
 ---
 
+::cl-logo-text::
+
 # Security model
 
 !!! warning "Not covered: an open session, or write access"

@@ -77,7 +77,7 @@ class Svg:
 
     def go(self, href: str, title: str = ""):
         """Everything drawn until `end()` links to `href` (a page of the manual)."""
-        t = f"<title>{title}</title>" if title else ""
+        t = f"<title>{title.replace(chr(10), '&#10;')}</title>" if title else ""
         self.add(f'<a href="@@{href}@@" class="cl-dlink">{t}')
 
     def end(self):
@@ -166,7 +166,7 @@ class Svg:
         # the legend: the monograms this picture uses, and what the orange is
         y, x, legend = self.h - 14, 20, []
         for code in self.used:
-            legend.append(f'<g><title>{TIPS[code]}</title><rect x="{x}" y="{y - 14}" width="30" height="20" rx="10" fill="none" stroke="{ACC}" stroke-width="1.5"/>'
+            legend.append(f'<g><title>{TIPS[code].replace(chr(10), '&#10;')}</title><rect x="{x}" y="{y - 14}" width="30" height="20" rx="10" fill="none" stroke="{ACC}" stroke-width="1.5"/>'
                           f'<text x="{x + 15}" y="{y + 1}" {FONT} font-size="13.5" fill="{ACC}" text-anchor="middle" font-weight="700">{code}</text>'
                           f'<text x="{x + 38}" y="{y + 1}" {FONT} font-size="15" fill="{DIM}">{ALGOS[code]}</text></g>')
             x += 38 + int(8.6 * len(ALGOS[code])) + 26

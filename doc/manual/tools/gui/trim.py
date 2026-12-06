@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Crops the GUI pictures to the GUI's own orange frame (plus one pixel), and moves the arrows' rectangles in
+"""Crops the GUI pictures to the GUI's own orange frame (plus one pixel), makes everything outside that frame transparent (the
+corners the frame's rounded border leaves), and moves the arrows' rectangles in
 content/assets/gui/gui-marks.json to match. Pictures already trimmed are left alone, so it can run after every shots.py run
 (shots.py takes new pictures with a one pixel margin already; this is for pictures taken with a wider one).
 
@@ -27,6 +28,28 @@ def frame(image):
     return min(xs), min(ys), max(xs) + 1, max(ys) + 1
 
 
+def is_frame(pixel):
+    r, g, b = pixel[:3]
+    return r > 120 and r - b > 60
+
+
+def clear_outside(image):
+    """Makes transparent what lies outside the frame: the pixels reachable from a corner without crossing the orange border."""
+    image = image.convert("RGBA")
+    width, height = image.size
+    pixels = image.load()
+    seen = set()
+    todo = [(x, y) for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)) if not is_frame(pixels[x, y])]
+    while todo:
+        x, y = todo.pop()
+        if (x, y) in seen or not (0 <= x < width and 0 <= y < height) or is_frame(pixels[x, y]):
+            continue
+        seen.add((x, y))
+        pixels[x, y] = (0, 0, 0, 0)
+        todo.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
+    return image
+
+
 def main():
     marks_file = OUT / "gui-marks.json"
     marks = json.loads(marks_file.read_text(encoding="utf-8"))
@@ -38,10 +61,14 @@ def main():
         left, top, right, bottom = frame(image)
         left, top = max(0, left - 1), max(0, top - 1)
         right, bottom = min(image.width, right + 1), min(image.height, bottom + 1)
-        if (left, top, right, bottom) == (0, 0, image.width, image.height):
-            continue
         old_w, old_h = image.size
-        image.crop((left, top, right, bottom)).save(path, optimize=True)
+        if (left, top, right, bottom) == (0, 0, old_w, old_h):
+            if image.mode == "RGBA" and image.getpixel((0, 0))[3] == 0:
+                continue                                # trimmed and cleared already
+            clear_outside(image).save(path, optimize=True)
+            print(f"{name}: corners cleared")
+            continue
+        clear_outside(image.crop((left, top, right, bottom))).save(path, optimize=True)
         new_w, new_h = right - left, bottom - top
         press = entry.get("press")
         if press:

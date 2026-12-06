@@ -6,77 +6,94 @@
     the file can delete it or roll it back (detected, not prevented). Details [below](#what-is-not-covered) and in
     [Limits](limits.md).
 
-## The horizon
+## Goal
 
-!!! success "What this is built for"
-    **Eve has a copy of every resting Luggage you own**: every `.lug` on your disks, in your backups and sync
-    folders, on a stolen laptop, for as long as she likes. **She gets nothing of value** from any of them.
+**One file holds everything. Anyone may have it.** Eve can read it, copy it, keep every old version of it: it
+tells her nothing useful. What matters is only the **keyslots**, and you decide which ones exist and how and when each
+can be used.
 
-She needs one more thing that is not in the files: a passphrase you typed, a hardware key you hold, or this
-machine's TPM. The design goal is that *the file alone is worthless*, and that nothing in it ages into
-something useful (see [Post-quantum](post-quantum.md)).
+## Anatomy
+
+A luggage is one SQLite file. It has four kinds of content:
 
 ```mermaid
-flowchart LR
-  subgraph rest["At rest (Eve can have all of this)"]
-    F1["vault.lug"]
-    F2["backups, cloud copies"]
-    F3["old versions"]
-  end
-  subgraph keys["Never in the files"]
-    P["passphrase<br/>(in your head)"]
-    H["FIDO2 key<br/>(in your hand)"]
-    T["TPM<br/>(in this machine)"]
-  end
-  rest -. "useless alone" .-> X["secrets and files"]
-  keys == "any ONE opens" ==> X
+flowchart TB
+  F["vault.lug: one SQLite file"]
+  F --> C["① open configuration<br/>format · key-derivation settings · salt · public identity<br/><i>readable, on purpose</i>"]
+  F --> K["② keyslots<br/>one entry per way in<br/><i>shape readable, contents not</i>"]
+  F --> I["③ index<br/><i>encrypted</i>"]
+  F --> D["④ chunks at random positions<br/>secrets · file tree · file blocks · decoys<br/><i>encrypted</i>"]
+  W["a passphrase, a key, or the TPM"] -- "any ONE" --> K
+  K -- "unwraps" --> M(["master key"])
+  M -- "decrypts" --> I
+  I -- "says where" --> D
   classDef acc fill:#5a2000,stroke:#ff5500,stroke-width:2px;
-  class X acc;
+  class M acc;
 ```
 
-## What Eve sees in a file
+| Part | What is in it | Readable without a key? |
+|---|---|---|
+| ① **Open configuration** | format version, the key-derivation settings and salt, the public identity key (`luggage_id`) | **yes**, on purpose: it is needed to start |
+| ② **Keyslots** | one entry per way in: the master key, wrapped by what that way in provides, and a small encrypted label (type, device, host, date), padded so every kind looks alike | the entry's shape, yes; the key and the label, **no** |
+| ③ **Index** | which random position holds which item | **no** |
+| ④ **Chunks** | the secrets, the file tree, the file contents (in ~4 KiB blocks) and **decoys**, each at a random 64-bit position that changes on every write | **no** |
+
+All content is AES-256-GCM under one random **master key**; each block is bound to its own identity, so rows cannot be
+swapped or moved unnoticed. Details: [File format](format.md), [Keyslots and the master key](keyslots.md),
+[Cryptography](crypto.md).
+
+## Keyslots: what you configure
+
+The master key never changes. Each keyslot holds a copy of it that only its own factor can unwrap, and **any one** opens
+the luggage. You choose the factors, and for each one how and when it works:
+
+| Keyslot | What opens it | How and when |
+|---|---|---|
+| [Passphrase](../using/passphrase.md) | what you know | anywhere, any time; every guess costs one Argon2id run (2 GiB, 4 lanes) |
+| [FIDO2 key](../using/fido2.md) | a key you hold | only while it is plugged in and touched, with or without its PIN |
+| [TPM](../using/tpm.md) | this machine | on that machine only, and only while its boot state is as when you enrolled it |
+
+Adding or removing one is instant: nothing is re-encrypted. Removing one stops it opening the luggage; it does not undo
+anything that a key already extracted.
+
+## What Eve sees
 
 | She can see | She cannot see |
 |---|---|
-| it is a SQLite file with one `token_store` table | how many secrets, their names or contents |
-| its total size | the file tree: names, folders, sizes |
-| the format version, the KDF and its cost, the salt | how many keyslots, or of what **type** |
-| `luggage_id`, an ML-DSA-87 **public** key | which rows a given write touched, or whether it was a real write |
-| that most rows are ~4 KiB blocks | which blocks are real and which are decoys |
+| it is a SQLite file with one table, `token_store` | how many secrets there are, their names or contents |
+| its total size, and that most rows are ~4 KiB blocks | the file tree: names, folders, sizes |
+| the format version, the key-derivation cost and salt | how many keyslots there are, or of what **type** |
+| the public identity key | which blocks are real and which are decoys, or which rows a write really touched |
 
-All content is AES-256-GCM, each block bound to its own identity, so rows cannot be swapped or moved unnoticed.
+Copies of one file taken at different times show **which rows changed** between them (real ones and decoys alike), and
+how the number of rows moved. What is *in* the rows stays closed. What has been deleted is gone from the current file,
+but any older copy still holds it, for whoever has the master key ([Deleting](format.md#deleting)).
 
-Someone who has **several copies of one file taken at different times** learns more than from one: which rows changed
-between them (real ones and decoys alike), that rows which stayed put are probably file content, and how the number of
-rows moved. It drops when much is deleted, or a long secret becomes a short one
-(see [Deleting](format.md#deleting)). What is *in* the rows stays closed to her. What has been deleted is gone from
-the current file, but any older copy still holds it, for whoever has the master key.
-
-??? note "One honest caveat"
-    A keyslot's public key-derivation parameters must be readable to be used, so their *shape* can hint at the likely
+??? note "One caveat"
+    A passphrase keyslot's key-derivation parameters must be readable to be used, so their *shape* can hint at the likely
     factor category. The explicit type tag is encrypted and padded away; the shape is what remains.
 
 ## What she can try
 
 | Attack with only the files | Outcome |
 |---|---|
-| Brute-force the passphrase offline | Each guess costs one **Argon2id** run: 2 GiB memory, 4 lanes. Your passphrase entropy is the only variable. |
-| Use the FIDO2 or TPM slot | Not possible from a copy: the secret lives in the device. |
-| Read secrets from a stolen copy of a *synced* vault | Same as above. Hardware slots are bound to hardware that stays behind. |
-| Quantum computer, now or later | No public-key cryptography protects confidentiality; see [Post-quantum](post-quantum.md). |
+| Brute-force a passphrase offline | one Argon2id run per guess (2 GiB, 4 lanes): the passphrase's own strength is the only variable |
+| Use the FIDO2 or TPM keyslot | not possible from a copy: the secret is in the device |
+| Quantum computer, now or later | no public-key cryptography protects confidentiality: see [Post-quantum](post-quantum.md) |
 
-So **the strength of a Luggage at rest is the strength of the weakest passphrase-type keyslot you keep**.
-The built-in passphrase meter shows an estimated bit count and a ballpark time-to-crack against this exact Argon2id
-cost, halved for a quantum attacker.
+**The strength of a luggage at rest is the strength of the weakest passphrase keyslot you keep.** The built-in
+strength bar estimates it against this exact derivation cost.
 
-## What is *not* covered
+## What is not covered
 
-Eve with your **unlocked session or memory**, a keylogger, or your **logged-in user on a machine with a TPM slot**
-is a different problem. In particular, **an open Luggage allows key changes without re-authentication**: at your
-unlocked session she can add her own keyslot, remove yours or change the passphrase, and is not asked for the
-passphrase or your key again. So is someone who can **write** to the file: they cannot read it or forge a working keyslot,
-but they can delete it or roll it back (detected, not prevented: see [Rollback](rollback.md)). The list is in
-[Limits](limits.md).
+- **An open luggage.** Your unlocked session, its memory, a keylogger, or your user on a machine with a TPM slot, can
+  read everything and **change keys without re-authentication**: add a keyslot of their own, remove yours, change the
+  passphrase.
+- **Write access to the file.** Someone who can write it cannot read it or forge a working keyslot, but can delete it or
+  roll it back to an older valid copy. That is detected only on a machine that has seen the newer one, and only when it
+  is opened: see [Rollback](rollback.md).
+
+The whole list is in [Limits](limits.md).
 
 ## In this section
 

@@ -4,6 +4,45 @@ A secret is a **name** and a piece of **text**; the usual shape is `key: value` 
 Names can contain spaces; a `/` in a name is only a convention for grouping (`secret ls` lines them up).
 The `[n]` index can be used instead of the name anywhere a name is accepted.
 
+A secret is stored encrypted and read back only when you ask: listing shows names, never values.
+
+## Keep a secret, find it, show it
+
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-cli" markdown>
+
+Open the luggage, write the secret in the editor (`Ctrl+S` saves; the line shows the keys pressed), list by pattern, and
+read it back.
+
+```cl-example
+@fresh
+! cl create vault.lug
+$ cl open vault.lug
+^ secret set example.org
+^| user: me@example.org{enter}pass: correct-horse-1{enter}{ctrl+s}
+^ secret ls *.org
+^ quit
+$ cl secret cat vault.lug example.org
+```
+
+</div>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+**New secret** asks for a name and opens an editor; **Save** stores it. Search by name in the list, select the secret and
+press **Show** to read it. The `user:` and `pass:` lines can be copied in one click.
+
+::gui-shot gui-secret-edit.png::
+
+::gui-shot gui-secret-show.png::
+
+</div>
+
+</div>
+
 ## Command group `secret`
 
 ```cl-example
@@ -84,7 +123,7 @@ $ cl secret qr -h
 ### export
 
 Writes all secrets (or just `--secret`) to an **unencrypted** CSV; see
-[Export and import](export.md) for the format.
+[Passphrase and export](own-your-data.md#take-your-data-out) for the format.
 
 ```cl-example
 $ cl secret export -h

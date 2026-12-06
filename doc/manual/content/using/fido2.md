@@ -1,5 +1,15 @@
 # Hardware key (FIDO2)
 
+## What it is for
+
+A hardware key is a way in that needs **you, physically**: it opens the luggage only while it is plugged in and touched
+(and, if you choose, only with its PIN). Nothing that opens the luggage is kept on the computer, so a copy of the file
+and a copy of the disk are still useless. That suits a **login you do once and on purpose**: sit down, plug in, touch,
+open, done. It does not suit something that must start by itself: use [the TPM](tpm.md) for that.
+
+It is also a good way to carry a strong key without remembering it. Because one key can be enrolled into many
+luggages, losing or resetting it affects all of them at once: always keep a [passphrase](passphrase.md) as well.
+
 !!! success "Works on real hardware"
     Enrolment and unlock are tested on a real YubiKey, as well as against the software authenticator in the
     test suite. Still keep another way in: a lost or reset key takes its slots with it.
@@ -7,6 +17,12 @@
 A FIDO2 key (YubiKey or similar) can be enrolled **alongside** your passphrase. It is used purely as a
 non-extractable PRF through the `hmac-secret` extension: the same touch that unlocks a LUKS disk with
 `systemd-cryptenroll --fido2-device` derives cryptoluggage's key-encryption key, per Luggage.
+
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-cli" markdown>
 
 ```text
 $ cl key add vault.lug --fido2-nopin
@@ -23,6 +39,30 @@ TRUST
 > TRUST
 Enrolled keyslot 9c4e1a. It can now open this Luggage on its own.
 ```
+
+</div>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+Open the **Keyslots** tab, press **Add keyslot** and choose **FIDO2 key (touch + PIN)** (or touch only). Read the
+warning, **Confirm**, touch the key when it asks, and type its PIN.
+
+::gui-shot gui-fido-warning.png::
+
+::gui-shot gui-fido-pin.png::
+
+::gui-shot gui-fido-added.png::
+
+To open with it, choose it on the unlock screen, touch the key and give the PIN.
+
+::gui-shot gui-fido-unlock.png::
+
+::gui-shot gui-fido-unlock-pin.png::
+
+</div>
+
+</div>
+
 
 | Fact | Consequence |
 |---|---|

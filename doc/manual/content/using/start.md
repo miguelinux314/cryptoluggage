@@ -4,6 +4,46 @@ A Luggage is one `.lug` file. These commands live in the `luggage` group; `creat
 available at the top level (`cl create` is `cl luggage create`). The rest of the group
 (`upgrade`, `compact`, `check`, `backup`) is in [Maintenance](maintenance.md).
 
+Everything in a luggage is **encrypted at rest, always**. When you open one, what you read is decrypted **only in
+memory**: nothing is written out unless you choose to extract it.
+
+## Make one, then open it
+
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-cli" markdown>
+
+`cl create` asks for a passphrase twice (with a strength bar) and writes the file. It is closed again at once: `cl open`
+then checks that the passphrase you just set really works and lands you in the [interactive shell](shell.md).
+`cl info` shows what the file reveals to anyone, **without a passphrase**.
+
+```cl-example
+@fresh
+@boxes
+@show-passphrase
+$ cl create vault.lug
+$ cl info vault.lug --quiet
+```
+
+</div>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+Press **Create luggage**, give the folder and the name, choose **Passphrase** and type it twice. The luggage is made and
+closed again; open it once, with that passphrase, to prove that it works.
+
+::gui-shot gui-create-form.png::
+
+::gui-shot gui-create-done.png::
+
+::gui-shot gui-create-unlock.png::
+
+</div>
+
+</div>
+
 ## Command group `luggage`
 
 ```cl-example

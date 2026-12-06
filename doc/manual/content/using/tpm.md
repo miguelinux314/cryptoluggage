@@ -1,5 +1,15 @@
 # TPM
 
+## What it is for
+
+The TPM is a way in that needs **this machine, as it is booted**: nothing is typed, nobody has to be there. It is made
+for **programs that start by themselves**: a service, a scheduled job, a CI runner, a script that opens a luggage at
+login. If the machine's boot state changes in the way you bound the keyslot to, it stops opening and a person must
+re-enrol it with another way in, which is the point.
+
+The cost is that anyone who can run commands as your user on that machine can open the luggage too: the machine is the
+guard. For a login where a person must be present each time, use [a hardware key](fido2.md) instead.
+
 On Linux a Luggage can unlock with **this machine's TPM**: nothing typed, as long as the TPM (or its broker) is reachable.
 
 !!! info "Status"
@@ -66,9 +76,37 @@ the `tpm2-tools` package yourself. `cl tpm info` says "not installed" when they 
 
 ## Enrol
 
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-cli" markdown>
+
 ```text
 $ cl key add vault.lug --tpm-machine
 ```
+
+</div>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+Open the **Keyslots** tab, press **Add keyslot** and choose a **TPM** kind. Read the warning and **Confirm**. From then
+on the luggage opens by itself on this machine: lock it and open it again, and it asks for nothing.
+
+::gui-shot gui-tpm-kinds.png::
+
+::gui-shot gui-tpm-warning.png::
+
+::gui-shot gui-tpm-added.png::
+
+::gui-shot gui-tpm-reopen.png::
+
+::gui-shot gui-tpm-opened.png::
+
+</div>
+
+</div>
+
 
 | Mode | Bound to | Lapses on | Confirm |
 |---|---|---|---|

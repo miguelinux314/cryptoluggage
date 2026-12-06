@@ -12,7 +12,7 @@ hide:
 Encrypted secrets and files in discrete and discreet `.lug` files.
 { .cl-tagline }
 
-- One (encrypted) file per luggage, [CLI](#){ data-cl-mode=cli } and [GUI](#){ data-cl-mode=gui } clients.
+- **One (encrypted) file** per luggage, [CLI](#){ data-cl-mode=cli } and [GUI](#){ data-cl-mode=gui } clients.
 
 - **Post-GPU and post-quantum** crypto choices: see the [security model](security/index.md).
 
@@ -32,7 +32,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 <div class="cl-view cl-view-intro" markdown>
 <figure class="cl-intro">
-<img src="assets/gui/gui-hero-open.png" alt="The GUI, ready to open or create a luggage" width="553" height="856">
 <img src="assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected: its name, size and buttons" width="756" height="856">
 </figure>
 </div>

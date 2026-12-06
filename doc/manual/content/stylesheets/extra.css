@@ -112,7 +112,7 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-hero ul ul { margin: .1em 0; }
 .cl-hero .cl-tagline { margin: .4rem auto .8rem; max-width: none; text-wrap: balance; }
 @media screen and (min-width: 1620px) {
-  .md-content__inner:has(.cl-hero) { grid-template-columns: 560px minmax(0, 1fr); column-gap: 36px; }
+  .md-content__inner:has(.cl-hero) { grid-template-columns: 680px minmax(0, 1fr); column-gap: 36px; }
   .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }
 }
 
@@ -259,3 +259,8 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-typeset .cl-intro { display: flex; width: 100%; gap: 18px; align-items: flex-start; margin: 0; }
 .cl-intro img { flex: 0 1 auto; min-width: 0; max-width: 100%; height: auto; border-radius: 6px; }
 .cl-view-anatomy .cl-diagram-inline { margin-top: 0; }
+
+/* The left column of the front page never splits a line (it has the room when the two columns are side by side). */
+@media screen and (min-width: 1620px) {
+  .cl-hero .cl-tagline, .cl-hero li { white-space: nowrap; text-wrap: nowrap; }
+}

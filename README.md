@@ -30,7 +30,7 @@
 
 **Encrypted secrets and files in discrete and discreet `.lug` files.**
 
-- One (encrypted) file per luggage, command-line (`cl`) and graphical (`cl gui`) clients.
+- **One (encrypted) file** per luggage, command-line (`cl`) and graphical (`cl gui`) clients.
 - **Post-GPU and post-quantum** crypto choices: see the [security model](https://miguelinux314.github.io/cryptoluggage/security/).
 - **Configurable key slots**: you choose [how to unlock](https://miguelinux314.github.io/cryptoluggage/using/keyslots/).
     - Passphrases.
@@ -43,7 +43,6 @@
 </p>
 
 <p align="center">
-  <img src="doc/manual/content/assets/gui/gui-hero-open.png" alt="The GUI, ready to open or create a luggage" height="430">
   <img src="doc/manual/content/assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected" height="430">
 </p>
 

@@ -36,7 +36,7 @@
     - Passphrases.
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
-- **[Developer and agent ready](https://miguelinux314.github.io/cryptoluggage/using/agents/)**: [embed in your projects](https://miguelinux314.github.io/cryptoluggage/using/agents/projects/) and workflows.
+- **Developer and agent ready**: [embed in your projects](https://miguelinux314.github.io/cryptoluggage/using/agents/projects/) and workflows.
 
 <p align="center">
   <a href="https://miguelinux314.github.io/cryptoluggage/#walkthrough"><b>Walkthrough</b></a> &nbsp;·&nbsp; <a href="https://miguelinux314.github.io/cryptoluggage/#anatomy"><b>Anatomy</b></a> &nbsp;·&nbsp; <a href="https://miguelinux314.github.io/cryptoluggage/"><b>Manual</b></a>

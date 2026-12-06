@@ -225,7 +225,7 @@ def anatomy() -> str:
     bx0, bw = 502, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
     shift = 70
-    W, H = tx + 360 + shift, 895
+    W, H = tx + 270 + shift, 895
     s = Svg(W, H, "anatomy")
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
@@ -246,7 +246,7 @@ def anatomy() -> str:
     s.text(bx0 + 100, 95, "salt · key-derivation cost · version", size=10, fill=DIM, anchor="start")
     s.end()
     # ② row 0: the keyslots, inside the file
-    s.box(bx0 + 12, 118, bw - 24, 306, stroke=ACC_DIM, fill="#1f1812", r=8, width=1.6)
+    s.box(bx0 + 12, 118, bw - 24, 306, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 138, "id 0", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 100, 138, "keyslots: one per way in", size=12.5, anchor="start", weight=700)
     for i, y in enumerate(ys, 1):
@@ -258,7 +258,7 @@ def anatomy() -> str:
         s.end()
     # ③ row 1: the central index
     s.go("security/format.md", "File format")
-    s.box(bx0 + 12, 436, bw - 24, 48, stroke=ACC_DIM, fill="#1f1812", r=8, width=1.6)
+    s.box(bx0 + 12, 436, bw - 24, 48, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.6)
     s.lock(bx0 + 32, 457)
     s.text(bx0 + 52, 456, "id 1", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 112, 456, "central index", size=12.5, anchor="start", weight=700)
@@ -273,34 +273,34 @@ def anatomy() -> str:
     cy = [544 + k * 44 for k in range(len(chunk))]
     for (rid, data, kind), y in zip(chunk, cy):
         s.go("security/format.md", "File format")
-        s.box(bx0 + 12, y - 18, bw - 24, 36, stroke=ACC_DIM, fill="#1f1812", dash="3 3", r=7, width=1.4)
+        s.box(bx0 + 12, y - 18, bw - 24, 36, stroke=ACC_DIM, fill="#2a1a10", dash="3 3", r=7, width=1.4)
         s.lock(bx0 + 32, y - 3)
         s.text(bx0 + 52, y + 4, "id " + rid, size=11, anchor="start", mono=True, weight=700)
-        s.text(bx0 + 178, y + 4, data, size=9.5, fill="#7a6a5a", anchor="start", mono=True)
+        s.text(bx0 + 178, y + 4, data if kind else "decoy", size=9.5, fill="#7a6a5a", anchor="start", mono=True)
         s.end()
     s.text(bx0 + bw / 2, 858, "⋮", size=16, fill=DIM)
 
     # braces and descriptions
     groups = ((58, 106, "① Open configuration", "PLAIN, on purpose", None,
-               ("Needed to start: the format version,", "the key-derivation settings and the salt."), "security/format.md"),
+               ("Format version, key-derivation", "settings and the salt."), "security/format.md"),
               (118, 424, "② Keyslots", "AES-256-GCM", "AE",
-               ("One per way in. Each holds the master key,", "wrapped by what that way in provides.", "Unlocking tries every slot: any one is enough."),
+               ("One per way in, each holding the", "master key wrapped by that way.", "Any one slot is enough."),
                "security/keyslots.md"),
               (436, 484, "③ Central index", "AES-256-GCM", "AE",
-               ("Which random id holds which item, and which", "ids are decoys. Rewritten whole on every write."),
+               ("Which random id holds which", "item, and which are decoys.", "Rewritten whole on every write."),
                "security/format.md"),
               (526, 810, "④ Chunks", "AES-256-GCM", "AE",
-               ("Secrets, the file tree, file contents and decoys.", "Ids are random and change when an item is written.",
-                "Each block is bound to its own id, so rows cannot", "be swapped unnoticed. Real and decoy rows look alike."),
+               ("Secrets, file tree, file contents", "and decoys. Ids are random and", "change when an item is written.",
+                "Each row is bound to its own id,", "so rows cannot be swapped.", "Real and decoy rows look alike."),
                "security/privacy.md"))
     for y0, y1, title, algo, code, lines, page in groups:
         brace(s, bx0 + bw + 22, y0, y1)
         ym = (y0 + y1) / 2
-        top = ym - 14 - 8 * len(lines)
-        s.go(page, title.split(" ", 1)[1]); s.text(tx, top, title, size=13.5, anchor="start", weight=700); s.end()
+        top = ym - 18 - 9 * len(lines)
+        s.go(page, title.split(" ", 1)[1]); s.text(tx, top, title, size=14, anchor="start", weight=700); s.end()
         pill(s, tx, top + 24, algo, code, color=ACC if code else "#9a9a9a")
         for n, line in enumerate(lines):
-            s.text(tx, top + 58 + 15 * n, line, size=10.5, fill=DIM, anchor="start")
+            s.text(tx, top + 58 + 18 * n, line, size=12, fill=DIM, anchor="start")
 
     # LEFT. What you have, and how it unlocks a keyslot
     s.go("using/passphrase.md", "Passphrase"); s.human(60, ys[0]); s.text(60, ys[0] + 46, "passphrase", size=12, fill=DIM); s.end()

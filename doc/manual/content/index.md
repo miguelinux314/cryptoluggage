@@ -21,7 +21,7 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
 
-- **[Developer and agent ready](using/agents/index.md)**: [embed in your projects](using/agents/projects.md) and workflows.
+- **Developer and agent ready**: [embed in your projects](using/agents/projects.md) and workflows.
 
 <div class="cl-views" role="group" aria-label="What to show on the right" markdown>
 [GUI](#gui){ data-cl-view=gui role=button }

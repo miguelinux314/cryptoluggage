@@ -34,7 +34,7 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
 <div class="cl-view cl-view-gui" markdown>
 <figure class="cl-intro">
-<img src="assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected: its name, size and buttons" width="756" height="856">
+<img src="assets/gui/gui-hero-secret.png" alt="The GUI with a secret selected: its name, size and buttons" width="734" height="834">
 </figure>
 </div>
 

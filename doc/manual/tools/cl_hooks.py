@@ -154,7 +154,6 @@ def _gui_marks(docs_dir: Path) -> dict:
 
 
 ARROW = 56      # length of the arrow, in CSS pixels (its width is half of that)
-SHOT_ZOOM = 0.93  # every picture is shown at this fraction of its size: the same zoom for all, so the GUI's text is equally big
 GUTTER = 52     # free space to the right of every GUI picture, where the arrows stand (extra.css: .cl-shot-frame)
 
 
@@ -187,7 +186,7 @@ def _gui_shot_html(name: str, marks: dict, base: str) -> str:
     return (f'<figure class="cl-shot"><figcaption class="cl-shot-title">{title}</figcaption>'
             f'<a class="cl-shot-link" href="{src}" target="_blank" rel="noopener" title="Open the picture alone">'
             f'<span class="cl-shot-frame"><img src="{src}" alt="The GUI: {title}" width="{shot["width"]}" '
-            f'height="{shot["height"]}" style="width:{round(shot["width"] * SHOT_ZOOM)}px" loading="lazy">{arrow}</span></a></figure>')
+            f'height="{shot["height"]}" style="width:calc({shot["width"]}px * var(--cl-zoom, 1))" loading="lazy">{arrow}</span></a></figure>')
 
 
 # ----------------------------------------------------------------------------- sandbox

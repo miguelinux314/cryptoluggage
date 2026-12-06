@@ -77,7 +77,7 @@ async function connect() {
     await ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(), 1`);
     await sleep(500);
     const r = await rect(`document.querySelector('.logoframe')`);
-    const pad = 12;
+    const pad = 1;
     const clip = { x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), width: r.width + 2 * pad, height: r.height + 2 * pad, scale: 1 };
     let target = null;
     if (press) {

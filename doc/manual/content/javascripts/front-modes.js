@@ -13,6 +13,16 @@
     }
   }
 
+  // One zoom for every picture of the GUI on the front page, so that the GUI's text is equally big in all of them, chosen so
+  // that the tallest first picture (889 px at full size) fits the scrolling column with its sentence above it.
+  function zoom() {
+    if (!document.querySelector(".cl-hero")) return;
+    var k = Math.max(0.4, Math.min(1, (window.innerHeight - 316) / 889));
+    root.style.setProperty("--cl-zoom", k.toFixed(3));
+  }
+  zoom();
+  window.addEventListener("resize", zoom);
+
   var saved = null;
   try { saved = window.localStorage.getItem(KEY); } catch (e) { /* private window: no memory */ }
   show(saved === "gui" ? "gui" : "cli");

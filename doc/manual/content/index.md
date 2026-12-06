@@ -12,6 +12,8 @@ hide:
 Encrypted secrets and files in discrete and discreet `.lug` files.
 { .cl-tagline }
 
+- One (encrypted) file per luggage, [CLI](#){ data-cl-mode=cli } and [GUI](#){ data-cl-mode=gui } clients.
+
 - **Post-GPU and post-quantion** crypto choices: see [security model](security/index.md).
 
 - **Configurable key slots**: you choose how to unlock.
@@ -25,6 +27,11 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 === "0. Install cl"
 
     Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
+
+    <div class="cl-gui-only" markdown>
+    Installing is done from the command line for now. The GUI is not a separate install: it is part of the same package
+    and starts with `cl gui` (a tray icon and a background service are optional: `cl tray install`).
+    </div>
 
     ```cl-example
     @recorded pip-install
@@ -40,6 +47,12 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
     [Create](using/shell.md) the encrypted luggage file. It can be stored anywhere.
 
+    ::cl-switch::
+
+    <div class="cl-panes" markdown>
+
+    <div class="cl-pane cl-pane-cli" markdown>
+
     ```cl-example
     @fresh
     @boxes
@@ -47,9 +60,29 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     $ cl create vault.lug
     ```
 
+    </div>
+
+    <div class="cl-pane cl-pane-gui" markdown>
+
+    ::gui-shot gui-create-form.png::
+
+    ::gui-shot gui-create-done.png::
+
+    ::gui-shot gui-create-unlock.png::
+
+    </div>
+
+    </div>
+
 === "2. Keep secrets"
 
     [Store secrets](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
+
+    ::cl-switch::
+
+    <div class="cl-panes" markdown>
+
+    <div class="cl-pane cl-pane-cli" markdown>
 
     ```cl-example
     $ cl open vault.lug
@@ -60,9 +93,27 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     $ cl secret cat vault.lug example.org
     ```
 
+    </div>
+
+    <div class="cl-pane cl-pane-gui" markdown>
+
+    ::gui-shot gui-secret-edit.png::
+
+    ::gui-shot gui-secret-show.png::
+
+    </div>
+
+    </div>
+
 === "3. Hide files"
 
     [Store files](using/files.md) (including documents and images) in the luggage, then [view and manage](using/files.md) them.
+
+    ::cl-switch::
+
+    <div class="cl-panes" markdown>
+
+    <div class="cl-pane cl-pane-cli" markdown>
 
     ```cl-example
     ! echo "meeting notes" > notes.txt
@@ -79,17 +130,61 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     ^ quit
     ```
 
+    </div>
+
+    <div class="cl-pane cl-pane-gui" markdown>
+
+    ::gui-shot gui-files-import.png::
+
+    ::gui-shot gui-files-display.png::
+
+    ::gui-shot gui-files-delete.png::
+
+    </div>
+
+    </div>
+
 === "4. TPM unlock"
 
     [Bind](using/tpm.md#enrol) a key to this machine's [TPM](security/keyslots.md) (machine, OS and session). Open without a passphrase.
+
+    ::cl-switch::
+
+    <div class="cl-panes" markdown>
+
+    <div class="cl-pane cl-pane-cli" markdown>
 
     ```cl-example
     @recorded tpm-demo
     ```
 
+    </div>
+
+    <div class="cl-pane cl-pane-gui" markdown>
+
+    ::gui-shot gui-tpm-kinds.png::
+
+    ::gui-shot gui-tpm-warning.png::
+
+    ::gui-shot gui-tpm-added.png::
+
+    ::gui-shot gui-tpm-reopen.png::
+
+    ::gui-shot gui-tpm-opened.png::
+
+    </div>
+
+    </div>
+
 === "5. Hardware key"
 
     [Enrol a FIDO2 hardware key](using/fido2.md), then open the luggage with a touch and the key's PIN instead of a passphrase.
+
+    ::cl-switch::
+
+    <div class="cl-panes" markdown>
+
+    <div class="cl-pane cl-pane-cli" markdown>
 
     ```cl-example
     @fido2
@@ -97,3 +192,21 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
     > TRUST
     $ cl secret cat vault.lug example.org
     ```
+
+    </div>
+
+    <div class="cl-pane cl-pane-gui" markdown>
+
+    ::gui-shot gui-fido-warning.png::
+
+    ::gui-shot gui-fido-pin.png::
+
+    ::gui-shot gui-fido-added.png::
+
+    ::gui-shot gui-fido-unlock.png::
+
+    ::gui-shot gui-fido-unlock-pin.png::
+
+    </div>
+
+    </div>

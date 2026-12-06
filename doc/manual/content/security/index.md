@@ -1,5 +1,11 @@
 # Security model
 
+!!! warning "Not covered: an open session, or write access"
+    While a Luggage is **open**, whoever uses your session (or memory, a keylogger, or your user on a machine with a
+    TPM slot) can add or remove keyslots and change the passphrase **without being asked again**. Whoever can **write**
+    the file can delete it or roll it back (detected, not prevented). Details [below](#what-is-not-covered) and in
+    [Limits](limits.md).
+
 ## The horizon
 
 !!! success "What this is built for"

@@ -35,6 +35,12 @@ $ cl key list demo.lug
     ``@clean-env`` runs the commands without this checkout on PYTHONPATH and without the `cl` shim (for a real install).
     ``@boxes`` keeps the System/Luggage info boxes the CLI prints (the logo is still cut). ``@full`` keeps the logo and the automatic info boxes that are otherwise cut.
 
+``::cl-switch::``
+    on a line of its own: the CLI | GUI buttons of a front-page stage (see javascripts/front-modes.js).
+``::gui-shot NAME.png::``
+    on a line of its own: the GUI picture NAME with the manual's own highlights over it (numbered dashed boxes and a
+    legend; where they go is in content/assets/gui/gui-marks.json, written with the pictures by tools/gui/shots.py).
+
 The copy button of a command block copies the commands only: the typed lines without the ``$`` prompt, one per line,
 never the output (the theme copies a ``data-copy`` attribute of an enclosing element instead of the text). A
 ``cl-example`` knows its commands; any other highlighted block (``console``, ``text``, plain) gives its lines that
@@ -107,6 +113,57 @@ def _logo_html(extra_class: str = "") -> str:
 def _protect_blank(text: str) -> str:
     """Python-Markdown ends an HTML block at a blank line: make every line non-blank."""
     return "\n".join(line if line.strip() else "&#32;" for line in text.split("\n"))
+
+
+# ----------------------------------------------------------------------------- CLI / GUI switch and GUI pictures
+
+SWITCH_RE = re.compile(r"^(?P<indent>[ \t]*)::cl-switch::[ \t]*$", re.MULTILINE)
+SHOT_RE = re.compile(r"^(?P<indent>[ \t]*)::gui-shot (?P<name>[A-Za-z0-9_.-]+)::[ \t]*$", re.MULTILINE)
+GUI_ASSETS = Path("assets") / "gui"
+
+
+def _neutralise(text: str) -> str:
+    """`text` escaped for HTML that Markdown must leave alone (it still looks inside raw HTML in indented content)."""
+    text = _html.escape(text, quote=True)
+    for ch in "*_`[]\\":
+        text = text.replace(ch, f"&#{ord(ch)};")
+    return text
+
+
+def _switch_html() -> str:
+    """The CLI | GUI buttons of a stage: pressing one shows that kind of example in every stage (front-modes.js)."""
+    return ('<div class="cl-switch" role="group" aria-label="Show the command line or the graphical interface">'
+            '<a href="#" role="button" data-cl-mode="cli">CLI</a><a href="#" role="button" data-cl-mode="gui">GUI</a></div>')
+
+
+def _gui_marks(docs_dir: Path) -> dict:
+    try:
+        return json.loads((docs_dir / GUI_ASSETS / "gui-marks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _gui_shot_html(name: str, marks: dict, base: str) -> str:
+    """A GUI picture with the manual's own highlights drawn over it. The picture is the GUI's, untouched; the numbered
+    dashed boxes are an overlay of this page, in a colour the GUI does not use, and the legend says what each one is."""
+    shot = marks.get(name)
+    if shot is None:
+        raise PluginError(f"::gui-shot {name}::: no such picture in {GUI_ASSETS / 'gui-marks.json'} "
+                          "(run doc/manual/tools/gui/shots.py)")
+    src = f"{base}{GUI_ASSETS.as_posix()}/{name}"
+    boxes, items = [], []
+    for number, mark in enumerate(shot["marks"], 1):
+        pad = 4     # the box is a little larger than the thing it points at
+        style = (f"left:calc({mark['x'] * 100:.3f}% - {pad}px);top:calc({mark['y'] * 100:.3f}% - {pad}px);"
+                 f"width:calc({mark['w'] * 100:.3f}% + {2 * pad}px);height:calc({mark['h'] * 100:.3f}% + {2 * pad}px)")
+        boxes.append(f'<span class="cl-mark" style="{style}"><b>{number}</b></span>')
+        items.append(f"<li>{_neutralise(mark['label'])}</li>")
+    title = _neutralise(shot.get("title", ""))
+    legend = f'<ol class="cl-shot-legend">{"".join(items)}</ol>' if items else ""
+    return (f'<figure class="cl-shot"><figcaption class="cl-shot-title">{title}</figcaption>'
+            f'<a class="cl-shot-link" href="{src}" target="_blank" rel="noopener" title="Open the picture alone">'
+            f'<span class="cl-shot-frame"><img src="{src}" alt="The GUI: {title}" width="{shot["width"]}" '
+            f'height="{shot["height"]}" loading="lazy">{"".join(boxes)}</span></a>{legend}</figure>')
 
 
 # ----------------------------------------------------------------------------- sandbox
@@ -532,6 +589,12 @@ def on_config(config):
 
 def on_page_markdown(markdown: str, page, config, files):
     markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(), m.group("indent")), markdown)
+    markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
+    if SHOT_RE.search(markdown):
+        marks = _gui_marks(Path(config["docs_dir"]))
+        src = Path(page.file.src_path)
+        base = "../" * (len(src.parent.parts) + (0 if src.name == "index.md" else 1))     # directory URLs
+        markdown = SHOT_RE.sub(lambda m: m.group("indent") + _gui_shot_html(m.group("name"), marks, base), markdown)
     page_key, matches, blocks, keys = _plan(page.file.src_path, markdown)
     if not matches:
         return markdown

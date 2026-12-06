@@ -28,6 +28,27 @@ SECRET_PROMPT_RE = re.compile(r"(passphrase|password|PIN|Repeat it|code)[^\[\]?]
 NEW_PROMPT_RE = re.compile(r"\bnew\b|Repeat it", re.IGNORECASE)
 # A prompt that wants a typed word or a yes/no: answered from the block's "> ..." lines, in order
 EDITOR_KEYS = {"enter": "\r", "tab": "\t", "ctrl+s": "\x13", "ctrl+g": "\x07", "ctrl+c": "\x03"}
+# Keys typed into a full-screen editor leave no trace on the final screen: a note under the command that opened it says what
+# was pressed (the text as typed, Enter as a symbol, the Ctrl combinations as keys).
+KEY_LABELS = {"enter": "⏎", "tab": "⇥"}
+KEY_NOTE_LABEL = "\x1b[38;2;150;150;150m  keys:\x1b[0m"
+_KEY_STYLE = "\x1b[1;38;2;120;190;255m"
+_KEY_DIM = "\x1b[38;2;150;150;150m"
+
+
+def key_note(keys: str) -> str:
+    """`keys` ("text{enter}{ctrl+s}") as the styled line shown under the command that opened the editor."""
+    parts = []
+    for piece in re.split(r"(\{[a-z+]+\})", keys):
+        name = piece[1:-1] if piece.startswith("{") and piece.endswith("}") else None
+        if name is not None:
+            parts.append(f"{_KEY_DIM}{KEY_LABELS[name]}\x1b[0m" if name in KEY_LABELS
+                         else f"{_KEY_STYLE}[Ctrl+{name.split('+', 1)[1].upper()}]\x1b[0m")
+        elif piece:
+            parts.append(f"{INPUT_STYLE}{piece}\x1b[0m")
+    return " ".join(parts)
+
+
 EDITOR_KEYS_RE = re.compile(r"\{(" + "|".join(re.escape(k) for k in EDITOR_KEYS) + r")\}")
 TYPED_PROMPT_RE = re.compile(r"^>\s*$|\[y/N\]:\s*$|\[Y/n\]:\s*$|Type \S+ to confirm:\s*$")
 
@@ -171,6 +192,8 @@ def run(argv: list[str], cwd: Path, env: dict, passphrase: str, answers: list[st
             at_prompt = shown.endswith((":", "◑")) and not SECRET_PROMPT_RE.search(shown)
             if script and idle >= 0.8 and script[0].startswith("\x01"):    # keys for an editor: any idle screen
                 keys = script.pop(0)[1:]
+                note_row = (typed_at[-1][0] if typed_at else screen.cursor.y) + 1       # under the command that opened it
+                insertions.append((note_row, KEY_NOTE_LABEL, key_note(keys), ""))
                 typed_at.append((screen.cursor.y, screen.cursor.x, re.sub(r"\{[a-z+]+\}", "", keys)))
                 typed.append(keys)
                 os.write(fd, EDITOR_KEYS_RE.sub(lambda m: EDITOR_KEYS[m.group(1)], keys).encode())

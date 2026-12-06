@@ -208,24 +208,20 @@ def pillc(s, cx, cy, code):
     return w
 
 
-def mux(s, x_long, x_short, y_mid, y_top, y_bottom, half=30):
-    """A selector: several inputs on the long side, one output on the short side ("any ONE")."""
-    s.add(f'<path d="M{x_long} {y_top} L{x_short} {y_mid - half} V{y_mid + half} L{x_long} {y_bottom} Z" fill="#2a1a10" '
-          f'stroke="{ACC}" stroke-width="1.8" stroke-linejoin="round"/>')
-
-
-def decrypt_block(s, x, y0, y1, label="decrypt"):
-    """A box that decrypts: the key comes in at the top, the encrypted data from one side, the plain data leaves on the other."""
-    s.box(x, y0, 120, y1 - y0, stroke=ACC, fill="#2a1a10", r=10, width=2)
-    s.text(x + 60, y0 + 24, label, size=12.5, fill=INK, weight=700)
-    pill(s, x + 60 - (14 + int(8.6 * len(ALGOS["AE"]))) / 2, y0 + 52, ALGOS["AE"], "AE", fill="#1b1b1b")
+def dec(s, cx, cy):
+    """A small block that decrypts (AES-256-GCM): the key comes in at the top, the data crosses it from side to side."""
+    s.go(ALGO_PAGES["AE"], TIPS["AE"])
+    s.box(cx - 58, cy - 19, 116, 38, stroke=ACC, fill="#2a1a10", r=9, width=1.8)
+    s.text(cx, cy - 3, "decrypt", size=12, fill=INK, weight=700)
+    s.text(cx, cy + 11, ALGOS["AE"], size=9.5, fill=ACC, weight=700)
+    s.end()
 
 
 def anatomy() -> str:
     """Three vertical zones. Left: you and your keys; a selector picks the factor and the keyslot, and a decrypt block
     gives the master key; a second decrypt block opens the data. Middle: ONE block, the file, with the keyslots INSIDE it.
     Right: braces with what each part is, how it is protected and what it holds."""
-    bx0, bw = 670, 360                                  # the file block
+    bx0, bw = 400, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
     shift = 70
     W, H = tx + 360 + shift, 895
@@ -234,8 +230,6 @@ def anatomy() -> str:
     s.shift = shift
     ys = (185, 281, 377)                                # passphrase, TPM, security key = the three keyslot boxes
     inner = bx0 + 16
-    m1l, m1s, d1x, m2s, m2l = 396, 426, 446, 586, 616   # selector 1 (factors), decrypt block 1, selector 2 (keyslots)
-    mxc = d1x + 60                                      # the column of the blocks
 
     # headings
     s.text(60, 112, "any ONE of these opens the file", size=12.5, fill=ACC, weight=700)
@@ -309,48 +303,42 @@ def anatomy() -> str:
         for n, line in enumerate(lines):
             s.text(tx, top + 58 + 15 * n, line, size=10.5, fill=DIM, anchor="start")
 
-    # LEFT. What you have; each factor makes a key-encryption key, and the selector takes the one that is used
+    # LEFT. What you have, and how it unlocks a keyslot
     s.go("using/passphrase.md", "Passphrase"); s.human(60, ys[0]); s.text(60, ys[0] + 46, "passphrase", size=12, fill=DIM); s.end()
     s.go("using/tpm.md", "TPM"); s.tpm(60, ys[1]); s.text(60, ys[1] + 46, "this machine", size=12, fill=DIM); s.end()
     s.human(-14, ys[2]); s.text(-14, ys[2] + 46, "you", size=12, fill=DIM)
     s.line([(14, ys[2]), (34, ys[2])], arrow=True)
     s.text(23, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2]); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
-    mux(s, m1l, m1s, ys[1], ys[0] - 20, ys[2] + 20)
+    end = bx0 + 4
     for y in ys:
-        s.line([(98, y), (m1l - 1, y)], arrow="acc", stroke=ACC)
-    pillc(s, 252, ys[0], "A2")
-    pillc(s, 252, ys[1], "TP")
-    pillc(s, 182, ys[2], "HM"); pillc(s, 332, ys[2], "HK")
-    s.line([(bx0 + 12, 82), (252, 82), (252, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1
-    # the keyslots (wrapped master keys), through the other selector
-    mux(s, m2l, m2s, ys[1], ys[0] - 20, ys[2] + 20)
-    for y in ys:
-        s.line([(inner + 4, y), (m2l + 1, y)], arrow="acc", stroke=ACC)
-    # the first decrypt block: the key-encryption key unwraps the master key
-    decrypt_block(s, d1x, ys[1] - 40, ys[1] + 40)
-    s.line([(m1s, ys[1]), (d1x - 1, ys[1])], arrow="acc", stroke=ACC)
-    s.line([(m2s, ys[1]), (d1x + 121, ys[1])], arrow="acc", stroke=ACC)
-    # the master key
-    my = 385
+        s.line([(100, y), (end, y)], arrow="acc", stroke=ACC)
+    pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP"); pillc(s, 192, ys[2], "HM"); pillc(s, 352, ys[2], "HK")
+    s.line([(bx0 + 12, 82), (180, 82), (180, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1
+    # the keyslots hold the wrapped master key; one decrypt block gives the master key
+    mx, my = 215, 510
+    bus = bx0 + bw - 22
+    s.line([(bus, ys[0]), (bus, 414), (mx, 414), (mx, my - 33)], arrow="acc", stroke=ACC)
+    dec(s, mx, 448)
     s.go("security/keyslots.md", "Keyslots and the master key")
-    s.add(f'<circle cx="{mxc}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
-    s.key(mxc, my, size=1.0)
-    s.text(mxc - 40, my + 34, "master key", size=13, fill=ACC, weight=700, anchor="end")
-    s.text(mxc - 40, my + 50, "256 random bits, in memory only", size=10.5, fill=DIM, anchor="end")
+    s.add(f'<circle cx="{mx}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
+    s.key(mx, my, size=1.0)
+    s.text(mx - 40, my - 4, "master key", size=13, fill=ACC, weight=700, anchor="end")
+    s.text(mx - 40, my + 12, "256 random bits,", size=10.5, fill=DIM, anchor="end")
+    s.text(mx - 40, my + 26, "in memory only", size=10.5, fill=DIM, anchor="end")
     s.end()
-    s.line([(mxc, ys[1] + 40), (mxc, my - 33)], arrow="acc", stroke=ACC)
-
-    # the second decrypt block: the master key opens the index and the rows; the plain secret and document come out
-    d2y0, d2y1 = 452, 800
-    decrypt_block(s, d1x, d2y0, d2y1)
-    s.line([(mxc, my + 32), (mxc, d2y0 - 1)], arrow="acc", stroke=ACC)
-    s.line([(bx0 + 12, 460), (d1x + 121, 460)], arrow=True)                          # the index
+    # the master key opens the index, and the rows of the one document and the one secret
+    ix = (mx + 33 + bx0 - 8) / 2
+    s.line([(mx + 33, my), (bx0 - 8, my), (bx0 - 8, 460), (bx0 + 10, 460)], arrow=True)
+    dec(s, ix, my)
     doc_y = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"][0]
     sec_y = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "secret"][0]
     for y in (doc_y, sec_y):
-        s.line([(bx0 + 12, y), (d1x + 121, y)], arrow=True)                          # the encrypted row in
-        s.line([(d1x, y), (156, y)], arrow=True)                                     # the plain content out
+        s.line([(bx0 + 12, y), (mx + 59, y)], arrow=True)
+        s.line([(mx - 59, y), (150, y)], arrow=True)
+        dec(s, mx, y)
+    s.line([(mx, my + 33), (mx, doc_y - 20)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    s.line([(mx, doc_y + 20), (mx, sec_y - 20)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
     s.go("using/files.md", "Files"); s.document(70, doc_y); s.text(70, doc_y + 42, "document", size=12, fill=DIM); s.end()
     s.go("using/secrets.md", "Secrets"); s.secret_card(-10, sec_y); s.text(65, sec_y + 44, "secret", size=12, fill=DIM); s.end()
     return s.render()

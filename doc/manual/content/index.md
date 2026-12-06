@@ -24,6 +24,8 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 - **CLI and GUI** interfaces.
 </div>
 
+::cl-switch::
+
 === "0. Install cl"
 
     Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
@@ -46,8 +48,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 ===+ "1. Create luggages"
 
     [Create](using/shell.md) the encrypted luggage file. It can be stored anywhere.
-
-    ::cl-switch::
 
     <div class="cl-panes" markdown>
 
@@ -78,8 +78,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
     [Store secrets](using/secrets.md#create-or-edit), such as a site's user and password, then [find](using/secrets.md#list) and [show](using/secrets.md#show) them on demand.
 
-    ::cl-switch::
-
     <div class="cl-panes" markdown>
 
     <div class="cl-pane cl-pane-cli" markdown>
@@ -108,8 +106,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 === "3. Hide files"
 
     [Store files](using/files.md) (including documents and images) in the luggage, then [view and manage](using/files.md) them.
-
-    ::cl-switch::
 
     <div class="cl-panes" markdown>
 
@@ -148,8 +144,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 
     [Bind](using/tpm.md#enrol) a key to this machine's [TPM](security/keyslots.md) (machine, OS and session). Open without a passphrase.
 
-    ::cl-switch::
-
     <div class="cl-panes" markdown>
 
     <div class="cl-pane cl-pane-cli" markdown>
@@ -179,8 +173,6 @@ Encrypted secrets and files in discrete and discreet `.lug` files.
 === "5. Hardware key"
 
     [Enrol a FIDO2 hardware key](using/fido2.md), then open the luggage with a touch and the key's PIN instead of a passphrase.
-
-    ::cl-switch::
 
     <div class="cl-panes" markdown>
 

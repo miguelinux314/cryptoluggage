@@ -61,10 +61,11 @@ pre.cl-logo .md-code__nav { display: none; }
 .cl-hero pre.cl-logo { margin: 0 auto .6rem; text-align: left; }   /* the block is centred, its lines must not be */
 @media screen and (min-width: 1620px) {
   .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content max-content;
-    column-gap: 44px; justify-content: center; align-items: start; }
+    column-gap: 44px; justify-content: center; align-items: start; grid-template-rows: auto 1fr; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
-  .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1; max-width: 24rem; }
-  .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 1; margin-top: 0; }
+  .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1 / span 2; max-width: 24rem; }
+  .md-content__inner:has(.cl-hero) > .cl-switch { grid-column: 2; grid-row: 1; align-self: end; margin: 0; }
+  .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 2; margin-top: 0; }
 }
 
 
@@ -146,11 +147,12 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-hero a[data-cl-mode] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; font-weight: 600; }
 :root:not([data-cl-mode="gui"]) .cl-hero a[data-cl-mode="cli"], :root[data-cl-mode="gui"] .cl-hero a[data-cl-mode="gui"] {
   text-decoration: underline solid; text-decoration-thickness: 2px; }
-.cl-switch { display: inline-flex; margin: 0 0 .6em; border: 1px solid #555; border-radius: 4px; overflow: hidden; }
-.cl-switch a { padding: .15em .9em; font-size: .72rem; font-weight: 700; letter-spacing: .04em; color: var(--md-default-fg-color--light); text-decoration: none; }
-.cl-switch a + a { border-left: 1px solid #555; }
+.cl-switch { display: flex; gap: 1.4em; margin: 0 0 .6em; }
+.cl-switch a { padding: .15em .05em; border-bottom: 2px solid transparent; font-size: .8rem; font-weight: 700; letter-spacing: .06em;
+  color: var(--md-default-fg-color--light); text-decoration: none; cursor: pointer; }
+.cl-switch a:hover { color: var(--cl-accent); }
 :root:not([data-cl-mode="gui"]) .cl-switch a[data-cl-mode="cli"], :root[data-cl-mode="gui"] .cl-switch a[data-cl-mode="gui"] {
-  background: var(--cl-accent); color: #fff; }
+  color: var(--cl-accent); border-bottom-color: var(--cl-accent); }
 
 /* GUI pictures: a scrolling box the height of the terminal, the pictures stacked in it */
 .md-content__inner:has(.cl-hero) .cl-pane-gui { height: 720px; overflow-y: auto; box-sizing: border-box; max-width: 100%;
@@ -159,19 +161,13 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-typeset .cl-shot { margin: 0 auto 1.4em; text-align: left; }
 .md-typeset .cl-shot-title { font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
 .cl-shot-link { display: block; }
-.cl-shot-frame { position: relative; display: block; line-height: 0; }
+.cl-shot-frame { position: relative; display: block; line-height: 0; margin-right: 52px; }   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
 .cl-shot-frame img { display: block; width: 100%; height: auto; border-radius: 6px; }
-/* The manual's own pointers (not the GUI's): dashed, numbered, in a blue the GUI never uses. */
-.cl-mark { position: absolute; box-sizing: border-box; border: 2px dashed #35c0ff; border-radius: 5px; pointer-events: none;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, .65), 0 0 9px rgba(53, 192, 255, .5); }
-.cl-mark b { position: absolute; left: -10px; top: -10px; width: 19px; height: 19px; border-radius: 50%; background: #35c0ff;
-  color: #04202e; font: 700 11px/19px var(--md-text-font-family, sans-serif); text-align: center; line-height: 19px; }
-.cl-shot-legend { counter-reset: mark; list-style: none; margin: .45em 0 0; padding: 0; font-size: .72rem; line-height: 1.35; color: var(--cl-term-dim); }
-.cl-shot-legend li { counter-increment: mark; margin: .1em 0; padding-left: 1.7em; position: relative; }
-.cl-shot-legend li::before { content: counter(mark); position: absolute; left: 0; top: .05em; width: 1.25em; height: 1.25em; border-radius: 50%;
-  background: #35c0ff; color: #04202e; font-weight: 700; font-size: .85em; text-align: center; line-height: 1.25em; }
-.cl-pane-gui::before { content: "Blue dashed boxes and numbers are drawn by this manual to point things out; they are not part of the GUI.";
-  display: block; margin: 0 0 .8em; padding: .35em .6em; border-left: 3px solid #35c0ff; background: #20262b; font-size: .68rem; color: var(--cl-term-dim); }
+/* The manual's own pointer (not the GUI's): an arrow, in a blue the GUI never uses, at the one button that is pushed. */
+.cl-arrow { position: absolute; line-height: 0; pointer-events: none; filter: drop-shadow(0 0 3px rgba(0, 0, 0, .7)); }
+.cl-start { margin: 0 0 .5em; border: 1px solid #333; border-radius: 3px; background: #0c0c0c; }
+.md-typeset .cl-start pre { margin: 0; background: none; }
+.md-typeset .cl-start code { background: none; color: var(--cl-term-fg); font-size: .66rem; line-height: 1.5; padding: .5em .8em; display: block; white-space: pre; }
 
 /* ---- User manual landing page: big blocks ------------------------------------------------------------------------ */
 .cl-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
@@ -206,7 +202,6 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-content__inner:not(:has(.cl-hero)) .cl-pane-gui { display: none; contain: none; }
 :root[data-cl-mode="gui"] .md-content__inner:not(:has(.cl-hero)) .cl-pane-gui { display: block; visibility: visible; }
 :root[data-cl-mode="gui"] .md-content__inner:not(:has(.cl-hero)) .cl-pane-cli { display: none; }
-.md-content__inner:not(:has(.cl-hero)) .cl-pane-gui::before { margin-top: 0; }
 .md-content__inner:not(:has(.cl-hero)) .cl-shot-frame img { max-width: 100%; }
 .cl-only-cli { display: none; }
 :root:not([data-cl-mode="gui"]) .cl-only-cli { display: block; }

@@ -1,5 +1,7 @@
 # Passphrase
 
+::cl-switch::
+
 A passphrase is the keyslot every luggage starts with. It needs no hardware, works on any machine, and lives in your
 head, which makes it the way in you can always carry with you. It is also the **one thing an attacker holding the file
 can attack offline**, so its strength is the strength of the luggage at rest (see the
@@ -26,8 +28,6 @@ remember and hard to guess.
 To change the one you have, see [Passphrase and export](own-your-data.md#change-the-passphrase).
 
 ## Add a second passphrase, and remove one
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

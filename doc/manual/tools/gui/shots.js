@@ -64,33 +64,30 @@ async function connect() {
   const item = (text) => `[...document.querySelectorAll('.list .item, .tree .row, .tile')].find((x) => x.textContent.includes(${S(text)}))`;
   const tab = (name) => `[...document.querySelectorAll('.tabs button')].find((b) => b.textContent.trim() === ${S(name)})`;
   // One picture: the framed GUI block plus a small margin, nothing else of the page; the pointer is moved away first.
-  // `marks` say where to look: [{ at: expression (or list of them, whose union is meant), label }]. They are not drawn
-  // here: the picture stays the GUI's own, and the rectangles go into gui-marks.json for the manual to draw over it, in a
-  // colour the GUI does not use.
+  // `press` (an expression) names the ONE button that is pushed at this step, when there is one: it is not drawn here (the
+  // picture stays the GUI's own); its rectangle goes into gui-marks.json, for the manual to point an arrow at.
   const registry = {};
   const rect = (expr) => ev(`(() => { const e = (${expr}); const els = (Array.isArray(e) ? e : [e]);
     const boxes = els.map((x) => x.getBoundingClientRect());
     const x0 = Math.min(...boxes.map((b) => b.left)), y0 = Math.min(...boxes.map((b) => b.top));
     const x1 = Math.max(...boxes.map((b) => b.right)), y1 = Math.max(...boxes.map((b) => b.bottom));
     return { x: x0, y: y0 + scrollY, width: x1 - x0, height: y1 - y0 }; })()`);
-  const shot = async (name, { title = '', marks = [] } = {}) => {
+  const shot = async (name, { title = '', press = null } = {}) => {
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     await ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(), 1`);
     await sleep(500);
     const r = await rect(`document.querySelector('.logoframe')`);
     const pad = 12;
     const clip = { x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), width: r.width + 2 * pad, height: r.height + 2 * pad, scale: 1 };
-    const found = [];
-    for (const { at, label } of marks) {
-      const boxes = await Promise.all([].concat(at).map(rect));
-      const x0 = Math.min(...boxes.map((b) => b.x)), y0 = Math.min(...boxes.map((b) => b.y));
-      const x1 = Math.max(...boxes.map((b) => b.x + b.width)), y1 = Math.max(...boxes.map((b) => b.y + b.height));
-      found.push({ label, x: (x0 - clip.x) / clip.width, y: (y0 - clip.y) / clip.height, w: (x1 - x0) / clip.width, h: (y1 - y0) / clip.height });
+    let target = null;
+    if (press) {
+      const b = await rect(press);
+      target = { x: (b.x - clip.x) / clip.width, y: (b.y - clip.y) / clip.height, w: b.width / clip.width, h: b.height / clip.height };
     }
     const { data } = await send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true });
     fs.writeFileSync(path.join(OUT, name), Buffer.from(data, 'base64'));
-    registry[name] = { title, width: Math.round(clip.width), height: Math.round(clip.height), marks: found };
-    console.log('shot', name, Math.round(clip.width) + 'x' + Math.round(clip.height), found.length + ' marks');
+    registry[name] = { title, width: Math.round(clip.width), height: Math.round(clip.height), press: target };
+    console.log('shot', name, Math.round(clip.width) + 'x' + Math.round(clip.height), target ? 'arrow' : 'no arrow');
   };
   const saveMarks = () => {
     const file = path.join(OUT, 'gui-marks.json');

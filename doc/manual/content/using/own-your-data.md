@@ -1,5 +1,7 @@
 # Passphrase and export
 
+::cl-switch::
+
 Two things keep a luggage *yours*: you can change the key that opens it, and you can take everything out in plain
 formats whenever you want. Nothing here locks you in; the file format is [published](../security/format.md).
 
@@ -8,8 +10,6 @@ formats whenever you want. Nothing here locks you in; the file format is [publis
     without `--force`, but deleting them afterwards is on you.
 
 ## Change the passphrase
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 
@@ -48,8 +48,6 @@ What it does and does not do:
   [keyslot commands](keyslots.md#command-group-key)).
 
 ## Take your data out
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

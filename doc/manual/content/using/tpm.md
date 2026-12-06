@@ -1,5 +1,7 @@
 # TPM
 
+::cl-switch::
+
 ## What it is for
 
 The TPM is a way in that needs **this machine, as it is booted**: nothing is typed, nobody has to be there. It is made
@@ -75,8 +77,6 @@ It is **tested only on Debian/Ubuntu (apt)**. On an unknown distribution it inst
 the `tpm2-tools` package yourself. `cl tpm info` says "not installed" when they are missing.
 
 ## Enrol
-
-::cl-switch::
 
 <div class="cl-panes" markdown>
 

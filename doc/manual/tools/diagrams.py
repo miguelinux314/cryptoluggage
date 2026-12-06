@@ -238,7 +238,7 @@ def anatomy() -> str:
     # headings
     s.text(bx0, 34, "luggage.lug", size=14, anchor="start", weight=700, mono=True)
     s.text(bx0 + 150, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
-    s.box(bx0, 46, bw, 830, stroke="#8a8a8a", r=14, width=1.8)               # the file
+    s.box(bx0, 46, bw, 830, stroke=ACC, r=14, width=2)                     # the file: the GUI's own frame (2px accent, radius 14)
 
     # ① row -1: the open configuration, in the clear
     s.go("security/format.md", "File format")

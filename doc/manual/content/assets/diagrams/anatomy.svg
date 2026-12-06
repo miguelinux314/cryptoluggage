@@ -2,7 +2,7 @@
 
 <g transform="translate(160 0)"><text x="502" y="34" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">luggage.lug</text>
 <text x="652" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">single encrypted file</text>
-<rect x="502" y="46" width="360" height="830" rx="14" fill="none" stroke="#8a8a8a" stroke-width="1.8"/>
+<rect x="502" y="46" width="360" height="830" rx="14" fill="none" stroke="#ff5500" stroke-width="2"/>
 <a href="@@security/format.md@@" class="cl-dlink"><title>File format</title>
 <rect x="514" y="58" width="336" height="48" rx="8" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>
 <text x="528" y="78" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="700">id -1</text>

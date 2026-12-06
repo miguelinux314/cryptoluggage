@@ -173,15 +173,16 @@
 <rect x="123.0" y="269" width="134" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
 <text x="190.0" y="286" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">TPM 2.0 unseal</text>
 </a>
-<rect x="112" y="343" width="193" height="68" rx="10" fill="#1b1b1b" stroke="#a2501f" stroke-width="1.4"/>
+<rect x="112" y="333" width="193" height="88" rx="10" fill="#1b1b1b" stroke="#a2501f" stroke-width="1.4"/>
 <a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,&#10;and only after a touch (and the PIN, if set).&#10;Stealing the file gives nothing; stealing the key alone still needs the PIN.</title>
-<rect x="128.0" y="348" width="160" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
-<text x="208.0" y="365" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">FIDO2 hmac-secret</text>
+<rect x="128.0" y="341" width="160" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="208.0" y="358" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">FIDO2 hmac-secret</text>
 </a>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title>
-<rect x="154.0" y="382" width="108" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
-<text x="208.0" y="399" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">HKDF-SHA256</text>
+<rect x="154.0" y="389" width="108" height="24" rx="12" fill="#1b1b1b" stroke="#ff5500" stroke-width="1.8"/>
+<text x="208.0" y="406" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#ff5500" text-anchor="middle" font-weight="700">HKDF-SHA256</text>
 </a>
+<path d="M208 366 L208 387" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
 <path d="M514 82 L180 82 L180 168" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#head-anatomy)"/>
 <path d="M342 281 L316 188" fill="none" stroke="#ff5500" stroke-width="3" stroke-linejoin="round"/>
 <circle cx="342" cy="281" r="4.5" fill="#ff5500"/>

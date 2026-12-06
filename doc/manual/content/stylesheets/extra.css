@@ -79,19 +79,19 @@ pre.cl-logo .md-code__nav { display: none; }
 /* Front-page demo: stage buttons on top, a one-line caption, then a fixed-height terminal. */
 .md-content__inner:has(.cl-hero) > .tabbed-set { margin: 0; }
 .md-content__inner:has(.cl-hero) .tabbed-block > p:first-child { margin: .7em 0 .6em; color: var(--md-default-fg-color--light); }
-.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; height: 720px; margin: 0; overflow: hidden;
-  border: 1px solid #333; border-radius: 3px; }
-.md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0;
-  }
+.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; margin: 0; overflow: hidden;
+  min-height: min(260px, calc(100vh - 340px)); max-height: min(720px, calc(100vh - 340px)); }
+.md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0; }
 .cl-tagline { margin-top: 1.4rem; }
 
-/* Terminal scrollbars: fat, light, always visible when there is something to scroll. */
-.cl-term pre { overflow: auto; scrollbar-width: auto; scrollbar-color: #c8c8c8 #262626; }
-.cl-term pre::-webkit-scrollbar { width: 16px; height: 16px; background: #262626; }
-.cl-term pre::-webkit-scrollbar-track { background: #262626; }
-.cl-term pre::-webkit-scrollbar-thumb { background: #c8c8c8; border-radius: 8px; border: 3px solid #262626; }
-.cl-term pre::-webkit-scrollbar-thumb:hover { background: #ffffff; }
-.cl-term pre::-webkit-scrollbar-corner { background: #262626; }
+/* Terminal look: a thin dark frame, and scrollbars that are thin and dim, like a terminal emulator's. */
+.cl-term { border: 1px solid #3a3a3a; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
+.cl-term pre { overflow: auto; scrollbar-width: thin; scrollbar-color: #4a4a4a #0c0c0c; }
+.cl-term pre::-webkit-scrollbar { width: 10px; height: 10px; background: #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-track { background: #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 5px; border: 2px solid #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
+.cl-term pre::-webkit-scrollbar-corner { background: #0c0c0c; }
 
 /* Terminal text is sized in one place; the block's width comes from the widest line of the page (inline style). */
 .cl-term { font-family: var(--md-code-font-family, monospace); font-size: 13px; max-width: 100%; box-sizing: border-box; }
@@ -272,4 +272,3 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 #cl-tip b { display: block; margin-bottom: .25rem; color: var(--cl-accent, #ff5600); font-size: .78rem; letter-spacing: .02em; }
 
 /* The CLI view of the front page is one short command: the terminal is as tall as its text. */
-.md-content__inner:has(.cl-hero) .cl-view-cli .cl-term { height: auto; }

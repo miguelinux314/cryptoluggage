@@ -320,8 +320,9 @@ def anatomy() -> str:
         for cxx in (sx, rc):
             s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#1b1b1b" stroke="{ACC}" stroke-width="2"/>')
     pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP")
-    s.box(112, ys[2] - 34, 193, 68, stroke=ACC_DIM, fill="#1b1b1b", r=10, width=1.4)      # FIDO2 and HKDF in one block
-    pillc(s, 208, ys[2] - 17, "HM"); pillc(s, 208, ys[2] + 17, "HK")
+    s.box(112, ys[2] - 44, 193, 88, stroke=ACC_DIM, fill="#1b1b1b", r=10, width=1.4)      # FIDO2 and HKDF in one block
+    pillc(s, 208, ys[2] - 24, "HM"); pillc(s, 208, ys[2] + 24, "HK")
+    s.line([(208, ys[2] - 11), (208, ys[2] + 10)], arrow="acc", stroke=ACC)                # FIDO2's secret goes through HKDF
     s.line([(bx0 + 12, 82), (180, 82), (180, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1
     for pivot, contact in ((px, sx + 4), (rp, rc - 4)):
         s.line([(pivot, ys[1]), (contact, ys[0] + 3)], stroke=ACC, width=3)

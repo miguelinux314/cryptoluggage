@@ -7,6 +7,6 @@
  {
   "cmd": "cl secret cat luggage.lug example.org",
   "image": null,
-  "out": "Trying the TPM... *click*\n\nuser: me@example.org\npass: hE46yRD750MYusKAlpLIOXR7Wb5EJQMKZkpS1ePeWD482VSTc5m-3AQLDka2UecO"
+  "out": "Trying the TPM... *click*\n\nuser: me@example.org\npass: correct-horse-1"
  }
 ]

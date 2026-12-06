@@ -200,27 +200,25 @@
 <text x="175" y="522" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="end" font-weight="400">256 random bits,</text>
 <text x="175" y="536" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="end" font-weight="400">in memory only</text>
 </a>
-<path d="M248 510 L339.0 510" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M403.0 510 L494 510 L494 460 L512 460" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M248 510 L383 510" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M447 510 L494 510 L494 460 L512 460" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
-<rect x="340.0" y="458.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
-<text transform="translate(361.0 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
-<text transform="translate(377.0 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">index</text>
-<text transform="translate(393.0 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
+<rect x="384" y="458.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
+<text transform="translate(405 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
+<text transform="translate(421 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">index</text>
+<text transform="translate(437 510) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
 <path d="M514 544 L472 544" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M514 632 L472 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M514 676 L472 676" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M472 544 L472 676" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M472 632 L294 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M294 632 A8 8 0 0 0 278 632" fill="none" stroke="#8a8a8a" stroke-width="1.8"/>
-<path d="M278 632 L247 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M472 632 L392 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <path d="M514 764 L247 764" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
-<rect x="184" y="580.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
-<text transform="translate(205 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
-<text transform="translate(221 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
-<text transform="translate(237 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
+<rect x="329" y="580.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
+<text transform="translate(350 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
+<text transform="translate(366 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
+<text transform="translate(382 632) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
 <rect x="184" y="712.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
@@ -228,19 +226,19 @@
 <text transform="translate(221 764) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
 <text transform="translate(237 764) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
-<path d="M215 543 L215 580" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
-<path d="M215 562 L286 562 L286 698 L215 698 L215 711" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
-<path d="M183 632 L100 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M183 764 L150 764" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M215 543 L215 711" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
+<path d="M215 556 L360 556 L360 579" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
+<path d="M328 632 L297 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M183 764 L156 764" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@using/files.md@@" class="cl-dlink"><title>Files</title>
-<g transform="translate(70 632)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
-<text x="70" y="674" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">document</text>
+<g transform="translate(275 632)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
+<text x="275" y="674" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">document</text>
 </a>
 <a href="@@using/secrets.md@@" class="cl-dlink"><title>Secrets</title>
-<rect x="-10" y="738" width="150" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
-<text x="2" y="760" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me</text>
-<text x="2" y="779" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#ff5500" text-anchor="start" font-weight="400">pass: ••••••</text>
-<text x="65" y="808" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
+<rect x="-46" y="738" width="196" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
+<text x="-34" y="760" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me@example.org</text>
+<text x="-34" y="779" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="400">pass: correct-horse-1</text>
+<text x="52" y="808" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
 </a></g>
 
 </svg>

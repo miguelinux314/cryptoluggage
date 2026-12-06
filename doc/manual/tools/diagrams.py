@@ -151,10 +151,10 @@ class Svg:
                  f'<path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" '
                  f'stroke-linecap="round"/></g>')
 
-    def secret_card(self, x, y, w=150):
+    def secret_card(self, x, y, w=196):
         self.box(x, y - 26, w, 52, stroke=INK, r=6, width=1.8)
-        self.text(x + 12, y - 4, "user: me", size=13, anchor="start", mono=True)
-        self.text(x + 12, y + 15, "pass: ••••••", size=13, anchor="start", mono=True, fill=ACC)
+        self.text(x + 12, y - 4, "user: me@example.org", size=11, anchor="start", mono=True)
+        self.text(x + 12, y + 15, "pass: correct-horse-1", size=11, anchor="start", mono=True, fill=ACC)
 
     # ---- output --------------------------------------------------------------------------------------
     def render(self) -> str:
@@ -341,31 +341,28 @@ def anatomy() -> str:
     s.text(mx - 40, my + 26, "in memory only", size=10.5, fill=DIM, anchor="end")
     s.end()
     # the master key opens the index and, through two separate decrypt blocks, the document and the secret
-    ix = (mx + 33 + bx0 - 8) / 2
+    ix = 415
     s.line([(mx + 33, my), (ix - 32, my)], arrow=True)
     s.line([(ix + 32, my), (bx0 - 8, my), (bx0 - 8, 460), (bx0 + 10, 460)], arrow=True)
     dec(s, ix, my, "index")
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
     sec_y = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "secret"][0]
     doc_y = doc_rows[len(doc_rows) // 2]                # the document block sits among its rows
-    bus, kr = bx0 - 30, mx + 31 + 40
+    bus, ax, dx = bx0 - 30, 360, 275                    # the document block is right of the key's line down to the secret
     for y in doc_rows:                                  # several rows make the document
         s.line([(bx0 + 12, y), (bus, y)])
     s.line([(bus, doc_rows[0]), (bus, doc_rows[-1])])
-    hop = 8                                             # the key arrow to the secret passes over the document's input
-    s.line([(bus, doc_y), (kr + hop, doc_y)])
-    s.add(f'<path d="M{kr + hop} {doc_y} A{hop} {hop} 0 0 0 {kr - hop} {doc_y}" fill="none" stroke="{LINE}" stroke-width="1.8"/>')
-    s.line([(kr - hop, doc_y), (mx + 32, doc_y)], arrow=True)
+    s.line([(bus, doc_y), (ax + 32, doc_y)], arrow=True)
     s.line([(bx0 + 12, sec_y), (mx + 32, sec_y)], arrow=True)
-    dec(s, mx, doc_y, "contents"); dec(s, mx, sec_y, "contents")
+    dec(s, ax, doc_y, "contents"); dec(s, mx, sec_y, "contents")
     # two arrows from the master key, one to each block
-    ky = my + 52
-    s.line([(mx, my + 33), (mx, doc_y - 52)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    s.line([(mx, ky), (kr, ky), (kr, sec_y - 66), (mx, sec_y - 66), (mx, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    s.line([(mx - 32, doc_y), (100, doc_y)], arrow=True)
-    s.line([(mx - 32, sec_y), (150, sec_y)], arrow=True)
-    s.go("using/files.md", "Files"); s.document(70, doc_y); s.text(70, doc_y + 42, "document", size=12, fill=DIM); s.end()
-    s.go("using/secrets.md", "Secrets"); s.secret_card(-10, sec_y); s.text(65, sec_y + 44, "secret", size=12, fill=DIM); s.end()
+    ky = my + 46
+    s.line([(mx, my + 33), (mx, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    s.line([(mx, ky), (ax, ky), (ax, doc_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    s.line([(ax - 32, doc_y), (dx + 22, doc_y)], arrow=True)
+    s.line([(mx - 32, sec_y), (156, sec_y)], arrow=True)
+    s.go("using/files.md", "Files"); s.document(dx, doc_y); s.text(dx, doc_y + 42, "document", size=12, fill=DIM); s.end()
+    s.go("using/secrets.md", "Secrets"); s.secret_card(-46, sec_y); s.text(52, sec_y + 44, "secret", size=12, fill=DIM); s.end()
     return s.render()
 
 

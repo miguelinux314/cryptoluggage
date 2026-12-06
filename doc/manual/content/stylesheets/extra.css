@@ -268,6 +268,7 @@ body:has(.cl-hero) .md-tabs { display: none; }
 .md-typeset .cl-intro { display: flex; width: 100%; gap: 18px; align-items: flex-start; margin: 0; }
 .cl-intro img { flex: 0 1 auto; min-width: 0; max-width: 100%; height: auto; border-radius: 6px; }
 .cl-view-anatomy .cl-diagram-inline { margin-top: 0; }
+.md-content__inner:has(.cl-hero) > .cl-view-anatomy { align-self: center; }   /* the anatomy picture is shorter than the left column: centred on it, vertically */
 
 /* The left column of the front page never splits a line (it has the room when the two columns are side by side). */
 @media screen and (min-width: 1620px) {

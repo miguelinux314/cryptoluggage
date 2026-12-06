@@ -87,5 +87,6 @@ nav:
       - Post-quantum: security/post-quantum.md
       - Keyslots and the master key: security/keyslots.md
       - Rollback detector: security/rollback.md
+      - Decoys and extra privacy: security/privacy.md
       - File format: security/format.md
       - Limits: security/limits.md

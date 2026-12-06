@@ -103,5 +103,6 @@ The whole list is in [Limits](limits.md).
 | [Post-quantum](post-quantum.md) | algorithm choices against Shor and Grover |
 | [Keyslots and the master key](keyslots.md) | envelope encryption, unlock, design choices |
 | [Rollback detector](rollback.md) | replacing a file with an older valid copy |
-| [File format](format.md) | rows, ids, decoys, the central index |
+| [Decoys and extra privacy](privacy.md) | random ids, same-size rows, decoys, unlabelled keyslots |
+| [File format](format.md) | rows, ids, the central index |
 | [Limits](limits.md) | the honest list |

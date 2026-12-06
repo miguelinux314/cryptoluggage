@@ -221,7 +221,7 @@ def anatomy() -> str:
     """Three vertical zones. Left: you and your keys; a selector picks the factor and the keyslot, and a decrypt block
     gives the master key; a second decrypt block opens the data. Middle: ONE block, the file, with the keyslots INSIDE it.
     Right: braces with what each part is, how it is protected and what it holds."""
-    bx0, bw = 400, 360                                  # the file block
+    bx0, bw = 480, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
     shift = 70
     W, H = tx + 360 + shift, 895
@@ -310,16 +310,21 @@ def anatomy() -> str:
     s.line([(14, ys[2]), (34, ys[2])], arrow=True)
     s.text(23, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2]); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
-    end = bx0 + 4
+    hx, hw = bx0 - 90, 70                               # the decrypt hub: your keys come in on the left, the keyslots on the right
     for y in ys:
-        s.line([(100, y), (end, y)], arrow="acc", stroke=ACC)
-    pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP"); pillc(s, 192, ys[2], "HM"); pillc(s, 352, ys[2], "HK")
+        s.line([(100, y), (hx - 1, y)], arrow="acc", stroke=ACC)
+        s.line([(bx0 + 20, y), (hx + hw + 1, y)], arrow="acc", stroke=ACC)
+    pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP"); pillc(s, 188, ys[2], "HM"); pillc(s, 328, ys[2], "HK")
     s.line([(bx0 + 12, 82), (180, 82), (180, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1
-    # the keyslots hold the wrapped master key; one decrypt block gives the master key
+    s.go(ALGO_PAGES["AE"], TIPS["AE"])
+    s.box(hx, ys[0] - 42, hw, ys[2] - ys[0] + 84, stroke=ACC, fill="#2a1a10", r=12, width=2)
+    cx, cym = hx + hw / 2, (ys[0] + ys[2]) / 2
+    s.add(f'<text transform="translate({cx + 5} {cym}) rotate(-90)" {FONT} font-size="15" fill="{INK}" text-anchor="middle" font-weight="700">decrypt</text>')
+    s.add(f'<text transform="translate({cx + 23} {cym}) rotate(-90)" {FONT} font-size="12" fill="{ACC}" text-anchor="middle" font-weight="700">{ALGOS["AE"]}</text>')
+    s.end()
+    # the hub gives the master key
     mx, my = 215, 510
-    bus = bx0 + bw - 22
-    s.line([(bus, ys[0]), (bus, 414), (mx, 414), (mx, my - 33)], arrow="acc", stroke=ACC)
-    dec(s, mx, 448)
+    s.line([(cx, ys[2] + 43), (cx, 440), (mx, 440), (mx, my - 33)], arrow="acc", stroke=ACC)
     s.go("security/keyslots.md", "Keyslots and the master key")
     s.add(f'<circle cx="{mx}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
     s.key(mx, my, size=1.0)

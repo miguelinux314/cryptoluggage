@@ -146,6 +146,7 @@
 </a>
 <path d="M-6 281 L8 281" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M8 185 L8 377" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M8 185 L138 185" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <text x="54" y="171" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text>
 <path d="M8 377 L30 377" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <text x="13" y="445" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#9a9a9a" text-anchor="middle" font-weight="400">touch · PIN</text>
@@ -153,7 +154,7 @@
 <rect x="48" y="347" width="24" height="16" rx="2" fill="none" stroke="#e6e6e6" stroke-width="2"/><rect x="44" y="363" width="32" height="44" rx="8" fill="none" stroke="#e6e6e6" stroke-width="2"/><circle cx="60" cy="387" r="8" fill="none" stroke="#e6e6e6" stroke-width="2"/>
 <text x="60" y="423" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>
 </a>
-<path d="M8 185 L308 185" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M100 185 L308 185" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M522 185 L486 185" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
 <circle cx="312" cy="185" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
 <circle cx="482" cy="185" r="4.5" fill="#0c0c0c" stroke="#ff5500" stroke-width="2"/>
@@ -232,19 +233,19 @@
 </a>
 <path d="M215 543 L215 711" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
 <path d="M215 556 L360 556 L360 579" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
-<path d="M328 632 L68 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M328 632 L184 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <path d="M183 764 L-10 764" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@using/secrets.md@@" class="cl-dlink"><title>Secrets</title>
-<rect x="-128" y="606" width="196" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
-<text x="-116" y="628" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me@example.org</text>
-<text x="-116" y="647" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="400">pass: correct-horse-1</text>
-<text x="-30" y="676" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
+<rect x="-14" y="606" width="196" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
+<text x="-2" y="628" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me@example.org</text>
+<text x="-2" y="647" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="400">pass: correct-horse-1</text>
+<text x="84" y="676" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
 </a>
 <a href="@@using/files.md@@" class="cl-dlink"><title>Files</title>
 <g transform="translate(-30 764)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
 <text x="-30" y="806" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">document</text>
 </a>
-<path d="M-128 632 L-142 632 L-142 289 L-56 289" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M-50 764 L-142 764 L-142 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/></g>
+<path d="M-30 736 L-30 313" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M-14 632 L-30 632" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/></g>
 
 </svg>

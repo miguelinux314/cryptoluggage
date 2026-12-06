@@ -312,6 +312,7 @@ def anatomy() -> str:
     s.end()
     s.line([(xh + 24, ys[1]), (8, ys[1])])
     s.line([(8, ys[0]), (8, ys[2])])
+    s.line([(8, ys[0]), (138, ys[0])], arrow=True)                       # into the Argon2id pill
     s.text(54, ys[0] - 14, "passphrase", size=12, fill=DIM)
     s.line([(8, ys[2]), (30, ys[2])], arrow=True)
     s.text(13, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
@@ -322,7 +323,7 @@ def anatomy() -> str:
     rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
     assert rc + 20 == bx0
     for y in ys:
-        s.line([(8 if y == ys[0] else 100, y), (sx - 4, y)], stroke=ACC, width=2.2)
+        s.line([(100, y), (sx - 4, y)], stroke=ACC, width=2.2)
         s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         for cxx in (sx, rc):
             s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{ACC}" stroke-width="2"/>')
@@ -367,14 +368,14 @@ def anatomy() -> str:
     ky = my + 46
     s.line([(mx, my + 33), (mx, doc_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
     s.line([(mx, ky), (ax, ky), (ax, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    # what comes out is human-readable and goes back to you, in the one column
-    ret = xh - 112
-    s.line([(ax - 32, sec_y), (xh + 98, sec_y)], arrow=True)
+    # what comes out is human-readable and goes back to you, in the one column: the document straight up to you, the secret joins
+    cardx = xh + 16
+    s.line([(ax - 32, sec_y), (cardx + 196 + 2, sec_y)], arrow=True)
     s.line([(mx - 32, doc_y), (xh + 20, doc_y)], arrow=True)
-    s.go("using/secrets.md", "Secrets"); s.secret_card(xh - 98, sec_y); s.text(xh, sec_y + 44, "secret", size=12, fill=DIM); s.end()
+    s.go("using/secrets.md", "Secrets"); s.secret_card(cardx, sec_y); s.text(cardx + 98, sec_y + 44, "secret", size=12, fill=DIM); s.end()
     s.go("using/files.md", "Files"); s.document(xh, doc_y); s.text(xh, doc_y + 42, "document", size=12, fill=DIM); s.end()
-    s.line([(xh - 98, sec_y), (ret, sec_y), (ret, ys[1] + 8), (xh - 26, ys[1] + 8)], arrow=True)
-    s.line([(xh - 20, doc_y), (ret, doc_y), (ret, sec_y)])
+    s.line([(xh, doc_y - 28), (xh, ys[1] + 32)], arrow=True)
+    s.line([(cardx, sec_y), (xh, sec_y)])
     return s.render()
 
 

@@ -44,19 +44,3 @@
   <a href="https://miguelinux314.github.io/cryptoluggage/using/"><b>User manual</b></a> &nbsp;·&nbsp;
   <a href="https://miguelinux314.github.io/cryptoluggage/security/"><b>Security model</b></a>
 </p>
-
-```bash
-pip install cryptoluggage
-cl create luggage.lug
-```
-
-## Documentation
-
-**<https://miguelinux314.github.io/cryptoluggage/>**: quick start, usage, the security model with diagrams,
-post-quantum analysis, command reference. Every example in the manual is run for real when it is built.
-
-Release history: [`CHANGELOG.md`](CHANGELOG.md).
-
-## Licence
-
-MIT, see [`LICENSE`](LICENSE).

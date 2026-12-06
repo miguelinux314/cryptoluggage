@@ -52,7 +52,8 @@ def to_html(text: str) -> str:
         if bold:
             style.append("font-weight:bold")
         if style:
-            out.append(f'<span style="{";".join(style)}">')
+            typed = ' class="cl-in"' if fg == "#ff5600" and bold else ""      # what the user typed (clrun.INPUT_STYLE)
+            out.append(f'<span{typed} style="{";".join(style)}">')
             open_span = True
 
     for m in SGR_RE.finditer(text):

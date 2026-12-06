@@ -226,3 +226,8 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-content__inner:not(:has(.cl-hero)) .cl-shot-frame img { max-width: 100%; }
 .cl-only-cli { display: none; }
 :root:not([data-cl-mode="gui"]) .cl-only-cli { display: block; }
+
+/* ---- Examples: a command, or a word typed at the prompt, copies itself when clicked (copy-lines.js) ---------------- */
+.cl-term .cl-cmd, .cl-term .cl-in { cursor: pointer; border-radius: 3px; }
+.cl-term .cl-cmd:hover, .cl-term .cl-in:hover { background: rgba(255, 85, 0, .2); }
+.cl-term .cl-copied::after { content: "  copied"; font-weight: 400; font-size: .85em; color: #35c0ff; }

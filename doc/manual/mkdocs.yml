@@ -33,6 +33,7 @@ extra_css:
 extra_javascript:
   - javascripts/tab-keys.js
   - javascripts/front-modes.js
+  - javascripts/copy-lines.js
 
 # Examples marked ```cl-example run the real `cl` and embed its output; ::cl-logo:: draws the logo.
 hooks:

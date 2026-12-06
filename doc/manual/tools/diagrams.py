@@ -221,7 +221,7 @@ def anatomy() -> str:
     """Three vertical zones. Left: you and your keys; a selector picks the factor and the keyslot, and a decrypt block
     gives the master key; a second decrypt block opens the data. Middle: ONE block, the file, with the keyslots INSIDE it.
     Right: braces with what each part is, how it is protected and what it holds."""
-    bx0, bw = 480, 360                                  # the file block
+    bx0, bw = 540, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
     shift = 70
     W, H = tx + 360 + shift, 895
@@ -264,7 +264,6 @@ def anatomy() -> str:
     s.text(bx0 + 112, 456, "central index", size=12.5, anchor="start", weight=700)
     s.text(bx0 + 112, 473, "which id holds what · decoy list", size=10, fill=DIM, anchor="start")
     s.end()
-    s.text(bx0 + 120, 512, "points to", size=10.5, fill=DIM, anchor="start")
     s.line([(bx0 + 112, 494), (bx0 + 112, 518)], arrow=True)
     # ④ the chunks: rows that all look alike
     chunk = (("7c3a…e1", "4a e9 07 c2 91 3d b6", ""), ("d90f…42", "b1 5c d8 20 e7 49 0f", ""),
@@ -310,21 +309,34 @@ def anatomy() -> str:
     s.line([(14, ys[2]), (34, ys[2])], arrow=True)
     s.text(23, ys[2] + 68, "touch · PIN", size=11, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2]); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
-    hx, hw = bx0 - 90, 70                               # the decrypt hub: your keys come in on the left, the keyslots on the right
+    # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
+    sx = 312                                            # contacts of your keys
+    px, hx, hw = sx + 30, sx + 54, 100                  # the lever pivot, the hub
+    rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
+    assert rc + 20 == bx0
     for y in ys:
-        s.line([(100, y), (hx - 1, y)], arrow="acc", stroke=ACC)
-        s.line([(bx0 + 20, y), (hx + hw + 1, y)], arrow="acc", stroke=ACC)
-    pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP"); pillc(s, 188, ys[2], "HM"); pillc(s, 328, ys[2], "HK")
+        s.line([(100, y), (sx - 4, y)], stroke=ACC, width=2.2)
+        s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
+        for cxx in (sx, rc):
+            s.add(f'<circle cx="{cxx}" cy="{y}" r="4.5" fill="#1b1b1b" stroke="{ACC}" stroke-width="2"/>')
+    pillc(s, 180, ys[0], "A2"); pillc(s, 190, ys[1], "TP")
+    s.box(112, ys[2] - 34, 193, 68, stroke=ACC_DIM, fill="#1b1b1b", r=10, width=1.4)      # FIDO2 and HKDF in one block
+    pillc(s, 208, ys[2] - 17, "HM"); pillc(s, 208, ys[2] + 17, "HK")
     s.line([(bx0 + 12, 82), (180, 82), (180, ys[0] - 17)], arrow=True, dash="4 4")      # the salt and settings of row -1
+    for pivot, contact in ((px, sx + 4), (rp, rc - 4)):
+        s.line([(pivot, ys[1]), (contact, ys[0] + 3)], stroke=ACC, width=3)
+        s.add(f'<circle cx="{pivot}" cy="{ys[1]}" r="4.5" fill="{ACC}"/>')
+    s.line([(px, ys[1]), (hx - 1, ys[1])], arrow="acc", stroke=ACC)
+    s.line([(rp, ys[1]), (hx + hw + 1, ys[1])], arrow="acc", stroke=ACC)
     s.go(ALGO_PAGES["AE"], TIPS["AE"])
-    s.box(hx, ys[0] - 42, hw, ys[2] - ys[0] + 84, stroke=ACC, fill="#2a1a10", r=12, width=2)
-    cx, cym = hx + hw / 2, (ys[0] + ys[2]) / 2
-    s.add(f'<text transform="translate({cx + 5} {cym}) rotate(-90)" {FONT} font-size="15" fill="{INK}" text-anchor="middle" font-weight="700">decrypt</text>')
-    s.add(f'<text transform="translate({cx + 23} {cym}) rotate(-90)" {FONT} font-size="12" fill="{ACC}" text-anchor="middle" font-weight="700">{ALGOS["AE"]}</text>')
+    s.box(hx, ys[1] - 48, hw, 96, stroke=ACC, fill="#2a1a10", r=12, width=2)
+    cx = hx + hw / 2
+    s.text(cx, ys[1] - 3, "decrypt", size=14, fill=INK, weight=700)
+    s.text(cx, ys[1] + 17, ALGOS["AE"], size=9.5, fill=ACC, weight=700)
     s.end()
     # the hub gives the master key
     mx, my = 215, 510
-    s.line([(cx, ys[2] + 43), (cx, 440), (mx, 440), (mx, my - 33)], arrow="acc", stroke=ACC)
+    s.line([(cx, ys[1] + 49), (cx, 440), (mx, 440), (mx, my - 33)], arrow="acc", stroke=ACC)
     s.go("security/keyslots.md", "Keyslots and the master key")
     s.add(f'<circle cx="{mx}" cy="{my}" r="32" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
     s.key(mx, my, size=1.0)

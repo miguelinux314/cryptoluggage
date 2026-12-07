@@ -42,7 +42,7 @@
 
 /* Home: logo and demo side by side when there is room; stacked otherwise. */
 .cl-hero { text-align: center; }
-.cl-hero @media screen and (min-width: 1620px) {
+@media screen and (min-width: 1620px) {
   .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content max-content;
     column-gap: 44px; justify-content: center; align-items: start; grid-template-rows: auto 1fr; }
   .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }

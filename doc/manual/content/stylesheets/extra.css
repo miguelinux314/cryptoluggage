@@ -307,3 +307,18 @@ body:has(.cl-hero) .md-tabs { display: none; }
 .md-typeset .admonition.os, .md-typeset details.os { border-color: #35c0ff; }
 .md-typeset .os > .admonition-title, .md-typeset .os > summary { background-color: rgba(53, 192, 255, .1); }
 .md-typeset .os > .admonition-title::before, .md-typeset .os > summary::before { background-color: #35c0ff; -webkit-mask-image: var(--md-admonition-icon--os); mask-image: var(--md-admonition-icon--os); }
+
+/* Narrow screens (a phone): the front page is one column and nothing may be wider than the screen. */
+.cl-views p { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin: 0; }   /* the pills wrap without touching */
+.cl-step-title { white-space: pre-wrap; }                                                         /* a long step title wraps */
+@media screen and (max-width: 900px) {
+  /* the stage buttons scroll sideways inside their own row instead of widening the page */
+  .md-content__inner:has(.cl-hero) .tabbed-set { min-width: 0; max-width: 100%; }
+  .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+  .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels::-webkit-scrollbar { display: none; }
+}
+@media screen and (max-width: 600px) {
+  .cl-term { font-size: 11px; }                                   /* more of each terminal line fits */
+  .cl-stage { gap: .3rem; }
+  .cl-step-arrow { width: 1.8rem; height: 1.8rem; }
+}

@@ -1,37 +1,8 @@
-```text
-  ┌┬──┐ ┌┬──┐ ┌┐ ┌┐ ┌┬──┐ ┌─┬┬─┐ ┌┬──┐
-  ├┤    ├┼─┬┘ └┴─┼┤ ├┼──┘   ├┤   ├┤  │
-  └┴──┘ └┘ └  └──┴┘ └┘      └┘   └┴──┘
-┌┐    ┌┐  ┐ ┌┬──  ┌┬──  ┌┬──┐ ┌┬──  ┌┬──┐
-├┤    ├┤  │ ├┤ ┬┐ ├┤ ┬┐ ├┼──┤ ├┤ ┬┐ ├┼─
-└┴──┘ └┴──┘ └┴─┴┘ └┴─┴┘ └┘  ┘ └┴─┴┘ └┴──┘
+<p align="center"><img src="https://raw.githubusercontent.com/miguelinux314/cryptoluggage/HEAD/doc/manual/content/assets/readme-logo.png" alt="cryptoluggage" width="300"></p>
 
-               ;▄▄▄▄▄▄▄
-           ,▄#▀└-     └*▀▄⌂
-          ▄█└:,═^`  `"─,.,▀█,
-         █▀╓≥^          `╦r╙█∩
-        ▐█ ▓⌂             ╫w║█
-        █▌▐▌              ▐▌▐█`
-        █L▐▌              ▐▌ █⌐
-        █L║▌              ▐▌ █⌐
-        █Γ║▌              ▐▌ █⌐
-     ]░╣ßM╣▓M╬╬╬╬å╫╣╣╬╬╬R╬▓╣╣╣▓Ω╬
-     Ü░▓MU╜%│^└└]░Γ╘Ö░░░u≥╙▀┬▀▓h╫
-     ]░▓░÷]╟¿»╔╦╚H░╦╪H╦┌┴╓,░*q▓U╫
-     ]j▓my]⌂A╝░⌂r'''.j²"]╩!näí▓Uj
-     ]j▓M░╠░┬╫░░░∞``.┘»!9¼%Hr]▓U]
-     ]░▓U\╓∞─╫░*░░,."t^ïS┴░░╘]▓░]
-     ]░▓╚╪╙░y╫░ - `"░≡r*╨⌂²Duì▓░r
-     ] ║M░░:)r``╔,»,┐H~ `,`H']⌡-|
-       ╟M*"^»═«░]*ⁿh╘U^*º«,⌐|"╬░:
-     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔
-     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩
-```
-
-**[Walkthrough](https://miguelinux314.github.io/cryptoluggage/#walkthrough)** &nbsp;·&nbsp;
-**[Anatomy](https://miguelinux314.github.io/cryptoluggage/#anatomy)** &nbsp;·&nbsp;
-**[User manual](https://miguelinux314.github.io/cryptoluggage/using/)** &nbsp;·&nbsp;
-**[Security model](https://miguelinux314.github.io/cryptoluggage/security/)**
+| [Walkthrough](https://miguelinux314.github.io/cryptoluggage/#walkthrough) | [Anatomy](https://miguelinux314.github.io/cryptoluggage/#anatomy) |
+|:---:|:---:|
+| **[User manual](https://miguelinux314.github.io/cryptoluggage/using/)** | **[Security model](https://miguelinux314.github.io/cryptoluggage/security/)** |
 
 **Encrypted secrets and files in discrete and discreet `.lug` files.**
 

@@ -9,11 +9,15 @@ pip install --quiet /tmp/src
 VERSION=$(python -c "import importlib.metadata as m; print(m.version('cryptoluggage'))")
 
 cd /tmp/work
+# (the TPM broker's three source files travel as plain files too: `cl tpm info` and `cl tpm install` read them)
 # One directory with an executable `cl` and everything it needs (the package's data: web interface, icons).
 pyinstaller --noconfirm --clean --name cl --onedir --console \
     --collect-submodules cryptoluggage --collect-data cryptoluggage \
     --collect-submodules fido2 --collect-submodules prompt_toolkit \
     --exclude-module tkinter --exclude-module gi \
+    --add-data /tmp/src/cryptoluggage/tpmd/server.py:cryptoluggage/tpmd \
+    --add-data /tmp/src/cryptoluggage/tpmd/protocol.py:cryptoluggage/tpmd \
+    --add-data /tmp/src/cryptoluggage/tpmd/tpm_ops.py:cryptoluggage/tpmd \
     /usr/local/share/cl_entry.py >/tmp/pyinstaller.log 2>&1 || { tail -40 /tmp/pyinstaller.log; exit 1; }
 
 APPDIR=/tmp/work/cryptoluggage.AppDir

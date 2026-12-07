@@ -34,7 +34,8 @@ It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12, Ubuntu 22.10 and la
 `--appimage-extract-and-run` before the command. A FIDO2 key still needs the access rights described below.
 
 The AppImage leaves out what needs the rest of the system: the **tray icon** (it uses the system's GTK) and the
-**TPM** (it needs `tpm2-tools` and a service installed as root). Use the package for those.
+**TPM broker** (it needs `tpm2-tools` and a service installed as root). It finds a broker that is already installed
+on the machine, but install and update the broker with the package: doing it from the AppImage is untested.
 
 ## What else a hardware key or the TPM needs
 

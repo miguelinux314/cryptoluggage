@@ -61,7 +61,7 @@ appimage:
 	    -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct $(REF)) -v "$(abspath $(DIST_DIR))":/out:Z $(APPIMAGE_IMAGE)
 
 # A whole release in one go (tools/release.sh): builds the sdist, the wheel and the AppImage of REF, stores them under
-# releases/<version>/ with checksums and release notes, commits them, and prints the commands to tag, push and upload.
+# the git-ignored releases/<version>/ with checksums and release notes, and prints the commands to tag, push and upload.
 # `make release` ; `make release REF=v3.1.4 RELEASE_FLAGS=--no-appimage` (older versions: sdist and wheel only)
 RELEASE_FLAGS ?=
 release:

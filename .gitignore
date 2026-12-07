@@ -12,3 +12,6 @@ test/fake_tpm2/_fake_tpm_pcr_state.json
 *.egg-info/
 /dist/
 /build/
+
+# Release artifacts (make release): published on the GitHub release, not kept in the history
+/releases/

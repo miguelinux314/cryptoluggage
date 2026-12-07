@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# One command for a release:   make release      (or tools/release.sh [--ref REF] [--no-appimage] [--no-commit])
+# One command for a release:   make release      (or tools/release.sh [--ref REF] [--no-appimage])
 #
 #   1. builds the sdist and the wheel (make dist) and the AppImage (make appimage) of REF (default: HEAD, normally the
 #      merge on master that you will tag), each inside a container, from a clean `git archive`;
-#   2. stores them under releases/<version>/ with SHA256SUMS and the changelog section as RELEASE_NOTES.md;
-#   3. commits releases/<version>/ ("Release artifacts for v<version>"), unless --no-commit;
-#   4. prints the commands to tag, push, make the GitHub release and upload to PyPI. It runs none of them: nothing is
-#      tagged, pushed or uploaded from here.
+#   2. stores them under releases/<version>/ (git-ignored: binaries do not belong in the history; the GitHub release
+#      is where they are published) with SHA256SUMS and the changelog section as RELEASE_NOTES.md;
+#   3. prints the commands to tag, push, make the GitHub release and upload to PyPI. It runs none of them: nothing
+#      is tagged, pushed or uploaded from here.
 #
-# Needs a clean tracked tree and a release version (no "dev" in it). Older versions: --ref v3.1.4 --no-appimage.
+# Needs a clean tracked tree and a release version (no "dev" in it). An existing releases/<version>/ is rebuilt.
+# Older versions: --ref v3.1.4 --no-appimage.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-REF=HEAD; APPIMAGE=1; COMMIT=1; CONTAINER=${CONTAINER:-podman}
+REF=HEAD; APPIMAGE=1; CONTAINER=${CONTAINER:-podman}
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2;;
         --no-appimage) APPIMAGE=0; shift;;
-        --no-commit) COMMIT=0; shift;;
-        -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
         *) echo "unknown option: $1" >&2; exit 2;;
     esac
 done
@@ -30,7 +30,6 @@ VERSION=$(git show "$SHA:pyproject.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' 
 case "$VERSION" in *dev*|*rc*|*a[0-9]*|*b[0-9]*) die "$REF is version $VERSION, not a release version";; esac
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes in tracked files: commit or stash them first"
 OUT="releases/$VERSION"
-[ ! -e "$OUT" ] || die "$OUT already exists (remove it, and its commit, to build again)"
 
 echo "== cryptoluggage $VERSION, from $(git log -1 --format='%h %s' "$SHA")"
 WORK=$(mktemp -d)
@@ -44,19 +43,13 @@ if [ "$APPIMAGE" = 1 ]; then
         || { tail -30 "$WORK/appimage.log"; die "make appimage failed (log above)"; }
 fi
 
-mkdir -p "$OUT"
+rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$WORK"/*.whl "$WORK"/*.tar.gz "$OUT"/
 [ "$APPIMAGE" = 0 ] || cp "$WORK"/*.AppImage "$OUT"/
 git show "$SHA:CHANGELOG.md" | awk -v v="## v$VERSION " 'index($0, v) == 1 {on=1; next} /^## v/ {on=0} on' \
     | sed -e '/./,$!d' > "$OUT/RELEASE_NOTES.md"
 ( cd "$OUT" && sha256sum -- *.whl *.tar.gz $(ls *.AppImage 2>/dev/null) > SHA256SUMS )
 echo "== $OUT"; ls -l "$OUT" | tail -n +2 | awk '{printf "   %-52s %9.1f KB\n", $9, $5/1e3}'
-
-if [ "$COMMIT" = 1 ]; then
-    git add "$OUT"
-    git commit -q -m "Release artifacts for v$VERSION (built from ${SHA:0:7})"
-    echo "== committed: $(git log -1 --format='%h %s')"
-fi
 
 FILES=$( (cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null || true) | sed "s#^#$OUT/#" | tr '\n' ' ')
 BRANCH=$(git branch --show-current)
@@ -72,7 +65,7 @@ cat <<CMDS
 
 == Commands for you to run when everything is checked (none was run):
 
-  # 1. the tag goes on the commit the artifacts were built from, not on the artifacts commit
+  # 1. the tag goes on the commit the artifacts were built from
   git tag -a v$VERSION ${SHA:0:12} -m "cryptoluggage v$VERSION"
   # 2. GitHub: the branch and the tag (the manual's pages deploy by themselves from the push); use
   #    --force-with-lease only if you rewrote history

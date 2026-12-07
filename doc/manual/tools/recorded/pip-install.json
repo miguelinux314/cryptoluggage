@@ -1,0 +1,7 @@
+[
+ {
+  "cmd": "sudo apt update \\\n  && sudo apt install -y python3-venv tpm2-tools libu2f-udev \\\n  && python3 -m venv venv \\\n  && . venv/bin/activate \\\n  && pip install cryptoluggage",
+  "image": null,
+  "out": "[... apt update and apt install run ...]\nInstalling:\n  libu2f-udev  python3-venv  tpm2-tools\n[... pip install runs ...]\nSuccessfully installed cffi-2.1.1 cryptography-50.0.2 cryptoluggage-3.1.4 portalocker-4.4.2\nprompt_toolkit-3.0.53 pycparser-3.12 qrcode-8.2 sortedcontainers-2.4.0 wcwidth-0.9.4"
+ }
+]

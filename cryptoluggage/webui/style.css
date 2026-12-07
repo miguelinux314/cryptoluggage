@@ -1,0 +1,440 @@
+:root {
+  --bg: #14110f; --panel: #1d1915; --panel2: #262019; --line: #3a3128; --text: #e8e2da; --muted: #9a8f82;
+  --pale: #C4884A; --accent: #ff5500; --field: #ff9933; --head: #ffb066; --ok: #6fcf6f; --bad: #ff5c5c; --warn: #ffcc55;
+  --mono: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
+#app { height: 100%; display: flex; flex-direction: column; }
+/* Every button is styled like the unlock-method buttons: short, accent border, white text, pale orange on hover. */
+button { background: transparent; color: #fff; border: 1px solid var(--accent); border-radius: 10px; padding: 5px 12px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+button:hover:not(:disabled) { color: var(--head); border-color: var(--head); }
+button.danger { color: #ff4d4d; }
+button.danger:hover:not(:disabled) { color: #ff7a7a; }
+button:disabled { opacity: .4; cursor: default; }
+input, textarea, select { background: #0e0c0a; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; font: inherit; }
+input:focus, textarea:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.error { color: var(--bad); } .okmsg { color: var(--ok); } .warn { color: var(--warn); }
+.drivemark { color: var(--accent); font-weight: 700; }
+h2 { color: var(--head); margin: 0 0 12px; font-weight: 600; }
+
+/* front page */
+.front { margin: auto; text-align: center; padding: 24px; }
+.logo { font-family: var(--mono); font-size: 13.31px; line-height: 1.05; color: var(--accent); white-space: pre; display: inline-block; text-align: left; margin-bottom: 8px; }
+.logo.pad { font-size: 12px; }
+.front .buttons { margin-top: 28px; display: flex; gap: 14px; justify-content: center; }
+.front .buttons button { padding: 10px 26px; font-size: 15px; }
+.front .note { margin-top: 18px; color: var(--muted); }
+
+/* panels */
+.panel { margin: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 22px 26px; width: 520px; max-width: 94vw; }
+.panel .row { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.panel .actions { display: flex; gap: 10px; margin-top: 18px; justify-content: flex-end; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 8px 0 14px; }
+.kv .k { color: var(--field); }
+.kinds label { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; cursor: pointer; }
+.meter { height: 6px; border-radius: 3px; background: #0e0c0a; overflow: hidden; margin-top: 4px; }
+.meter > div { height: 100%; }
+.box { border: 1px solid #6b3a1e; border-left: 4px solid var(--accent); background: #211810; padding: 10px 12px; border-radius: 5px; white-space: pre-wrap; margin: 8px 0; }
+
+/* main */
+.topbar { display: flex; align-items: center; gap: 18px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.topbar .name { color: var(--accent); font-weight: 700; font-family: var(--mono); }
+.tabs { display: flex; gap: 4px; flex: 1; }
+.tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 14px; color: var(--muted); }
+.tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+.content { flex: 1; min-height: 0; display: flex; }
+.split { display: flex; flex: 1; min-height: 0; }
+.left { width: 330px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.left .head { padding: 8px; display: flex; gap: 6px; }
+.left .head input { flex: 1; min-width: 0; }
+.list { flex: 1; overflow: auto; font-family: var(--mono); font-size: 13px; }
+.list .item { white-space: pre; padding: 2px 10px; cursor: pointer; }
+.list .item:hover { background: var(--panel2); }
+.list .item.sel { background: #3a1e0e; color: #fff; }
+.list .item .idx { color: var(--muted); }
+.right { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 10px 14px; gap: 8px; }
+.right .title { color: var(--field); font-family: var(--mono); font-weight: 600; min-height: 1.4em; }
+.right textarea { flex: 1; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
+.toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.menu { position: relative; display: inline-block; }
+.pop { position: absolute; bottom: 100%; left: 0; z-index: 50; background: var(--panel); border: 1px solid var(--accent); border-radius: 5px; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.pop div { padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+.pop div:hover { background: var(--panel2); }
+.tree .row { white-space: pre; padding: 2px 8px; cursor: pointer; display: flex; gap: 8px; }
+.tree .row:hover { background: var(--panel2); }
+.tree .row.sel { background: #3a1e0e; }
+.tree .size { margin-left: auto; color: var(--muted); }
+.page { flex: 1; overflow: auto; padding: 16px 22px; }
+.page section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin-bottom: 16px; max-width: 980px; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; color: #ffc48a; font-weight: 600; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+td { padding: 5px 10px; border-bottom: 1px solid #2a231c; font-family: var(--mono); font-size: 13px; }
+tr.sel td { background: #3a1e0e; } tr.hit td { background: #1e3a1e; }
+pre.out { background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 8px; overflow: auto; max-height: 240px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+
+/* overlays */
+#status { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: #2a1608; border: 1px solid var(--accent); color: #fff; padding: 8px 16px; border-radius: 20px; display: none; z-index: 20; max-width: 80vw; }
+#status.show { display: block; }
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; z-index: 10; }
+.overlay .panel { border-color: var(--accent); }
+
+/* front page browser */
+.panel.browser { text-align: left; width: 720px; margin-top: 18px; }
+.panel.browser h2 { font-size: 14px; margin-top: 14px; }
+.lugrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.lugname { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lugname:hover b { color: var(--accent); }
+.lugtools { display: flex; gap: 6px; flex: none; }
+
+.filecard { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; max-width: 90%; }
+.filecard .fname { font-family: var(--mono); font-size: 1.3em; font-weight: 600; color: var(--field); word-break: break-all; }
+.filecard .toolbar { justify-content: center; margin-top: 8px; }
+.right .imgbox { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.right img.shown { max-width: 100%; max-height: 100%; object-fit: contain; }
+.right iframe.pdfview { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--accent); background: #fff; }
+.logoframe { display: inline-block; border: 2px solid var(--accent); border-radius: 14px; padding: 16px 34px 8px; margin-bottom: 0; }
+.logoframe .logo { margin-bottom: 0; }
+/* The frame has a fixed width: about 1.5 cm wider than the logo on each side, whatever the inputs hold. */
+.logoframe { width: 529px; max-width: 100%; }
+.logoframe .blocks { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.logoframe button.block { display: block; width: 100%; }
+.logoframe .version { text-align: center; color: var(--accent); font-family: var(--mono); font-size: 17.55px; margin: 0; }
+.logoframe .frametitle { text-align: center; font-size: 20px; font-weight: 600; margin: 0; }
+.logoframe .framehint { text-align: center; color: var(--muted); font-size: 13px; margin: 4px 0; }
+.logoframe .blocks:has(button.kind) { gap: 6px; }
+.logoframe .blocks button.kind.sel { border-width: 2px; background: var(--panel2); }
+.logoframe .firstdetail { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.logoframe .firstdetail input { width: 100%; }
+.logoframe .error { text-align: center; }
+.logoframe .actionrow { display: flex; gap: 12px; margin-top: 8px; }
+.logoframe .actionrow button.block { width: auto; flex: 1; }
+.logoframe .actionrow button.back { flex: 0 0 auto; }
+.logoframe .framechosen { text-align: center; font-size: 16px; font-weight: 600; color: var(--pale); }
+.logoframe .groupname { text-align: center; color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin-top: 6px; }
+.logoframe .blocks.groups { gap: 6px; }
+.logoframe .framestatus { min-height: 30px; margin-top: 8px; margin-bottom: 12px; white-space: nowrap; font-size: 14px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 20px; background: #2a1608; color: #fff; visibility: hidden; }
+.logoframe .framestatus.show { visibility: visible; }
+.logoframe .framelist { margin: 6px auto; padding-left: 20px; max-width: 100%; text-align: left; color: var(--muted); font-size: 13px; }
+.logoframe .framelist li { margin: 2px 0; }
+.helplink { text-align: center; margin-top: 10px; font-size: 13px; }
+.helplink a { color: var(--head); }
+.helpsteps { line-height: 1.6; }
+.helpsteps .mono { margin: 4px 0; word-break: break-all; color: var(--head); }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--head); border-right-color: transparent; border-radius: 50%; vertical-align: -2px; margin-right: 12px; animation: clspin .8s linear infinite; }
+@keyframes clspin { to { transform: rotate(360deg); } }
+.logoframe button.reset { margin-top: 10px; }
+.logoframe .frameprompt:empty { display: none; }
+.logoframe .frameprompt { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 14px; }   /* boxed like the main frame (1px, same rounding), no divider line */
+.logoframe .frameprompt-text { text-align: center; white-space: pre-wrap; font-size: 13px; }
+.logoframe .frameprompt input { width: 100%; }
+.logoframe .frameprompt .actionrow { margin-top: 0; }
+.touchlabel { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.touchlabel.wait { color: var(--head); }
+.touchlabel.now { color: var(--ok); animation: cltouchblink 1s ease-in-out infinite; }
+@keyframes cltouchblink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .touchlabel.now { animation: none; } }
+.touchlabel.done { color: var(--muted); }
+.pinrow { position: relative; }
+.pinrow input { width: 100%; padding-right: 11.5em; }          /* as wide as the button below; the hint sits inside it */
+.pinrow .touchlabel { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.logoframe .inputgroup { display: flex; flex-direction: column; gap: 6px; }
+.logoframe .inputgroup .firstdetail, .logoframe .inputgroup .actionrow { margin-top: 0; }
+.logoframe .blocks:has(> .inputgroup) { gap: 20px; }
+.logoframe button.reset { width: 25%; align-self: flex-end; margin-top: 4px; padding: 3px 6px; font-size: 13px; }
+.logoframe .frameprompt-text { text-align: left; }
+.logoframe .comborow { display: flex; gap: 8px; }
+.logoframe .comborow select { flex: 1; min-width: 0; }
+.logoframe .blocks .blocks { margin-top: 0; }
+.logoframe .bottomrow { display: flex; justify-content: space-between; align-items: center; }
+.logoframe .bottomrow button.reset { margin-top: 0; }
+.logoframe .pathrow { display: flex; flex-direction: column; gap: 6px; }
+.logoframe .pathrow input { flex: 1; min-width: 0; }
+.logoframe .blocks.blocks:has(> .frontgroup) { gap: 23px; }
+/* the message line keeps its row (one line high) whether it holds text or not, so a message appearing never moves what is above or below it */
+.logoframe .blocks > .error, .logoframe .blocks > .okmsg { min-height: 1.4em; line-height: 1.4em; text-align: center; }
+/* groups are told apart by space, not by lines */
+.logoframe .framefooter { display: flex; justify-content: flex-start; margin-top: 6px; }
+.logoframe .framefooter > button:not(.backbtn) { margin-left: auto; }          /* Back on the left edge, the other one on the right */
+.logoframe .framefooter .bottomrow { width: 100%; }
+.logoframe .framefooter button.reset { margin-top: 0; }
+.logoframe .subtitle { text-align: left; font-weight: 700; font-size: 14px; margin: 4px 0 2px; }
+.logoframe .groupname { margin: 0; text-align: left; text-transform: none; letter-spacing: 0; font-size: 13px; }
+.logoframe .framehint.leftnote { text-align: left; margin: 2px 0 0; }
+.logoframe .pathrow + .subtitle { margin-top: 26px; }
+.logoframe pre.logo { margin-top: 0; }
+.logoframe pre.logo.pad { margin-top: 0; margin-bottom: 14px; }
+/* One size for every framed page: the creation view's (529 x 944 px, with the room under the padlock), so the block never changes size between pages. The
+   small buttons sit at the very bottom of it. */
+.logoframe { display: flex; flex-direction: column; align-items: center; min-height: min(944px, calc(100vh - 28px)); width: 529px; margin-bottom: 0; }
+.logoframe > .blocks, .logoframe > .frameprompt, .logoframe > .framestatus, .logoframe > .framefooter { align-self: stretch; }
+/* what lies between the padlock and the small buttons is one block, its contents centred vertically (group spacing kept) */
+.logoframe > .blocks { flex: 1 1 auto; justify-content: center; }
+/* the status row sits right above the small buttons, both pushed to the bottom of the frame */
+.logoframe > .framestatus { margin-top: auto; }
+.logoframe > .framefooter { margin-top: 6px; }
+/* The block must fit the window: app.js shrinks the padlock (the tallest part) when the window is not tall enough. */
+.front { padding-top: 14px; padding-bottom: 14px; }
+.logoframe .pathrow input { width: 100%; }
+.logoframe .pathnote { min-height: 0; font-size: 13px; text-align: left; }
+.logoframe .pathrow .leftnote { margin: 4px 0 0; }
+
+/* main view: the framed block, twice as wide, two columns */
+.logoframe.wide { position: relative; width: 1058px; max-width: 100%; height: min(944px, calc(100vh - 28px)); min-height: 0; }
+.logoframe.wide .logo.pad { display: none; }
+.logoframe.wide > .blocks.fill { flex: 1 1 0; min-height: 0; justify-content: flex-start; }
+.logoframe.wide .mainbody { display: flex; gap: 24px; flex: 1; min-height: 0; width: 100%; }
+.logoframe.wide .maincol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.logoframe.wide .maintitle { text-align: center; font-weight: 600; color: var(--pale); font-family: var(--mono); }
+.logoframe.wide .tabs { display: flex; gap: 8px; width: 100%; }
+.logoframe.wide .tabs button { flex: 1; width: auto; }
+.logoframe.wide .tabs button.active { background: var(--panel2); border-color: var(--accent); }      /* the selected tab keeps the normal accent border; the others are dim */
+.logoframe.wide .maincolbody { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.logoframe.wide .maincolbody .head, .logoframe.wide .addbar { display: flex; gap: 6px; flex-wrap: wrap; }
+.logoframe.wide .maincolbody .head input { flex: 1; min-width: 0; }
+.logoframe.wide .maincolbody .list { border: 1px solid var(--line); border-radius: 5px; }
+.logoframe.wide .detail { align-items: center; overflow: auto; }
+.logoframe.wide .detail .meta, .logoframe.wide .filedetail .meta { text-align: center; display: flex; flex-direction: column; gap: 4px; margin-top: 20px; width: 100%; }
+.logoframe.wide .fname { font-family: var(--mono); font-size: 1.2em; font-weight: 600; color: var(--field); word-break: break-all; }
+.logoframe.wide .btngroup { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.logoframe.wide .filedetail { display: flex; flex-direction: column; gap: 12px; align-items: center; width: 100%; }
+.logoframe.wide .previewbox { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.logoframe.wide .detail > textarea, .logoframe.wide .previewbox textarea { flex: 1; width: 100%; min-height: 200px; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
+.logoframe.wide .imgbox { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.logoframe.wide img.shown { max-width: 100%; max-height: 100%; object-fit: contain; }
+.logoframe.wide iframe.pdfview { flex: 1; width: 100%; min-height: 300px; border: 1px solid var(--accent); background: #fff; }
+.logoframe.wide .rightpair { display: flex; gap: 10px; }
+.logoframe.wide .rightpair button.reset { width: auto; padding: 3px 14px; }
+.logoframe.wide .bottomrow button.reset { width: auto; padding: 3px 14px; }
+.logoframe.wide .tabs { flex: none; }
+.logoframe.wide .tabs button { padding: 6px 14px; border: 1px solid #7d6f60; border-radius: 8px; color: var(--text); }
+.logoframe.wide .rightpair { margin-left: auto; }
+.logoframe.wide .mainbody { gap: 0; }
+.logoframe.wide .divider { flex: 0 0 13px; cursor: col-resize; position: relative; }
+.logoframe.wide .divider::after { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: var(--accent); opacity: .6; }
+.logoframe.wide .divider:hover::after { opacity: 1; width: 2px; left: 5px; }
+body.resizing { cursor: col-resize; user-select: none; }
+.logoframe.wide .maincol:first-child { padding-right: 6px; }
+.logoframe.wide .detail { justify-content: flex-start; padding-left: 6px; padding-top: 4px; }
+.logoframe.wide .detail .meta, .logoframe.wide .filedetail .meta { margin-top: 0; }
+.logoframe.wide .filedetail { flex: 0 0 auto; }
+.logoframe.wide .previewbox:empty { display: none; }
+.logoframe.wide .list, .logoframe.wide .list .item { text-align: left; }
+.logoframe.wide .headrow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; }
+.logoframe.wide .headrow .logo { margin: 0; }
+.logoframe.wide .headrow .version { justify-self: end; padding-left: 12px; }
+.logoframe .luggagebar { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; margin-right: 24px; }
+.logoframe .idlebar { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 80px; }
+.logoframe .idletrack { flex: 1; height: 8px; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; }
+.logoframe .idlefill { height: 100%; width: 100%; background: var(--accent); transition: width .5s linear; }
+.logoframe .pauselabel { display: inline-flex; cursor: pointer; }
+.logoframe .pausebox { appearance: none; width: 18px; height: 18px; margin: 0; border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; display: grid; place-content: center; }
+.logoframe .pauseicon { display: none; }
+.logoframe.wide .tabs button.active { color: var(--pale); }
+.logoframe.wide > .headrow, .logoframe.wide > .framestatus, .logoframe.wide > .frameprompt, .logoframe.wide > .framefooter { flex-shrink: 0; }
+.logoframe.wide .headrow { margin-bottom: 14px; }
+.logoframe.wide .headrow .logo { line-height: 1.15; overflow: visible; }
+.logoframe.wide .sigactions { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: stretch; gap: 6px; }
+.logoframe.wide .sigactions button { width: 100%; }
+.logoframe.wide .sigactions button.sel { border-width: 2px; background: var(--panel2); color: var(--pale); }
+.logoframe.wide .sigform { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: stretch; text-align: center; }
+.logoframe.wide .sigfield { text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.logoframe.wide .siglabel { color: var(--pale); font-size: 13px; }
+.logoframe.wide .sigrow { display: flex; gap: 8px; }
+.logoframe.wide .sigrow input { flex: 1; min-width: 0; }
+.logoframe.wide .sigresult { min-height: 1.4em; word-break: break-all; }
+.logoframe.wide .askpanel { display: flex; flex-direction: column; gap: 12px; width: 100%; text-align: center; }
+.logoframe.wide .askpanel .asktext { white-space: pre-wrap; text-align: center; }
+.logoframe.wide .askpanel .siglabel, .logoframe.wide .askpanel .sigrow { text-align: left; }
+.logoframe .luggagebar button.reset { width: auto; padding: 3px 12px; margin-top: 0; align-self: center; }
+.logoframe .bottomrow .luggagebar { margin-right: 12px; }
+.logoframe.wide .rgroup { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 14px; }
+.logoframe.wide .rgroup .groupname { text-align: left; color: var(--muted); font-size: 12px; }
+.logoframe.wide .rgroup button.block { width: 100%; }
+.logoframe.wide .filedetail { align-items: stretch; }
+.logoframe.wide .detail { justify-content: flex-start; }
+.logoframe.wide .detailbody { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; }
+.logoframe.wide .detailbody > .previewbox:empty { display: none; }
+.logoframe.wide .metabox { width: 100%; }
+.logoframe.wide .detail .meta { margin-top: 4px; }
+.logoframe.wide .filedetail { flex: 0 0 auto; width: 100%; }
+.logoframe.wide .resultnote { min-height: 2.6em; width: 100%; text-align: center; font-size: 16px; color: var(--text); word-break: break-word; display: flex; align-items: center; justify-content: center; }
+.logoframe.wide .sigresult { font-size: 16px; min-height: 2.6em; }
+.logoframe.wide .askpanel .asktext, .logoframe.wide .sigform .muted { font-size: 15px; }
+.logoframe.wide .list .item.hit { background: #1e3a1e; }
+.logoframe.wide .tabs { flex-wrap: wrap; }
+.logoframe.wide .tabs button { padding: 6px 8px; font-size: 14px; }
+.logoframe.wide .tabs button { white-space: nowrap; font-size: 13px; padding: 6px 6px; flex: 1 1 auto; }
+.logoframe .pausebox { width: 20px; height: 20px; border: none; background: center / 20px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+.logoframe .pausebox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3Cpath d='M3 3l18 18' stroke='%23ff5500' stroke-width='2.5'/%3E%3C/svg%3E"); }
+.logoframe .pausebox::before { content: none; }
+.logoframe.wide .keytype { color: var(--text); }
+.logoframe.wide .cancelfull { margin-top: 18px; }
+.faintnote { color: var(--muted); font-size: 12px; text-align: left; }
+.faintnote code { font-family: var(--mono); }
+button.linkbtn { background: none; border: none; padding: 0 2px; font-size: 12px; color: var(--pale); text-decoration: underline; cursor: pointer; display: inline; width: auto; }
+.logoframe.wide .openlock { font-size: 12px; margin: 0 0 6px; }
+.logoframe table.kv { display: table; border-collapse: separate; border-spacing: 12px 3px; margin: 4px auto; width: auto; max-width: 100%; }
+.logoframe table.kv th { text-align: right; color: var(--muted); font-weight: 400; font-family: inherit; padding: 0; border: none; white-space: nowrap; vertical-align: top; }
+.logoframe table.kv td { text-align: left; font-family: var(--mono); font-size: 13px; padding: 0; border: none; word-break: break-all; }
+.logoframe table.kv td b { color: var(--text); }
+.logo { cursor: default; user-select: none; -webkit-user-select: none; }
+.logoframe.wide .meta .openlock { align-self: center; }
+.logoframe.wide .askpanel .asktext { text-align: left; font-size: 13px; line-height: 1.3; }
+.logoframe .forgetbtn { width: auto; flex: none; padding: 0 10px; color: #ff4d4d; font-size: 14px; }
+.logoframe .forgetbtn:hover:not(:disabled) { color: #ff7a7a; }
+.logoframe.wide .detailbody { flex: 1 0 auto; justify-content: safe center; }
+
+.logoframe.wide .previewbox { flex: none; }
+.logoframe.wide iframe.pdfview { min-height: 560px; }
+.logoframe.wide .imgbox { flex: none; }
+.logoframe .xicon { color: #ff4d4d; margin-right: 6px; }
+
+/* "Accept empty passphrase": the checkbox that must be ticked before an empty passphrase is accepted. */
+.emptybox { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
+.emptybox input { accent-color: var(--accent); cursor: pointer; }
+
+/* "Reset GUI" on the GUI's unlock screen: a link on the left edge; what is said about the command to type (also on the
+   screen shown while the GUI is not set up), and the command itself */
+.logoframe .framefooter > button.resetlink { margin-left: 0; margin-right: auto; padding: 3px 2px; font-size: 13px; }
+.logoframe .cmdnote:empty { display: none; }
+.logoframe .cmdnote { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); text-align: left; }
+.logoframe .cmdtext { font-family: var(--mono); color: var(--text); background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
+
+/* ---- main view, round 2 ---- */
+.logoframe.wide .detailbody { justify-content: flex-start; }                 /* the right column starts at the top */
+/* the box under the buttons keeps the rest of the column whether it holds anything or not */
+.logoframe.wide .reservebox { box-sizing: border-box; flex: 1 1 0; min-height: 120px; width: 100%; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
+.logoframe.wide .reservebox:disabled { opacity: 1; color: var(--muted); }
+.logoframe.wide .previewbox { flex: 1 1 0; min-height: 120px; }
+.logoframe.wide .previewbox:empty, .logoframe.wide .detailbody > .previewbox:empty { display: block; border: 1px solid var(--line); border-radius: 5px; }
+.logoframe.wide .previewbox:empty::before { content: 'Nothing is displayed. Select a file and press Display.'; display: block; padding: 8px; font-size: 13px; color: var(--muted); }
+.logoframe.wide .detail .btngroup { width: 100%; }
+.logoframe.wide .detail .btngroup > button, .logoframe.wide .detail .btngroup > .menu { flex: 1; }
+.logoframe.wide .detail .btngroup > .menu > button { width: 100%; }
+/* list view button, square, next to the search box */
+.logoframe.wide .maincolbody .head { flex-wrap: nowrap; }
+.logoframe.wide .maincolbody .head input { height: 34px; }
+.squarebtn { flex: 0 0 34px; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+svg.icon { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.big { width: 46px; height: 46px; }
+svg.icon text.icontext { fill: var(--accent); stroke: none; font-size: 5.6px; font-weight: 700; font-family: var(--mono); }
+/* icon view of the Files tab */
+.logoframe.wide .iconbar { display: flex; align-items: center; gap: 8px; padding: 6px; border-bottom: 1px solid var(--line); }
+.logoframe.wide .iconbar .squarebtn { flex-basis: 28px; width: 28px; height: 28px; }
+.logoframe.wide .iconpath { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logoframe.wide .tilegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 6px; padding: 8px; }
+.logoframe.wide .tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; min-width: 0; text-align: center; }
+.logoframe.wide .tile:hover { background: var(--panel2); }
+.logoframe.wide .tile.sel { border-color: var(--accent); background: var(--panel2); }
+.logoframe.wide .tilename { font-size: 12px; max-width: 100%; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* maximize / restore, at the top right corner of the main box */
+.logoframe.wide .maxbtn { position: absolute; top: 6px; right: 8px; width: 26px; height: 26px; padding: 0; border: none; background: none; display: grid; place-items: center; z-index: 2; }
+.logoframe.wide .maxbtn:hover { background: var(--panel2); }
+.logoframe.wide .maxbtn svg.icon { width: 18px; height: 18px; stroke-width: 2; }
+.front.maxed { box-sizing: border-box; padding: 14px; height: 100vh; min-height: 0; overflow: hidden; }
+.logoframe.wide.maxed { box-sizing: border-box; width: 100%; height: 100%; min-height: 0; max-width: none; }   /* % not vw/vh: no scrollbars from the window's own scrollbar */
+
+.logoframe.wide .tabs > button { flex: 1 1 0; min-width: 0; }
+.logoframe.wide .previewbox textarea { box-sizing: border-box; min-height: 120px; }
+.logoframe.wide .addbar button { flex: 1 1 auto; padding: 5px 8px; white-space: nowrap; }
+.logoframe.wide .sigactions { padding-top: 0; }
+
+/* ---- small windows: nothing is clipped ---- */
+/* the right column may shrink (it scrolls only as a last resort) and a PDF/image preview takes what is left, never a fixed height */
+.logoframe.wide .detailbody { flex: 1 1 0; min-height: 0; overflow: auto; }
+.logoframe.wide iframe.pdfview { min-height: 0; }
+.logoframe.wide .imgbox { flex: 1 1 0; min-height: 0; }
+.logoframe.wide .imgbox img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* the buttons under the left list wrap instead of running under the divider */
+.logoframe.wide .maincolbody .head.addbar { flex-wrap: wrap; }
+.front { box-sizing: border-box; max-width: 100%; }      /* shrink-wrapped by its flex parent: never wider than the window */
+
+/* luggage information: the "Space efficiency" row (bar + Compact button) */
+.logoframe table.kv .effrow { display: flex; align-items: center; gap: 10px; }
+.logoframe table.kv .efftrack { flex: 1; min-width: 80px; height: 8px; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; }
+.logoframe table.kv .efffill { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.logoframe table.kv .effbtn { flex: none; width: auto; padding: 2px 12px; font-size: 13px; margin: 0; }
+
+/* a title above a list in the left column (Keyslots) and above a table group on the right (System) */
+.logoframe.wide .paneltitle { text-align: center; font-weight: 700; color: var(--pale); margin: 2px 0; }
+.pdfpages { display: flex; flex-direction: column; gap: 8px; align-items: center; width: 100%; flex: 1 1 0; min-height: 0; overflow-y: auto;
+  box-sizing: border-box; padding-right: 4px; scrollbar-width: auto; scrollbar-color: var(--accent) var(--line); }
+.pdfpages::-webkit-scrollbar { width: 14px; }
+.pdfpages::-webkit-scrollbar-track { background: var(--line); border-radius: 7px; }
+.pdfpages::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 7px; }
+.pdfpages canvas.pdfpage { flex: none; max-width: 100%; border: 1px solid var(--accent); background: #fff; }
+.secretview { text-align: left; background: #0e0c0a; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; overflow: auto; user-select: text; }
+.secretview .svline { white-space: pre; min-height: 1.2em; }
+.secretview .svkey { color: var(--accent); cursor: pointer; }
+.secretview .svkey:hover { text-decoration: underline; }
+.lv-ok { color: var(--ok); } .lv-warn { color: var(--warn); } .lv-error { color: var(--bad); } .lv-dev { color: #cc66cc; } .lv-info { color: #3399ff; }
+.backslot { margin-top: auto; width: 100%; }
+.front.maxed { margin: 0; width: 100%; }      /* margin:auto in the column flex shrink-wrapped it, so "maximized" came out narrower than normal */
+.addbar button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.addbar button svg.icon { width: 15px; height: 15px; flex: none; }
+.logoframe.wide .meta .paneltitle { margin: 18px 0 0; }      /* the title belongs to the table under it, not to the one above */
+.logoframe.wide .meta .paneltitle + table.kv { margin-top: 0; }
+.importlist { max-height: clamp(80px, calc(100vh - 560px), 360px); overflow: auto; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; text-align: left; font-family: var(--mono); font-size: 12px; margin: 8px 0; }
+.importitem { white-space: nowrap; }
+.importlabel { color: var(--muted); margin: 10px 0 4px; }
+select.importdest { width: 100%; box-sizing: border-box; }
+.importsub { padding-left: 14px; color: var(--muted); }
+a.doclink { color: var(--accent); text-decoration: underline; }
+a.doclink:hover { color: var(--head); }
+.logoframe.wide .fname.infoname { color: var(--accent); font-size: 1.5em; width: 100%; text-align: center; }      /* the luggage name over the padlock: the accent orange, 25% bigger */
+
+/* ---- several open luggages: the switcher at the bottom left and its popup, which opens upwards ---- */
+.logoframe .switchwrap { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 260px; }
+.logoframe .switchbtn { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 3px 10px; border: 1px solid #7d6f60; border-radius: 8px;
+  font-family: var(--mono); font-size: 13px; color: var(--pale); }
+.logoframe .switchbtn[aria-expanded="true"] { border-color: var(--accent); background: var(--panel2); }
+.logoframe .switchname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.logoframe .switcharrow { display: inline-flex; flex: none; }
+svg.triangle { width: 10px; height: 10px; fill: currentColor; }
+.logoframe .luggagemenu { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 8; box-sizing: border-box; width: min(340px, calc(100vw - 80px));
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .65); text-align: left; }
+.logoframe .menutitle { color: var(--muted); font-size: 12px; padding: 0 2px; }
+.logoframe .menulist { display: flex; flex-direction: column; gap: 2px; max-height: min(420px, 55vh); overflow-y: auto; padding: 3px; }    /* the padding keeps focus outlines whole */
+.logoframe .menurow { display: flex; align-items: stretch; gap: 4px; flex: none; border-left: 3px solid transparent; border-radius: 4px; }
+.logoframe .menurow.current { border-left-color: var(--accent); background: var(--panel2); }
+.logoframe .menupick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; text-align: left; }
+.logoframe .menupick:hover:not(:disabled) { background: #3a1e0e; border-color: transparent; }
+.logoframe .menumark { flex: none; width: 10px; color: var(--accent); font-size: 10px; }
+.logoframe .menutext { display: flex; flex-direction: column; min-width: 0; }
+.logoframe .menuname { font-family: var(--mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logoframe .menupath { color: var(--muted); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logoframe .lockone { flex: none; align-self: center; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 8px; color: var(--pale); }
+.logoframe .lockone:hover:not(:disabled), .logoframe .lockone:focus-visible { color: #14110f; background: var(--accent); border-color: var(--accent); }
+.logoframe .menupick:focus-visible, .logoframe .lockone:focus-visible, .logoframe .switchbtn:focus-visible, .logoframe .menuother:focus-visible { outline: 2px solid var(--head); outline-offset: 1px; }
+svg.padlockicon { width: 20px; height: 20px; }
+svg.padlockicon .shackle { fill: none; stroke: currentColor; stroke-width: 8; stroke-linecap: round; stroke-linejoin: round; }
+svg.padlockicon .body { fill: currentColor; stroke: none; }
+.logoframe .menuother { width: 100%; padding: 5px 8px; font-size: 13px; }
+.logoframe .frontfooter { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.logoframe .frontswitch { display: flex; justify-content: flex-start; }
+/* a narrow window: the switcher gets a line of its own, so the name of the luggage on screen can be read */
+@media (max-width: 600px) {
+  .logoframe.wide .bottomrow { flex-wrap: wrap; row-gap: 6px; }
+  .logoframe.wide .bottomrow .luggagebar { flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; margin-right: 0; }
+  .logoframe.wide .bottomrow .switchwrap { flex: 1 1 100%; max-width: 100%; }
+}
+
+/* Secrets tab: Export / Import take over the right column; QR codes of a field of the shown secret. */
+.detailbody.paneled > :not(.secretspanel):not(.resultnote) { display: none !important; }
+.secretspanel { display: none; }
+.detailbody.paneled > .secretspanel { display: flex; }
+.box.unenc { border-color: var(--bad); border-left-color: var(--bad); background: #2a1212; text-align: left; }
+.box.unenc b { color: var(--bad); }
+.qrbox { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
+.qrbox:empty { display: none; }
+.qrone { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+canvas.qrcanvas { background: #fff; image-rendering: pixelated; max-width: 100%; height: auto; border-radius: 4px; }
+.detailbody.qrshown > .reservebox, .detailbody.qrshown > .secretview, .detailbody.qrshown > .crudgroup, .detailbody.qrshown > .btngroup { display: none !important; }
+
+/* In a window narrower than the main view's usual width, the name in the header shrinks to fit between the version and the edge. */
+.logoframe.wide { container-type: inline-size; }
+.logoframe.wide .headrow .logo { font-size: clamp(6px, calc((100cqw - 262px) / 46.6), 13.31px); }

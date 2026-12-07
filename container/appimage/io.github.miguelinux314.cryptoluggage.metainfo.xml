@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata of the AppImage; @VERSION@ and @DATE@ are filled in by container/appimage/build.sh -->
+<component type="desktop-application">
+  <id>io.github.miguelinux314.cryptoluggage</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>cryptoluggage</name>
+  <summary>Encrypted secrets and files in discrete and discreet .lug files</summary>
+  <description>
+    <p>cryptoluggage keeps passwords, notes and whole files in one encrypted file. It has a command line (cl) and a local web interface, and a luggage can be unlocked with a passphrase or a FIDO2 security key.</p>
+    <p>This AppImage has no tray icon and no TPM support; install the Python package for those.</p>
+  </description>
+  <launchable type="desktop-id">io.github.miguelinux314.cryptoluggage.desktop</launchable>
+  <url type="homepage">https://github.com/miguelinux314/cryptoluggage</url>
+  <categories>
+    <category>Utility</category>
+    <category>Security</category>
+  </categories>
+  <provides>
+    <binary>cl</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

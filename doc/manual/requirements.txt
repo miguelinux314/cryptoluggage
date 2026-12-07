@@ -1,0 +1,6 @@
+# Everything the manual build needs, pinned. The project's own runtime dependencies come from
+# pyproject.toml (see container/docs/Containerfile), so the real `cl` runs exactly as installed.
+mkdocs==1.6.1
+mkdocs-material==9.7.7
+pymdown-extensions==11.0.1
+pyte==0.8.2

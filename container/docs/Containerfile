@@ -1,0 +1,31 @@
+# Build environment for the manual (podman or docker). Everything the build needs is tracked here:
+#   - the mkdocs stack: doc/manual/requirements.txt (pinned)
+#   - cryptoluggage's own runtime dependencies, read from pyproject.toml, so the `cl` that produces the
+#     examples' output runs against exactly the dependency set a user would install
+# The repository itself is NOT copied in: it is bind-mounted at /work at run time (see the Makefile), and the
+# entrypoint installs it editable on every start, so the code, the version shown by `cl info` and the entry points
+# always match the checked-out tree, and editing anything needs no image rebuild.
+FROM docker.io/library/python:3.13-slim
+
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+
+# A venv that any user id may write to: the container runs as the host user (see the Makefile), and the
+# entrypoint's editable install must be able to write into it.
+ENV VIRTUAL_ENV=/opt/venv
+RUN python -m venv "$VIRTUAL_ENV"
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+COPY doc/manual/requirements.txt pyproject.toml /tmp/build/
+# setuptools + wheel: the entrypoint's editable install runs with --no-build-isolation (offline, fast).
+RUN pip install "setuptools>=61.0" wheel -r /tmp/build/requirements.txt \
+ && python - <<'PY'
+import subprocess, sys, tomllib
+meta = tomllib.load(open("/tmp/build/pyproject.toml", "rb"))["project"]
+subprocess.check_call([sys.executable, "-m", "pip", "install", *meta["dependencies"]])
+PY
+RUN rm -rf /tmp/build && chmod -R a+rwX "$VIRTUAL_ENV"
+
+COPY --chmod=755 container/docs/entrypoint.sh /usr/local/bin/cl-docs-entrypoint.sh
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/cl-docs-entrypoint.sh"]
+CMD ["mkdocs", "build", "-f", "doc/manual/mkdocs.yml"]

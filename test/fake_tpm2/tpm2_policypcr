@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-S", "-l", "-L"])
+    if not opts["-S"] or not opts["-l"]:
+        _common.die("Missing -S/-l")
+    session = _common.read_json(opts["-S"])
+    digest = bytes.fromhex(session["digest"])
+    # Read from the mutable, test-controlled PCR-bank state file (not a fixed constant), so a
+    # test can simulate PCR drift by changing it between a seal and a later unseal.
+    bank_value = _common.pcr_bank_value(opts["-l"])
+    digest = _common.hmac_sha256(digest, b"policypcr", opts["-l"].encode(), bank_value)
+    session["digest"] = digest.hex()
+    _common.write_json(opts["-S"], session)
+    if opts["-L"]:
+        # 2026-10-13, POLICY_PCR_ONLY: PolicyPCR is the last (and only) policy step, so -L
+        # here is what writes out the final digest - mirrors tpm2_policyauthvalue's own -L.
+        with open(opts["-L"], "w") as f:
+            f.write(digest.hex())
+
+
+if __name__ == "__main__":
+    main()

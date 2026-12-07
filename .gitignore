@@ -1,3 +1,17 @@
 __pycache__
 *.pyc
 venv
+test/fake_tpm2/_fake_tpm_pcr_state.json
+
+# Everything Claude: config, CLAUDE.md, roadmap, review notes, skills, worktrees. Never committed.
+/.claude/
+
+# Manual build output and cached example runs
+/doc/manual/site/
+/.cache/
+*.egg-info/
+/dist/
+/build/
+
+# Release artifacts (make release): published on the GitHub release, not kept in the history
+/releases/

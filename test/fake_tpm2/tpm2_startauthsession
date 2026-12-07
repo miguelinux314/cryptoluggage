@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _common
+
+
+def main():
+    opts = _common.parse_args(sys.argv[1:], ["-S"], bare_flags=["--policy-session"])
+    if not opts["-S"]:
+        _common.die("Missing -S")
+    _common.write_json(opts["-S"], {
+        "policy_session": bool(opts["--policy-session"]),
+        "digest": _common.initial_policy_digest_hex(),
+    })
+
+
+if __name__ == "__main__":
+    main()

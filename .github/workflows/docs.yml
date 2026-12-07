@@ -1,0 +1,43 @@
+name: Docs
+
+# Builds the manual in the same container used locally (`make docs`) and publishes the HTML to the `gh-pages` branch.
+# The sources (doc/manual/) are the only thing kept on the main branches; the built site lives only on gh-pages.
+# One-time repository setting: Settings > Pages > Source = "Deploy from a branch" > gh-pages / (root).
+# Runs on every push to the main branch and on every version tag: no path filter, because GitHub could not evaluate one
+# after a forced push (nothing started), and the examples cache makes an unchanged manual quick. Also by hand:
+# `gh workflow run docs.yml`.
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the example cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/cl-example
+          key: cl-example-${{ hashFiles('cryptoluggage/**', 'doc/manual/**', 'pyproject.toml') }}
+          restore-keys: cl-example-
+      - name: Build the manual (examples run the real cl)
+        run: make docs CONTAINER=podman
+      - name: Publish to the gh-pages branch
+        run: |
+          cd doc/manual/site
+          touch .nojekyll
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" \
+              commit -q -m "Manual built from ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages

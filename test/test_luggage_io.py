@@ -3,6 +3,7 @@
 """Unit tests to check whether luggages can be correctly created and opened
 """
 
+import isolated_env  # noqa: F401  (keeps the tests off the real ~/.config/cryptoluggage)
 import sys
 import os
 import unittest
@@ -29,7 +30,7 @@ class TestCreation(unittest.TestCase):
 
             try:
                 os.remove(tmp_path)
-                l1 = Luggage.create_new(path=tmp_path, passphrase=password)
+                l1 = Luggage._create_new_for_tests(path=tmp_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
                 # Check bad password control
                 l1.close()
 
@@ -60,7 +61,7 @@ class TestCreation(unittest.TestCase):
 
             try:
                 os.remove(tmp_path)
-                l1 = Luggage.create_new(path=tmp_path, passphrase=password)
+                l1 = Luggage._create_new_for_tests(path=tmp_path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
                 # Check concurrency control
                 try:
                     Luggage(tmp_path, passphrase=password)

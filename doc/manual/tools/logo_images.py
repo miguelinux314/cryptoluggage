@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""The logo as pictures: python3 doc/manual/tools/logo_images.py
+"""The README's logo as a picture: python3 doc/manual/tools/logo_images.py
 
-The ASCII art of the logo (cryptoluggage/__main__.py) is box-drawing and block characters. As text it falls apart on
-phones: the system monospace font lacks those glyphs, every missing one comes from another fallback font with another
-width, and the rows drift apart. A picture looks the same everywhere and scales to the screen. This draws the art with
-headless Chromium (DejaVu Sans Mono, the manual's orange, transparent background), trims it and writes, at twice the
-size for sharp edges, into doc/manual/content/assets/:
+The manual draws the logo as text (::cl-logo:: in cl_hooks.py, styled in content/stylesheets/extra.css, with the bundled
+monospace font). GitHub's README cannot load a font of ours and a code block there uses whatever monospace font the reader's
+system has (on phones: one without the box and block glyphs, so the rows drift apart), so for the README alone the same art
+is drawn here, with the same bundled font (content/assets/fonts/cl-mono.woff), by headless Chromium: the manual's orange,
+a transparent background, trimmed, at twice the size for sharp edges:
 
-    logo-full.png       wordmark and padlock (the manual's front page; padlock at 75%)
-    logo-wordmark.png   the wordmark alone (the other pages)
-    readme-logo.png     wordmark and padlock (README.md; padlock at 70%)
+    content/assets/readme-logo.png     wordmark and padlock (README.md; padlock at 70%)
 
-The manual shows them through ::cl-logo:: and ::cl-logo-text:: (cl_hooks.py). Needs chromium and Pillow.
+Needs chromium and Pillow.
 """
 import html
 import os
@@ -27,7 +25,8 @@ ASSETS = HERE.parent / "content" / "assets"
 ACCENT = "#ff5500"
 SCALE = 2
 WORD_PX = 20
-IMAGES = {"logo-full.png": 0.75, "logo-wordmark.png": None, "readme-logo.png": 0.70}    # padlock size, None: no padlock
+IMAGES = {"readme-logo.png": 0.70}    # padlock size, None: no padlock
+FONT = ASSETS / "fonts" / "cl-mono.woff"
 
 
 def art() -> tuple[list[str], list[str]]:
@@ -42,8 +41,9 @@ def page(word: list[str], lock: list[str], lock_scale) -> str:
     text = f"<pre>{html.escape(chr(10).join(word))}</pre>"
     if lock_scale:
         text += f"<pre class=lock>{html.escape(chr(10).join(lock))}</pre>"
-    return ("<!doctype html><meta charset=utf-8><style>html,body{margin:0;background:transparent}body{padding:20px}"
-            f"pre{{color:{ACCENT};font:{WORD_PX}px/1.1 'DejaVu Sans Mono',monospace;white-space:pre;width:fit-content;margin:0 auto}}"
+    return ("<!doctype html><meta charset=utf-8><style>"
+            f"@font-face{{font-family:'CL Mono';src:url('{FONT.as_uri()}')}}html,body{{margin:0;background:transparent}}body{{padding:20px}}"
+            f"pre{{color:{ACCENT};font:{WORD_PX}px/1.16 'CL Mono',monospace;font-kerning:none;font-variant-ligatures:none;white-space:pre;width:fit-content;margin:0 auto}}"
             f"pre.lock{{font-size:{round(WORD_PX * (lock_scale or 1))}px;margin-top:16px}}</style>{text}")
 
 

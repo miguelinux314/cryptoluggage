@@ -104,12 +104,20 @@ def _digest_of_code() -> str:
 
 # ----------------------------------------------------------------------------- logo
 
-def _logo_html(padlock: bool = True, base: str = "") -> str:
-    """The logo as a picture (tools/logo_images.py draws it): as text, the box-drawing and block characters fall back
-    to different fonts on phones, with different widths, and the rows drift apart."""
-    name = "logo-full.png" if padlock else "logo-wordmark.png"
-    return (f'<p class="cl-logo-img"><img src="{base}assets/{name}" alt="cryptoluggage" '
-            'width="256"></p>')
+def _logo_html(padlock: bool = True) -> str:
+    """The logo as text, from the CLI's own constants, drawn with the manual's bundled monospace font (extra.css), so every
+    glyph has the same cell and the rows line up on every screen. --cols is the art's width in characters: the CSS sizes
+    the logo from it."""
+    from cryptoluggage import __main__ as cli
+    word_rows = [row.rstrip() for row in cli._LOGO_LINES]
+    rows = [row.rstrip() for row in cli._LOGO_PADLOCK_LOCKED]
+    lead = min(len(row) - len(row.lstrip(" ")) for row in rows if row.strip())
+    lock_rows = [row[lead:] for row in rows]
+    cols = max(len(row) for row in word_rows)
+    block = lambda cls, lines: (f'<code class="{cls}">{_protect_blank(ansi.to_html(chr(10).join(lines)))}</code>')
+    lock = block("cl-padlock", lock_rows) if padlock else ""
+    return (f'<pre class="cl-logo" style="--cols: {cols}" aria-label="cryptoluggage logo">'
+            f'{block("cl-wordmark", word_rows)}{lock}</pre>')
 
 
 def _protect_blank(text: str) -> str:
@@ -518,7 +526,7 @@ def _render(shown: list[dict], indent: str, cols: int = 0, base: str = "") -> st
     # ...and a line that starts like a Markdown block (a # heading, a - list, a > quote, a table row, "1.") is not one
     body = re.sub(r"(?m)^([ \t]*)([#>+\-|=~:!?]|\d+[.)])", lambda m: m.group(1) + "".join(f"&#{ord(c)};" for c in m.group(2)), body)
     # the terminal is as wide as the widest line of the page's examples (the pty caps that at 80 columns)
-    width = f' style="width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
+    width = f' style="--cols: {cols}; width: calc({cols}ch + 2.2em + 16px)"' if cols else ""
     typed = "\n".join(ansi.strip(step["cmd"]) for step in shown)
     html_block = f'<div class="cl-term"{width}{_copy_attribute(typed)}><pre><code>{body}</code></pre></div>'
     return "\n".join(indent + l for l in html_block.split("\n"))
@@ -647,7 +655,7 @@ def _page_base(src_path: str) -> str:
 
 def on_page_markdown(markdown: str, page, config, files):
     markdown = DIAGRAM_RE.sub(lambda m: m.group("indent") + _diagram_html(m.group("name"), Path(config["docs_dir"]), page.file.src_path), markdown)
-    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text"), base=_page_base(page.file.src_path)), m.group("indent")), markdown)
+    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text")), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
     markdown = GUI_START_RE.sub(lambda m: m.group("indent") + GUI_START_HTML, markdown)
     if SHOT_RE.search(markdown):

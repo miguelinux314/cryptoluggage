@@ -25,10 +25,17 @@
 [data-md-color-scheme="slate"] .md-tabs { background: #1e1e1e; }
 .md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
 
-/* The logo is a picture (tools/logo_images.py), on the page background, no box of its own. */
-.cl-logo-img { text-align: center; margin: 0 auto 1.2em; }
-.cl-logo-img img { width: 16rem; max-width: 100%; height: auto; }
-.cl-hero .cl-logo-img { margin: 1.4rem auto .6rem; }
+/* The logo is text, drawn with the bundled monospace font (see the end of this file) so that every row has the same grid.
+   Its size follows the width of the page: --cols is the width of the art in characters (set by cl_hooks.py); the art is
+   16rem wide when there is room, and shrinks with the screen when there is not (the container is the logo's own box). */
+.md-typeset pre.cl-logo { container-type: inline-size; width: 16rem; max-width: 100%; margin: 0 auto 1.2em; background: none; padding: 0;
+  overflow: visible; border-radius: 0; }   /* beats the theme's full-width code blocks on phones (negative side margins) */
+.md-typeset .cl-logo code { display: block; width: fit-content; margin: 0 auto; padding: 0; overflow: visible; background: none;
+  color: var(--cl-accent); text-align: left; white-space: pre; font-weight: normal;
+  font-size: calc(100cqw / (var(--cols) * .602)); }
+.md-typeset .cl-logo code.cl-padlock { margin-top: .6rem; font-size: calc(75cqw / (var(--cols) * .602)); }
+.md-typeset .cl-hero pre.cl-logo { margin: 1.4rem auto .6rem; }
+.cl-logo .md-code__nav { display: none; }
 
 .cl-hide { display: none; }
 
@@ -77,8 +84,11 @@
 .cl-term pre::-webkit-scrollbar-corner { background: #0c0c0c; }
 
 /* Terminal text is sized in one place; the block's width comes from the widest line of the page (inline style). */
-.cl-term { font-family: var(--md-code-font-family, monospace); font-size: 13px; max-width: 100%; box-sizing: border-box; }
+.cl-term { font-size: 13px; max-width: 100%; box-sizing: border-box; container-type: inline-size; }
 .md-typeset .cl-term pre, .md-typeset .cl-term pre code { font-size: inherit; }
+/* Text that is as wide as the screen allows: --cols is the width of the page's widest line (cl_hooks.py); the font shrinks
+   (never below 7px, then the block scrolls sideways) so that boxes are not cut off on narrow screens. */
+.md-typeset .cl-term pre code { font-size: max(7px, min(13px, calc(100cqw / (var(--cols, 80) * .602 + 2.2)))); }
 
 /* Compact stage buttons: all of them visible, never a scrolling label bar. */
 .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
@@ -303,8 +313,16 @@ body:has(.cl-hero) .md-tabs { display: none; }
   .cl-step-arrow { width: 1.8rem; height: 1.8rem; }
 }
 
-/* One monospace font for the terminal pictures: the phone's system monospace font lacks the box-drawing and block glyphs,
-   and each missing one came from another fallback font with another width, so the boxes fell apart.
-   A subset of DejaVu Sans Mono (licence: assets/fonts/DejaVu-LICENSE.txt), 45 KB. */
-@font-face { font-family: "CL Mono"; src: url("../assets/fonts/cl-mono.woff") format("woff"); font-display: swap; }
-.cl-term, .md-typeset .cl-term pre, .md-typeset .cl-term pre code { font-family: "CL Mono", var(--md-code-font-family, monospace); }
+/* One monospace font for the terminal pictures and the logo: the phone's system monospace font lacks the box-drawing and block
+   glyphs, and each missing one came from another fallback font with another width, so the boxes fell apart.
+   A subset of DejaVu Sans Mono, regular and bold with the same advance (licence: assets/fonts/DejaVu-LICENSE.txt;
+   made by tools/make_font.py), 44 KB each.
+   Row height 1.16: the vertical bars and blocks of this font are 1.19 em tall, so rows touch and the lines stay unbroken
+   (the theme's 1.4 left gaps in every vertical line of a box). No ligatures, no kerning, no synthesised styles and no
+   automatic text enlargement: one character, one cell. */
+@font-face { font-family: "CL Mono"; src: url("../assets/fonts/cl-mono.woff") format("woff"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "CL Mono"; src: url("../assets/fonts/cl-mono-bold.woff") format("woff"); font-weight: 700; font-display: swap; }
+.cl-term, .cl-logo, .md-typeset .cl-term pre, .md-typeset .cl-term pre code, .md-typeset .cl-logo code {
+  font-family: "CL Mono", "DejaVu Sans Mono", var(--md-code-font-family, monospace);
+  line-height: 1.16; letter-spacing: 0; font-kerning: none; font-variant-ligatures: none; font-synthesis: none;
+  text-rendering: geometricPrecision; -webkit-text-size-adjust: none; text-size-adjust: none; tab-size: 8; }

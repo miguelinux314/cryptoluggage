@@ -60,6 +60,14 @@ fi
 
 FILES=$( (cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null || true) | sed "s#^#$OUT/#" | tr '\n' ' ')
 BRANCH=$(git branch --show-current)
+if command -v gh >/dev/null 2>&1; then
+    GH_STEP="  # 3. GitHub release with the files
+  gh release create v$VERSION $FILES --title \"cryptoluggage $VERSION\" --notes-file $OUT/RELEASE_NOTES.md"
+else
+    GH_STEP="  # 3. GitHub release (gh is not installed, so by hand): https://github.com/miguelinux314/cryptoluggage/releases/new
+  #    tag: v$VERSION (after step 2) | title: cryptoluggage $VERSION | description: paste $OUT/RELEASE_NOTES.md
+  #    attach: $FILES"
+fi
 cat <<CMDS
 
 == Commands for you to run when everything is checked (none was run):
@@ -69,8 +77,7 @@ cat <<CMDS
   # 2. GitHub: the branch and the tag (the manual's pages deploy by themselves from the push); use
   #    --force-with-lease only if you rewrote history
   git push origin $BRANCH v$VERSION
-  # 3. GitHub release with the files
-  gh release create v$VERSION $FILES --title "cryptoluggage $VERSION" --notes-file $OUT/RELEASE_NOTES.md
+${GH_STEP}
   # 4. PyPI (with your token)
   twine upload $OUT/*.whl $OUT/*.tar.gz
 CMDS

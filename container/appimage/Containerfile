@@ -5,7 +5,7 @@
 FROM docker.io/library/python:3.13-slim-bookworm
 
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
-RUN apt-get update && apt-get install -y --no-install-recommends binutils file curl ca-certificates librsvg2-bin squashfs-tools \
+RUN apt-get update && apt-get install -y --no-install-recommends binutils file curl ca-certificates librsvg2-bin squashfs-tools appstream \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install pyinstaller
 # The tool that squashes an AppDir into a single file (unpinned "continuous" build: this is the one download that is not from PyPI/Debian)
@@ -14,5 +14,6 @@ RUN curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appima
 
 COPY --chmod=755 container/appimage/build.sh /usr/local/bin/cl-appimage-build.sh
 COPY container/appimage/cl_entry.py /usr/local/share/cl_entry.py
+COPY container/appimage/io.github.miguelinux314.cryptoluggage.metainfo.xml /usr/local/share/
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/cl-appimage-build.sh"]

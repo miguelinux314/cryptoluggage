@@ -27,7 +27,8 @@ RUN
 chmod 755 "$APPDIR/AppRun"
 rsvg-convert -w 256 -h 256 /tmp/src/cryptoluggage/trayicon/icons/padlock-closed.svg -o "$APPDIR/cryptoluggage.png"
 cp "$APPDIR/cryptoluggage.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/cryptoluggage.png"
-cat > "$APPDIR/cryptoluggage.desktop" <<'DESK'
+APPID=io.github.miguelinux314.cryptoluggage
+cat > "$APPDIR/$APPID.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=cryptoluggage
@@ -37,9 +38,15 @@ Icon=cryptoluggage
 Categories=Utility;Security;
 Terminal=true
 DESK
+mkdir -p "$APPDIR/usr/share/applications" && cp "$APPDIR/$APPID.desktop" "$APPDIR/usr/share/applications/"
+# AppStream metadata (the file name and id match the desktop file); the release entry is this build's
+mkdir -p "$APPDIR/usr/share/metainfo"
+sed -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%F)/" \
+    /usr/local/share/$APPID.metainfo.xml > "$APPDIR/usr/share/metainfo/$APPID.appdata.xml"
+appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/$APPID.appdata.xml" || { echo "invalid AppStream metadata" >&2; exit 1; }
 
 OUT="cryptoluggage-$VERSION-x86_64.AppImage"
-ARCH=x86_64 appimagetool --appimage-extract-and-run --no-appstream "$APPDIR" "/tmp/work/$OUT" >/tmp/appimagetool.log 2>&1 \
+ARCH=x86_64 appimagetool --appimage-extract-and-run "$APPDIR" "/tmp/work/$OUT" >/tmp/appimagetool.log 2>&1 \
     || { cat /tmp/appimagetool.log; exit 1; }
 
 echo "--- smoke test: run the AppImage ---"

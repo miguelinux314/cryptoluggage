@@ -12,3 +12,4 @@
 !container/release/build.sh
 !container/appimage/build.sh
 !container/appimage/cl_entry.py
+!container/appimage/io.github.miguelinux314.cryptoluggage.metainfo.xml

@@ -50,7 +50,7 @@ cp "$WORK"/*.whl "$WORK"/*.tar.gz "$OUT"/
 git show "$SHA:CHANGELOG.md" | awk -v v="## v$VERSION " 'index($0, v) == 1 {on=1; next} /^## v/ {on=0} on' \
     | sed -e '/./,$!d' > "$OUT/RELEASE_NOTES.md"
 ( cd "$OUT" && sha256sum -- *.whl *.tar.gz $(ls *.AppImage 2>/dev/null) > SHA256SUMS )
-echo "== $OUT"; ls -l "$OUT" | tail -n +2 | awk '{printf "   %-52s %8.1f MB\n", $9, $5/1e6}'
+echo "== $OUT"; ls -l "$OUT" | tail -n +2 | awk '{printf "   %-52s %9.1f KB\n", $9, $5/1e3}'
 
 if [ "$COMMIT" = 1 ]; then
     git add "$OUT"
@@ -58,7 +58,7 @@ if [ "$COMMIT" = 1 ]; then
     echo "== committed: $(git log -1 --format='%h %s')"
 fi
 
-FILES=$(cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null | sed "s#^#$OUT/#" | tr '\n' ' ')
+FILES=$( (cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null || true) | sed "s#^#$OUT/#" | tr '\n' ' ')
 BRANCH=$(git branch --show-current)
 cat <<CMDS
 

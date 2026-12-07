@@ -1870,7 +1870,7 @@ function secretsTab(view, leftRoot, rightRoot) {
   function popMenu(anchor, items) {
     const pop = el('div', { class: 'pop' }, ...items.map((it) => el('div', { onclick: () => { pop.remove(); it.run(); } }, it.label)));
     pop.style.position = 'fixed'; pop.style.visibility = 'hidden';
-    anchor.parentNode.append(pop);
+    document.body.append(pop);   // not inside the button group: it would be laid out as one more row of it
     const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, m = 8;
     const left = Math.max(m, Math.min(r.left, window.innerWidth - w - m));
     const top = r.bottom + 2 + h <= window.innerHeight - m ? r.bottom + 2 : Math.max(m, r.top - h - 2);

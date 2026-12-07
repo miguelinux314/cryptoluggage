@@ -60,9 +60,9 @@ h2 { color: var(--head); margin: 0 0 12px; font-weight: 600; }
 .right textarea { flex: 1; resize: none; font-family: var(--mono); font-size: 13px; white-space: pre; overflow: auto; }
 .toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .menu { position: relative; display: inline-block; }
-.menu .pop { position: absolute; bottom: 100%; left: 0; z-index: 5; background: var(--panel); border: 1px solid var(--accent); border-radius: 5px; min-width: 250px; }
-.menu .pop div { padding: 6px 10px; cursor: pointer; }
-.menu .pop div:hover { background: var(--panel2); }
+.pop { position: absolute; bottom: 100%; left: 0; z-index: 50; background: var(--panel); border: 1px solid var(--accent); border-radius: 5px; min-width: 250px; max-height: calc(100vh - 16px); overflow-y: auto; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.pop div { padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+.pop div:hover { background: var(--panel2); }
 .tree .row { white-space: pre; padding: 2px 8px; cursor: pointer; display: flex; gap: 8px; }
 .tree .row:hover { background: var(--panel2); }
 .tree .row.sel { background: #3a1e0e; }

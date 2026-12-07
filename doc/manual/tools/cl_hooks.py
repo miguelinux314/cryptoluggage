@@ -608,10 +608,21 @@ def on_pre_build(config):
         raise PluginError("cl-example failed:\n" + "\n".join(errors))
 
 
+def _source_version() -> str:
+    """The version of the checkout being documented, read from its pyproject.toml (the installed package's metadata can be
+    stale: an editable install keeps the version it had when it was installed). "4.0.1" for a release, "4.0.1.dev0" while
+    pyproject.toml says "4.0.1-dev"."""
+    from packaging.version import Version
+    found = re.search(r'(?m)^version\s*=\s*"([^"]+)"', (REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    if found:
+        return str(Version(found.group(1)))
+    import cryptoluggage
+    return cryptoluggage.__version__
+
+
 def on_config(config):
     """The site title carries the version of the cryptoluggage this manual was built from."""
-    import cryptoluggage
-    config["site_name"] = f"cryptoluggage {cryptoluggage.__version__}"
+    config["site_name"] = f"cryptoluggage {_source_version()}"
     return config
 
 

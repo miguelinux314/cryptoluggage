@@ -48,6 +48,9 @@ cp "$WORK"/*.whl "$WORK"/*.tar.gz "$OUT"/
 [ "$APPIMAGE" = 0 ] || cp "$WORK"/*.AppImage "$OUT"/
 git show "$SHA:CHANGELOG.md" | awk -v v="## v$VERSION " 'index($0, v) == 1 {on=1; next} /^## v/ {on=0} on' \
     | sed -e '/./,$!d' > "$OUT/RELEASE_NOTES.md"
+[ -s "$OUT/RELEASE_NOTES.md" ] || die "CHANGELOG.md of $REF has no '## v$VERSION' section (or it is empty): the release notes come from it"
+NEWEST=$(git show "$SHA:CHANGELOG.md" | sed -n 's/^## \(v[^ ]*\) .*/\1/p' | head -1)
+[ "$NEWEST" = "v$VERSION" ] || echo "note: the newest CHANGELOG section of $REF is $NEWEST, not v$VERSION (fine for an older release)"
 ( cd "$OUT" && sha256sum -- *.whl *.tar.gz $(ls *.AppImage 2>/dev/null) > SHA256SUMS )
 echo "== $OUT"; ls -l "$OUT" | tail -n +2 | awk '{printf "   %-52s %9.1f KB\n", $9, $5/1e3}'
 

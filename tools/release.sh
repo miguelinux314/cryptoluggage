@@ -56,6 +56,8 @@ echo "== $OUT"; ls -l "$OUT" | tail -n +2 | awk '{printf "   %-52s %9.1f KB\n", 
 
 FILES=$( (cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null || true) | sed "s#^#$OUT/#" | tr '\n' ' ')
 BRANCH=$(git branch --show-current)
+PUSH_BRANCHES="$BRANCH"
+[ "$BRANCH" = dev ] || ! git show-ref --verify --quiet refs/heads/dev || PUSH_BRANCHES="$BRANCH dev"   # dev too, if there is one
 if command -v gh >/dev/null 2>&1; then
     GH_STEP="  # 3. GitHub release: deletes a release already published for this tag (nothing happens if there is none),
   #    then creates it from the files, named after the tag
@@ -72,10 +74,11 @@ cat <<CMDS
 
   # 1. the tag goes on the commit the artifacts were built from (-f moves it if it exists locally)
   git tag -f -a v$VERSION ${SHA:0:12} -m "cryptoluggage v$VERSION"
-  # 2. GitHub: the branch and the tag (the manual's pages deploy by themselves from the push)
-  git push origin $BRANCH v$VERSION
-  #    if you rewrote history or moved the tag after pushing it:
-  git fetch origin && git push --force-with-lease origin $BRANCH && git push --force origin v$VERSION
+  # 2. GitHub: the branch(es) and the tag (the manual's pages deploy by themselves from the push). One line that works
+  #    for a first push, a normal one, rewritten history and a tag that already exists there: the fetch lets
+  #    --force-with-lease check what GitHub has (it refuses if somebody else pushed meanwhile); a tag has nothing to
+  #    lease against, so it is forced (it points where step 1 put it)
+  git fetch origin && git push --force-with-lease origin $PUSH_BRANCHES && git push --force origin v$VERSION
 ${GH_STEP}
   # 4. PyPI (with your token; a file name can only be uploaded once)
   twine upload $OUT/*.whl $OUT/*.tar.gz

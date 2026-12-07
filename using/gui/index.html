@@ -1,0 +1,2006 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Encrypted vaults for secrets and files, in a single portable .lug file.">
+      
+      
+      
+        <link rel="canonical" href="https://miguelinux314.github.io/cryptoluggage/using/gui/">
+      
+      
+        <link rel="prev" href="../utilities/">
+      
+      
+        <link rel="next" href="../../security/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Web interface - cryptoluggage 4.0.0</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#web-interface" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-header__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            cryptoluggage 4.0.0
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Web interface
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Welcome
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  User manual
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../security/" class="md-tabs__link">
+          
+  
+  
+  Security model
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-nav__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    cryptoluggage 4.0.0
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Welcome
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User manual
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User manual
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_2" id="__nav_2_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Store and retrieve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Store and retrieve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create and open
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../files/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../own-your-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Keyslots
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Why keyslots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../passphrase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fido2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hardware key (FIDO2)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tpm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TPM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Signing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_5" id="__nav_2_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For maintainers and agents
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    For maintainers and agents
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    In other projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/skill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent skill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_6" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_6" id="__nav_2_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line and web interface
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Command line and web interface
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operating systems
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../utilities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Help and system info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web interface
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web interface
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-listens-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it listens on
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#setting-it-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Setting it up
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Setting it up">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-a-gui-that-opens-by-itself-gives-away" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a GUI that opens by itself gives away
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unlocking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unlocking
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#starting-over" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting over
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Passkeys
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#using-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Using it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-open-luggages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several open luggages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tray-icon-and-background-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tray icon and background service
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security model
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Security model
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/crypto/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/post-quantum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-quantum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots and the master key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/rollback/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rollback detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decoys and extra privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    File format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-listens-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it listens on
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#setting-it-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Setting it up
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Setting it up">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-a-gui-that-opens-by-itself-gives-away" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a GUI that opens by itself gives away
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unlocking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unlocking
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#starting-over" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting over
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Passkeys
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#using-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Using it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-open-luggages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several open luggages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tray-icon-and-background-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tray icon and background service
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="web-interface">Web interface<a class="headerlink" href="#web-interface" title="Permanent link">&para;</a></h1>
+<div class="admonition os">
+<p class="admonition-title">Tested on Linux only</p>
+<p>The web interface is developed and tested on Linux only. On Windows it does not work yet: its set-up and reset use
+Unix-only calls. macOS has not been tried. The tray icon and the background service are
+<a href="#tray-icon-and-background-service">Linux only</a> (D-Bus and systemd). See <a href="../platforms/">Operating systems</a>.</p>
+</div>
+<p><code>cl gui [&lt;luggage_path&gt;]</code> starts a small web server inside the <code>cl</code> process and opens your browser at
+<code>http://localhost:10099/</code>. Nothing else is installed: only Python and cryptoluggage. <code>--no-browser</code> only prints the address.
+Ctrl+C stops it and closes everything. The server also stops after 30 minutes without use (<code>--no-idle-exit</code>, which the
+<a href="#tray-icon-and-background-service">background service</a> uses, keeps it running).</p>
+<h2 id="what-it-listens-on">What it listens on<a class="headerlink" href="#what-it-listens-on" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Only the two loopback addresses, <code>127.0.0.1</code> and <code>::1</code> (the browser opens <code>localhost</code>, which can mean either), only port <strong>10099</strong>. If the port is taken on either, <code>cl gui</code> says so in one line and exits; it never picks another. On a machine without an IPv6 loopback it listens on <code>127.0.0.1</code> alone.</li>
+<li>A request is refused unless its <code>Host</code> is exactly <code>127.0.0.1:10099</code> or <code>localhost:10099</code>, and a POST also carries
+  that same origin in <code>Origin</code>. No CORS headers are ever sent, so other web pages cannot talk to it.</li>
+<li>Strict content-security policy, no framing, no caching, no referrer. Only a fixed list of packaged files is served.</li>
+</ul>
+<h2 id="setting-it-up">Setting it up<a class="headerlink" href="#setting-it-up" title="Permanent link">&para;</a></h2>
+<p>The page itself is protected by the <strong>web UI luggage</strong> (file <code>0600</code>, directory <code>0700</code>). It holds the page's own data:
+the list of recent luggages (path, pinned, last used) and its settings, no secrets.</p>
+<p>It has <strong>one place</strong>: <code>.config/cryptoluggage/webui.lug</code> in your account's home directory, the one the system's account
+database gives, normally <code>~/.config/cryptoluggage/webui.lug</code>. No environment variable moves it, <code>HOME</code> and
+<code>XDG_CONFIG_HOME</code> included, so <code>cl gui</code>, its background service, <code>cl gui setup</code> and <code>cl gui reset</code> always mean the same
+file. This machine's records about that luggage (its <a href="../../security/rollback/">rollback record</a> and, with a TPM, the
+keyslot's local secret) are kept in the same directory. If you had set up the GUI somewhere else (with
+<code>XDG_CONFIG_HOME</code> pointing there), that set-up is no longer used; it is left where it is.</p>
+<p>It is <strong>set up in a terminal only</strong>. The web server never creates or replaces it, so nobody who merely reaches its port
+can choose how it opens. The first <code>cl gui</code> asks, before it opens the port; so do <code>cl gui setup</code> and
+<code>cl tray install</code>. You choose one of: password, security key (touch, or touch + PIN), TPM (machine or OS), or no
+passphrase. An empty password is the same as "no passphrase". The TPM kinds need the typed word <code>HARDWARE</code>, "no
+passphrase" the typed word <code>OPEN</code>; for a security key the touch is the confirmation. A set-up that fails or is
+interrupted leaves nothing behind, and an existing set-up is never overwritten. Without a terminal (under a service,
+say) <code>cl gui</code> prints what to run and exits with status 78.</p>
+<p>A page opened while there is no set-up stays locked: it only shows the command to type in a terminal, <code>cl gui setup</code>.</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl gui setup -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl gui setup -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">gui setup</span>                                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Set up the web interface: choose, in this terminal, how it will be unlocked.<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="what-a-gui-that-opens-by-itself-gives-away">What a GUI that opens by itself gives away<a class="headerlink" href="#what-a-gui-that-opens-by-itself-gives-away" title="Permanent link">&para;</a></h3>
+<p>With <strong>no passphrase</strong> or a <strong>TPM</strong> nothing is typed, and the page opens by itself for whoever asks. That is meant, but
+know what it means:</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Anyone who can reach the GUI's port gets in without typing: not just your account, but also <strong>other accounts on the
+same machine</strong> and <strong>sandboxed apps that have network access</strong>. Whoever gets in can <strong>read and overwrite your files</strong>
+as you, and open luggages that need no typing.</p>
+</div>
+<p>The set-up says so and asks for the typed word. If that is more than you want to give away, choose a password or a
+security key.</p>
+<h2 id="unlocking">Unlocking<a class="headerlink" href="#unlocking" title="Permanent link">&para;</a></h2>
+<p>Until the GUI is unlocked every endpoint except the unlock page answers 401. Wrong attempts are throttled for the whole
+server: 1, 2, 4, 8, 16, 30 s between attempts, and 15 min after ten wrong ones in a row. A successful unlock gives
+one session (one at a time) with a random token that the page keeps for this tab only and sends in a header, never in
+a URL or cookie. It ends after 5 minutes without use, or with <strong>Lock GUI</strong>, and closes every open luggage.</p>
+<h2 id="starting-over">Starting over<a class="headerlink" href="#starting-over" title="Permanent link">&para;</a></h2>
+<p>Resetting deletes only the GUI's own set-up (recent luggages, pins, settings). Your luggages and their keys are not
+affected.</p>
+<ul>
+<li><strong>While the GUI is unlocked</strong>, <strong>Reset GUI</strong> deletes the set-up and ends the session. The server accepts this only from
+  the unlocked page. Then set it up again in a terminal with <code>cl gui setup</code>.</li>
+<li><strong>While it is locked</strong> (a forgotten passphrase, a lost key), the server resets nothing for anybody. Being able to type
+  in a terminal on the machine is what shows that it is you: <strong>Reset GUI</strong> is a link that shows the command to <strong>type</strong>
+  there, <code>cl gui reset</code>. The page copies nothing: do not paste into your terminal what a web page gives you. If plain
+  <code>cl</code> may not be found (cryptoluggage installed in a virtual environment), the page also shows the program's full name
+  to type instead. Answer the questions, then reload the page. A running <code>cl gui</code> or the background service uses the new
+  set-up at once: no restart, and nothing of the old one (a session, the waiting time after wrong attempts) carries over.</li>
+</ul>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl gui reset -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl gui reset -h</span>
+<span style="color:#ff5500;font-weight:bold">╭────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">gui reset</span>                                                      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                            │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Remove the web interface's setup and set up a new one, from any directory.<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<p>You can type <code>cl gui reset</code> from <strong>any directory and any terminal</strong> of your user, also one whose <code>XDG_CONFIG_HOME</code>,
+<code>HOME</code> or virtual environment differ from the server's. You give no path and set no variable: the set-up has its
+<a href="#setting-it-up">one place</a>.</p>
+<ul>
+<li>It needs a terminal, shows the <strong>exact path</strong> of what it is about to remove, and asks for the word <code>RESET</code>.</li>
+<li>The old set-up is removed <strong>only once the new one is ready</strong>. If you cancel, or the new one cannot be made, the old one
+  is still in place, and the command says so.</li>
+<li>It removes only a regular file of yours that reads as a luggage. A symbolic link, or a file too damaged to read as a
+  luggage, is left alone: if it is your broken set-up, move it away yourself, then run <code>cl gui setup</code>.</li>
+</ul>
+<h2 id="passkeys">Passkeys<a class="headerlink" href="#passkeys" title="Permanent link">&para;</a></h2>
+<p>The page can use a WebAuthn <strong>passkey</strong> (a security key, this device's authenticator, or a synced passkey) as a keyslot:
+in the Keys tab ("Add key", "passkey") and to unlock any luggage ("Use passkey"). The terminal set-up of the GUI cannot
+create a passkey in the browser, so it does not offer one; a web UI luggage that already has a passkey keyslot still
+unlocks with it.
+It needs the page to be open as <code>http://localhost:10099/</code> (a passkey belongs to a domain, not an IP address): <code>cl gui</code> opens
+that address, and says so if you opened another. The server receives the 32-byte PRF output over the loopback connection, uses it
+once, and never logs it. See <a href="../keyslots/#passkeys-webauthn">Keyslots</a> for what each kind of passkey can and cannot do.</p>
+<h2 id="using-it">Using it<a class="headerlink" href="#using-it" title="Permanent link">&para;</a></h2>
+<p>After unlocking you see the recent luggages (pinned first, pin and forget buttons), the <code>*.lug</code> files found under the
+directory where <code>cl gui</code> was started, and a field for any path. Opening one asks for its passphrase, key or TPM as
+<code>cl open</code> does. Four tabs: Secrets, Files, Keys, Utilities, with the same rules as the command line (a secret
+rename never overwrites, extraction never overwrites unless you confirm, files are written <code>0600</code>, nothing is
+written to temporary files for previews). Disk paths are typed, because a browser cannot name a file on the machine.
+Copying a password clears the clipboard after 20 s when the browser allows it. As on the command line, an open
+luggage allows key changes without re-authentication: the Keys tab adds and removes keyslots and changes the
+passphrase without asking for the current one (see <a href="../keyslots/">Keyslots</a>).</p>
+<h2 id="several-open-luggages">Several open luggages<a class="headerlink" href="#several-open-luggages" title="Permanent link">&para;</a></h2>
+<p>You can have several luggages open at once. The name at the <strong>bottom left</strong> is a button with a small triangle. It opens
+the list of open luggages above it:</p>
+<ul>
+<li><strong>Click a name</strong> to switch to it. The one on screen is marked. Each entry shows the file's folder too.</li>
+<li><strong>The padlock</strong> next to a name locks that luggage only; the others stay open. If it was the one on screen, the one you
+  looked at before takes its place, or you get the front page if none is left.</li>
+<li><strong>Open or create a luggage...</strong> takes you to the front page. Nothing is closed; the same button there (for example
+  "2 open luggages") brings you back.</li>
+</ul>
+<figure class="cl-shot"><figcaption class="cl-shot-title">Two luggages open: click a name to switch, the padlock locks only that one</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-multi-list.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-multi-list.png" alt="The GUI: Two luggages open: click a name to switch, the padlock locks only that one" width="1054" height="834" style="width:calc(1054px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(13.247% + 4px);top:calc(97.111% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+
+<figure class="cl-shot"><figcaption class="cl-shot-title">On the front page the button counts what is open and takes you back</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-multi-front.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-multi-front.png" alt="The GUI: On the front page the button counts what is open and takes you back" width="531" height="834" style="width:calc(531px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(36.611% + 4px);top:calc(93.012% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+
+<p><strong>Lock GUI</strong> locks all of them and the GUI. So do 5 minutes without use, reloading the page, resetting the GUI and
+stopping <code>cl gui</code>. With the page left idle inside a luggage, all open luggages are locked.</p>
+<p>If you have unsaved changes, switching or locking asks before discarding them. When you leave a luggage, what it showed is
+removed from the page and any question it was asking (a security key's PIN too) is cancelled. Something you had already
+started, such as an import, goes on in that luggage; if it fails, you are told when you return to it.</p>
+<p>Opening a file that is already open, also through a link to it, just shows it. A <strong>copy</strong> of an open luggage (a backup,
+say) cannot be opened beside the original: lock the original first. This keeps the machine's protection against
+<a href="../../security/rollback/">rolled-back files</a> working. While one luggage waits for a security key or the TPM, another cannot
+start using it.</p>
+<h2 id="tray-icon-and-background-service">Tray icon and background service<a class="headerlink" href="#tray-icon-and-background-service" title="Permanent link">&para;</a></h2>
+<div class="admonition os">
+<p class="admonition-title">Linux only</p>
+<p>The tray icon is a D-Bus StatusNotifierItem and the background service a systemd user service, so both exist on Linux
+only. Without them <code>cl gui</code> still runs from a terminal. See <a href="../platforms/">Operating systems</a>.</p>
+</div>
+<p><code>cl gui</code> shows a padlock in the system tray (a StatusNotifierItem: KDE Plasma, or GNOME with the AppIndicator extension):
+green while the GUI is closed (locked, no session) and orange while it is open (unlocked). A click opens a new browser tab on
+<code>http://localhost:10099/</code>. A right click shows <strong>Open</strong>, <strong>Lock GUI</strong> and <strong>Exit</strong>. <strong>Lock GUI</strong> ends the session at once and closes the luggages it holds: use it when you closed the tab
+without locking (a closed tab does not lock; a new tab is refused until the session is locked or expires). <strong>Exit</strong> stops every <code>cl gui</code> of your user, which
+closes the luggages they hold, so that <code>cl</code> can open them again; one that does not stop in time is killed, and text you
+had not saved in a page is lost. With the background service below, a new, locked GUI starts a couple of seconds later.
+Other <code>cl</code> commands, such as an open prompt in a terminal, are not touched. The icon is drawn by a small helper process that <code>cl gui</code> starts, feeds, and starts again if it
+stops; it needs <code>python3-gi</code> and <code>librsvg</code> for <code>/usr/bin/python3</code> and quits when <code>cl gui</code> does. Without them (or without
+a tray) there is just no icon, and <code>cl gui</code> runs as before. <code>--no-tray</code>, or the environment variable
+<code>CRYPTOLUGGAGE_NO_TRAY</code>, turns it off.</p>
+<p>To have <code>cl gui</code> and its icon always there, install it as a <strong>systemd user service</strong> (no <code>sudo</code>; it is refused as root):</p>
+<div class="highlight" data-copy="cl tray install"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>$ cl tray install
+</code></pre></div>
+<p>It first sets up the GUI if there is no set-up yet (asking in the terminal); an existing one is kept as it is, and you are
+asked to unlock it once to check that it works. (One that opens with a passkey only cannot be checked in a terminal, and
+the command says so.) Then it writes <code>~/.config/systemd/user/cryptoluggage-gui.service</code>, enables it and starts it. If
+anything fails, or you press Ctrl+C, it undoes what it did and nothing else. Running it again updates the unit and
+restarts the service, which ends an open GUI session. It tells you if there is no systemd user session (it then does
+nothing), no graphical session, or no tray support.</p>
+<p>The service runs the <code>cl</code> you installed it with (<code>cl gui --no-browser --no-idle-exit</code>). It does not stop after 30 idle
+minutes, so the icon stays; sessions still end after 5 idle minutes. It starts with your graphical session
+(<code>graphical-session.target</code>), so the icon is back after you log out and in again; a desktop that never activates that
+target does not start it. It is restarted whenever it exits, except when the GUI has no set-up: after setting it up
+again, start it with <code>systemctl --user start cryptoluggage-gui.service</code> if it is not running.</p>
+<p><code>cl tray uninstall</code> stops, disables and removes the service. The GUI's set-up is kept. Both commands take
+<code>--print-only</code>, which shows what would be written and run and changes nothing.</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl tray"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl tray</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl tray <span style="font-weight:bold">&lt;subcommand&gt;</span>                                                <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ Subcommands:                                                                 │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">  install</span><span style="color:#ff5500;font-weight:bold"> : </span>Run cl gui with its tray icon from login on (a user service, no <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">         </span><span style="color:#ff5500;font-weight:bold"> : </span>sudo).                                                          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">uninstall</span><span style="color:#ff5500;font-weight:bold"> : </span>Remove that user service; the GUI's setup is kept.              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl gui -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl gui -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">gui</span> <span style="color:#b59a7d">&#91;--no-browser&#93;</span> <span style="color:#b59a7d">&#91;--no-tray&#93;</span> <span style="color:#b59a7d">&#91;--no-idle-exit&#93;</span> <span style="color:#b59a7d">&#91;&lt;luggage&gt;&#93;</span>      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Open the web interface in your browser.                                     <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">     &lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>A luggage to offer on the unlock page.                     <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--no-idle-exit</span><span style="color:#ff5500;font-weight:bold"> : </span>Do not stop after 30 minutes without use (the tray service <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>does this).                                                <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">  </span><span style="color:#b59a7d;font-weight:bold">--no-browser</span><span style="color:#ff5500;font-weight:bold"> : </span>Only print the address; do not open the browser.           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">     </span><span style="color:#b59a7d;font-weight:bold">--no-tray</span><span style="color:#ff5500;font-weight:bold"> : </span>No tray icon (green padlock: GUI closed, orange: open; a   <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>click opens the page).                                     <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../../javascripts/tab-keys.js"></script>
+      
+        <script src="../../javascripts/front-modes.js"></script>
+      
+        <script src="../../javascripts/carousel.js"></script>
+      
+        <script src="../../javascripts/copy-lines.js"></script>
+      
+        <script src="../../javascripts/diagram-tips.js"></script>
+      
+    
+  </body>
+</html>

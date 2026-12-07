@@ -1,0 +1,1943 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Encrypted vaults for secrets and files, in a single portable .lug file.">
+      
+      
+      
+        <link rel="canonical" href="https://miguelinux314.github.io/cryptoluggage/using/start/">
+      
+      
+        <link rel="prev" href="../">
+      
+      
+        <link rel="next" href="../secrets/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Create and open - cryptoluggage 4.0.0</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#create-and-open" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-header__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            cryptoluggage 4.0.0
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Create and open
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Welcome
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  User manual
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../security/" class="md-tabs__link">
+          
+  
+  
+  Security model
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-nav__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    cryptoluggage 4.0.0
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Welcome
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User manual
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User manual
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_2" id="__nav_2_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Store and retrieve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Store and retrieve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create and open
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create and open
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#make-one-then-open-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make one, then open it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#command-group-luggage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Command group luggage
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Command group luggage">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#create" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        create
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#open" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        open
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        info
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../files/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../own-your-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Keyslots
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Why keyslots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../passphrase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fido2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hardware key (FIDO2)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tpm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TPM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Signing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_5" id="__nav_2_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For maintainers and agents
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    For maintainers and agents
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    In other projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/skill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent skill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_6" id="__nav_2_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line and web interface
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Command line and web interface
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operating systems
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../utilities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Help and system info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web interface
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security model
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Security model
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/crypto/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/post-quantum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-quantum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots and the master key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/rollback/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rollback detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decoys and extra privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    File format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#make-one-then-open-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make one, then open it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#command-group-luggage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Command group luggage
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Command group luggage">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#create" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        create
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#open" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        open
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        info
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="create-and-open">Create and open<a class="headerlink" href="#create-and-open" title="Permanent link">&para;</a></h1>
+<div class="cl-switch" role="group" aria-label="Show the command line or the graphical interface"><a href="#" role="button" data-cl-mode="cli">CLI</a><a href="#" role="button" data-cl-mode="gui">GUI</a></div>
+
+<p>A Luggage is one <code>.lug</code> file. These commands live in the <code>luggage</code> group; <code>create</code>, <code>open</code> and <code>info</code> are also
+available at the top level (<code>cl create</code> is <code>cl luggage create</code>). The rest of the group
+(<code>upgrade</code>, <code>compact</code>, <code>check</code>, <code>backup</code>) is in <a href="../maintenance/">Maintenance</a>.</p>
+<p>Everything in a luggage is <strong>encrypted at rest, always</strong>. When you open one, what you read is decrypted <strong>only in
+memory</strong>: nothing is written out unless you choose to extract it.</p>
+<h2 id="make-one-then-open-it">Make one, then open it<a class="headerlink" href="#make-one-then-open-it" title="Permanent link">&para;</a></h2>
+<div class="cl-panes">
+<div class="cl-pane cl-pane-cli">
+<p><code>cl create</code> asks for a passphrase twice (with a strength bar) and writes the file. It is closed again at once: <code>cl open</code>
+then checks that the passphrase you just set really works and lands you in the <a href="../shell/">interactive shell</a>.
+<code>cl info</code> shows what the file reveals to anyone, <strong>without a passphrase</strong>.</p>
+<div class="cl-term" data-copy="cl create vault.lug
+cl info vault.lug --quiet" style="width: calc(80ch + 2.2em + 16px)">
+<pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl create vault.lug</span>
+<span style="color:#ff5500;font-weight:bold">╭────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│                  System info                           │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">             Hostname</span><span style="color:#ff5500;font-weight:bold"> : </span>laptop                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Python version</span><span style="color:#ff5500;font-weight:bold"> : </span>3.13.18                       <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">cryptoluggage version</span><span style="color:#ff5500;font-weight:bold"> : </span>4.0.0                         <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold"> cryptography version</span><span style="color:#ff5500;font-weight:bold"> : </span>51.0.1                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    FIDO2 key support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available                     </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">          TPM support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available (cryptoluggage-tpmd)</span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰────────────────────────────────────────────────────────╯</span>
+&#32;
+Passphrase: <span class="cl-in" style="color:#ff5600;font-weight:bold">elephant within boa</span>  <span style="color:#969696">(not displayed in a real terminal)</span>
+<span style="color:#33cc66;font-weight:bold">████████████████</span>  ~90 bits (est. years to crack)
+Confirm passphrase: <span class="cl-in" style="color:#ff5600;font-weight:bold">elephant within boa</span>  <span style="color:#969696">(not displayed in a real terminal)</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│          Luggage info                                                        │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">          Name</span><span style="color:#ff5500;font-weight:bold"> : </span>vault.lug                                                  <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">         Files</span><span style="color:#ff5500;font-weight:bold"> : </span>0                                                          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Secrets</span><span style="color:#ff5500;font-weight:bold"> : </span>0                                                          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    Luggage ID</span><span style="color:#ff5500;font-weight:bold"> : </span>sha256:1dadfac7ee02252f (ML-DSA-87 identity, fingerprint)  <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       SHA-256</span><span style="color:#ff5500;font-weight:bold"> : </span>42a9c5026cf8effd8a8bcbc21fa3f0c24fccbec7248f82dd26bbf6188a9<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>4853b                                                      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">Format version</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">2                                                          </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">Rollback check</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">valid                                                      </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">          Size</span><span style="color:#ff5500;font-weight:bold"> : </span>77824 bytes (76.0 KiB), 0 B reclaimable (0.0%)             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">      Keyslots</span><span style="color:#ff5500;font-weight:bold"> : </span>1 (1 passphrase)                                           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span>
+&#32;
+Luggage created at ~/vault.lug.
+<span class="cl-cmd"><span class="cl-ps">$</span> cl info vault.lug --quiet</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│                  System info                                                 │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">             Hostname</span><span style="color:#ff5500;font-weight:bold"> : </span>laptop                                              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Python version</span><span style="color:#ff5500;font-weight:bold"> : </span>3.13.18                                             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">cryptoluggage version</span><span style="color:#ff5500;font-weight:bold"> : </span>4.0.0                                               <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold"> cryptography version</span><span style="color:#ff5500;font-weight:bold"> : </span>51.0.1                                              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    FIDO2 key support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available                                           </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">          TPM support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available (cryptoluggage-tpmd)                      </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span>
+&#32;
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│                 Luggage info                                                 │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                 Name</span><span style="color:#ff5500;font-weight:bold"> : </span>vault.lug                                           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                Files</span><span style="color:#ff5500;font-weight:bold"> : </span>hidden (format&#95;version 2 does not reveal this       <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>without the passphrase)                             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">           Luggage ID</span><span style="color:#ff5500;font-weight:bold"> : </span>sha256:1dadfac7ee02252f (ML-DSA-87 identity,        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>fingerprint)                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">              SHA-256</span><span style="color:#ff5500;font-weight:bold"> : </span>42a9c5026cf8effd8a8bcbc21fa3f0c24fccbec7248f82dd26bb<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>f6188a94853b                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Format version</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">2                                                   </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Rollback check</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">valid                                               </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                 Size</span><span style="color:#ff5500;font-weight:bold"> : </span>77824 bytes (76.0 KiB), 0 B reclaimable (0.0%)      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    Keyslots (public)</span><span style="color:#ff5500;font-weight:bold"> : </span>1 (1 passphrase)                                    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre>
+</div>
+</div>
+<div class="cl-pane cl-pane-gui">
+<div class="cl-start" data-copy="cl gui">
+<pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl gui</span>&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;opens the interface in your browser&#10;<span class="cl-cmd"><span class="cl-ps">$</span> cl tray install</span>&#32;&#32;keeps it running from login on, with a tray icon</code></pre>
+</div>
+<p>Press <strong>Create luggage</strong>, give the folder and the name, choose <strong>Passphrase</strong> and type it twice. The luggage is made and
+closed again; open it once, with that passphrase, to prove that it works.</p>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Create luggage: choose where and how it unlocks</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-create-form.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-create-form.png" alt="The GUI: Create luggage: choose where and how it unlocks" width="531" height="889" style="width:calc(531px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(93.032% + 4px);top:calc(88.559% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Created; open it once to prove the passphrase works</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-create-done.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-create-done.png" alt="The GUI: Created; open it once to prove the passphrase works" width="531" height="834" style="width:calc(531px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(93.032% + 4px);top:calc(63.722% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Unlock it with the passphrase or your hardware key</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-create-unlock.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-create-unlock.png" alt="The GUI: Unlock it with the passphrase or your hardware key" width="531" height="834" style="width:calc(531px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(93.032% + 4px);top:calc(71.347% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+</div>
+</div>
+<h2 id="command-group-luggage">Command group <code>luggage</code><a class="headerlink" href="#command-group-luggage" title="Permanent link">&para;</a></h2>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl help luggage"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl help luggage</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│               Syntax: </span>cl luggage <span style="font-weight:bold">&lt;subcommand&gt;</span>                               <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│                  Subcommands:                                                │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">            create</span><span style="color:#8970ac;font-weight:bold"> &lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>Create a new luggage and close it.           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              open</span><span style="color:#8970ac;font-weight:bold"> &lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>Open a luggage (interactive prompt).         <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">            info</span><span style="color:#b59a7d;font-weight:bold"> &#91;&lt;luggage&gt;&#93;</span><span style="color:#ff5500;font-weight:bold"> : </span>Show the Luggage info box (needs no          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">                            </span><span style="color:#ff5500;font-weight:bold"> : </span>passphrase).                                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">           compact</span><span style="color:#8970ac;font-weight:bold"> &lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>Reclaim unused space in the file.            <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">             check</span><span style="color:#8970ac;font-weight:bold"> &lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>Decrypt and validate every entry.            <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">backup</span><span style="color:#8970ac;font-weight:bold"> &lt;luggage&gt;</span><span style="color:#00ff77;font-weight:bold"> &lt;dest&#95;path&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>Write a consistent copy of the luggage.      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="create">create<a class="headerlink" href="#create" title="Permanent link">&para;</a></h3>
+<p>Asks for a new passphrase twice, with a strength bar, and writes the file (<code>--pass</code>, the default, says so
+explicitly). The luggage is closed again as soon as it is created: open it with <code>cl open</code> before adding anything, which
+checks that the passphrase or key you just set really works. Add <code>--fido2-nopin</code>, <code>--fido2-pin</code>,
+<code>--tpm-machine</code> or <code>--tpm-os</code> for a Luggage whose only keyslot is hardware (see
+<a href="../keyslots/#a-luggage-with-a-single-hardware-keyslot">Keyslots</a>).</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl create vault.lug"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl create vault.lug</span>
+Passphrase:
+<span style="color:#33cc66;font-weight:bold">████████████████</span>  ~90 bits (est. years to crack)
+Confirm passphrase:
+&#32;
+Luggage created at ~/vault.lug.</code></pre></div>
+
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl create -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl create -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">create</span> <span style="color:#8970ac">&lt;luggage&gt;</span>                                                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│         </span><span style="color:#b59a7d;font-weight:bold">&#91;--pass | --fido2-nopin | --fido2-pin | --tpm-machine | --tpm-os&#93;</span>   <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Create a new luggage and close it.                                          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">    </span><span style="color:#8970ac;font-weight:bold">&lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>The .lug file (Luggage) to work on.                         <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">       </span><span style="color:#b59a7d;font-weight:bold">--pass</span><span style="color:#ff5500;font-weight:bold"> : </span>Protect it with a passphrase (the default).                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--fido2-nopin</span><span style="color:#ff5500;font-weight:bold"> : </span>No passphrase: a FIDO2 key, opened by touch only.           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">  </span><span style="color:#b59a7d;font-weight:bold">--fido2-pin</span><span style="color:#ff5500;font-weight:bold"> : </span>No passphrase: a FIDO2 key, opened by touch and PIN.        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--tpm-machine</span><span style="color:#ff5500;font-weight:bold"> : </span>No passphrase: this machine's TPM, bound to firmware.       <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">     </span><span style="color:#b59a7d;font-weight:bold">--tpm-os</span><span style="color:#ff5500;font-weight:bold"> : </span>No passphrase: this machine's TPM, bound to boot chain.     <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="open">open<a class="headerlink" href="#open" title="Permanent link">&para;</a></h3>
+<p>Asks for the passphrase (or tries an enrolled FIDO2 key or TPM first) and lands on the
+<a href="../shell/">interactive shell</a>. A path that does not exist raises: it never creates a Luggage from a typo.</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl open vault.lug"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl open vault.lug</span>
+Passphrase:
+Unlocking with the passphrase... &#42;click&#42;
+&#32;
+<span style="color:#ffe37d;font-weight:bold">◐ </span><span style="color:#ff5500;font-weight:bold">L</span><span style="color:#aaaaaa;font-weight:bold">uggage</span><span style="color:#ffe37d;font-weight:bold"> ◑ </span><span class="cl-in" style="color:#ff5600;font-weight:bold">quit</span>
+Bye</code></pre></div>
+
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl open -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl open -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">open</span> <span style="color:#8970ac">&lt;luggage&gt;</span> <span style="color:#b59a7d">&#91;--legacy&#93;</span> <span style="color:#b59a7d">&#91;--no-fido2&#93;</span> <span style="color:#b59a7d">&#91;--fido2&#93;</span>                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│         </span><span style="color:#b59a7d;font-weight:bold">&#91;--fido2-device INDEX&#93;</span> <span style="color:#b59a7d">&#91;--no-tpm&#93;</span>                                   <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Open a luggage (interactive prompt).                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">     </span><span style="color:#8970ac;font-weight:bold">&lt;luggage&gt;</span><span style="color:#ff5500;font-weight:bold"> : </span>The .lug file (Luggage) to work on.                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">      </span><span style="color:#b59a7d;font-weight:bold">--legacy</span><span style="color:#ff5500;font-weight:bold"> : </span>Upgrade an old-format Luggage while opening it (one way, no<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>backup; asks to confirm).                                  <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">    </span><span style="color:#b59a7d;font-weight:bold">--no-fido2</span><span style="color:#ff5500;font-weight:bold"> : </span>Do not try a FIDO2 keyslot if present; ask for the         <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>passphrase.                                                <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">       </span><span style="color:#b59a7d;font-weight:bold">--fido2</span><span style="color:#ff5500;font-weight:bold"> : </span>Try the FIDO2 keyslot even when close to a PIN lockout.    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--fido2-device</span><span style="color:#ff5500;font-weight:bold"> : </span>Use the INDEX-th connected FIDO2 key (0-based; see &#96;cl info<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>--fido2&#96;).                                                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">      </span><span style="color:#b59a7d;font-weight:bold">--no-tpm</span><span style="color:#ff5500;font-weight:bold"> : </span>Do not try a TPM keyslot if present; ask for the           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">              </span><span style="color:#ff5500;font-weight:bold"> : </span>passphrase.                                                <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="info">info<a class="headerlink" href="#info" title="Permanent link">&para;</a></h3>
+<p><code>cl info</code> needs <strong>no passphrase</strong>: it shows only what the file reveals to anyone. Add <code>--json</code> for machines,
+<code>--keyslots</code> for just the keyslot kinds as JSON (<code>{"keyslots": [{"kind": "passphrase|fido2|tpm2", "needs_pin": true|false|null, "unlockable_here": true|false|null}], "counts": {...}}</code>; the same data is <code>cryptoluggage.keyslot_kinds(path)</code>), <code>--identity</code> to print just the identity public key (<code>cl info vault.lug --identity &gt; identity.pub</code>), <code>--fido2</code> to list the connected FIDO2 keys with their <code>--fido2-device</code> index, <code>--quiet</code> to skip the PyPI version lookup, <code>--check</code> (the one option that unlocks the Luggage, through the usual TPM, FIDO2 and passphrase order) to verify the
+<a href="../../security/rollback/">rollback check</a>.</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl info vault.lug --quiet"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl info vault.lug --quiet</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│                  System info                                                 │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">             Hostname</span><span style="color:#ff5500;font-weight:bold"> : </span>laptop                                              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Python version</span><span style="color:#ff5500;font-weight:bold"> : </span>3.13.18                                             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">cryptoluggage version</span><span style="color:#ff5500;font-weight:bold"> : </span>4.0.0                                               <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold"> cryptography version</span><span style="color:#ff5500;font-weight:bold"> : </span>51.0.1                                              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    FIDO2 key support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available                                           </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">          TPM support</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">available (cryptoluggage-tpmd)                      </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span>
+&#32;
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│                 Luggage info                                                 │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                 Name</span><span style="color:#ff5500;font-weight:bold"> : </span>vault.lug                                           <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                Files</span><span style="color:#ff5500;font-weight:bold"> : </span>hidden (format&#95;version 2 does not reveal this       <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>without the passphrase)                             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">           Luggage ID</span><span style="color:#ff5500;font-weight:bold"> : </span>sha256:d53205b962e5b66a (ML-DSA-87 identity,        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>fingerprint)                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">              SHA-256</span><span style="color:#ff5500;font-weight:bold"> : </span>c546f2e32467eacc02f22f76a4055ceb1ea132171b0bebf5dc79<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                     </span><span style="color:#ff5500;font-weight:bold"> : </span>1179bf3fd91b                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Format version</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">2                                                   </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">       Rollback check</span><span style="color:#ff5500;font-weight:bold"> : </span><span style="color:#33cc66;font-weight:bold">valid                                               </span><span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">                 Size</span><span style="color:#ff5500;font-weight:bold"> : </span>73728 bytes (72.0 KiB), 0 B reclaimable (0.0%)      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#aaaaaa;font-weight:bold">    Keyslots (public)</span><span style="color:#ff5500;font-weight:bold"> : </span>1 (1 passphrase)                                    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<p>Colours: <strong>green</strong> = best available, <strong>amber</strong> = worth upgrading, <strong>red</strong> = a real finding, <strong>blue</strong> = informational.</p>
+<div class="cl-term" style="width: calc(80ch + 2.2em + 16px)" data-copy="cl info -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl info -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">info</span> <span style="color:#b59a7d">&#91;luggage&#93;</span> <span style="color:#b59a7d">&#91;--json&#93;</span> <span style="color:#b59a7d">&#91;--keyslots&#93;</span> <span style="color:#b59a7d">&#91;--identity&#93;</span> <span style="color:#b59a7d">&#91;--fido2&#93;</span>      <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│         </span><span style="color:#b59a7d;font-weight:bold">&#91;--check&#93;</span> <span style="color:#b59a7d">&#91;--quiet&#93;</span>                                                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Show the Luggage info box (needs no passphrase).                            <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold"> &#91;luggage&#93;</span><span style="color:#ff5500;font-weight:bold"> : </span>The .lug file (Luggage) to work on.                            <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                              │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">    </span><span style="color:#b59a7d;font-weight:bold">--json</span><span style="color:#ff5500;font-weight:bold"> : </span>Print JSON instead of a table.                                 <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--keyslots</span><span style="color:#ff5500;font-weight:bold"> : </span>Print only the keyslot kinds as JSON (no passphrase).          <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--identity</span><span style="color:#ff5500;font-weight:bold"> : </span>Print only the identity public key (hex), ready to redirect    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">          </span><span style="color:#ff5500;font-weight:bold"> : </span>into a file (no passphrase).                                   <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">   </span><span style="color:#b59a7d;font-weight:bold">--fido2</span><span style="color:#ff5500;font-weight:bold"> : </span>List the connected FIDO2 keys with their --fido2-device index. <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">   </span><span style="color:#b59a7d;font-weight:bold">--check</span><span style="color:#ff5500;font-weight:bold"> : </span>Also verify the rollback record (unlocks the Luggage as &#96;open&#96; <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">          </span><span style="color:#ff5500;font-weight:bold"> : </span>does).                                                         <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">-q/--quiet</span><span style="color:#ff5500;font-weight:bold"> : </span>Do not look up the latest versions on PyPI.                    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../../javascripts/tab-keys.js"></script>
+      
+        <script src="../../javascripts/front-modes.js"></script>
+      
+        <script src="../../javascripts/carousel.js"></script>
+      
+        <script src="../../javascripts/copy-lines.js"></script>
+      
+        <script src="../../javascripts/diagram-tips.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,1944 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Encrypted vaults for secrets and files, in a single portable .lug file.">
+      
+      
+      
+        <link rel="canonical" href="https://miguelinux314.github.io/cryptoluggage/using/tpm/">
+      
+      
+        <link rel="prev" href="../fido2/">
+      
+      
+        <link rel="next" href="../signing/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>TPM - cryptoluggage 4.0.0</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#tpm" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-header__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            cryptoluggage 4.0.0
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              TPM
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Welcome
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  User manual
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../security/" class="md-tabs__link">
+          
+  
+  
+  Security model
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-nav__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    cryptoluggage 4.0.0
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Welcome
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User manual
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User manual
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_2" id="__nav_2_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Store and retrieve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Store and retrieve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create and open
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../files/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../own-your-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Keyslots
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Why keyslots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../passphrase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fido2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hardware key (FIDO2)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TPM
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TPM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-is-for" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it is for
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-a-broker-instead-of-the-tss-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why a broker instead of the tss group
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#command-group-tpm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Command group tpm
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Command group tpm">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        install
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#uninstall" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        uninstall
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        info
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#enrol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enrol
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Signing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_5" id="__nav_2_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For maintainers and agents
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    For maintainers and agents
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    In other projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/skill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent skill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_6" id="__nav_2_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line and web interface
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Command line and web interface
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operating systems
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../utilities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Help and system info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web interface
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security model
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Security model
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/crypto/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/post-quantum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-quantum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots and the master key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/rollback/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rollback detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decoys and extra privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    File format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-is-for" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it is for
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-a-broker-instead-of-the-tss-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why a broker instead of the tss group
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#command-group-tpm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Command group tpm
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Command group tpm">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        install
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#uninstall" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        uninstall
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        info
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#enrol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enrol
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="tpm">TPM<a class="headerlink" href="#tpm" title="Permanent link">&para;</a></h1>
+<div class="admonition os">
+<p class="admonition-title">Linux only</p>
+<p>The TPM keyslot needs <code>tpm2-tools</code>, systemd and Unix sockets, so it exists on Linux only (tested on a real TPM). There
+is nothing for macOS or Windows yet. See <a href="../platforms/">Operating systems</a>.</p>
+</div>
+<div class="cl-switch" role="group" aria-label="Show the command line or the graphical interface"><a href="#" role="button" data-cl-mode="cli">CLI</a><a href="#" role="button" data-cl-mode="gui">GUI</a></div>
+
+<h2 id="what-it-is-for">What it is for<a class="headerlink" href="#what-it-is-for" title="Permanent link">&para;</a></h2>
+<p>The TPM is a way in that needs <strong>this machine, as it is booted</strong>: nothing is typed, nobody has to be there. It is made
+for <strong>programs that start by themselves</strong>: a service, a scheduled job, a CI runner, a script that opens a luggage at
+login. If the machine's boot state changes in the way you bound the keyslot to, it stops opening and a person must
+re-enrol it with another way in, which is the point.</p>
+<p>The cost is that anyone who can run commands as your user on that machine can open the luggage too: the machine is the
+guard. For a login where a person must be present each time, use <a href="../fido2/">a hardware key</a> instead.</p>
+<p>On Linux a Luggage can unlock with <strong>this machine's TPM</strong>: nothing typed, as long as the TPM (or its broker) is reachable.</p>
+<div class="admonition info">
+<p class="admonition-title">Status</p>
+<p>Verified on a real fTPM (broker, enrolment, unlock); the behaviour across reboots and boot-chain changes
+is still being verified (<code>doc/tpm-reboot-test-plan.md</code>).</p>
+</div>
+<h2 id="why-a-broker-instead-of-the-tss-group">Why a broker instead of the <code>tss</code> group<a class="headerlink" href="#why-a-broker-instead-of-the-tss-group" title="Permanent link">&para;</a></h2>
+<p>Membership of <code>tss</code> (owner of <code>/dev/tpmrm0</code>) is chip-wide: it includes <code>tpm2_clear</code> and the ability to trip the
+dictionary-attack lockout of unrelated objects. Instead cryptoluggage installs a small system service,
+<code>cryptoluggage-tpmd</code>, which alone holds <code>tss</code> and exposes three operations (<code>hello</code>, <code>seal</code>, <code>unseal</code>) scoped to
+its own sealed format; it cannot clear, persist, import, export, sign or quote. Your user joins a separate
+<code>cryptoluggage-tpm</code> group that only reaches the daemon's socket. Nothing is stored on the chip between requests.</p>
+<div class="admonition warning">
+<p class="admonition-title">Discrete TPM chips: the key can be read off the board</p>
+<p>cryptoluggage does not use TPM parameter encryption. What a TPM keyslot seals is the Luggage's <strong>master key</strong>, and it
+passes between the processor and the TPM <strong>unencrypted</strong>, when the slot is created and at every unlock. With a
+<strong>discrete</strong> TPM (a separate chip, reached over an LPC, SPI or I2C bus), somebody with physical access who taps that
+bus while this happens can record the key; the PCR binding and the local secret do not prevent it. Reading secrets off
+this bus is a published attack (against disk encryption that relies on a TPM alone). A <strong>firmware</strong> TPM (Intel PTT,
+AMD fTPM) has no external bus to tap. The master key never changes: whoever recorded it can open every copy of that
+Luggage, and removing the keyslot does not undo that (only a new Luggage, for example from <code>cl luggage backup</code>, has a
+new key). If somebody getting at the hardware is a threat to you and your TPM is a discrete chip, or you do not know
+which kind it is, do not add a TPM keyslot.</p>
+</div>
+<h2 id="command-group-tpm">Command group <code>tpm</code><a class="headerlink" href="#command-group-tpm" title="Permanent link">&para;</a></h2>
+<div class="cl-term" style="width: calc(75ch + 2.2em + 16px)" data-copy="cl help tpm"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl help tpm</span>
+<span style="color:#ff5500;font-weight:bold">╭─────────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl tpm <span style="font-weight:bold">&lt;subcommand&gt;</span>                                            <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                                         │</span>
+<span style="color:#ff5500;font-weight:bold">│ Subcommands:                                                            │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">  install</span><span style="color:#ff5500;font-weight:bold"> : </span>Install the TPM broker service cryptoluggage-tpmd (sudo).  <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">uninstall</span><span style="color:#ff5500;font-weight:bold"> : </span>Remove the cryptoluggage-tpmd broker service.              <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#c4884a;font-weight:bold">     info</span><span style="color:#ff5500;font-weight:bold"> : </span>Report which TPM access route this machine has (read-only).<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰─────────────────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="install">install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h3>
+<p>Debian/systemd for now; elsewhere the script is printed for manual review. Machine-level: no Luggage, no passphrase.
+<code>cl tpm install --print-only</code> prints the script and does nothing else; without it, only its size and SHA-256 are shown (the same hash as
+<code>--print-only | sha256sum</code>), <code>INSTALL</code> is asked, then it runs via sudo. The service runs its own root-owned copy of the
+code: after updating cryptoluggage, run <code>cl tpm install</code> again (it replaces a running service). <code>cl tpm info</code> says when
+the installed copy differs.</p>
+<div class="cl-term" style="width: calc(75ch + 2.2em + 16px)" data-copy="cl tpm install -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl tpm install -h</span>
+<span style="color:#ff5500;font-weight:bold">╭───────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">tpm install</span> <span style="color:#b59a7d">&#91;--print-only&#93;</span>                    <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                           │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Install the TPM broker service cryptoluggage-tpmd (sudo).<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                           │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--print-only</span><span style="color:#ff5500;font-weight:bold"> : </span>Print the script and do nothing else.     <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰───────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="uninstall">uninstall<a class="headerlink" href="#uninstall" title="Permanent link">&para;</a></h3>
+<p>Removes the service; it touches no users, groups or keyslots.</p>
+<div class="cl-term" style="width: calc(75ch + 2.2em + 16px)" data-copy="cl tpm uninstall -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl tpm uninstall -h</span>
+<span style="color:#ff5500;font-weight:bold">╭──────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">tpm uninstall</span> <span style="color:#b59a7d">&#91;--print-only&#93;</span>             <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                      │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Remove the cryptoluggage-tpmd broker service.       <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                      │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span><span style="color:#b59a7d;font-weight:bold">--print-only</span><span style="color:#ff5500;font-weight:bold"> : </span>Print the script and do nothing else.<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰──────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<h3 id="info">info<a class="headerlink" href="#info" title="Permanent link">&para;</a></h3>
+<p>Read-only: which route this machine has (daemon / direct / none).</p>
+<div class="cl-term" style="width: calc(75ch + 2.2em + 16px)" data-copy="cl tpm info -h"><pre><code><span class="cl-cmd"><span class="cl-ps">$</span> cl tpm info -h</span>
+<span style="color:#ff5500;font-weight:bold">╭─────────────────────────────────────────────────────────────╮</span>
+<span style="color:#ff5500;font-weight:bold">│ Syntax: </span>cl <span style="color:#c4884a;font-weight:bold">tpm info</span>                                        <span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">│                                                             │</span>
+<span style="color:#ff5500;font-weight:bold">│ </span>Report which TPM access route this machine has (read-only).<span style="color:#ff5500;font-weight:bold"> │</span>
+<span style="color:#ff5500;font-weight:bold">╰─────────────────────────────────────────────────────────────╯</span></code></pre></div>
+
+<p>If the <code>tpm2-tools</code> programs are missing, <code>cl tpm install</code> adds a first step to the same hashed script that installs
+the package (<code>apt-get install -y tpm2-tools</code>; best-effort <code>dnf</code>/<code>yum</code>, <code>zypper</code>, <code>pacman</code>, <code>apk</code> by distribution).
+It is <strong>tested only on Debian/Ubuntu (apt)</strong>. On an unknown distribution it installs nothing and asks you to install
+the <code>tpm2-tools</code> package yourself. <code>cl tpm info</code> says "not installed" when they are missing.</p>
+<h2 id="enrol">Enrol<a class="headerlink" href="#enrol" title="Permanent link">&para;</a></h2>
+<div class="cl-panes">
+<div class="cl-pane cl-pane-cli">
+<div class="highlight" data-copy="cl key add vault.lug --tpm-machine"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>$ cl key add vault.lug --tpm-machine
+</code></pre></div>
+</div>
+<div class="cl-pane cl-pane-gui">
+<p>Open the <strong>Keyslots</strong> tab, press <strong>Add keyslot</strong> and choose a <strong>TPM</strong> kind. Read the warning and <strong>Confirm</strong>. From then
+on the luggage opens by itself on this machine: lock it and open it again, and it asks for nothing.</p>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Add a keyslot: the TPM kinds</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-tpm-kinds.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-tpm-kinds.png" alt="The GUI: Add a keyslot: the TPM kinds" width="1054" height="834" style="width:calc(1054px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(96.490% + 4px);top:calc(44.181% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">The warning says what this binding means</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-tpm-warning.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-tpm-warning.png" alt="The GUI: The warning says what this binding means" width="1054" height="834" style="width:calc(1054px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(96.490% + 4px);top:calc(41.140% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">The luggage now also opens with this machine&#x27;s TPM</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-tpm-added.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-tpm-added.png" alt="The GUI: The luggage now also opens with this machine&#x27;s TPM" width="1054" height="834" style="width:calc(1054px * var(--cl-zoom, 1))" loading="lazy"></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Lock it, then open it again</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-tpm-reopen.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-tpm-reopen.png" alt="The GUI: Lock it, then open it again" width="531" height="834" style="width:calc(531px * var(--cl-zoom, 1))" loading="lazy"><span class="cl-arrow" style="left:calc(93.032% + 4px);top:calc(64.681% - 14px)"><svg viewBox="0 0 56 28" width="56" height="28" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Arrow: the button to press"><path d="M53 14H10M22 4L4 14L22 24" stroke="#000" stroke-opacity=".75" stroke-width="9"/><path d="M53 14H10M22 4L4 14L22 24" stroke="#35c0ff" stroke-width="5"/></svg></span></span></a></figure>
+<figure class="cl-shot">
+<figcaption class="cl-shot-title">Open, without typing anything</figcaption><a class="cl-shot-link" href="../../assets/gui/gui-tpm-opened.png" target="_blank" rel="noopener" title="Open the picture alone"><span class="cl-shot-frame"><img src="../../assets/gui/gui-tpm-opened.png" alt="The GUI: Open, without typing anything" width="1054" height="834" style="width:calc(1054px * var(--cl-zoom, 1))" loading="lazy"></span></a></figure>
+</div>
+</div>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Bound to</th>
+<th>Lapses on</th>
+<th>Confirm</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine</code></td>
+<td>firmware PCR 0-3</td>
+<td>firmware update, firmware or Secure-Boot setting change</td>
+<td><code>MACHINE</code></td>
+</tr>
+<tr>
+<td><code>os</code></td>
+<td>boot chain PCR 4, 7</td>
+<td>shim/GRUB/systemd-boot or Secure-Boot certificate update</td>
+<td><code>OS</code></td>
+</tr>
+<tr>
+<td><code>session</code></td>
+<td>nothing, but its local secret lives in tmpfs</td>
+<td>the next reboot, by design</td>
+<td><code>REBOOT</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>--no-auth</code> (<code>machine</code>/<code>os</code> only) drops the local secret file: the boot state is the only gate, the model of
+<code>systemd-cryptenroll</code> TPM2 unlock. Refused for <code>session</code>. The persistent PCR-unbound level (<code>PERMANENT</code>) is
+library-only: <code>Tpm2Factor(bind="none")</code>.</p>
+<div class="admonition warning">
+<p class="admonition-title">Unplug bootable drives</p>
+<p>A USB stick or other removable drive that boots, left in while the computer starts, can change the boot
+measurements, and a <code>machine</code> or <code>os</code> slot opens only with the ones it was sealed to. <code>cl</code> says so when such a drive
+is plugged in, before sealing a slot and when a slot is refused. While one is plugged in, sealing a <code>machine</code> or <code>os</code>
+slot is confirmed by typing <strong><code>BOOTUSB</code></strong> instead of the word above (or <code>HARDWARE</code> for <code>cl create</code>), in <code>cl</code> and in
+<code>cl gui</code> alike. It sees only what is plugged in <strong>now</strong>: what counts
+is what was in at the last start, so after unplugging a drive, restart before trying again, and a drive already
+pulled out gives no warning. <code>python3 -m cryptoluggage.boot_media</code> lists the drives it sees (USB and removable ones,
+without root; a plain FAT or ISO 9660 drive is listed as possibly bootable).</p>
+</div>
+<p><code>cl open</code> tries the TPM first; <code>--no-tpm</code> / <code>CRYPTOLUGGAGE_NO_TPM=1</code> skips it. If the TPM does not open it, the
+line says why, e.g. <code>TPM: policy check failed (the boot state changed)</code> or <code>TPM: cryptoluggage-tpmd is not reachable</code>.</p>
+<div class="admonition danger">
+<p class="admonition-title">While a TPM slot exists</p>
+<p>Anyone who can run commands as your user on this machine opens the Luggage without typing anything. A locked
+screen is what stands between them and it. The slot also depends on a per-user secret in
+<code>~/.config/cryptoluggage/</code> (unless <code>--no-auth</code>); losing it, or moving the file to another machine, disables
+<em>this</em> slot only. Keep a passphrase you cannot lose.</p>
+</div>
+<p>Hygiene on every open, nothing to configure: a <code>session</code> slot enrolled here that has expired is revoked
+automatically (a slot from another machine is never touched); an <code>os</code> slot that can no longer be unsealed gets a
+one-line nudge to re-enrol.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../../javascripts/tab-keys.js"></script>
+      
+        <script src="../../javascripts/front-modes.js"></script>
+      
+        <script src="../../javascripts/carousel.js"></script>
+      
+        <script src="../../javascripts/copy-lines.js"></script>
+      
+        <script src="../../javascripts/diagram-tips.js"></script>
+      
+    
+  </body>
+</html>

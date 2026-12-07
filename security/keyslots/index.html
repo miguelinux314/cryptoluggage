@@ -1,0 +1,1747 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Encrypted vaults for secrets and files, in a single portable .lug file.">
+      
+      
+      
+        <link rel="canonical" href="https://miguelinux314.github.io/cryptoluggage/security/keyslots/">
+      
+      
+        <link rel="prev" href="../post-quantum/">
+      
+      
+        <link rel="next" href="../rollback/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Keyslots and the master key - cryptoluggage 4.0.0</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#keyslots-and-the-master-key" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-header__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            cryptoluggage 4.0.0
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Keyslots and the master key
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Welcome
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/" class="md-tabs__link">
+          
+  
+  
+  User manual
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Security model
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+                
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="cryptoluggage 4.0.0" class="md-nav__button md-logo" aria-label="cryptoluggage 4.0.0" data-md-component="logo">
+      
+  <img src="../../assets/lock.png" alt="logo">
+
+    </a>
+    cryptoluggage 4.0.0
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/miguelinux314/cryptoluggage" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    cryptoluggage
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Welcome
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User manual
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User manual
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_2" id="__nav_2_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Store and retrieve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Store and retrieve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create and open
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/files/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/own-your-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Keyslots
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/keyslots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Why keyslots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/passphrase/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Passphrase
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/fido2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hardware key (FIDO2)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tpm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TPM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/signing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Signing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_5" id="__nav_2_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For maintainers and agents
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    For maintainers and agents
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/agents/projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    In other projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/agents/skill/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent skill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_6" id="__nav_2_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line and web interface
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Command line and web interface
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operating systems
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/shell/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive shell
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/utilities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Help and system info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web interface
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security model
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Security model
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crypto/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../post-quantum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-quantum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots and the master key
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keyslots and the master key
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-fido2-slot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The FIDO2 slot
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#design-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Design notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rollback/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rollback detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decoys and extra privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    File format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+                
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" hidden>
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-fido2-slot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The FIDO2 slot
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#design-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Design notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+  
+
+
+
+  
+  
+
+
+<h1 id="keyslots-and-the-master-key">Keyslots and the master key<a class="headerlink" href="#keyslots-and-the-master-key" title="Permanent link">&para;</a></h1>
+<p>Envelope encryption, as LUKS does it.</p>
+<div class="cl-diagram-inline"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 520"><defs><marker id="head-keyslots" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-keyslots" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker></defs><a href="../../using/passphrase/" class="cl-dlink"><title>passphrase</title><circle cx="60" cy="56" r="11" fill="none" stroke="#e6e6e6" stroke-width="2"/><path d="M38 96 C38 74 82 74 82 96 Z" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"/><text x="60" y="122" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text></a><a href="../../using/tpm/" class="cl-dlink"><title>this machine</title><rect x="40" y="150" width="40" height="40" rx="4" fill="none" stroke="#e6e6e6" stroke-width="2"/><path d="M48 150 v-7 M48 190 v7 M40 158 h-7 M80 158 h7" stroke="#e6e6e6" stroke-width="2"/><path d="M60 150 v-7 M60 190 v7 M40 170 h-7 M80 170 h7" stroke="#e6e6e6" stroke-width="2"/><path d="M72 150 v-7 M72 190 v7 M40 182 h-7 M80 182 h7" stroke="#e6e6e6" stroke-width="2"/><text x="60" y="174" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#e6e6e6" text-anchor="middle" font-weight="700">TPM</text><circle cx="46" cy="156" r="2" fill="#e6e6e6"/><text x="60" y="222" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">this machine</text></a><a href="../../using/fido2/" class="cl-dlink"><title>security key</title><rect x="48" y="240" width="24" height="16" rx="2" fill="none" stroke="#e6e6e6" stroke-width="2"/><rect x="44" y="256" width="32" height="44" rx="8" fill="none" stroke="#e6e6e6" stroke-width="2"/><circle cx="60" cy="280" r="8" fill="none" stroke="#e6e6e6" stroke-width="2"/><text x="60" y="322" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text></a><path d="M100 70 L248 70" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/><a href="../../security/crypto/#argon2id-and-the-passphrase" class="cl-dlink"><title>Argon2id: turns your passphrase into a key.&#10;It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.&#10;An attacker who wants a billion guesses per second (about one second per guess) needs a billion&#10;2 GiB runs at once: about 2 million terabytes of fast memory.&#10;GPUs and special chips gain little, because memory is what they lack.&#10;A weak passphrase is still the weak point.</title><rect x="154" y="55" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="176" y="76" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text></a><text x="176" y="48" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">2 GiB, 4 lanes + salt</text><path d="M100 170 L248 170" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/><a href="../../using/tpm/" class="cl-dlink"><title>TPM 2.0 unseal: the chip hands the key out only on this machine&#10;(and, if you choose, only in this boot state).&#10;A copy of the file on another computer cannot use this keyslot.</title><rect x="154" y="155" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="176" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text></a><text x="176" y="148" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">chip and boot state</text><path d="M100 270 L248 270" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-keyslots)"/><a href="../../security/keyslots/#the-fido2-slot" class="cl-dlink"><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,&#10;and only after a touch (and the PIN, if set).&#10;Stealing the file gives nothing; stealing the key alone still needs the PIN.</title><rect x="116" y="255" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="138" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text></a><a href="../../security/crypto/#primitives" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title><rect x="178" y="255" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="200" y="276" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text></a><text x="168" y="248" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">touch (and PIN)</text><g transform="translate(268 70) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g><g transform="translate(268 170) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g><g transform="translate(268 270) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g><text x="258" y="20" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="start" font-weight="700">key-encryption key</text><path d="M290 70 L338 70" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../using/keyslots/" class="cl-dlink"><title>Keyslots</title><rect x="340" y="40" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/><g transform="translate(362 64)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g><text x="378" y="69" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 1</text><text x="420.0" y="89" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text></a><path d="M290 170 L338 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../using/keyslots/" class="cl-dlink"><title>Keyslots</title><rect x="340" y="140" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/><g transform="translate(362 164)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g><text x="378" y="169" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 2</text><text x="420.0" y="189" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text></a><path d="M290 270 L338 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../using/keyslots/" class="cl-dlink"><title>Keyslots</title><rect x="340" y="240" width="160" height="60" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/><g transform="translate(362 264)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g><text x="378" y="269" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="400">keyslot 3</text><text x="420.0" y="289" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400">wrapped master key</text></a><path d="M500 70 L540 70" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/><path d="M500 170 L540 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/><path d="M500 270 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/><path d="M540 70 L540 270" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round"/><path d="M540 170 L627 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../security/crypto/#primitives" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title><rect x="560" y="155" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="582" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text></a><text x="546" y="48" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="start" font-weight="700">any ONE of them</text><circle cx="660" cy="170" r="32" fill="#5a2000" stroke="#ff5500" stroke-width="2"/><g transform="translate(660 170) scale(1.0)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g><text x="660" y="224" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#ff5500" text-anchor="middle" font-weight="700">master key</text><path d="M693 170 L808 170" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../security/crypto/#primitives" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title><rect x="729.5" y="155" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="751.5" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text></a><a href="../../security/format/" class="cl-dlink"><title>The encrypted content&#10;The index, the secrets and the documents, all encrypted&#10;with the master key (AES-256-GCM).</title><rect x="810" y="120" width="160" height="100" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/><text x="890" y="152" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">index</text><text x="890" y="176" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">secrets</text><text x="890" y="200" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">documents</text></a><path d="M660 244 L660 385 L808 385" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-keyslots)"/><a href="../../security/crypto/#primitives" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title><rect x="712" y="370" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="734" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text></a><rect x="810" y="361" width="160" height="48" rx="8" fill="none" stroke="#e6e6e6" stroke-width="1.6"/><text x="890" y="383" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="400">identity key</text><text x="890" y="400" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#9a9a9a" text-anchor="middle" font-weight="400">signs, never decrypts</text><a href="../../security/post-quantum/" class="cl-dlink"><title>ML-DSA-87 (FIPS 204, the strongest level): the signature of the luggage.&#10;Built to resist quantum computers, which will break RSA and elliptic curves (Shor).&#10;Signs and verifies; it never decrypts anything.</title><rect x="983" y="370" width="44" height="30" rx="15" fill="#0c0c0c" stroke="#ff5500" stroke-width="1.8"/><text x="1005" y="391" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text></a><path d="M970 385 L986 385" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/><g><title>Argon2id: turns your passphrase into a key.&#10;It needs 2 GiB of memory for EVERY guess, so guessing fast means buying memory, not just chips.&#10;An attacker who wants a billion guesses per second (about one second per guess) needs a billion&#10;2 GiB runs at once: about 2 million terabytes of fast memory.&#10;GPUs and special chips gain little, because memory is what they lack.&#10;A weak passphrase is still the weak point.</title><rect x="20" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="35" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">A2</text><text x="58" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">Argon2id</text></g><g><title>TPM 2.0 unseal: the chip hands the key out only on this machine&#10;(and, if you choose, only in this boot state).&#10;A copy of the file on another computer cannot use this keyslot.</title><rect x="152" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="167" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">TP</text><text x="190" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">TPM 2.0 unseal</text></g><g><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,&#10;and only after a touch (and the PIN, if set).&#10;Stealing the file gives nothing; stealing the key alone still needs the PIN.</title><rect x="336" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="351" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HM</text><text x="374" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">FIDO2 hmac-secret</text></g><g><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title><rect x="546" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="561" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">HK</text><text x="584" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">HKDF-SHA256</text></g><g><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title><rect x="704" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="719" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">AE</text><text x="742" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">AES-256-GCM</text></g><g><title>ML-DSA-87 (FIPS 204, the strongest level): the signature of the luggage.&#10;Built to resist quantum computers, which will break RSA and elliptic curves (Shor).&#10;Signs and verifies; it never decrypts anything.</title><rect x="862" y="492" width="30" height="20" rx="10" fill="none" stroke="#ff5500" stroke-width="1.5"/><text x="877" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#ff5500" text-anchor="middle" font-weight="700">ML</text><text x="900" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">ML-DSA-87</text></g><path d="M1003 502 h18 M1013 502 v5 M1020 502 v5" stroke="#ff5500" stroke-width="2.4" fill="none"/><circle cx="999" cy="502" r="6" fill="none" stroke="#ff5500" stroke-width="2.4"/><text x="1031" y="507" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9a9a9a">key material</text></svg></div>
+
+<ul>
+<li>The <strong>master key</strong> is <code>secrets.token_bytes(32)</code>. Nothing derives it; it never changes for the life of the Luggage.</li>
+<li>A <strong>keyslot</strong> holds the master key wrapped (AES-256-GCM) under a key-encryption key from one factor, plus its
+  <code>private_info</code>: type, device, host and creation time, encrypted under the master key and <strong>padded</strong> to 512 bytes
+  then 256-byte steps so every kind of key has the same encrypted length.</li>
+<li><strong>Unlocking looks nothing up.</strong> The factor's key is tried against <em>every</em> slot until one authenticates; a slot the
+  factor cannot make sense of is skipped like one that fails. That is what lets the file carry no identification of
+  any key or device.</li>
+</ul>
+<pre class="mermaid"><code>sequenceDiagram
+  participant U as you
+  participant C as cl
+  participant L as vault.lug
+  U-&gt;&gt;C: passphrase / touch / nothing (TPM)
+  C-&gt;&gt;L: read public params, keyslot row
+  loop each keyslot
+    C-&gt;&gt;C: derive KEK, try to unwrap
+  end
+  C-&gt;&gt;L: read central index, verify (AES-GCM)
+  C-&gt;&gt;C: rollback check against local record
+  C--&gt;&gt;U: open</code></pre>
+<h2 id="the-fido2-slot">The FIDO2 slot<a class="headerlink" href="#the-fido2-slot" title="Permanent link">&para;</a></h2>
+<pre class="mermaid"><code>flowchart LR
+  ID["luggage_id&lt;br/&gt;(public, in the file)"] --&gt; SALT["salt = SHA-256(label ‖ luggage_id)&lt;br/&gt;32 bytes"]
+  SALT --&gt; KEY
+  subgraph KEY["FIDO2 key"]
+    CR["resident credential&lt;br/&gt;secret S, never leaves the key"]
+  end
+  KEY --&gt;|"touch: HMAC(S, salt)"| KEK["HKDF → KEK"]
+  KEK --&gt; W["unwrap master key"]
+  classDef acc fill:#5a2000,stroke:#ff5500,stroke-width:2px;
+  class CR acc;</code></pre>
+<ul>
+<li><strong>One credential per key, shared by every Luggage.</strong> It is a resident (discoverable) credential with a fixed
+  relying-party id and user id both <code>cryptoluggage</code>, created with the <code>hmac-secret</code> extension. Its secret <code>S</code> is
+  random, generated by the key, different on every key, and never leaves it.</li>
+<li><strong>The key stores nothing per Luggage.</strong> Each Luggage gets its own unlock key from the same credential, because the
+  salt differs: <code>SHA-256(label ‖ luggage_id)</code>, 32 bytes. The salt is public and carries no secrecy; it only names the
+  Luggage. The secrecy is <code>S</code>. The label is a fixed, versioned string (domain separation), so this hash cannot collide
+  with any other use of SHA-256 in the project.</li>
+<li><strong>Unlock</strong> is <code>HMAC(S, salt)</code> on one touch, then HKDF into the key-encryption key that unwraps this Luggage's own
+  wrapped master key.</li>
+<li><strong>Ids do not clash.</strong> The <code>luggage_id</code> is an ML-DSA-87 public key derived from the Luggage's random master key.
+  Even if two Luggages did share a salt, each keyslot wraps its own master key, so a shared unlock key would open
+  nothing extra.</li>
+<li><strong>Touches.</strong> The first Luggage on a key takes two: one creates the credential, one derives the secret. Every later
+  Luggage reuses the credential and takes one. Hardware-only <code>cl create --fido2-nopin</code> / <code>--fido2-pin</code> adds one to verify by reopening.
+  Enrolment looks for the existing credential first, because creating a second one with the same ids could replace
+  the first on some keys and break every earlier Luggage.</li>
+<li><strong>Destroying it.</strong> <code>cl key remove</code> deletes the slot in the <code>.lug</code> only; the credential stays. With a PIN set,
+  credential management can list and delete credentials. With <strong>no PIN</strong>, nobody can list or delete a single
+  credential (<code>ykman fido credentials list</code> answers "Credential Management requires having a PIN"), so only a full
+  factory reset of the key destroys it, and that kills the FIDO2 slot of every Luggage at once. Keep a passphrase slot
+  or a second key as the fallback.</li>
+<li><strong>No PIN means touch is the only factor.</strong> Anyone holding the key and a copy of the file can open it with one
+  touch. That is the trade-off of a touch-only slot; <code>key list</code> shows it as "touch only".</li>
+<li><strong>How many.</strong> No fixed limit on keys per Luggage; only the 1 MiB keyslot-table ceiling applies (hundreds of slots).
+  The number of Luggages does not use up space on the key.</li>
+</ul>
+<h2 id="design-notes">Design notes<a class="headerlink" href="#design-notes" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Part of the format, not a switch</strong></td>
+<td>one concept fewer: AES-256-GCM + authenticated index + keyslots, always</td>
+</tr>
+<tr>
+<td><strong>The wrap does not bind the format version</strong></td>
+<td>a future format upgrade can never mean "re-enrol every hardware key, including the one not with you"</td>
+</tr>
+<tr>
+<td><strong>The keyslot row is covered by the central index</strong> (by digest)</td>
+<td>someone with write access cannot forge a <em>working</em> slot (that needs the master key), but a deleted or corrupted one is detected at the next open</td>
+</tr>
+<tr>
+<td><strong>No master-key rotation</strong></td>
+<td>it would drop every slot whose device is absent. If the master key itself is suspect, the remedy is a new Luggage</td>
+</tr>
+<tr>
+<td><strong>Last slot cannot be removed</strong></td>
+<td>no slot means no way in, ever</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+  
+  
+
+
+
+
+  
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../../javascripts/tab-keys.js"></script>
+      
+        <script src="../../javascripts/front-modes.js"></script>
+      
+        <script src="../../javascripts/carousel.js"></script>
+      
+        <script src="../../javascripts/copy-lines.js"></script>
+      
+        <script src="../../javascripts/diagram-tips.js"></script>
+      
+    
+  </body>
+</html>

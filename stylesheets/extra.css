@@ -1,0 +1,310 @@
+/* Accent: the CLI's own orange (#ff5500). */
+:root {
+  --cl-accent: #ff5500;
+  --cl-term-bg: #0c0c0c;
+  --cl-term-fg: #e6e6e6;
+  --cl-term-dim: #9a9a9a;
+}
+[data-md-color-scheme="slate"] {
+  --md-hue: 0;
+  --md-default-bg-color: #1e1e1e;
+  --md-default-bg-color--light: #2a2a2a;
+  --md-default-fg-color: #e8e8e8;
+  --md-default-fg-color--light: #c8c8c8;
+  --md-primary-fg-color: #1e1e1e;
+  --md-primary-bg-color: #f0f0f0;
+  --md-accent-fg-color: #ff5500;     /* links on #1e1e1e: 5.6:1 */
+  --md-typeset-a-color: #ff5500;
+  --md-code-bg-color: #2a2a2a;
+  --md-footer-bg-color: #262626;
+  --md-footer-bg-color--dark: #1a1a1a;
+}
+/* header logo: the scaled-down padlock */
+.md-header__button.md-logo img { height: 1.6rem; width: auto; }
+.md-header { border-bottom: 2px solid var(--cl-accent); box-shadow: none; }
+[data-md-color-scheme="slate"] .md-tabs { background: #1e1e1e; }
+.md-tabs__link--active, .md-nav__link--active { color: var(--md-typeset-a-color) !important; }
+
+/* The logo is a picture (tools/logo_images.py), on the page background, no box of its own. */
+.cl-logo-img { text-align: center; margin: 0 auto 1.2em; }
+.cl-logo-img img { width: 16rem; max-width: 100%; height: auto; }
+.cl-hero .cl-logo-img { margin: 1.4rem auto .6rem; }
+
+.cl-hide { display: none; }
+
+/* Home page: the logo starts right under the tabs (no hidden-title spacer, no top padding). */
+.md-content__inner:has(.cl-hide) { margin-top: 0; padding-top: 0; }
+.md-content__inner:has(.cl-hide)::before { display: none; }
+
+.md-footer, .md-footer-meta { display: none; }
+
+.md-typeset img.cl-icat { height: 7.5rem; width: auto; display: block; margin: .4em 0; }
+
+/* Home: logo and demo side by side when there is room; stacked otherwise. */
+.cl-hero { text-align: center; }
+@media screen and (min-width: 1620px) {
+  .md-content__inner:has(.cl-hero) { display: grid; grid-template-columns: max-content max-content;
+    column-gap: 44px; justify-content: center; align-items: start; grid-template-rows: auto 1fr; }
+  .md-content__inner:has(.cl-hero) > * { grid-column: 1 / -1; }
+  .md-content__inner:has(.cl-hero) > .cl-hero { grid-column: 1; grid-row: 1 / span 2; max-width: 24rem; }
+  .md-content__inner:has(.cl-hero) > .cl-view { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+  .md-content__inner:has(.cl-hero) > .cl-switch { grid-column: 2; grid-row: 1; align-self: end; margin: 0; }
+  .md-content__inner:has(.cl-hero) > .tabbed-set { grid-column: 2; grid-row: 2; margin-top: 0; }
+}
+
+
+/* Header: just the repository icon (a link to the repo), no name, version or star/fork counts. */
+.md-source__repository { display: none; }
+.md-source { width: auto; margin-left: 0; }
+.md-source__icon { margin: 0; }
+.md-header__source { width: auto; }
+
+/* Front-page demo: stage buttons on top, a one-line caption, then a fixed-height terminal. */
+.md-content__inner:has(.cl-hero) > .tabbed-set { margin: 0; }
+.md-content__inner:has(.cl-hero) .tabbed-block > p:first-child { margin: .7em 0 .6em; color: var(--md-default-fg-color--light); }
+.md-content__inner:has(.cl-hero) .cl-term { display: flex; flex-direction: column; margin: 0; overflow: hidden;
+  min-height: min(260px, calc(100vh - 290px)); max-height: min(720px, calc(100vh - 290px)); }
+.md-content__inner:has(.cl-hero) .cl-term pre { flex: 1; min-height: 0; overflow-y: auto; margin: 0; }
+.cl-tagline { margin-top: 1.4rem; }
+
+/* Terminal look: a thin dark frame, and scrollbars that are thin and dim, like a terminal emulator's. */
+.cl-term { border: 1px solid #3a3a3a; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
+.cl-term pre { overflow: auto; scrollbar-width: auto; scrollbar-color: #4a4a4a #0c0c0c; }
+.cl-term pre::-webkit-scrollbar { width: 18px; height: 18px; background: #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-track { background: #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 9px; border: 3px solid #0c0c0c; }
+.cl-term pre::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
+.cl-term pre::-webkit-scrollbar-corner { background: #0c0c0c; }
+
+/* Terminal text is sized in one place; the block's width comes from the widest line of the page (inline style). */
+.cl-term { font-family: var(--md-code-font-family, monospace); font-size: 13px; max-width: 100%; box-sizing: border-box; }
+.md-typeset .cl-term pre, .md-typeset .cl-term pre code { font-size: inherit; }
+
+/* Compact stage buttons: all of them visible, never a scrolling label bar. */
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow: visible; max-width: none; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels > label { padding: .5em .7em; white-space: nowrap; }
+/* only the page content gets the extra width: header and tab menu stay exactly as on every other page */
+body:has(.cl-hero) .md-main .md-grid { max-width: 1900px; }
+body:has(.cl-hero) .md-main__inner { margin-top: 0; margin-bottom: 0; }
+body:has(.cl-hero) .md-content__inner { margin-bottom: 0; padding-bottom: 0; }
+body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap between the header and the front-page content */
+
+/* Home, left column: logo, tagline and the key points, each point on one line. */
+.cl-hero ul { text-align: left; margin: .2em 0 0; padding-left: 1.2em; }
+.cl-hero li { margin: .15em 0; }
+.cl-hero ul ul { margin: .1em 0; }
+.cl-hero .cl-tagline { margin: .4rem auto .8rem; max-width: none; text-wrap: balance; }
+@media screen and (min-width: 1620px) {
+  .md-content__inner:has(.cl-hero) { grid-template-columns: 680px minmax(0, 1fr); column-gap: 36px; }
+  .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }
+}
+
+/* The selected tab is always in the accent colour (Material only does that while the hidden radio has keyboard focus). */
+.tabbed-set:has(> input:nth-child(1):checked) > .tabbed-labels > :nth-child(1) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(2):checked) > .tabbed-labels > :nth-child(2) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(3):checked) > .tabbed-labels > :nth-child(3) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(4):checked) > .tabbed-labels > :nth-child(4) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(5):checked) > .tabbed-labels > :nth-child(5) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(6):checked) > .tabbed-labels > :nth-child(6) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(7):checked) > .tabbed-labels > :nth-child(7) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(8):checked) > .tabbed-labels > :nth-child(8) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(9):checked) > .tabbed-labels > :nth-child(9) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(10):checked) > .tabbed-labels > :nth-child(10) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(11):checked) > .tabbed-labels > :nth-child(11) { color: var(--md-accent-fg-color) !important; }
+.tabbed-set:has(> input:nth-child(12):checked) > .tabbed-labels > :nth-child(12) { color: var(--md-accent-fg-color) !important; }
+
+/* ---- Front page: CLI and GUI versions of each stage --------------------------------------------------------------
+   html[data-cl-mode] is "cli" or "gui" (front-modes.js; no script: the CLI stays). "Install" has no GUI version. */
+.cl-gui-only { display: none; }
+:root[data-cl-mode="gui"] .cl-gui-only { display: block; }
+/* The two versions of a stage share one grid cell and only one is visible: the stage keeps the terminal's width and height
+   in both modes (the pictures never widen the column: contain: inline-size), so switching does not move the page. */
+.cl-pane-gui { display: none; }
+:root[data-cl-mode="gui"] .cl-pane-gui { display: block; contain: inline-size; }
+:root[data-cl-mode="gui"] .cl-pane-cli { display: none; }
+.cl-gui-only { contain: inline-size; margin: 0 0 .6em; padding: .45em .8em; border-left: 3px solid #35c0ff; background: #20262b; font-size: .8rem; }
+.cl-gui-only p { margin: 0; }
+
+/* the CLI | GUI switch: the two words of the left-hand bullet and the pair at the top of each stage */
+.cl-hero a[data-cl-mode] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; font-weight: 600; }
+:root:not([data-cl-mode="gui"]) .cl-hero a[data-cl-mode="cli"], :root[data-cl-mode="gui"] .cl-hero a[data-cl-mode="gui"] {
+  text-decoration: underline solid; text-decoration-thickness: 2px; }
+.cl-switch { display: flex; gap: 1.4em; margin: 0 0 .6em; }
+.cl-switch a { padding: .15em .05em; border-bottom: 2px solid transparent; font-size: .8rem; font-weight: 700; letter-spacing: .06em;
+  color: var(--md-default-fg-color--light); text-decoration: none; cursor: pointer; }
+.cl-switch a:hover { color: var(--cl-accent); }
+:root:not([data-cl-mode="gui"]) .cl-switch a[data-cl-mode="cli"], :root[data-cl-mode="gui"] .cl-switch a[data-cl-mode="gui"] {
+  color: var(--cl-accent); border-bottom-color: var(--cl-accent); }
+
+/* GUI pictures: only the GUI's own frame (the corners outside it are transparent), each at the same zoom (--cl-zoom) */
+.md-typeset .cl-shot { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 0 auto 1em; text-align: left; padding: 0; }
+.md-content__inner:has(.cl-hero) .cl-shot { margin-bottom: .6em; }
+.md-content__inner:has(.cl-hero) .cl-shot-title { display: none; }
+/* The right column scrolls by itself: the page never grows taller than the window. */
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content { max-height: calc(100vh - 200px); overflow-y: auto;
+  scrollbar-width: auto; scrollbar-color: #4a4a4a #1e1e1e; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content::-webkit-scrollbar { width: 18px; background: #1e1e1e; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 9px; border: 3px solid #1e1e1e; }
+.md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-content::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
+.md-typeset .cl-shot-title { padding: .5em .7em 0; max-width: none; font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
+.cl-shot-link { display: block; }
+.cl-shot-frame { position: relative; display: block; line-height: 0; }
+.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { margin-right: 52px; }   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
+.cl-shot-frame img { display: block; max-width: 100%; height: auto; }   /* the picture is the GUI's own frame and nothing else */
+/* The manual's own pointer (not the GUI's): an arrow, in a blue the GUI never uses, at the one button that is pushed. */
+.cl-arrow { position: absolute; line-height: 0; pointer-events: none; filter: drop-shadow(0 0 3px rgba(0, 0, 0, .7)); }
+.cl-start { margin: 0 0 .5em; border: 1px solid #333; border-radius: 3px; background: #0c0c0c; }
+.md-typeset .cl-start pre { margin: 0; background: none; }
+.md-typeset .cl-start code { background: none; color: var(--cl-term-fg); font-size: .66rem; line-height: 1.5; padding: .5em .8em; display: block; white-space: pre; }
+
+/* ---- User manual landing page: rows that open, with a line for every page ---------------------------------------- */
+.cl-rows { display: flex; flex-direction: column; gap: .7rem; margin: 1.2rem 0; }
+.md-typeset .cl-row { margin: 0; border: 1px solid #3a3a3a; border-left: 4px solid var(--cl-accent); border-radius: 6px; background: #262626; }
+.md-typeset .cl-row > summary, .md-typeset .cl-row-link > p > a { display: flex; align-items: center; gap: 1rem; padding: .85rem 1.1rem; cursor: pointer;
+  list-style: none; color: inherit; border: 0; background: none; font-weight: normal; }
+.md-typeset .cl-row > summary::before { display: none; }
+.md-typeset .cl-row > summary::-webkit-details-marker { display: none; }
+.md-typeset .cl-row > summary::after { content: ""; flex: none; position: static; margin-left: auto; width: 1.3rem; height: 1.3rem; background: #999;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform .15s; }
+.md-typeset .cl-row[open] > summary::after { transform: rotate(180deg); }
+.md-typeset .cl-row > summary:hover .cl-row-title, .md-typeset .cl-row-link > p > a:hover .cl-row-title { color: var(--cl-accent); }
+.cl-row-text { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.cl-row-title { font-size: 1.15rem; font-weight: 700; }
+.cl-row-desc { font-size: .8rem; color: var(--md-default-fg-color--light); }
+.md-typeset .cl-row-link > p { margin: 0; }
+.md-typeset .cl-lines { display: flex; flex-direction: column; gap: .35rem; padding: 0 1.1rem 1rem 4.4rem; }
+.md-typeset .cl-lines > p { margin: 0; }
+.md-typeset a.cl-line { display: flex; align-items: center; gap: .8rem; padding: .5rem .8rem; border: 1px solid #444; border-radius: 5px;
+  background: #1e1e1e; color: inherit; }
+.md-typeset a.cl-line:hover { border-color: var(--cl-accent); }
+.md-typeset a.cl-line:hover b { color: var(--cl-accent); }
+.cl-line b { flex: none; width: 12.5rem; font-size: .85rem; }
+.cl-line .cl-desc { font-size: .78rem; color: var(--md-default-fg-color--light); }
+.cl-ico { display: inline-block; flex: none; width: 1.5rem; height: 1.5rem; background: var(--cl-accent);
+  -webkit-mask: var(--cl-ico) center / contain no-repeat; mask: var(--cl-ico) center / contain no-repeat; }
+.cl-row > summary > .cl-ico, .cl-row-link .cl-row > .cl-ico, .cl-row-link > p > a > .cl-ico { width: 2.3rem; height: 2.3rem; }
+@media screen and (max-width: 44.9375em) { .md-typeset .cl-lines { padding-left: 1.1rem; } .cl-line b { width: auto; } .md-typeset a.cl-line { flex-wrap: wrap; } }
+.cl-ico-vault { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='11' width='14' height='9' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3Cpath d='M12 15v2'/%3E%3C/svg%3E"); }
+.cl-ico-key { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='15' r='4'/%3E%3Cpath d='M11 12l8-8M16 7l3 3M14 9l2 2'/%3E%3C/svg%3E"); }
+.cl-ico-pen { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20l4-1 11-11-3-3L5 16z'/%3E%3Cpath d='M14 7l3 3'/%3E%3C/svg%3E"); }
+.cl-ico-robot { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='8' width='14' height='11' rx='2'/%3E%3Cpath d='M12 8V4M9 13h.01M15 13h.01M9 17h6'/%3E%3C/svg%3E"); }
+.cl-ico-window { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='M3 9h18'/%3E%3C/svg%3E"); }
+.cl-ico-shield { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'/%3E%3C/svg%3E"); }
+.cl-ico-create { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3h8l4 4v14H6z'/%3E%3Cpath d='M12 11v6M9 14h6'/%3E%3C/svg%3E"); }
+.cl-ico-secrets { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='3' width='14' height='18' rx='2'/%3E%3Cpath d='M9 8h6M9 12h6M9 16h3'/%3E%3C/svg%3E"); }
+.cl-ico-files { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 3h7l4 4v14H7z'/%3E%3Cpath d='M14 3v4h4'/%3E%3Cpath d='M3 8v13h10'/%3E%3C/svg%3E"); }
+.cl-ico-export { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='7' cy='14' r='3.5'/%3E%3Cpath d='M10.5 14H20M17 14v3M20 14v2'/%3E%3C/svg%3E"); }
+.cl-ico-wrench { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 5a4 4 0 0 0-4 5l-7 7 3 3 7-7a4 4 0 0 0 5-4l-3 2-2-2 2-3z'/%3E%3C/svg%3E"); }
+.cl-ico-doors { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='6' height='16' rx='1.5'/%3E%3Crect x='14' y='4' width='6' height='16' rx='1.5'/%3E%3Cpath d='M7 12h.01M17 12h.01'/%3E%3C/svg%3E"); }
+.cl-ico-typing { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='8' width='18' height='8' rx='2'/%3E%3Cpath d='M7 12h.01M11 12h.01M15 12h.01'/%3E%3C/svg%3E"); }
+.cl-ico-token { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='9' rx='1'/%3E%3Cpath d='M7 12h10v8H7z'/%3E%3Cpath d='M11 7h.01M13 7h.01'/%3E%3C/svg%3E"); }
+.cl-ico-chip { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='7' width='10' height='10' rx='1.5'/%3E%3Cpath d='M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4'/%3E%3C/svg%3E"); }
+.cl-ico-branch { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='6' r='2'/%3E%3Ccircle cx='6' cy='18' r='2'/%3E%3Ccircle cx='18' cy='9' r='2'/%3E%3Cpath d='M6 8v8M8 6c6 0 8 1 8 3'/%3E%3C/svg%3E"); }
+.cl-ico-scroll { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z'/%3E%3Cpath d='M9 9h6M9 13h6'/%3E%3C/svg%3E"); }
+.cl-ico-download { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11M7 11l5 5 5-5M5 20h14'/%3E%3C/svg%3E"); }
+.cl-ico-prompt { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='M7 10l3 2.5L7 15M12 15h4'/%3E%3C/svg%3E"); }
+.cl-ico-help { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01'/%3E%3C/svg%3E"); }
+.cl-ico-globe { --cl-ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'/%3E%3C/svg%3E"); }
+
+/* ---- Manual pages: CLI and GUI versions of an example, one at a time (the choice is shared with the front page) ---- */
+.md-content__inner:not(:has(.cl-hero)) .cl-panes { display: block; }
+.md-content__inner:not(:has(.cl-hero)) .cl-pane-gui { display: none; contain: none; }
+:root[data-cl-mode="gui"] .md-content__inner:not(:has(.cl-hero)) .cl-pane-gui { display: block; visibility: visible; }
+:root[data-cl-mode="gui"] .md-content__inner:not(:has(.cl-hero)) .cl-pane-cli { display: none; }
+.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame img { max-width: 100%; }
+.cl-only-cli { display: none; }
+:root:not([data-cl-mode="gui"]) .cl-only-cli { display: block; }
+
+/* ---- Examples: a command, or a word typed at the prompt, copies itself when clicked (copy-lines.js) ---------------- */
+.cl-term .cl-cmd, .cl-term .cl-in { cursor: pointer; border-radius: 3px; }
+.cl-term .cl-cmd:hover, .cl-term .cl-in:hover { background: rgba(255, 85, 0, .2); }
+.cl-term .cl-copied::after { content: "  copied"; font-weight: 400; font-size: .85em; color: #35c0ff; }
+
+/* The security model's infograms (tools/diagrams.py): the full width of the text. */
+.md-typeset img.cl-diagram { display: block; width: 100%; max-width: 100%; height: auto; margin: 1em auto; }
+
+/* Infograms drawn inline (their parts are links to the pages that explain them) */
+.cl-diagram-inline { margin: 1em auto; max-width: 100%; box-sizing: border-box; padding: 0; overflow: hidden; background: var(--cl-term-bg);
+  border: 1px solid #3a3a3a; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
+.cl-diagram-inline svg { display: block; width: 100%; height: auto; }
+.cl-diagram-inline a.cl-dlink { cursor: pointer; }
+.cl-diagram-inline a.cl-dlink:hover { filter: brightness(1.5) drop-shadow(0 0 2px #ff5600); }
+
+/* ---- Front page: the left column is always there; the right one shows nothing until a button asks for the walkthrough or the anatomy --
+   html[data-cl-view] is "none", "walk" (the walkthrough) or "anatomy" (the infogram), set by front-modes.js; without the script every
+   view is shown. The top menu is not shown here: its entries are buttons of the page (User manual, Security model). */
+:root[data-cl-view] .cl-view { display: none; }
+:root[data-cl-view="anatomy"] .cl-view-anatomy { display: block; }
+body:has(.cl-hero) .md-tabs { display: none; }
+@media screen and (min-width: 1620px) {
+  :root[data-cl-view="none"] .md-content__inner:has(.cl-hero) { grid-template-columns: 680px; justify-content: center; }
+}
+:root[data-cl-view]:not([data-cl-view="walk"]) .md-content__inner > :is(.cl-switch, .tabbed-set) { display: none; }
+.cl-views { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.2rem 0 .2rem; justify-content: center; }
+.cl-views a { white-space: nowrap; padding: .4em .95em; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 999px; font-weight: 700; font-size: .8rem;
+  letter-spacing: .03em; color: var(--cl-accent, #ff5600); text-decoration: none; }
+.cl-views a:hover { background: rgba(255, 86, 0, .18); }
+.cl-views a[aria-pressed="true"] { background: var(--cl-accent, #ff5600); color: #111; }
+.md-typeset .cl-intro { display: flex; width: 100%; gap: 18px; align-items: flex-start; margin: 0; }
+.cl-intro img { flex: 0 1 auto; min-width: 0; max-width: 100%; height: auto; border-radius: 6px; }
+.cl-view-anatomy .cl-diagram-inline { margin-top: 1.4rem; }   /* a little room under the header */
+.md-content__inner:has(.cl-hero) > .cl-view-anatomy { align-self: center; }   /* the anatomy picture is shorter than the left column: centred on it, vertically */
+
+/* The left column of the front page never splits a line (it has the room when the two columns are side by side). */
+@media screen and (min-width: 1620px) {
+  .cl-hero .cl-tagline, .cl-hero li { white-space: nowrap; text-wrap: nowrap; }
+}
+
+/* The styled tooltip of the infograms (diagram-tips.js) */
+#cl-tip { position: fixed; z-index: 1000; display: none; max-width: 360px; padding: .6rem .8rem; border: 1px solid var(--cl-accent, #ff5600);
+  border-radius: 8px; background: #262626; color: #e6e6e6; font-size: .72rem; line-height: 1.45; pointer-events: none;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .55); }
+#cl-tip b { display: block; margin-bottom: .25rem; color: var(--cl-accent, #ff5600); font-size: .78rem; letter-spacing: .02em; }
+
+/* The CLI view of the front page is one short command: the terminal is as tall as its text. */
+
+/* ---- Front page: the GUI pictures of a stage as a carousel (carousel.js) ----------------------------------------------- */
+.cl-step-title { margin: .1rem 0 .4rem; text-align: center; font-size: .85rem; font-weight: 700; white-space: pre; color: var(--cl-term-fg, #e6e6e6); }
+.cl-stage { display: flex; align-items: center; gap: .5rem; }
+.cl-stage > .cl-track { flex: 1 1 auto; min-width: 0; }
+.cl-step-arrow { flex: none; width: 2.2rem; height: 2.2rem; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 50%; background: none; cursor: pointer;
+  color: var(--cl-accent, #ff5600); font: inherit; font-size: 1.5rem; line-height: 1; padding: 0 0 .2rem; }
+.cl-step-arrow:hover:not(:disabled) { background: rgba(255, 86, 0, .18); }
+.cl-step-arrow:disabled { opacity: .25; cursor: default; }
+.cl-dots { display: flex; justify-content: center; gap: .6rem; margin: .5rem 0 0; }
+.cl-dot { width: .8rem; height: .8rem; padding: 0; border: 1.5px solid var(--cl-accent, #ff5600); border-radius: 50%; background: none; cursor: pointer; }
+.cl-dot:hover { background: rgba(255, 86, 0, .35); }
+.cl-dot[aria-current="step"] { background: var(--cl-accent, #ff5600); }
+.cl-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.cl-track::-webkit-scrollbar { display: none; }
+.md-typeset .cl-track > .cl-shot { flex: 0 0 100%; width: auto; max-width: none; margin: 0; display: flex; justify-content: center; scroll-snap-align: center; }
+
+/* GUI mode, Install tab: the terminal and the note about starting the GUI share the column; the terminal scrolls inside itself, so the column never needs a bar */
+:root[data-cl-mode="gui"] .md-content__inner:has(.cl-hero) .tabbed-block:has(.cl-gui-only) .cl-term { max-height: calc(100vh - 420px); }
+
+/* Operating-system boxes: `!!! os "Linux only"` or `!!! os "Tested on Linux only"` at the top of a page (or section) whose feature is not for every system */
+:root { --md-admonition-icon--os: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6v2h3v2H7v-2h3v-2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2m0 2v10h16V5z"/></svg>'); }
+.md-typeset .admonition.os, .md-typeset details.os { border-color: #35c0ff; }
+.md-typeset .os > .admonition-title, .md-typeset .os > summary { background-color: rgba(53, 192, 255, .1); }
+.md-typeset .os > .admonition-title::before, .md-typeset .os > summary::before { background-color: #35c0ff; -webkit-mask-image: var(--md-admonition-icon--os); mask-image: var(--md-admonition-icon--os); }
+
+/* Narrow screens (a phone): the front page is one column and nothing may be wider than the screen. */
+.cl-views p { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin: 0; }   /* the pills wrap without touching */
+.cl-step-title { white-space: pre-wrap; }                                                         /* a long step title wraps */
+@media screen and (max-width: 900px) {
+  /* the stage buttons scroll sideways inside their own row instead of widening the page */
+  .md-content__inner:has(.cl-hero) .tabbed-set { min-width: 0; max-width: 100%; }
+  .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels { overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+  .md-content__inner:has(.cl-hero) .tabbed-set > .tabbed-labels::-webkit-scrollbar { display: none; }
+}
+@media screen and (max-width: 600px) {
+  .cl-term { font-size: 11px; }                                   /* more of each terminal line fits */
+  .cl-stage { gap: .3rem; }
+  .cl-step-arrow { width: 1.8rem; height: 1.8rem; }
+}
+
+/* One monospace font for the terminal pictures: the phone's system monospace font lacks the box-drawing and block glyphs,
+   and each missing one came from another fallback font with another width, so the boxes fell apart.
+   A subset of DejaVu Sans Mono (licence: assets/fonts/DejaVu-LICENSE.txt), 45 KB. */
+@font-face { font-family: "CL Mono"; src: url("../assets/fonts/cl-mono.woff") format("woff"); font-display: swap; }
+.cl-term, .md-typeset .cl-term pre, .md-typeset .cl-term pre code { font-family: "CL Mono", var(--md-code-font-family, monospace); }

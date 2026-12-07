@@ -104,16 +104,12 @@ def _digest_of_code() -> str:
 
 # ----------------------------------------------------------------------------- logo
 
-def _logo_html(extra_class: str = "", padlock: bool = True) -> str:
-    from cryptoluggage import __main__ as cli
-    word = _protect_blank(ansi.to_html("\n".join(cli._LOGO_LINES)))
-    lock = ""
-    if padlock:                                   # its own block, so that its size can differ from the wordmark's
-        rows = list(cli._LOGO_PADLOCK_LOCKED)
-        lead = min(len(row) - len(row.lstrip(" ")) for row in rows if row.strip())
-        lock = f'<code class="cl-padlock">{_protect_blank(ansi.to_html(chr(10).join(row[lead:] for row in rows)))}</code>'
-    return (f'<pre class="cl-logo {extra_class}" aria-label="cryptoluggage logo"><code class="cl-wordmark">{word}</code>'
-            f'{lock}</pre>')
+def _logo_html(padlock: bool = True, base: str = "") -> str:
+    """The logo as a picture (tools/logo_images.py draws it): as text, the box-drawing and block characters fall back
+    to different fonts on phones, with different widths, and the rows drift apart."""
+    name = "logo-full.png" if padlock else "logo-wordmark.png"
+    return (f'<p class="cl-logo-img"><img src="{base}assets/{name}" alt="cryptoluggage" '
+            'width="256"></p>')
 
 
 def _protect_blank(text: str) -> str:
@@ -651,7 +647,7 @@ def _page_base(src_path: str) -> str:
 
 def on_page_markdown(markdown: str, page, config, files):
     markdown = DIAGRAM_RE.sub(lambda m: m.group("indent") + _diagram_html(m.group("name"), Path(config["docs_dir"]), page.file.src_path), markdown)
-    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text")), m.group("indent")), markdown)
+    markdown = LOGO_RE.sub(lambda m: textwrap.indent(_logo_html(padlock=not m.group("text"), base=_page_base(page.file.src_path)), m.group("indent")), markdown)
     markdown = SWITCH_RE.sub(lambda m: m.group("indent") + _switch_html(), markdown)
     markdown = GUI_START_RE.sub(lambda m: m.group("indent") + GUI_START_HTML, markdown)
     if SHOT_RE.search(markdown):

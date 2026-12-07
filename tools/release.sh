@@ -55,10 +55,10 @@ FILES=$( (cd "$OUT" && ls *.whl *.tar.gz *.AppImage SHA256SUMS 2>/dev/null || tr
 BRANCH=$(git branch --show-current)
 if command -v gh >/dev/null 2>&1; then
     GH_STEP="  # 3. GitHub release with the files
-  gh release create v$VERSION $FILES --title \"cryptoluggage $VERSION\" --notes-file $OUT/RELEASE_NOTES.md"
+  gh release create v$VERSION $FILES --notes-file $OUT/RELEASE_NOTES.md"
 else
     GH_STEP="  # 3. GitHub release (gh is not installed, so by hand): https://github.com/miguelinux314/cryptoluggage/releases/new
-  #    tag: v$VERSION (after step 2) | title: cryptoluggage $VERSION | description: paste $OUT/RELEASE_NOTES.md
+  #    tag: v$VERSION (after step 2) | description: paste $OUT/RELEASE_NOTES.md
   #    attach: $FILES"
 fi
 cat <<CMDS

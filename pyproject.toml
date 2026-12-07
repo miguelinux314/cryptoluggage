@@ -5,10 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cryptoluggage"
 version = "4.0.1"
-description = "Cryptoluggage allows to keep encrypted secrets (e.g., passwords) and files"
+description = "Encrypted secrets and files in discrete and discreet .lug files."
+keywords = ["encryption", "secrets", "vault", "password-manager", "fido2", "tpm", "post-quantum"]
 readme = "README.md"
 authors = [
-    { name = "Miguel Hernández Cabronero", email = "miguel.hernandez@uab.cat" }
+    { name = "Miguel Hernández-Cabronero", email = "miguel.hernandez@uab.cat" }
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,12 +25,22 @@ dependencies = [
     "fido2>=2.0,<3"
 ]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent"
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security :: Cryptography",
+    "Topic :: Utilities",
 ]
 
 [project.urls]
 Homepage = "https://github.com/miguelinux314/cryptoluggage"
+Documentation = "https://miguelinux314.github.io/cryptoluggage/"
+Changelog = "https://github.com/miguelinux314/cryptoluggage/blob/HEAD/CHANGELOG.md"
 
 [project.scripts]
 cl = "cryptoluggage.__main__:__main__"

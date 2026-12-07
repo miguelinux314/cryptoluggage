@@ -1,0 +1,18 @@
+# Builds the cryptoluggage AppImage (CLI + web GUI; no tray icon, no TPM) in a clean, throw-away environment.
+# Podman or docker; see `make appimage` in the Makefile. Debian 12 (glibc 2.36) on purpose: the bundle runs on
+# distributions with that glibc or newer. Not suited for the TPM (needs the system tpm2-tools and a root-installed
+# broker) or the tray icon (PyGObject from the system); see doc/manual/content/using/install.md.
+FROM docker.io/library/python:3.13-slim-bookworm
+
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends binutils file curl ca-certificates librsvg2-bin squashfs-tools \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install pyinstaller
+# The tool that squashes an AppDir into a single file (unpinned "continuous" build: this is the one download that is not from PyPI/Debian)
+RUN curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+    && chmod 755 /usr/local/bin/appimagetool
+
+COPY --chmod=755 container/appimage/build.sh /usr/local/bin/cl-appimage-build.sh
+COPY container/appimage/cl_entry.py /usr/local/share/cl_entry.py
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/cl-appimage-build.sh"]

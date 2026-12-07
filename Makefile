@@ -7,7 +7,7 @@ PORT      ?= 8000
 RUN        = $(CONTAINER) run --rm $(if $(filter podman,$(CONTAINER)),--userns=keep-id --user $$(id -u):$$(id -g),--user $$(id -u):$$(id -g)) \
              -e HOME=/tmp -e NO_MKDOCS_2_WARNING=true -v "$(CURDIR)":/work:Z -w /work
 
-.PHONY: docs docs-image docs-serve docs-stop docs-clean serve dist
+.PHONY: docs docs-image docs-serve docs-stop docs-clean serve dist appimage
 
 docs-image:
 	$(CONTAINER) build -f container/docs/Containerfile -t $(IMAGE) .
@@ -48,3 +48,13 @@ dist:
 	git archive --format=tar $(REF) | $(CONTAINER) run --rm -i \
 	    $(if $(filter podman,$(CONTAINER)),--userns=keep-id )--user $$(id -u):$$(id -g) -e HOME=/tmp \
 	    -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct $(REF)) -v "$(CURDIR)/dist":/out:Z $(DIST_IMAGE)
+
+# A standalone AppImage (CLI + web GUI; no tray icon, no TPM), built from a clean `git archive` of REF inside a container
+# (Debian 12 base: runs on glibc 2.36 or newer) and written to ./dist/. Run it with `--appimage-extract-and-run` if FUSE is missing.
+APPIMAGE_IMAGE ?= cryptoluggage-appimage
+appimage:
+	$(CONTAINER) build -f container/appimage/Containerfile -t $(APPIMAGE_IMAGE) .
+	mkdir -p dist
+	git archive --format=tar $(REF) | $(CONTAINER) run --rm -i \
+	    $(if $(filter podman,$(CONTAINER)),--userns=keep-id )--user $$(id -u):$$(id -g) -e HOME=/tmp \
+	    -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct $(REF)) -v "$(CURDIR)/dist":/out:Z $(APPIMAGE_IMAGE)

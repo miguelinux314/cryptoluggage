@@ -85,6 +85,9 @@ def is_interactive() -> bool:
 def cl_command() -> list:
     """The command words that run the `cl` in use: the `cl` script this process was started with, else this
     interpreter running the package (-P: without the current directory on the module path)."""
+    appimage = os.environ.get("APPIMAGE")      # run from the AppImage: its file is the command (sys.argv[0] is inside its mount)
+    if appimage and os.path.isfile(appimage) and os.access(appimage, os.X_OK):
+        return [os.path.abspath(appimage)]
     started = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
     if os.path.basename(started) == "cl" and os.path.isfile(started) and os.access(started, os.X_OK):
         return [started]

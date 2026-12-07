@@ -1545,9 +1545,10 @@ def choose_file(start=None, folder=False, any_file=False, save_name=None, title=
         commands.append(command)
     if not kde:
         commands.reverse()
-    commands.append([sys.executable, "-c", _TK_CHOOSER, start,
-                     "save" if save_name else "folder" if folder else "openmulti" if multiple else "open",
-                     save_name or "", title or ""])
+    if not getattr(sys, "frozen", False):      # (a bundled build has no interpreter to run the tkinter chooser with)
+        commands.append([sys.executable, "-c", _TK_CHOOSER, start,
+                         "save" if save_name else "folder" if folder else "openmulti" if multiple else "open",
+                         save_name or "", title or ""])
     for command in commands:
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=CHOOSER_TIMEOUT_SECONDS)

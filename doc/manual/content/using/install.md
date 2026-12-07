@@ -19,6 +19,23 @@ $ cl info --quiet
 To upgrade, `pip install --upgrade cryptoluggage`. A luggage made by an older version keeps opening; `cl info <luggage>`
 says what format it is.
 
+## One file, no Python (AppImage)
+
+`make appimage` (podman or docker) builds `dist/cryptoluggage-<version>-x86_64.AppImage`: the command line and the web
+interface in a single executable file, with its own Python. Make it executable and run it like `cl`:
+
+```console
+$ chmod +x cryptoluggage-*-x86_64.AppImage
+$ ./cryptoluggage-*-x86_64.AppImage info --quiet
+$ ./cryptoluggage-*-x86_64.AppImage gui setup
+```
+
+It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12, Ubuntu 22.10 and later). If your system lacks FUSE, add
+`--appimage-extract-and-run` before the command. A FIDO2 key still needs the access rights described below.
+
+The AppImage leaves out what needs the rest of the system: the **tray icon** (it uses the system's GTK) and the
+**TPM** (it needs `tpm2-tools` and a service installed as root). Use the package for those.
+
 ## What else a hardware key or the TPM needs
 
 Nothing, unless you use them:

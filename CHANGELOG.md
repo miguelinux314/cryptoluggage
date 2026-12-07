@@ -20,6 +20,7 @@
 
 **Manual**
 - A manual (mkdocs-material) whose examples run for real at build time; `make dist` builds the PyPI release.
+- `make appimage` builds a standalone AppImage with the command line and the web interface (no tray icon, no TPM).
 
 ### Changed
 - `sign` and `verify` are top-level commands. Secrets are plain text again. `cl create` exits after creating.

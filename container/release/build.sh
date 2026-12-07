@@ -31,7 +31,8 @@ PY
 echo "--- smoke test: fresh venv, install the wheel, run cl ---"
 python -m venv /tmp/venv
 /tmp/venv/bin/pip install --quiet /tmp/out/*.whl
-/tmp/venv/bin/cl info --quiet >/dev/null
+# (`info` does not exist before 4.0.0: older releases are only checked for starting at all)
+/tmp/venv/bin/cl info --quiet >/dev/null 2>&1 || /tmp/venv/bin/cl --help >/dev/null
 /tmp/venv/bin/python -c "import importlib.metadata as m; print('installed', m.version('cryptoluggage'))"
 
 cp /tmp/out/* /out/

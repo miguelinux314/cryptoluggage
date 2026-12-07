@@ -5658,7 +5658,7 @@ class TestRollbackDetector(unittest.TestCase):
                 os.remove(path)
 
     def test_old_plaintext_generation_is_ignored_and_the_real_rollback_check_unaffected(self):
-        """A file written by an earlier 4.0.1 dev build still carries the plaintext field. It is
+        """A file written by an earlier 4.0.0 development build still carries the plaintext field. It is
         ignored on load (nothing trusts it), a forged value changes nothing, and it is dropped
         the next time the params row is saved."""
         password = _random_password()

@@ -305,7 +305,7 @@ the public ways to unlock and can answer or cancel a pending prompt; the page's 
 ## 5. Security review (2026-11-28)
 
 An independent review of the web interface and the passkey keyslot covered the points this section used to list. What
-needed no design decision is fixed (CHANGELOG, v4.0.1, "Security review fixes"; the rules above describe the result):
+needed no design decision is fixed (CHANGELOG, v4.0.0, "Security review fixes"; the rules above describe the result):
 both loopback addresses, one PIN retry per wrong PIN and the retry gate, the unlock throttle, session expiry and locking,
 bounds on stalled clients, the recents value, the log, the CSP and smaller defects.
 

@@ -41,7 +41,7 @@ $ cl help key
 
 ### list
 
-`HOST` is the node that created the key (Luggages from before 4.0.1 show `-`). Everything here is stored
+`HOST` is the node that created the key (a keyslot made before this field existed shows `-`). Everything here is stored
 *inside* the encryption: `key list` needs the passphrase.
 
 ```cl-example

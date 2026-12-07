@@ -4549,7 +4549,7 @@ class Luggage:
             # own device_id(). Stored ONLY here, inside the master-key-encrypted label.
             "device_id": factor.device_id(),
             "creation_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            # The node that created this keyslot (cryptoluggage >= 4.0.1; absent on older slots).
+            # The node that created this keyslot (cryptoluggage >= 4.0.0; absent on older slots).
             # Informational only, never consulted to unlock: tells where the key might apply.
             "hostname": platform.node(),
         }

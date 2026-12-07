@@ -1,40 +1,6 @@
 # Changelog for the cryptoluggage project
 
-## v4.0.1 - 2026-12-06
-
-### Added
-**GUI (`cl gui`)**
-- Main view with Secrets, Files, Signatures and Keyslots tabs; several luggages open at once.
-- Secrets as CSV and QR codes; PDF preview; a space-efficiency bar with a Compact button (shown at 10% or more reclaimable).
-- Tray icon (Open, Lock GUI, Exit) and `cl tray install` to keep it running from login.
-- `cl gui setup` and `cl gui reset` (terminal only); one GUI luggage, `webui.lug`.
-
-**Keyslots and hardware**
-- Passkey keyslots (WebAuthn PRF), in the GUI and with `cl key add --passkey`.
-- One flag per key kind in `key add` and `create`: `--password`, `--fido2-nopin`, `--fido2-pin`, `--tpm-machine`, `--tpm-os`, `--tpm-session`.
-- Each keyslot records the host that created it; several FIDO2 keys can be connected at once.
-- TPM: warning about bootable drives before sealing; `cl tpm install` fetches `tpm2-tools`; clearer unlock failures.
-
-**Command line**
-- `secret mv`, `info --keyslots`, `info --identity`; Tab completion and wildcards at the prompt; new help screens.
-
-**Manual**
-- A manual (mkdocs-material) whose examples run for real at build time; `make dist` builds the PyPI release.
-- `make appimage` builds a standalone AppImage with the command line and the web interface (no tray icon, no TPM).
-
-### Changed
-- `sign` and `verify` are top-level commands. Secrets are plain text again. `cl create` exits after creating.
-- Key changes need no re-authentication in an open luggage.
-- Deleting removes the data at once, big luggages are much faster, no `.bak` copies, compaction is atomic.
-
-### Removed
-- `passgen` and `util`; `luggage upgrade` (use `cl open --legacy`); `sign export-identity`; the recovery-code keyslot.
-
-### Fixed
-- Security review: GUI reset and session handling, passkey and PIN bypasses, tampered legacy files, rollback protection.
-- No plaintext is written through links or FIFOs; no unrelated file is replaced when creating, backing up or compacting.
-
-## v4.0.0 - 2026-10-31
+## v4.0.0 - 2026-12-07
 
 Security-hardening release; major version because of the breaking changes.
 
@@ -45,25 +11,45 @@ Security-hardening release; major version because of the breaking changes.
 - Envelope keyslots: one master key wrapped per keyslot, so changing a passphrase rewraps one slot.
 - Rollback detection, `cl check` and automatic compaction.
 
-**Keyslots**
-- TPM keyslot (`machine`, `os`, `session`) through the `cryptoluggage-tpmd` broker, installed with `cl tpm install`.
-- FIDO2 keyslot (hmac-secret, touch only by default) and a printable recovery code.
-- `key list` with DEVICE and DIFFICULTY columns.
+**GUI (`cl gui`)**
+- Main view with Secrets, Files, Signatures and Keyslots tabs; several luggages open at once.
+- Secrets as CSV and QR codes; PDF preview; a space-efficiency bar with a Compact button (shown at 10% or more reclaimable).
+- Tray icon (Open, Lock GUI, Exit) and `cl tray install` to keep it running from login.
+- `cl gui setup` and `cl gui reset` (terminal only); one GUI luggage, `webui.lug`.
+
+**Keyslots and hardware**
+- TPM keyslot (`machine`, `os`, `session`) through the `cryptoluggage-tpmd` broker, installed with `cl tpm install`;
+  warning about bootable drives before sealing; `cl tpm install` fetches `tpm2-tools`; clearer unlock failures.
+- FIDO2 keyslot (hmac-secret, touch only by default); several keys can be connected at once.
+- Passkey keyslots (WebAuthn PRF), in the GUI and with `cl key add --passkey`.
+- One flag per key kind in `key add` and `create`: `--password`, `--fido2-nopin`, `--fido2-pin`, `--tpm-machine`, `--tpm-os`, `--tpm-session`.
+- `key list` with DEVICE and DIFFICULTY columns; each keyslot records the host that created it.
 
 **Command line**
 - Guided `secret set` with named identities, fields and attachments; richer CSV export and import.
-- `luggage backup` writes an independent copy; `cl info` shows much more; redesigned help.
+- `luggage backup` writes an independent copy; `secret mv`, `info --keyslots`, `info --identity`; `cl info` shows much more.
+- Tab completion and wildcards at the prompt; redesigned help screens.
+
+**Packaging and manual**
+- A manual (mkdocs-material) whose examples run for real at build time.
+- `make dist` builds the PyPI release; `make appimage` builds a standalone AppImage with the command line and the web
+  interface (no tray icon; a TPM broker must be installed with the package).
 
 ### Changed (breaking)
 - New luggages use `format_version` 2 with Argon2id; format 1 and PBKDF2 can no longer be created (existing ones still open).
-- Commands are grouped (`secret`, `file`, `luggage`, `key`, `sign`, `util`) and kebab-case: `keys` is `key list`, `key-add` is `key add`,
-  `key-revoke` is `key remove`, `passwd` is `key pass`, `tpm-install` is `tpm install`.
+- Commands are grouped (`secret`, `file`, `luggage`, `key`, `sign`) and kebab-case: `keys` is `key list`, `key-add` is `key add`,
+  `key-revoke` is `key remove`, `passwd` is `key pass`, `tpm-install` is `tpm install`; `sign` and `verify` are top-level.
+- Secrets are plain text again; `cl create` exits after creating; key changes need no re-authentication in an open luggage.
+- Deleting removes the data at once, big luggages are much faster, no `.bak` copies, compaction is atomic.
 - Needs Python 3.10 or later, `cryptography>=48` and `fido2>=2.0`.
 
 ### Removed
-- Symmetric signing; keyslot labels and `key rename`.
+- Symmetric signing; keyslot labels and `key rename`; `passgen` and `util`; `luggage upgrade` (use `cl open --legacy`);
+  `sign export-identity`; the recovery-code keyslot.
 
 ### Fixed
+- Security review: GUI reset and session handling, passkey and PIN bypasses, tampered legacy files, rollback protection.
+- No plaintext is written through links or FIFOs; no unrelated file is replaced when creating, backing up or compacting.
 - The TPM broker failed on systemd older than 256; a failed open now releases the file lock.
 - `cl create` refuses an existing path before asking for a passphrase.
 

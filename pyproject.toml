@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cryptoluggage"
-version = "4.0.1"
+version = "4.0.0"
 description = "Encrypted secrets and files in discrete and discreet .lug files."
 keywords = ["encryption", "secrets", "vault", "password-manager", "fido2", "tpm", "post-quantum"]
 readme = "README.md"

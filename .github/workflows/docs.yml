@@ -3,11 +3,13 @@ name: Docs
 # Builds the manual in the same container used locally (`make docs`) and publishes the HTML to the `gh-pages` branch.
 # The sources (doc/manual/) are the only thing kept on the main branches; the built site lives only on gh-pages.
 # One-time repository setting: Settings > Pages > Source = "Deploy from a branch" > gh-pages / (root).
+# Runs on every push to the main branch and on every version tag: no path filter, because GitHub could not evaluate one
+# after a forced push (nothing started), and the examples cache makes an unchanged manual quick. Also by hand:
+# `gh workflow run docs.yml`.
 on:
   push:
     branches: [main, master]
-    paths: ["doc/manual/**", "container/docs/**", "cryptoluggage/**", "pyproject.toml", "CHANGELOG.md",
-            ".github/workflows/docs.yml"]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

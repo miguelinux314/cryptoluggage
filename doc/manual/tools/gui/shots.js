@@ -75,6 +75,8 @@ async function connect() {
   const shot = async (name, { title = '', press = null } = {}) => {
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     await ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(), 1`);
+    // No version label in the pictures, so they stay valid for the following releases.
+    await ev(`document.querySelectorAll('.version').forEach((e) => { e.textContent = '\\u00a0'; }), 1`);
     await sleep(500);
     const r = await rect(`document.querySelector('.logoframe')`);
     const pad = 1;

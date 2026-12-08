@@ -1,0 +1,56 @@
+name: Build
+
+# Builds the distributables on every push to master and dev, in the same containers as `make dist`, `make appimage` and
+# `make docs`: the sdist and the wheel, the Linux AppImage and the built manual. They are kept as artifacts of the run
+# (30 days; nothing is published: no GitHub release, no PyPI). The Windows program is built by windows.yml.
+# Also by hand: `gh workflow run build.yml --ref dev`.
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: sdist and wheel
+        run: make dist CONTAINER=podman
+      - name: AppImage
+        run: make appimage CONTAINER=podman
+      - name: The AppImage starts
+        run: |
+          chmod +x dist/*.AppImage
+          dist/*.AppImage --appimage-extract-and-run info --quiet
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryptoluggage-linux-${{ github.ref_name }}
+          path: dist/
+          retention-days: 30
+
+  manual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the example cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/cl-example
+          key: cl-example-${{ hashFiles('cryptoluggage/**', 'doc/manual/**', 'pyproject.toml') }}
+          restore-keys: cl-example-
+      - name: Build the manual (examples run the real cl)
+        run: make docs CONTAINER=podman
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryptoluggage-manual-${{ github.ref_name }}
+          path: doc/manual/site/
+          retention-days: 30

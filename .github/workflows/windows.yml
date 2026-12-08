@@ -1,13 +1,15 @@
-name: Windows (draft)
+name: Windows
 
-# DRAFT: written without a Windows machine, never run. It is not wired to any push or pull request on purpose: start it by
-# hand (`gh workflow run windows.yml`, or Actions > Windows (draft) > Run workflow) to find out what Windows says, and fix
-# what it reports before making it a required check. Nothing here is published.
+# Builds and tests on Windows on every push to master and dev, and by hand (`gh workflow run windows.yml --ref dev`).
+# STILL A DRAFT: written without a Windows machine, so the first runs are expected to show what Windows says; fix what
+# they report. Nothing is published: the program is kept as an artifact of the run (30 days).
 #
 # Job 1 runs the tests that were written to be run on Windows too (they replace the platform where they must: see
 # test/test_windows_*.py) and, as an experiment that is allowed to fail, the core tests of the library. Job 2 builds
 # cl.exe / clw.exe with PyInstaller (which has to run on Windows) and smoke-tests the result.
 on:
+  push:
+    branches: [master, dev]
   workflow_dispatch:
 
 permissions:
@@ -31,7 +33,7 @@ jobs:
         run: python -m pytest test/test_windows_core.py test/test_windows_gui.py test/test_windows_fido2.py test/test_windows_tray_service.py -q -p no:cacheprovider
       - name: Smoke test of the installed package
         run: python container/windows/smoke.py
-      - name: Core tests of the library (experiment: expected to need fixes, does not fail the job)
+      - name: "Core tests of the library (an experiment: expected to need fixes, does not fail the job)"
         continue-on-error: true
         run: python -m pytest test/test_luggage_io.py test/test_secrets.py test/test_fs.py test/test_no_overwrite.py test/test_low_memory.py -q -p no:cacheprovider -x
 
@@ -53,6 +55,6 @@ jobs:
           ./dist/cl/cl.exe tpm info
       - uses: actions/upload-artifact@v4
         with:
-          name: cl-windows-draft
+          name: cryptoluggage-windows-${{ github.ref_name }}
           path: dist/cl
-          retention-days: 7
+          retention-days: 30

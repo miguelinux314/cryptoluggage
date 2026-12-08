@@ -1,0 +1,58 @@
+name: Windows (draft)
+
+# DRAFT: written without a Windows machine, never run. It is not wired to any push or pull request on purpose: start it by
+# hand (`gh workflow run windows.yml`, or Actions > Windows (draft) > Run workflow) to find out what Windows says, and fix
+# what it reports before making it a required check. Nothing here is published.
+#
+# Job 1 runs the tests that were written to be run on Windows too (they replace the platform where they must: see
+# test/test_windows_*.py) and, as an experiment that is allowed to fail, the core tests of the library. Job 2 builds
+# cl.exe / clw.exe with PyInstaller (which has to run on Windows) and smoke-tests the result.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[tray]" pytest
+      - name: Windows-safe tests
+        run: python -m pytest test/test_windows_core.py test/test_windows_gui.py test/test_windows_fido2.py test/test_windows_tray_service.py -q -p no:cacheprovider
+      - name: Smoke test of the installed package
+        run: python container/windows/smoke.py
+      - name: Core tests of the library (experiment: expected to need fixes, does not fail the job)
+        continue-on-error: true
+        run: python -m pytest test/test_luggage_io.py test/test_secrets.py test/test_fs.py test/test_no_overwrite.py test/test_low_memory.py -q -p no:cacheprovider -x
+
+  executable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build cl.exe and clw.exe
+        shell: pwsh
+        run: ./container/windows/build.ps1
+      - name: The program starts
+        shell: pwsh
+        run: |
+          ./dist/cl/cl.exe --help
+          ./dist/cl/cl.exe gui --help
+          ./dist/cl/cl.exe tpm info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cl-windows-draft
+          path: dist/cl
+          retention-days: 7

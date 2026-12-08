@@ -1,8 +1,9 @@
 # Hardware key (FIDO2)
 
 !!! os "Tested on Linux only"
-    Tested with a real key on Linux. The library it uses supports macOS and Windows, but nothing here has been run on
-    them (on Windows, access to a key normally needs administrator rights). See [Operating systems](platforms.md).
+    Tested with a real key on Linux. On Windows a key is used through Windows' own WebAuthn prompts (a program that is
+    not run as administrator cannot talk to a key directly): written for the same keyslot and credential as on Linux, but
+    never run on Windows or with a key there. macOS has not been tried. See [Operating systems](platforms.md).
 
 ::cl-switch::
 

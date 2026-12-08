@@ -85,8 +85,8 @@ Two best-effort mitigations, neither a guarantee:
 
 - Secrets are **redacted from reprs** (`<SecretsDict: N secrets>`), so a traceback or debugger does not print them.
 - Passphrases are read into a **mutable `bytearray`** straight from the terminal and zeroed after use; the `Luggage`
-  methods accept `bytes`/`bytearray` for the same reason. That is POSIX-only and needs a real tty (otherwise it falls
-  back to `getpass`), and it cannot reach copies made inside the `cryptography` library's KDF, or pages the OS already
+  methods accept `bytes`/`bytearray` for the same reason. That needs a real terminal (a console on Windows, read a
+  character at a time; otherwise it falls back to `getpass`), and it cannot reach copies made inside the `cryptography` library's KDF, or pages the OS already
   swapped out.
 
 ## File permissions
@@ -94,3 +94,4 @@ Two best-effort mitigations, neither a guarantee:
 The `.lug`, exported CSVs and extracted files are created `0600`. That is real protection on Linux and macOS. **On
 Windows it is effectively a no-op**: `os.chmod` modes do not implement Unix permission semantics there, and ACLs are
 not set. This is an accepted, documented gap; Windows is a last-resort platform (see [Operating systems](../using/platforms.md)).
+What protects the files there is the folder they are in (a folder of your own profile is private to your account).

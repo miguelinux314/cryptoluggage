@@ -3,8 +3,8 @@
 cryptoluggage is one Python package (3.10 or newer): the library, the `cl` command and the web interface come together.
 
 !!! os "Tested on Linux only"
-    Developed and tested on Linux. macOS and Windows are not tested, and some features (the TPM, the tray icon, the web
-    interface on Windows) do not run there at all: see [Operating systems](platforms.md).
+    Developed and tested on Linux. macOS is not tested. Windows support is written but has not been run on Windows yet,
+    and the TPM does not exist there: see [Operating systems](platforms.md).
 
 ## The package
 

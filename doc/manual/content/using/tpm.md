@@ -2,7 +2,7 @@
 
 !!! os "Linux only"
     The TPM keyslot needs `tpm2-tools`, systemd and Unix sockets, so it exists on Linux only (tested on a real TPM). There
-    is nothing for macOS or Windows yet. See [Operating systems](platforms.md).
+    is nothing for macOS yet, and on Windows the commands refuse with a message. See [Operating systems](platforms.md).
 
 ::cl-switch::
 

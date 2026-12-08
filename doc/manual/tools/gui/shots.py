@@ -86,6 +86,7 @@ def main() -> int:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         cdp_port = free_port()
         browser = subprocess.Popen([chromium, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                                    "--password-store=basic", "--use-mock-keychain",
                                     f"--remote-debugging-port={cdp_port}", f"--user-data-dir={tmp / 'profile'}",
                                     "--window-size=1100,860", "about:blank"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

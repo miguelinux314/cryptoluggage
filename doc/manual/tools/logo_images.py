@@ -61,6 +61,7 @@ def main() -> int:
             src, shot = Path(tmp) / "logo.html", Path(tmp) / "logo.png"
             src.write_text(page(word, lock, lock_scale), encoding="utf-8")
             subprocess.run([chromium, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                            "--password-store=basic", "--use-mock-keychain",
                             "--default-background-color=00000000", f"--force-device-scale-factor={SCALE}",
                             "--window-size=700,640", f"--screenshot={shot}", src.as_uri()],
                            check=True, capture_output=True, timeout=60)

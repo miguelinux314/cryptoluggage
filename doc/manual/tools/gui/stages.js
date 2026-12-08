@@ -53,6 +53,12 @@ module.exports = [
     await ev(`typeof note === 'function' && note(''), 1`);
     await sleep(500);
     await shot('gui-secret-show.png', { title: 'Find it by name, then show it on demand', press: button('Hide') });
+    await click('Copy...');
+    await until(`document.querySelector('.pop')`, 'the copy menu');
+    await sleep(400);
+    await shot('gui-secret-copy.png', { title: 'Copy...: the value of one line, the clipboard is cleared after 20 s', press: button('Copy...') });
+    await ev(`document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), 1`);
+    await sleep(300);
     await click('QR code...');
     await until(`document.querySelector('.pop')`, 'the field menu');
     await ev(`[...document.querySelectorAll('.pop div')].find((d) => d.textContent === 'pass:').click(), 1`);

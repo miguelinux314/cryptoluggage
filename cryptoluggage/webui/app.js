@@ -1580,7 +1580,7 @@ async function guardedLockGui() {
 
 // ---------------------------------------------------------------- Secrets tab
 // Left: search, the tree of secrets (on "/" in their names), "New secret". Right: the selected secret's meta information,
-// then Show / Copy user / Copy pass, then Edit / Rename / Delete; its text appears only after Show or Edit.
+// then Show / Copy... / QR code..., then Edit / Rename / Delete; its text appears only after Show or Edit.
 function secretsTab(view, leftRoot, rightRoot) {
   const { confirmDialog, promptText, note, guarded, writeFollowingLink } = view.ui;
   const s = { names: [], filter: '', current: null, original: '', open: new Set(), mode: 'hidden', view: uiSettings.secrets_view === 'flat' ? 'flat' : 'tree' };
@@ -1590,7 +1590,7 @@ function secretsTab(view, leftRoot, rightRoot) {
   const editor = el('textarea', { class: 'reservebox', spellcheck: 'false', autocomplete: 'off' });
   const viewer = el('div', { class: 'reservebox secretview' });     // read-only display: "key:" parts are click-to-copy
   // "name: value" lines (the first colon splits; a "://" right after it is part of a link, not a field): the name is
-  // accented and copies the value to the clipboard (cleared after CLIPBOARD_SECONDS, like Copy user / Copy pass).
+  // accented and copies the value to the clipboard (cleared after CLIPBOARD_SECONDS, like Copy...).
   function drawViewer(text) {
     const lines = text.split('\n').map((line) => {
       const m = /^(\s*)([^:\s][^:]*?:)(?!\/\/)(.*)$/.exec(line);
@@ -1624,9 +1624,14 @@ function secretsTab(view, leftRoot, rightRoot) {
     }
     return keys;
   };
-
-  const FIELD = { user: /^\s*user(name)?\s*:\s*(.*)$/im, pass: /^\s*pass(word)?\s*:\s*(.*)$/im };
-  const field = (kind) => { const m = FIELD[kind].exec(s.original || ''); return m ? m[2].trimEnd() : ''; };
+  // The value of the first "key:" line of the shown secret (what Copy... copies).
+  const fieldValue = (key) => {
+    for (const line of (s.original || '').split('\n')) {
+      const m = /^\s*([^:\s][^:]*?:)(?!\/\/)\s*(\S.*)$/.exec(line);
+      if (m && m[1] === key) return m[2].trimEnd();
+    }
+    return '';
+  };
 
   function refreshDetail() {
     const on = s.current !== null;
@@ -1640,7 +1645,7 @@ function secretsTab(view, leftRoot, rightRoot) {
     b.groupCrud.style.display = on ? 'flex' : 'none';
     b.show.textContent = s.mode === 'show' ? 'Hide' : 'Show';
     b.show.disabled = edit && dirty();
-    b.user.disabled = !field('user'); b.pass.disabled = !field('pass');
+    b.copy.disabled = !fieldKeys(s.original).length;
     b.qr.disabled = !fieldKeys(s.original).length;
     if (qrFor !== s.current) clearQr();
     // The box below the buttons is always there (the rest of the column is reserved for it): the view does not change size
@@ -1764,11 +1769,13 @@ function secretsTab(view, leftRoot, rightRoot) {
       clearSelection(); await reload();
     }, { what: 'Deleting' });
   }
-  async function copyField(kind) {
-    const value = field(kind);
+  async function copyField(key) {
+    const value = fieldValue(key);
     if (!value) return;
-    await api.copyWithExpiry(value, CLIPBOARD_SECONDS);
-    note(`The ${kind === 'user' ? 'user' : 'password'} is copied. The clipboard is cleared in ${CLIPBOARD_SECONDS} s.`);
+    try {
+      await api.copyWithExpiry(value, CLIPBOARD_SECONDS);
+      note(`"${key.slice(0, -1)}" is copied. The clipboard is cleared in ${CLIPBOARD_SECONDS} s.`);
+    } catch { note('The browser refused to copy.'); }
   }
   function clearQr() { qrBox.replaceChildren(); qrFor = null; body.classList.remove('qrshown'); }
   function closePanel() { panel.replaceChildren(); body.classList.remove('paneled'); }
@@ -1878,6 +1885,12 @@ function secretsTab(view, leftRoot, rightRoot) {
     const away = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', away, true); } };
     setTimeout(() => document.addEventListener('mousedown', away, true), 0);
   }
+  function copyMenu() {                               // like qrMenu: the lines of the secret, or the one line it has
+    const keys = fieldKeys(s.original);
+    if (!keys.length) return;
+    if (keys.length === 1) return copyField(keys[0]);
+    popMenu(b.copy, keys.map((key) => ({ label: key, run: () => copyField(key) })));
+  }
   function qrMenu() {
     const keys = fieldKeys(s.original);
     if (!keys.length) return;
@@ -1906,8 +1919,7 @@ function secretsTab(view, leftRoot, rightRoot) {
   }
 
   b.show = el('button', { class: 'block', text: 'Show', onclick: showOrHide });
-  b.user = el('button', { class: 'block', text: 'Copy user', title: 'Copy the first user: line', onclick: () => copyField('user') });
-  b.pass = el('button', { class: 'block', text: 'Copy pass', title: 'Copy the first pass: line', onclick: () => copyField('pass') });
+  b.copy = el('button', { class: 'block', text: 'Copy...', title: 'Copy the value of a "name: value" line (user:, pass:, ...) to the clipboard', onclick: copyMenu });
   b.qr = el('button', { class: 'block', text: 'QR code...', title: 'Show a QR code of a "name: value" line, to scan it with a phone', onclick: qrMenu });
   b.edit = el('button', { class: 'block', text: 'Edit', onclick: startEdit });
   b.rename = el('button', { class: 'block', text: 'Rename', onclick: rename });
@@ -1915,7 +1927,7 @@ function secretsTab(view, leftRoot, rightRoot) {
   b.save = el('button', { text: 'Save', onclick: save });
   b.revert = el('button', { text: 'Revert', title: 'Discard the changes and leave the edit mode', onclick: () => { editor.value = s.original; s.mode = 'show'; refreshDetail(); } });
   b.gen = el('button', { text: 'Generate...', onclick: genMenu });
-  b.groupShow = el('div', { class: 'rgroup' }, b.show, b.user, b.pass, b.qr);
+  b.groupShow = el('div', { class: 'rgroup' }, b.show, b.copy, b.qr);
   b.groupCrud = el('div', { class: 'rgroup crudgroup' }, b.edit, b.rename, b.del);
   b.editBar = el('div', { class: 'btngroup' }, b.save, b.revert, el('span', { class: 'menu' }, b.gen));
   editor.addEventListener('input', refreshDetail);

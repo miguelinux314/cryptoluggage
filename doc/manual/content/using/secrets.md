@@ -33,7 +33,11 @@ $ cl secret cat vault.lug example.org
 <div class="cl-pane cl-pane-gui" markdown>
 
 **New secret** asks for a name and opens an editor; **Save** stores it. Search by name in the list, select the secret and
-press **Show** to read it. The `user:` and `pass:` lines can be copied in one click.
+press **Show** to read it. **Copy...** copies the value of one `name: value` line (`user:`, `pass:`, ...): it asks which when
+there are several, and copies the only one at once. Clicking a name in the shown text copies its value too. The clipboard
+is cleared after 20 s when the browser allows it.
+
+::gui-shot gui-secret-copy.png::
 
 ::gui-shot gui-secret-edit.png::
 

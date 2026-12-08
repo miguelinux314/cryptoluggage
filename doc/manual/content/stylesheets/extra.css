@@ -35,7 +35,15 @@
   color: var(--cl-accent); text-align: left; white-space: pre; font-weight: normal;
   font-size: calc(100cqw / (var(--cols) * .602)); }
 .md-typeset .cl-logo code.cl-padlock { margin-top: .6rem; font-size: calc(75cqw / (var(--cols) * .602)); }
-.md-typeset .cl-hero pre.cl-logo { margin: 1.4rem auto .6rem; }
+/* On the front page the logo is sized by the height of the window, so that the four buttons under the text are in view
+   at a glance (and it never grows past what it is elsewhere). */
+.md-typeset .cl-hero pre.cl-logo { width: clamp(6.5rem, 24vh, 13rem); margin: .8rem auto .3rem; }
+.md-typeset .cl-hero pre.cl-logo code.cl-padlock { margin-top: .3rem; }
+@media screen and (max-width: 600px) {      /* a phone: the text takes most of the height, so the logo takes less */
+  .md-typeset .cl-hero pre.cl-logo { width: clamp(5rem, 13vh, 9rem); margin: .4rem auto .2rem; }
+  .cl-hero ul { line-height: 1.35; }
+  .cl-hero li, .cl-hero ul ul { margin: .05em 0; }
+}
 .cl-logo .md-code__nav { display: none; }
 
 /* Real terminal output. What you type (the command lines and the answers typed at prompts) is in its own colour, not the
@@ -119,7 +127,7 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .cl-hero ul { text-align: left; margin: .2em 0 0; padding-left: 1.2em; }
 .cl-hero li { margin: .15em 0; }
 .cl-hero ul ul { margin: .1em 0; }
-.cl-hero .cl-tagline { margin: .4rem auto .8rem; max-width: none; text-wrap: balance; }
+.cl-hero .cl-tagline { margin: .3rem auto .5rem; max-width: none; text-wrap: balance; }
 @media screen and (min-width: 1620px) {
   .md-content__inner:has(.cl-hero) { grid-template-columns: 680px minmax(0, 1fr); column-gap: 36px; }
   .md-content__inner:has(.cl-hero) > .cl-hero { max-width: none; }

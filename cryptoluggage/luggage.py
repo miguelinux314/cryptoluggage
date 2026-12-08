@@ -493,17 +493,28 @@ def _derive_master_key_bytes(password, luggage_params: "LuggageParams", length: 
     return kdf.derive(password_bytes)
 
 
-class LuggageFernet(cryptography.fernet.Fernet):
-    """Adaptation of cryptography's Fernet tweaked for privacy,
-     compactness and speed (no going back and forth to and from base64)
-     """
+class LuggageFernet:
+    """The token format of cryptography's Fernet (version byte, timestamp, IV, AES-128-CBC, HMAC-SHA256), tweaked for
+    privacy, compactness and speed (no going back and forth to and from base64).
+
+    It used to subclass `cryptography.fernet.Fernet` and read its private `_signing_key` / `_encryption_key`; since
+    cryptography implemented Fernet in Rust (and removed the `backend` argument) that no longer works, and nothing of
+    the base class was used. A Fernet key is 32 bytes: the first 16 sign, the last 16 encrypt.
+    """
 
     def __init__(self, key, backend=None):
-        super().__init__(key, backend=backend)
         # The raw (pre-base64) 32-byte master key, mirroring LuggageAEAD.key - lets
         # format-version-agnostic features (e.g. the signing primitive) derive their own
         # domain-separated sub-keys via HKDF the same way regardless of format_version.
-        self.raw_key = base64.urlsafe_b64decode(key.encode("utf-8") if isinstance(key, str) else key)
+        try:
+            raw = base64.urlsafe_b64decode(key.encode("utf-8") if isinstance(key, str) else key)
+        except (binascii.Error, ValueError) as ex:
+            raise ValueError("Fernet key must be 32 url-safe base64-encoded bytes.") from ex
+        if len(raw) != 32:
+            raise ValueError("Fernet key must be 32 url-safe base64-encoded bytes.")
+        self.raw_key = raw
+        self._signing_key = raw[:16]
+        self._encryption_key = raw[16:]
 
     def encrypt_binary(self, data, erase_time=True):
         """Encrypt data and return bytes, without converting to Base64.

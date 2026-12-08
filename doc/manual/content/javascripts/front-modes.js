@@ -23,6 +23,25 @@
   zoom();
   window.addEventListener("resize", zoom);
 
+  // The CLI | GUI pair of a page lives in the title bar, centred over the main column (the pair in the page itself is the
+  // fallback for narrow screens, where the side menu is gone and the bar is crowded; extra.css shows one or the other).
+  var inPage = document.querySelector(".md-content .cl-switch");
+  var header = document.querySelector(".md-header");
+  if (inPage && header) {
+    var bar = inPage.cloneNode(true);
+    bar.classList.add("cl-header-switch");
+    header.appendChild(bar);
+    var centre = function () {
+      var column = document.querySelector(".md-content__inner");
+      if (!column) return;
+      var box = column.getBoundingClientRect();
+      bar.style.setProperty("--cl-switch-x", (box.left + box.width / 2).toFixed(0) + "px");
+    };
+    centre();
+    window.addEventListener("resize", centre);
+    window.addEventListener("load", centre);
+  }
+
   var saved = null;
   try { saved = window.localStorage.getItem(KEY); } catch (e) { /* private window: no memory */ }
   show(saved === "gui" ? "gui" : "cli");
@@ -58,7 +77,7 @@
     event.preventDefault();
     var mode = button.getAttribute("data-cl-mode") === "gui" ? "gui" : "cli";
     show(mode);
-    view("walk");
+    if (document.querySelector(".cl-hero")) view("walk");      // the front page's demo opens; other pages stay as they are
     try { window.localStorage.setItem(KEY, mode); } catch (e) { /* not kept */ }
   });
 })();

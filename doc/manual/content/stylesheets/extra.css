@@ -170,6 +170,16 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 :root:not([data-cl-mode="gui"]) .cl-switch a[data-cl-mode="cli"], :root[data-cl-mode="gui"] .cl-switch a[data-cl-mode="gui"] {
   color: var(--cl-accent); border-bottom-color: var(--cl-accent); }
 
+/* The same pair in the title bar, centred over the main column (front-modes.js puts it there and sets --cl-switch-x); it
+   replaces the one in the page where the side menu leaves room for it, and the page's own pair stays on narrow screens. */
+.cl-header-switch { display: none; }
+@media screen and (min-width: 76.25em) {
+  .cl-header-switch { display: flex; position: absolute; top: 0; bottom: 2px; align-items: center; margin: 0; gap: 1.8em;
+    left: var(--cl-switch-x, 50%); transform: translateX(-50%); z-index: 2; }
+  .cl-header-switch a { font-size: .85rem; padding: .35em .1em; }
+  .md-content__inner .cl-switch { display: none !important; }
+}
+
 /* GUI pictures: only the GUI's own frame (the corners outside it are transparent), each at the same zoom (--cl-zoom) */
 .md-typeset .cl-shot { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 0 auto 1em; text-align: left; padding: 0; }
 .md-content__inner:has(.cl-hero) .cl-shot { margin-bottom: .6em; }

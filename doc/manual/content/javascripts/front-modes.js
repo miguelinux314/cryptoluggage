@@ -42,6 +42,21 @@
     window.addEventListener("load", centre);
   }
 
+  // The reference sections ("Command group ...") are about the command line: they are marked here so that the GUI view of a
+  // manual page leaves them out, with their entries in the table of contents (extra.css hides what is marked).
+  if (inPage && !document.querySelector(".cl-hero")) {
+    [].forEach.call(document.querySelectorAll(".md-content__inner h2"), function (h2) {
+      if (h2.closest(".cl-pane") || h2.textContent.trim().indexOf("Command group") !== 0) return;
+      var mark = h2;
+      while (mark && !(mark !== h2 && /^H[12]$/.test(mark.tagName))) {
+        mark.classList.add("cl-cli-only");
+        mark = mark.nextElementSibling;
+      }
+      var entry = h2.id && document.querySelector('.md-sidebar--secondary a.md-nav__link[href="#' + h2.id + '"]');
+      if (entry && entry.closest("li")) entry.closest("li").classList.add("cl-cli-only");
+    });
+  }
+
   var saved = null;
   try { saved = window.localStorage.getItem(KEY); } catch (e) { /* private window: no memory */ }
   show(saved === "gui" ? "gui" : "cli");

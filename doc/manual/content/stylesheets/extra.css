@@ -180,6 +180,8 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
   .md-content__inner .cl-switch { display: none !important; }
 }
 
+:root[data-cl-mode="gui"] .cl-cli-only { display: none; }   /* the command reference is left out of the GUI view */
+
 /* GUI pictures: only the GUI's own frame (the corners outside it are transparent), each at the same zoom (--cl-zoom) */
 .md-typeset .cl-shot { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 0 auto 1em; text-align: left; padding: 0; }
 .md-content__inner:has(.cl-hero) .cl-shot { margin-bottom: .6em; }

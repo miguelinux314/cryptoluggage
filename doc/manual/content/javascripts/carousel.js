@@ -31,9 +31,18 @@
       dots.appendChild(dot);
       return dot;
     });
-    track.parentNode.insertBefore(title, track);
-    track.parentNode.insertBefore(stage, track);
-    stage.appendChild(prev); stage.appendChild(track); stage.appendChild(next);
+    if (front) {                                   // the front page: the arrows stand at the sides of the picture
+      track.parentNode.insertBefore(title, track);
+      track.parentNode.insertBefore(stage, track);
+      stage.appendChild(prev); stage.appendChild(track); stage.appendChild(next);
+    } else {                                       // the manual: small arrows flank the caption, the picture has the whole width
+      var row = document.createElement("div");
+      row.className = "cl-step-row";
+      row.appendChild(prev); row.appendChild(title); row.appendChild(next);
+      track.parentNode.insertBefore(row, track);
+      track.parentNode.insertBefore(stage, track);
+      stage.appendChild(track);
+    }
     stage.parentNode.insertBefore(dots, stage.nextSibling);
     pane.classList.add("cl-carousel");
 

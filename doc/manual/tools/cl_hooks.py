@@ -162,40 +162,31 @@ def _gui_marks(docs_dir: Path) -> dict:
         return {}
 
 
-ARROW = 56      # length of the arrow, in CSS pixels (its width is half of that)
-GUTTER = 52     # free space to the right of every GUI picture, where the arrows stand (extra.css: .cl-shot-frame)
-
-
-def _arrow_html(press: dict) -> str:
-    """An arrow that points at the button pushed in a GUI picture (`press`, in fractions of the picture). It stands to the
-    right of the button, in the free gutter beside the picture and the empty margin of the GUI's own frame, so it never
-    lies over another part of the GUI, and points left at the button's edge. Only an arrow: no box, no text; the picture's
-    caption says what to do."""
-    gap = 4
-    place = (f"left:calc({(press['x'] + press['w']) * 100:.3f}% + {gap}px);"
-             f"top:calc({(press['y'] + press['h'] / 2) * 100:.3f}% - {ARROW // 4}px)")
-    path = "M53 14H10M22 4L4 14L22 24"
-    return (f'<span class="cl-arrow" style="{place}"><svg viewBox="0 0 {ARROW} {ARROW // 2}" width="{ARROW}" '
-            f'height="{ARROW // 2}" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" '
-            f'aria-label="Arrow: the button to press">'
-            f'<path d="{path}" stroke="#000" stroke-opacity=".75" stroke-width="9"/>'
-            f'<path d="{path}" stroke="#35c0ff" stroke-width="5"/></svg></span>')
+def _hud_html(press: dict) -> str:
+    """A box over the control that is used in a GUI picture (`press`, in fractions of the picture), like the overlay of a
+    heads-up display: a thin frame with corner brackets and a faint glow, in a blue the GUI does not use. It lies on the
+    control itself (a little larger than it), so nothing of the picture is moved or hidden. No text: the caption says
+    what to do."""
+    pad = 4
+    place = (f"left:calc({press['x'] * 100:.3f}% - {pad}px);top:calc({press['y'] * 100:.3f}% - {pad}px);"
+             f"width:calc({press['w'] * 100:.3f}% + {2 * pad}px);height:calc({press['h'] * 100:.3f}% + {2 * pad}px)")
+    return f'<span class="cl-hud" style="{place}" role="img" aria-label="Highlighted: the control to use"></span>'
 
 
 def _gui_shot_html(name: str, marks: dict, base: str) -> str:
-    """A GUI picture, untouched, under a caption saying what is done in it. Where one button is pushed in that step, an
-    arrow of this page (a colour the GUI does not use) points at it."""
+    """A GUI picture, untouched, under a caption saying what is done in it. Where one button is pushed in that step, a
+    box of this page (a colour the GUI does not use) highlights it."""
     shot = marks.get(name)
     if shot is None:
         raise PluginError(f"::gui-shot {name}::: no such picture in {GUI_ASSETS / 'gui-marks.json'} "
                           "(run doc/manual/tools/gui/shots.py)")
     src = f"{base}{GUI_ASSETS.as_posix()}/{name}"
     title = _neutralise(shot.get("title", ""))
-    arrow = _arrow_html(shot["press"]) if shot.get("press") else ""
+    hud = _hud_html(shot["press"]) if shot.get("press") else ""
     return (f'<figure class="cl-shot"><figcaption class="cl-shot-title">{title}</figcaption>'
             f'<a class="cl-shot-link" href="{src}" target="_blank" rel="noopener" title="Open the picture alone">'
             f'<span class="cl-shot-frame"><img src="{src}" alt="The GUI: {title}" width="{shot["width"]}" '
-            f'height="{shot["height"]}" style="width:calc({shot["width"]}px * var(--cl-zoom, 1))" loading="lazy">{arrow}</span></a></figure>')
+            f'height="{shot["height"]}" style="width:calc({shot["width"]}px * var(--cl-zoom, 1))" loading="lazy">{hud}</span></a></figure>')
 
 
 # ----------------------------------------------------------------------------- sandbox

@@ -195,11 +195,18 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-typeset .cl-shot-title { padding: .5em .7em 0; max-width: none; font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
 .cl-shot-link { display: block; }
 .cl-shot-frame { position: relative; display: block; line-height: 0; }
-.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { margin-right: 52px; }
-.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { zoom: .8; }   /* the GUI's text a little smaller than the page's boxes */   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
 .cl-shot-frame img { display: block; max-width: 100%; height: auto; }   /* the picture is the GUI's own frame and nothing else */
-/* The manual's own pointer (not the GUI's): an arrow, in a blue the GUI never uses, at the one button that is pushed. */
-.cl-arrow { position: absolute; line-height: 0; pointer-events: none; filter: drop-shadow(0 0 3px rgba(0, 0, 0, .7)); }
+/* The manual's own highlight (not the GUI's): a HUD-style box with corner brackets, in a blue the GUI never uses, over the
+   control that is used. */
+.cl-hud { position: absolute; box-sizing: border-box; pointer-events: none; border: 1px solid rgba(53, 192, 255, .75); border-radius: 5px;
+  background: rgba(53, 192, 255, .1); box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), 0 0 9px rgba(53, 192, 255, .55); }
+.cl-hud::before { content: ""; position: absolute; inset: -4px; --c: #35c0ff; --l: 9px; --w: 2px;
+  background:
+    linear-gradient(var(--c), var(--c)) top left / var(--l) var(--w), linear-gradient(var(--c), var(--c)) top left / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) top right / var(--l) var(--w), linear-gradient(var(--c), var(--c)) top right / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) bottom left / var(--l) var(--w), linear-gradient(var(--c), var(--c)) bottom left / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) bottom right / var(--l) var(--w), linear-gradient(var(--c), var(--c)) bottom right / var(--w) var(--l);
+  background-repeat: no-repeat; }
 .cl-start { margin: 0 0 .5em; border: 1px solid #333; border-radius: 3px; background: #0c0c0c; }
 .md-typeset .cl-start pre { margin: 0; background: none; }
 .md-typeset .cl-start code { background: none; color: var(--cl-term-fg); font-size: .66rem; line-height: 1.5; padding: .5em .8em; display: block; white-space: pre; }
@@ -324,6 +331,11 @@ body:has(.cl-hero) .md-tabs { display: none; }
 .cl-dot[aria-current="step"] { background: var(--cl-accent, #ff5600); }
 .cl-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
 .cl-track::-webkit-scrollbar { display: none; }
+.cl-step-row { display: flex; align-items: center; justify-content: center; gap: .6rem; margin: .1rem 0 .4rem; }
+.cl-step-row .cl-step-title { margin: 0; }
+.cl-step-row .cl-step-arrow { width: 1.4rem; height: 1.4rem; border-width: 1px; font-size: 1rem; padding: 0 0 .12rem; opacity: .6; }
+.cl-step-row .cl-step-arrow:hover:not(:disabled) { opacity: 1; }
+.cl-step-row .cl-step-arrow:disabled { opacity: .2; }
 .cl-track .cl-shot-title { display: none; }                                    /* the step title is the one above the carousel */
 .md-content__inner:not(:has(.cl-hero)) .cl-carousel { margin: 0 0 1em; }           /* in the manual: a run of pictures */
 .md-typeset .cl-track > .cl-shot { flex: 0 0 100%; width: auto; max-width: none; margin: 0; display: flex; justify-content: center; scroll-snap-align: center; }

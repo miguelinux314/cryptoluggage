@@ -1,0 +1,39 @@
+name: Tests (Windows)
+
+# Windows: the tests written to run there, then the library's core tests. Experimental: the Windows support was written without a Windows machine.
+# One workflow per system so that each has its own badge (green/red) in the README; nothing blocks on any of them.
+# On a failure the whole traceback of every failing test is in the log (`gh run view --log-failed`), and the JUnit report is
+# kept as an artifact for 30 days. By hand: `gh workflow run tests-windows.yml --ref dev`.
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-windows.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[tray]" pytest
+      - name: The tests written for Windows
+        run: python -m pytest test/test_windows_core.py test/test_windows_gui.py test/test_windows_fido2.py test/test_windows_tray_service.py -ra --tb=long -p no:cacheprovider --junitxml=junit-windows.xml
+      - name: The core tests of the library
+        if: always()
+        run: python -m pytest test/test_luggage_io.py test/test_secrets.py test/test_fs.py test/test_no_overwrite.py test/test_low_memory.py -ra --tb=long -p no:cacheprovider --junitxml=junit-windows-core.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-windows
+          path: junit-windows*.xml
+          retention-days: 30

@@ -1,0 +1,40 @@
+name: Tests (Linux)
+
+# The whole suite on Linux, Python 3.10 and 3.13 (about 10 minutes): what the project is developed and tested on.
+# One workflow per system so that each has its own badge (green/red) in the README; nothing blocks on any of them.
+# On a failure the whole traceback of every failing test is in the log (`gh run view --log-failed`), and the JUnit report is
+# kept as an artifact for 30 days. By hand: `gh workflow run tests-linux.yml --ref dev`.
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-linux.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e . pytest
+      - name: The whole suite
+        run: python -m pytest test/ -ra --tb=long -p no:cacheprovider --junitxml=junit-linux-${{ matrix.python }}.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-linux-${{ matrix.python }}
+          path: junit-linux*.xml
+          retention-days: 30

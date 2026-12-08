@@ -5,7 +5,7 @@ name: Windows
 # they report. Nothing is published: the program is kept as an artifact of the run (30 days).
 #
 # It builds cl.exe / clw.exe with PyInstaller (which has to run on Windows) and smoke-tests the result. The tests on Windows
-# (and on Linux and macOS) are in tests.yml.
+# (and on Linux and macOS) are in tests-linux.yml, tests-windows.yml and tests-macos.yml.
 on:
   push:
     branches: [master, dev]

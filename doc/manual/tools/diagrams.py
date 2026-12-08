@@ -260,8 +260,8 @@ def anatomy() -> str:
     s.go("security/format.md", "Public parameters (id -1)\nNot encrypted, on purpose: the format version, the\nkey-derivation settings and the salt. They are needed\nto open the file, so they cannot be inside it.")
     s.box(bx0 + 12, 364, bw - 24, 48, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 384, "id -1", size=11.5, anchor="start", mono=True, weight=700)
-    s.text(bx0 + 100, 384, "public parameters", size=12.5, anchor="start", weight=700)
-    s.text(bx0 + 100, 401, "salt · key-derivation cost · version", size=10, fill=DIM, anchor="start")
+    s.text(bx0 + 112, 384, "public parameters", size=12.5, anchor="start", weight=700)
+    s.text(bx0 + 112, 401, "salt · key-derivation cost · version", size=10, fill=DIM, anchor="start")
     s.end()
     # ③ row 1: the central index
     s.go("security/format.md", "Central index (id 1)\nEncrypted with the master key. Says which random id holds\nwhich secret or file, and which rows are decoys.")

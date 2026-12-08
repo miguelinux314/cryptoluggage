@@ -44,7 +44,7 @@
 <text x="614" y="461" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">which id holds what · decoy list</text>
 </a>
 <rect x="514" y="486" width="336" height="368" rx="8" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>
-<text x="528" y="506" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="700">id …</text>
+<text x="528" y="506" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="700">|id| > 1</text>
 <text x="614" y="506" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#e6e6e6" text-anchor="start" font-weight="700">data chunks</text>
 <text x="614" y="521" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">secrets · files · decoys, all alike</text>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Decoy (id d90f…42)&#10;Looks exactly like a real row, but holds nothing:&#10;nothing in the index refers to it.</title>

@@ -342,7 +342,7 @@ def anatomy() -> str:
     s.go("using/index.md", "cryptoluggage\nThe program: it derives the keys, decrypts in memory only\nand writes the file. Your keys, the file and the RAM are outside it.")
     padlock(s, (bl + br) / 2, -22, size=4.0)
     s.text((bl + br) / 2, 94, "cryptoluggage", size=13, weight=700, mono=True)
-    s.box(bl, 112, br - bl, 752, stroke=INK, fill="#131313", r=14, width=2)
+    s.box(bl, 112, br - bl, 752, stroke=ACC, fill="#1a0d06", r=14, width=2)
     s.end()
     s.add('<g><title>Unlocking options: any one of them opens the luggage.\nThe luggage holds one keyslot for each way you set up.</title>')
     s.box(-64, ls[0] - 64, sx + 8 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)

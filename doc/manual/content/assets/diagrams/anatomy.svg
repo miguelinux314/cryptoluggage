@@ -162,7 +162,7 @@
 <text xml:space="preserve" x="385.3" y="66.2" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔</text>
 <text xml:space="preserve" x="385.3" y="70.8" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩</text>
 <text x="425.0" y="94" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="700">cryptoluggage</text>
-<rect x="346" y="112" width="158" height="752" rx="14" fill="#131313" stroke="#e6e6e6" stroke-width="2"/>
+<rect x="346" y="112" width="158" height="752" rx="14" fill="#1a0d06" stroke="#ff5500" stroke-width="2"/>
 </a>
 <g><title>Unlocking options: any one of them opens the luggage.
 The luggage holds one keyslot for each way you set up.</title>

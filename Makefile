@@ -60,9 +60,9 @@ appimage:
 	    $(if $(filter podman,$(CONTAINER)),--userns=keep-id )--user $$(id -u):$$(id -g) -e HOME=/tmp \
 	    -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct $(REF)) -v "$(abspath $(DIST_DIR))":/out:Z $(APPIMAGE_IMAGE)
 
-# A whole release in one go (tools/release.sh): builds the sdist, the wheel and the AppImage of REF, stores them under
+# A whole release in one go (tools/release.py): builds the sdist, the wheel and the AppImage of REF, stores them under
 # the git-ignored releases/<version>/ with checksums and release notes, and prints the commands to tag, push and upload.
 # `make release` ; `make release REF=v3.1.4 RELEASE_FLAGS=--no-appimage` (older versions: sdist and wheel only)
 RELEASE_FLAGS ?=
 release:
-	CONTAINER=$(CONTAINER) tools/release.sh --ref $(REF) $(RELEASE_FLAGS)
+	CONTAINER=$(CONTAINER) tools/release.py --ref $(REF) $(RELEASE_FLAGS)

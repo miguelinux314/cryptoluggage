@@ -370,7 +370,7 @@ def anatomy() -> str:
     s.line([(bx0 + 12, idx_y), (ix + 32, idx_y)], arrow="acc", stroke=ACC)                               # the index row goes in ...
     dec(s, ix, idx_y, "index")
     s.line([(ix, idx_y + 53), (ix, 510), (bx0 + 12, 510)], arrow=True)                     # ... and out come the ids to read
-    s.text(ix + 40, 524, "rows to read", size=10, fill=DIM, anchor="start")
+    s.text(ix + 10, 526, "rows to read", size=10, fill=DIM, anchor="start")
     # the master key also opens the secret and the document, through two more decrypt blocks in the same column; what they
     # output lands in RAM, in a dashed box
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]

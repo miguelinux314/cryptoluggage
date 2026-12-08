@@ -218,7 +218,7 @@ The luggage holds one keyslot for each way you set up.</title>
 <text transform="translate(419.0 448) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
 <path d="M397.0 501 L397.0 510 L514 510" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<text x="437.0" y="524" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">rows to read</text>
+<text x="407.0" y="526" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">rows to read</text>
 <path d="M524 678 L472 678" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M524 766 L472 766" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M524 810 L472 810" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>

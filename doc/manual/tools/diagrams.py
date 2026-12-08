@@ -350,32 +350,42 @@ def anatomy() -> str:
     s.text(mx - 40, my + 12, "256 random bits,", size=10.5, fill=DIM, anchor="end")
     s.text(mx - 40, my + 26, "in memory only", size=10.5, fill=DIM, anchor="end")
     s.end()
-    # the master key opens the index and, through two separate decrypt blocks, the document and the secret
-    ix = 415
+    # the master key opens the index and, through two more decrypt blocks, the secret and the document. All the upright decrypt
+    # blocks stand in ONE column (the hub's), just left of the file; what they output lands in RAM, in a dashed box
+    ix = cx
     s.line([(mx + 33, my), (ix - 32, my)], arrow=True)
     s.line([(ix + 32, my), (bx0 - 8, my), (bx0 - 8, 460), (bx0 + 10, 460)], arrow=True)
     dec(s, ix, my, "index")
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
     sec_y = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "secret"][0]
     doc_y = doc_rows[len(doc_rows) // 2]                # the document block sits among its rows
-    bus, ax = bx0 - 30, 360
+    bus = bx0 - 30
     for y in doc_rows:                                  # several rows make the document
         s.line([(bx0 + 12, y), (bus, y)])
     s.line([(bus, doc_rows[0]), (bus, doc_rows[-1])])
-    s.line([(bus, doc_y), (mx + 32, doc_y)], arrow=True)             # the document: below the secret, left
-    s.line([(bx0 + 12, sec_y), (ax + 32, sec_y)], arrow=True)        # the secret: above, right
-    dec(s, mx, doc_y, "contents"); dec(s, ax, sec_y, "contents")
-    # two arrows from the master key, one to each block
-    ky = my + 46
-    s.line([(mx, my + 33), (mx, doc_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    s.line([(mx, ky), (ax, ky), (ax, sec_y - 53)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
-    # what comes out is human-readable and goes back to you, in the one column: the document straight up to you, the secret joins
-    cardx = xh + 16
-    s.line([(ax - 32, sec_y), (cardx + 196 + 2, sec_y)], arrow=True)
-    s.line([(mx - 32, doc_y), (xh + 20, doc_y)], arrow=True)
-    s.go("using/secrets.md", "Secrets"); s.secret_card(cardx, sec_y); s.text(cardx + 98, sec_y + 44, "secret", size=12, fill=DIM); s.end()
-    s.go("using/files.md", "Files"); s.document(xh, doc_y); s.text(xh, doc_y + 42, "document", size=12, fill=DIM); s.end()
-    s.line([(xh, doc_y - 28), (xh, ys[1] + 32)], arrow=True)
+    s.line([(bus, doc_y), (ix + 32, doc_y)], arrow=True)
+    s.line([(bx0 + 12, sec_y), (ix + 32, sec_y)], arrow=True)
+    dec(s, ix, sec_y, "contents"); dec(s, ix, doc_y, "contents")
+    # the master key reaches the two blocks along one dotted line, entering each at the top of its left side
+    trunk, kin = ix - 70, 34
+    s.line([(mx, my + 33), (mx, my + 44), (trunk, my + 44), (trunk, doc_y - kin)], stroke=ACC, dash="2 6", width=2.2)
+    for y in (sec_y, doc_y):
+        s.line([(trunk, y - kin), (ix - 32, y - kin)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
+    # what comes out is human-readable, only in RAM (a dashed box: it is never written to disk), the secret and the document in
+    # one column, and goes back to you
+    colx = 110                                          # the centre of that column
+    cardx = colx - 98
+    ram_top, ram_bot = sec_y - 66, doc_y + 62
+    s.add(f'<g><title>Decrypted in memory only: nothing here is written to disk\nunless you extract it yourself.</title>')
+    s.box(colx - 120, ram_top, 240, ram_bot - ram_top, stroke="#8a8a8a", dash="7 5", r=12, width=1.6)
+    s.text(colx - 106, ram_top + 22, "RAM", size=14, anchor="start", weight=700)
+    s.text(colx - 62, ram_top + 22, "never written to disk", size=10.5, fill=DIM, anchor="start")
+    s.add('</g>')
+    s.line([(ix - 32, sec_y), (cardx + 196 + 2, sec_y)], arrow=True)
+    s.line([(ix - 32, doc_y), (colx + 20, doc_y)], arrow=True)
+    s.go("using/secrets.md", "Secrets"); s.secret_card(cardx, sec_y); s.text(colx, sec_y + 44, "secret", size=12, fill=DIM); s.end()
+    s.go("using/files.md", "Files"); s.document(colx, doc_y); s.text(colx, doc_y + 42, "document", size=12, fill=DIM); s.end()
+    s.line([(colx - 20, doc_y), (xh, doc_y), (xh, ys[1] + 32)], arrow=True)
     s.line([(cardx, sec_y), (xh, sec_y)])
     return s.render()
 

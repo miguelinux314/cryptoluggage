@@ -2,6 +2,29 @@
 
 The remaining commands of the `luggage` group (`create`, `open` and `info` are in [Create and open](start.md)).
 
+::cl-switch::
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+The web interface does one of these for you: **compaction**. In the **Keyslots** tab, with no keyslot selected, the
+luggage's details show a **Space efficiency** bar: how much of the file is live data. When at least 10 % of it could be
+given back (what deleting secrets and files leaves free inside the file), a **Compact** button appears next to it; it
+rewrites the file without that room and says how much it reclaimed. The same automatic compaction as on the command line
+runs by itself when its conditions are met, so the button is for doing it now.
+
+::gui-shot gui-compact.png::
+
+::gui-shot gui-compact-done.png::
+
+Checking the whole luggage (`luggage check`), backing it up to a new independent one (`luggage backup`) and opening a
+luggage in an older format (`open --legacy`) are command-line only: switch to **CLI** above.
+
+</div>
+
+<div class="cl-pane cl-pane-cli" markdown>
+
 ## Command group `luggage`
 
 ```cl-example
@@ -74,3 +97,7 @@ There is no upgrade command. A luggage in an older format is refused by every co
 `cl open --legacy <luggage>`: it asks you to type `UPGRADE` after warning that cryptoluggage makes **no backup copy**
 and that the change **cannot be reversed**, then upgrades the file in one all-or-nothing step (the passphrase stays,
 the KDF is reset to the current strongest) and opens it. Copy the file first if you want a safety net.
+
+</div>
+
+</div>

@@ -1,5 +1,7 @@
 # Keyslots
 
+::cl-switch::
+
 ## Why more than one way in
 
 A luggage has to open for you, and for nobody else, in the situations you really are in. Those differ: you at your
@@ -32,6 +34,37 @@ Adding or removing one is **instant** (nothing is re-encrypted), and changing a 
     Neither the current passphrase nor the key that opened it is asked for again, however it was opened. What is still
     asked is what the change itself needs: the new passphrase twice, the typed word for an action that cannot be undone,
     and a touch (and PIN) of a security key being enrolled. Do not leave an open Luggage unattended.
+
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+In the **Keyslots** tab the list shows every keyslot of the open luggage with its type and its 6-character id; select one to
+see its details. Everything here is stored *inside* the encryption, so the list needs the luggage open.
+
+**Add keyslot** asks which kind: a passphrase, a FIDO2 key (touch only, or touch + PIN), one of the TPM bindings, or a
+passkey of this browser. Each kind shows its warning first and asks for what it needs (the [FIDO2](fido2.md) and
+[TPM](tpm.md) pages walk through those two). Adding is instant: nothing is re-encrypted.
+
+::gui-shot gui-tpm-kinds.png::
+
+**Remove** takes the selected keyslot away, after asking. It refuses to remove the last one, because a luggage with no
+keyslot can never be opened again; add the replacement first.
+
+::gui-shot gui-key-remove.png::
+
+For a passphrase keyslot, **Change passphrase...** asks for the new one twice (with the strength bar) and rewraps that
+one slot only; the current passphrase is not asked for, as the open luggage is enough.
+
+::gui-shot gui-pass-slot.png::
+
+::gui-shot gui-pass-change.png::
+
+::gui-shot gui-pass-added.png::
+
+</div>
+
+<div class="cl-pane cl-pane-cli" markdown>
 
 ## Command group `key`
 
@@ -100,6 +133,9 @@ passphrase uses the current strongest KDF.
 $ cl key pass -h
 ```
 
+</div>
+
+</div>
 
 ## Passkeys (WebAuthn)
 

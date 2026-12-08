@@ -326,5 +326,40 @@
   "width": 734,
   "height": 834,
   "press": null
+ },
+ "gui-verify-done.png": {
+  "title": "Verify: the file and its signature are checked against the luggage's identity",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-key-remove.png": {
+  "title": "Remove asks first: whatever that keyslot held no longer opens the luggage",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-compact.png": {
+  "title": "Space efficiency: Compact rewrites the file without the room that deleted things left",
+  "width": 1054,
+  "height": 834,
+  "press": {
+   "x": 0.7208402514231499,
+   "y": 0.5737784772182254,
+   "w": 0.07665737666034156,
+   "h": 0.02900179856115108
+  }
+ },
+ "gui-compact-done.png": {
+  "title": "The file is smaller again",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-generate.png": {
+  "title": "Generate...: a strong random password for the secret",
+  "width": 1054,
+  "height": 834,
+  "press": null
  }
 }

@@ -36,6 +36,12 @@ module.exports = [
     await ev(`typeof fitTextarea === 'function' && fitTextarea(document.querySelector('.detail textarea')), 1`);
     await ev(`(() => { const t = document.querySelector('.detail textarea'); t.style.height = '70px'; t.style.minHeight = '0'; return 1; })()`);
     await shot('gui-secret-edit.png', { title: 'Write the secret: free text, here a user and a password', press: button('Save') });
+    await click('Generate...');
+    await until(`document.querySelector('.pop')`, 'the generate menu');
+    await sleep(400);
+    await shot('gui-generate.png', { title: 'Generate...: a strong random password for the secret' });
+    await ev(`document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), 1`);
+    await sleep(300);
     await click('Save');
     await until(`!${button('Save')} || ${button('Save')}.disabled`, 'the save');
     await sleep(500);
@@ -170,6 +176,14 @@ module.exports = [
     await until(`/Enrolled keyslot/.test(document.body.innerText)`, 'the second passphrase slot', 120000);
     await sleep(500);
     await shot('gui-pass-added.png', { title: 'Two passphrase keyslots: either opens the luggage' });
+    await ev(`(() => { const r = [...document.querySelectorAll('.list .item')].filter((x) => /passphrase/i.test(x.textContent)); r[r.length - 1].click(); return 1; })()`);
+    await until(button('Remove'), 'the Remove button');
+    await click('Remove');
+    await sleep(700);
+    await dump('remove asks');
+    await shot('gui-key-remove.png', { title: 'Remove asks first: whatever that keyslot held no longer opens the luggage' });
+    await click('Cancel');
+    await sleep(400);
   }],
 
   ['sign', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
@@ -186,6 +200,35 @@ module.exports = [
     await sleep(500);
     await dump('signed');
     await shot('gui-sign-done.png', { title: 'The signature is written next to it; anyone can verify it with just the luggage file' });
+    await click('Verify', `document.querySelector('.sigactions')`);
+    await until(`document.querySelector('.sigform input')`, 'the verify form');
+    await type(`document.querySelectorAll('.sigform input')[0]`, '~/Documents/report.txt');
+    await sleep(300);
+    await click('Verify', `document.querySelector('.sigform')`);
+    await until(`document.querySelector('.sigresult') && document.querySelector('.sigresult').textContent.trim()`, 'the verdict', 120000);
+    await sleep(500);
+    await dump('verified');
+    await shot('gui-verify-done.png', { title: 'Verify: the file and its signature are checked against the luggage\'s identity' });
+  }],
+
+  // Space efficiency: delete the picture imported by the files stage, so that the file has room to give back, then compact.
+  ['compact', async ({ click, until, ev, sleep, shot, button, tab, item, dump }) => {
+    await ev(`${tab('Files')}.click(), 1`);
+    await sleep(500);
+    await ev(`${item('cryptoluggage.png')}.click(), 1`);
+    await click('Delete');
+    await sleep(700);
+    await click('Delete');
+    await until(`!(${item('cryptoluggage.png')})`, 'the picture to be gone');
+    await sleep(500);
+    await ev(`${tab('Keyslots')}.click(), 1`);
+    await until(button('Compact'), 'the Compact button');
+    await sleep(400);
+    await shot('gui-compact.png', { title: 'Space efficiency: Compact rewrites the file without the room that deleted things left', press: button('Compact') });
+    await click('Compact');
+    await until(`/Compacted:/.test(document.body.innerText)`, 'the compaction', 120000);
+    await sleep(500);
+    await shot('gui-compact-done.png', { title: 'The file is smaller again' });
   }],
 
   ['fido', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {

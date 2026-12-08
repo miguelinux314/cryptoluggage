@@ -4,15 +4,25 @@
 post-quantum). The Luggage's `luggage_id` *is* the public key, so verifying needs **no passphrase**, only the `.lug`
 file; producing a signature needs the luggage to be unlocked.
 
-## In the web interface
+::cl-switch::
 
-The **Signatures** tab does the same: choose the file and **Sign**; the signature is written next to it.
+<div class="cl-panes" markdown>
+
+<div class="cl-pane cl-pane-gui" markdown>
+
+In the **Signatures** tab choose **Sign**, pick the file and press **Sign**; the signature is written next to it
+(`<file>.cls` unless you name another). **Verify** takes the file and its signature and says whether they match this
+luggage's identity.
 
 ::gui-shot gui-sign-form.png::
 
 ::gui-shot gui-sign-done.png::
 
-## Command line
+::gui-shot gui-verify-done.png::
+
+</div>
+
+<div class="cl-pane cl-pane-cli" markdown>
 
 ## sign
 
@@ -43,3 +53,7 @@ $ cl verify vault.lug report.txt record.json
 ```cl-example
 $ cl verify -h
 ```
+
+</div>
+
+</div>

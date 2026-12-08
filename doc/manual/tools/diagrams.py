@@ -363,7 +363,7 @@ def anatomy() -> str:
     s.text(ix + 34, my + 13, "key", size=11, fill=ACC, weight=700, anchor="start")
     s.end()
     s.line([(ix, my + 27), (ix, idx_y - 54)], arrow="acc", stroke=ACC)
-    s.line([(bx0 + 12, idx_y), (ix + 32, idx_y)], arrow=True)                               # the index row goes in ...
+    s.line([(bx0 + 12, idx_y), (ix + 32, idx_y)], arrow="acc", stroke=ACC)                               # the index row goes in ...
     dec(s, ix, idx_y, "index")
     s.line([(ix, idx_y + 53), (ix, 510), (bx0 + 12, 510)], arrow=True)                     # ... and out come the ids to read
     s.text(ix + 40, 503, "rows to read", size=10, fill=DIM, anchor="start")

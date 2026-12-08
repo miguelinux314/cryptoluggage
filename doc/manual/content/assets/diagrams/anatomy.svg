@@ -46,49 +46,50 @@
 <rect x="514" y="486" width="336" height="368" rx="8" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>
 <text x="528" y="506" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="14.4" fill="#e6e6e6" text-anchor="start" font-weight="700">id …</text>
 <text x="614" y="506" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.6" fill="#e6e6e6" text-anchor="start" font-weight="700">data chunks</text>
+<text x="614" y="521" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">secrets · files · decoys, all alike</text>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Decoy (id d90f…42)&#10;Looks exactly like a real row, but holds nothing:&#10;nothing in the index refers to it.</title>
-<rect x="524" y="514" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 529)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="536" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id d90f…42</text>
-<text x="686" y="536" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
+<rect x="524" y="528" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 543)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="550" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id d90f…42</text>
+<text x="686" y="550" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Decoy (id a8d4…63)&#10;Looks exactly like a real row, but holds nothing:&#10;nothing in the index refers to it.</title>
-<rect x="524" y="558" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 573)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="580" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id a8d4…63</text>
-<text x="686" y="580" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
+<rect x="524" y="572" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 587)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="594" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id a8d4…63</text>
+<text x="686" y="594" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Chunk holding a secret (id 3e77…b0)&#10;Encrypted with the master key and bound to its own id.</title>
-<rect x="524" y="602" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 617)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="624" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 3e77…b0</text>
-<text x="686" y="624" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">e8 24 5b 90 d3 7f 0a</text>
+<rect x="524" y="616" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 631)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="638" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 3e77…b0</text>
+<text x="686" y="638" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">e8 24 5b 90 d3 7f 0a</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Chunk of a file (id 7c3a…e1)&#10;Encrypted with the master key and bound to its own id.&#10;Several rows together make one document.</title>
-<rect x="524" y="646" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 661)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="668" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 7c3a…e1</text>
-<text x="686" y="668" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">4a e9 07 c2 91 3d b6</text>
+<rect x="524" y="660" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 675)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="682" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 7c3a…e1</text>
+<text x="686" y="682" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">4a e9 07 c2 91 3d b6</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Decoy (id f21c…07)&#10;Looks exactly like a real row, but holds nothing:&#10;nothing in the index refers to it.</title>
-<rect x="524" y="690" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 705)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="712" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id f21c…07</text>
-<text x="686" y="712" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
+<rect x="524" y="704" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 719)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="726" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id f21c…07</text>
+<text x="686" y="726" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">decoy</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Chunk of a file (id 05be…9a)&#10;Encrypted with the master key and bound to its own id.&#10;Several rows together make one document.</title>
-<rect x="524" y="734" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 749)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="756" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 05be…9a</text>
-<text x="686" y="756" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">77 03 ae f4 1b 9d 62</text>
+<rect x="524" y="748" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 763)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="770" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id 05be…9a</text>
+<text x="686" y="770" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">77 03 ae f4 1b 9d 62</text>
 </a>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Chunk of a file (id c609…1d)&#10;Encrypted with the master key and bound to its own id.&#10;Several rows together make one document.</title>
-<rect x="524" y="778" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
-<g transform="translate(542 793)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
-<text x="560" y="800" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id c609…1d</text>
-<text x="686" y="800" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">39 a6 f1 0e 8c 52 d7</text>
+<rect x="524" y="792" width="316" height="36" rx="7" fill="#2a1a10" stroke="#a2501f" stroke-width="1.4" stroke-dasharray="3 3"/>
+<g transform="translate(542 807)" fill="none" stroke="#9a9a9a" stroke-width="2" stroke-linecap="round"><rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>
+<text x="560" y="814" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="700">id c609…1d</text>
+<text x="686" y="814" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="11.9" fill="#7a6a5a" text-anchor="start" font-weight="400">39 a6 f1 0e 8c 52 d7</text>
 </a>
-<text x="682.0" y="840" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">⋮</text>
+<text x="682.0" y="846" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">⋮</text>
 <path d="M884 58 C893 58 893 58 893 68 V195.0 C893 202.0 893 205.0 902 205.0 C893 205.0 893 208.0 893 215.0 V342 C893 352 893 352 884 352" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>
 <a href="@@security/keyslots.md@@" class="cl-dlink"><title>Keyslots</title>
 <text x="924" y="160.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">① Keyslots</text>
@@ -218,46 +219,46 @@ The luggage holds one keyslot for each way you set up.</title>
 </a>
 <path d="M397.0 501 L397.0 510 L514 510" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <text x="437.0" y="503" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#9a9a9a" text-anchor="start" font-weight="400">rows to read</text>
-<path d="M524 664 L472 664" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M524 752 L472 752" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M524 796 L472 796" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M472 664 L472 796" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M472 752 L429.0 752" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M524 620 L429.0 620" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M524 678 L472 678" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M524 766 L472 766" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M524 810 L472 810" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M472 678 L472 810" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M472 766 L429.0 766" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M524 634 L429.0 634" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
-<rect x="366.0" y="568.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
-<text transform="translate(387.0 620) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
-<text transform="translate(403.0 620) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
-<text transform="translate(419.0 620) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
+<rect x="366.0" y="582.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
+<text transform="translate(387.0 634) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
+<text transform="translate(403.0 634) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
+<text transform="translate(419.0 634) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
-<rect x="366.0" y="700.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
-<text transform="translate(387.0 752) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
-<text transform="translate(403.0 752) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
-<text transform="translate(419.0 752) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
+<rect x="366.0" y="714.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
+<text transform="translate(387.0 766) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">decrypt</text>
+<text transform="translate(403.0 766) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
+<text transform="translate(419.0 766) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
-<path d="M370.0 328 L341.0 328 L341.0 718" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/>
-<path d="M341.0 586 L365.0 586" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
-<path d="M341.0 718 L365.0 718" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
+<path d="M370.0 328 L341.0 328 L341.0 732" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/>
+<path d="M341.0 600 L365.0 600" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
+<path d="M341.0 732 L365.0 732" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
 <g><title>Decrypted in memory only: nothing here is written to disk
 unless you extract it yourself.</title>
-<rect x="-10" y="554" width="240" height="260" rx="12" fill="none" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="7 5"/>
-<text x="4" y="576" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">RAM</text>
-<text x="48" y="576" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="start" font-weight="400">never written to disk</text>
+<rect x="-10" y="568" width="240" height="260" rx="12" fill="none" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="4" y="590" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">RAM</text>
+<text x="48" y="590" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="start" font-weight="400">never written to disk</text>
 </g>
-<path d="M365.0 620 L210 620" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M365.0 752 L130 752" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M365.0 634 L210 634" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M365.0 766 L130 766" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@using/secrets.md@@" class="cl-dlink"><title>Secrets</title>
-<rect x="12" y="594" width="196" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
-<text x="24" y="616" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me@example.org</text>
-<text x="24" y="635" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="400">pass: correct-horse-1</text>
-<text x="110" y="664" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
+<rect x="12" y="608" width="196" height="52" rx="6" fill="none" stroke="#e6e6e6" stroke-width="1.8"/>
+<text x="24" y="630" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#e6e6e6" text-anchor="start" font-weight="400">user: me@example.org</text>
+<text x="24" y="649" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="400">pass: correct-horse-1</text>
+<text x="110" y="678" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">secret</text>
 </a>
 <a href="@@using/files.md@@" class="cl-dlink"><title>Files</title>
-<g transform="translate(110 752)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
-<text x="110" y="794" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">document</text>
+<g transform="translate(110 766)" fill="none" stroke="#e6e6e6" stroke-width="2" stroke-linejoin="round"><path d="M-15 -22 H5 L15 -12 V22 H-15 Z"/><path d="M5 -22 V-12 H15"/><path d="M-8 0 H8 M-8 8 H8 M-8 16 H2" stroke-linecap="round"/></g>
+<text x="110" y="808" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">document</text>
 </a>
-<path d="M90 752 L-30 752 L-30 249" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<path d="M12 620 L-30 620" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/></g>
+<path d="M90 766 L-30 766 L-30 249" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
+<path d="M12 634 L-30 634" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/></g>
 
 </svg>

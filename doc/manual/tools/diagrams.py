@@ -275,11 +275,12 @@ def anatomy() -> str:
     s.box(bx0 + 12, 486, bw - 24, 368, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 506, "id …", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 112, 506, "data chunks", size=12.5, anchor="start", weight=700)
+    s.text(bx0 + 112, 521, "secrets · files · decoys, all alike", size=10, fill=DIM, anchor="start")
     chunk = (("d90f…42", "b1 5c d8 20 e7 49 0f", ""), ("a8d4…63", "0d f7 93 4a 2b e1 ac", ""),
              ("3e77…b0", "e8 24 5b 90 d3 7f 0a", "secret"), ("7c3a…e1", "4a e9 07 c2 91 3d b6", "file"),
              ("f21c…07", "c2 6e 18 b9 4d a0 f3", ""), ("05be…9a", "77 03 ae f4 1b 9d 62", "file"),
              ("c609…1d", "39 a6 f1 0e 8c 52 d7", "file"))
-    cy = [532 + k * 44 for k in range(len(chunk))]
+    cy = [546 + k * 44 for k in range(len(chunk))]
     for (rid, data, kind), y in zip(chunk, cy):
         s.go("security/format.md", {"file": "Chunk of a file (id " + rid + ")\nEncrypted with the master key and bound to its own id.\nSeveral rows together make one document.",
                                     "secret": "Chunk holding a secret (id " + rid + ")\nEncrypted with the master key and bound to its own id.",
@@ -289,7 +290,7 @@ def anatomy() -> str:
         s.text(bx0 + 58, y + 4, "id " + rid, size=11, anchor="start", mono=True, weight=700)
         s.text(bx0 + 184, y + 4, data if kind else "decoy", size=9.5, fill="#7a6a5a", anchor="start", mono=True)
         s.end()
-    s.text(bx0 + bw / 2, 840, "⋮", size=16, fill=DIM)
+    s.text(bx0 + bw / 2, 846, "⋮", size=16, fill=DIM)
 
     # braces and descriptions
     groups = ((58, 352, "① Keyslots", "AES-256-GCM", "AE",

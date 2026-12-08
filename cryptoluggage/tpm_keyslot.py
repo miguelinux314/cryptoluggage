@@ -25,6 +25,7 @@ import time
 import portalocker
 
 from cryptoluggage import boot_media
+from cryptoluggage import hostos
 from cryptoluggage import luggage as _luggage_module
 from cryptoluggage.luggage import (
     KeyslotFactor, KeyslotError, LuggageAEAD, _local_state_dir, _write_local_state_atomic,
@@ -41,6 +42,14 @@ BIND_LEVELS = frozenset(_PCR_FOR_BIND)
 _HELLO_TIMEOUT_S = 10
 _SEAL_TIMEOUT_S = 45   # queue-wait + chain deadline (30s seal), per ROADMAP.md
 _UNSEAL_TIMEOUT_S = 35  # queue-wait + chain deadline (20s unseal)
+
+
+TPM_UNSUPPORTED_ON_WINDOWS = hostos.TPM_UNSUPPORTED_ON_WINDOWS
+
+
+def unsupported_platform_reason() -> "str | None":
+    """Why TPM keyslots cannot work on this operating system at all (Windows), or None where they can."""
+    return TPM_UNSUPPORTED_ON_WINDOWS if hostos.is_windows() else None
 
 
 class Tpm2BackendUnavailable(Exception):
@@ -228,7 +237,7 @@ class DaemonBackend(Tpm2Backend):
 
 
 def _socket_connectable(path: str) -> bool:
-    if not path or not os.path.exists(path):
+    if not path or not hasattr(socket, "AF_UNIX") or not os.path.exists(path):
         return False
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -249,6 +258,8 @@ def select_backend(socket_path: str = None) -> "Tpm2Backend | None":
       else direct device access -> DirectBackend;
       else None (unavailable).
     """
+    if unsupported_platform_reason() is not None:
+        return None
     if os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
         return None
     override = os.environ.get("CRYPTOLUGGAGE_TPM_BACKEND")
@@ -270,7 +281,7 @@ def select_backend(socket_path: str = None) -> "Tpm2Backend | None":
 
 def _runtime_dir_base(create: bool):
     base = os.environ.get("CRYPTOLUGGAGE_RUNTIME_DIR") or os.environ.get("XDG_RUNTIME_DIR")
-    if not base:
+    if not base and hasattr(os, "getuid"):
         candidate = f"/run/user/{os.getuid()}"
         if os.path.isdir(candidate):
             base = candidate
@@ -507,6 +518,8 @@ class Tpm2Factor(KeyslotFactor):
         if self._backend is None:
             self._backend = select_backend()
         if self._backend is None:
+            if unsupported_platform_reason() is not None:
+                raise Tpm2BackendUnavailable(unsupported_platform_reason())
             raise Tpm2BackendUnavailable(
                 "No TPM access route is available (no cryptoluggage-tpmd socket, no direct "
                 "/dev/tpmrm0 access, or CRYPTOLUGGAGE_NO_TPM is set).")
@@ -584,6 +597,8 @@ class Tpm2Factor(KeyslotFactor):
     @staticmethod
     def _unavailable_reason() -> str:
         """Why no backend exists, from what is observable: the device file's state."""
+        if unsupported_platform_reason() is not None:
+            return unsupported_platform_reason()
         if not os.path.exists("/dev/tpmrm0"):
             return "no TPM found (/dev/tpmrm0 is missing) and cryptoluggage-tpmd is not reachable"
         if not os.access("/dev/tpmrm0", os.R_OK | os.W_OK):

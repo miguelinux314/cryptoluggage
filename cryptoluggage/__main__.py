@@ -54,6 +54,7 @@ from packaging.version import parse as parse_version
 import cryptography
 import cryptoluggage
 from cryptoluggage import boot_media
+from cryptoluggage import hostos
 from cryptoluggage import autofire
 from cryptoluggage import model
 from cryptoluggage import cli_groups
@@ -271,7 +272,9 @@ def _system_info_rows(check_updates: bool = False) -> list:
     # fast and side-effect-free by default, matching every other System info row.
     from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend
     backend = select_backend()
-    if backend is None:
+    if backend is None and hostos.is_windows():
+        rows.append(("TPM support", "not available on Windows"))
+    elif backend is None:
         rows.append(("TPM support", "unavailable (see `cl tpm info`)"))
     elif isinstance(backend, DaemonBackend):
         rows.append(("TPM support", "available (cryptoluggage-tpmd)", _BOX_OK_STYLE))
@@ -1247,8 +1250,9 @@ def getpass_bytes(prompt: str = "Password: ") -> bytearray:
     drops the reference, the original characters stay in memory until (and even after) GC.
     See README's memory-hygiene notes for the limits of this.
 
-    POSIX only, and only when stdin is a real tty (uses termios to disable echo while reading
-    raw bytes from it). On a platform without termios (e.g. Windows), or when stdin is not a
+    POSIX, and only when stdin is a real tty (uses termios to disable echo while reading
+    raw bytes from it). On Windows, on a console, the keys are read one character at a time (msvcrt) and
+    encoded at once, which has the same guarantee. When stdin is not a
     tty (e.g. piped input, as the Docker-sandboxed legacy migration tool supports), falls back
     to getpass.getpass() and immediately copies its result into a bytearray - that fallback
     does NOT get the same guarantee, since the str getpass.getpass() returns already exists
@@ -1261,7 +1265,8 @@ def getpass_bytes(prompt: str = "Password: ") -> bytearray:
         return buf
 
     if termios is None:
-        return _fallback()
+        typed = hostos.read_secret_bytes(prompt, lambda text: (sys.stderr.write(text), sys.stderr.flush()))
+        return _fallback() if typed is None else typed
 
     fd = sys.stdin.fileno()
     try:
@@ -2703,6 +2708,9 @@ class Main:
         forced = parse_bool_flag(force)
         result = self.luggage.compact(force=forced)
         if not result["compacted"]:
+            if result.get("unsupported"):
+                print(result["unsupported"])
+                return
             if forced:      # compaction ran, and the rebuilt copy was not smaller: the file was kept
                 print(f"Nothing to compact: the file ({_format_size_human(result['size_before'])}) cannot be made "
                       f"smaller.")
@@ -3332,6 +3340,9 @@ class Main:
             return False
 
         backend = select_backend()
+        if backend is None and hostos.is_windows():
+            print(f"{hostos.TPM_UNSUPPORTED_ON_WINDOWS} No keyslot was enrolled.")
+            return False
         if backend is None:
             print("No TPM access route is available on this machine: neither "
                   "cryptoluggage-tpmd's socket nor direct /dev/tpmrm0 access. Run "
@@ -3900,7 +3911,9 @@ def _tpm_status_report() -> str:
     lines = []
     backend = select_backend()
     if backend is None:
-        if os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
+        if hostos.is_windows():
+            lines.append(f"TPM support: UNAVAILABLE - {hostos.TPM_UNSUPPORTED_ON_WINDOWS}")
+        elif os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
             lines.append("TPM support: disabled (CRYPTOLUGGAGE_NO_TPM=1).")
         elif os.path.exists(protocol.SOCKET_PATH):
             lines.append(
@@ -3952,6 +3965,9 @@ def _tpm_status_report() -> str:
 def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     """CLI-only (ROADMAP.md): installing a system service from inside an unlocked Luggage
     session is the wrong place for a consequential, privilege-escalating action."""
+    if hostos.is_windows():
+        print(hostos.TPM_UNSUPPORTED_ON_WINDOWS)
+        sys.exit(-1)
     if uninstall:
         _cli_tpm_uninstall(print_only=print_only)
         return
@@ -4028,6 +4044,9 @@ def _installer_unsupported_reason(device_group: str) -> "str | None":
 
 
 def _cli_tpm_uninstall(print_only: bool) -> None:
+    if hostos.is_windows():
+        print(hostos.TPM_UNSUPPORTED_ON_WINDOWS)
+        sys.exit(-1)
     from cryptoluggage.tpmd import units
     script = units.build_uninstall_script()
     if print_only:
@@ -5185,16 +5204,7 @@ def _open_luggage_resource(luggage_path):
 
 def _terminal_window_size():
     """(rows, columns, width_px, height_px) of the controlling terminal, or None if unknown."""
-    import fcntl, struct, termios
-    for fd in (1, 0, 2):
-        try:
-            rows, cols, x_pixels, y_pixels = struct.unpack(
-                "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
-        except (OSError, ImportError):
-            continue
-        if rows and cols:
-            return rows, cols, x_pixels, y_pixels
-    return None
+    return hostos.terminal_window_size()
 
 
 # The one-shot commands whose stdout is a document meant to be redirected or piped (`cl sign
@@ -5495,6 +5505,7 @@ def _run_help_or_exit(words, verbose: bool, via_help: bool = True) -> None:
 
 def __main__():
     global _BOX_PRELUDE
+    hostos.prepare_console()
     # A truncated --help (`--he`, `--hel`) is still a request for help: without this it fell through to
     # argparse's plain, unboxed usage text (argparse accepts unique abbreviations).
     argv = ["--help" if (a.startswith("--he") and "--help".startswith(a)) else a for a in sys.argv[1:]]

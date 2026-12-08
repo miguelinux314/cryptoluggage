@@ -27,7 +27,7 @@ def pytest_terminal_summary(terminalreporter):
     if refused:
         terminalreporter.section("THE REAL PER-USER FOLDER WAS REACHED FOR (refused): the run FAILS", sep="!", red=True)
         terminalreporter.write_line(refused)
-    if not (os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"):
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"):
         terminalreporter.section("reminders", sep="-", yellow=True)
         terminalreporter.write_line(
             "NOT RUN: real daemon install/uninstall/status tests (root only). Run them "

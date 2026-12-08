@@ -8,9 +8,10 @@ a prompt. (`cl create` makes the Luggage and exits; open it afterwards.) Every c
 $ cl open vault.lug
 Passphrase:
 ◐ Luggage ◑ secret ls
-[0] bank
-[1] github
-◐ Luggage ◑ scat github
+[0] bank/card
+[1] bank/checking
+[2] web/github
+◐ Luggage ◑ scat web/github
 ◐ Luggage ◑ quit
 ```
 

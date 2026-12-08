@@ -40,7 +40,11 @@ def main() -> int:
         or shutil.which("google-chrome")
     if not chromium or not shutil.which("node"):
         sys.exit("gui shots: needs chromium and node on PATH")
-    tmp = Path(tempfile.mkdtemp(prefix="cl-gui-shots-"))
+    # A short, fixed name: the pictures show the paths of the files (Dir and Files import), and a random temporary
+    # folder would be in every one of them.
+    tmp = Path("/tmp/cl-demo")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
     try:
         home = tmp / "home"
         docs = home / "Documents"
@@ -58,6 +62,15 @@ def main() -> int:
         (docs / "notes.txt").write_text("Meeting notes\n\n- renew the passport\n- back up luggage.lug\n")
         (docs / "report.txt").write_text("Release notes: version 2 is out.\n")
         shutil.copy(HERE.parents[1] / "content" / "assets" / "cryptoluggage.png", docs / "cryptoluggage.png")
+        # the manual's sample data (content/assets/examples): a csv of secrets, and a folder of files for "Dir"
+        shutil.copy(HERE.parents[1] / "content" / "assets" / "examples" / "secrets.csv", docs / "more-secrets.csv")
+        archive = docs / "archive"
+        for rel, text in (("contracts/lease.txt", "Lease: 12 months, renewable.\n"), ("contracts/insurance.txt", "Car insurance: policy 0042.\n"),
+                          ("keys/server.pem", "Server key (a placeholder, not a real key).\n")):
+            (archive / rel).parent.mkdir(parents=True, exist_ok=True)
+            (archive / rel).write_text(text)
+        (archive / "photos").mkdir()
+        shutil.copy(HERE.parents[1] / "content" / "assets" / "lock.png", archive / "photos" / "lock.png")
 
         import platform
         platform.node = socket.gethostname = lambda *a: FAKE_HOST
@@ -72,6 +85,8 @@ def main() -> int:
             picked = [str(docs / "notes.txt"), str(docs / "cryptoluggage.png")]
             if save_name:
                 return {"path": str(docs / save_name)}
+            if folder and title == "Folder to import":
+                return {"path": str(docs / "archive")}
             return {"paths": picked} if multiple else {"path": str(docs) if folder else picked[0]}
         web.choose_file = chooser
 

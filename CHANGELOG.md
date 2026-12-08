@@ -17,6 +17,10 @@
   as GitHub draws it in its own fonts); what you type in the examples has its own colour; the anatomy diagram has the
   decrypt blocks in one column, the master key above the index block, the unlocking options in a green dashed box, the chunks in their own block, and the secret and the document in a dashed RAM box; Signing, Keyslots, Maintenance and
   Utilities have a CLI/GUI switch with screenshots (verify, removing a keyslot, compacting, generating a password).
+- Manual: the Secrets and Files pages are one operation per section (add, import, group, search, show; add, look around, show, extract, move or delete),
+  each with its own CLI and GUI example, on sample luggages with a dozen invented secrets and a small tree of files (`doc/manual/content/assets/examples`).
+  The `/` in a secret name as the way to group them is documented. In the manual, runs of GUI pictures are carousels with their arrows beside the caption,
+  the used control is framed by a HUD-style box instead of an arrow, the CLI | GUI switch is in the title bar, and each view leaves out the other's parts.
 - `cl gui`: the **Copy user** and **Copy pass** buttons are one **Copy...** button that offers the lines of the secret (`user:`, `pass:`, ...), like **QR code...**.
 - `tools/release.sh` is now `tools/release.py` (the same steps and printed commands).
 

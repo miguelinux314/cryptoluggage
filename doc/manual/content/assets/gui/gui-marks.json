@@ -261,7 +261,7 @@
   }
  },
  "gui-secrets-import.png": {
-  "title": "Import secrets: the csv that Export writes",
+  "title": "Import secrets: a csv with the name and the text of each secret",
   "width": 1054,
   "height": 834,
   "press": {
@@ -277,7 +277,7 @@
   "height": 834,
   "press": {
    "x": 0.6644331119544592,
-   "y": 0.24985011990407674,
+   "y": 0.2701026678657074,
    "w": 0.3004625237191651,
    "h": 0.039568345323741004
   }
@@ -372,5 +372,40 @@
    "w": 0.6085151802656547,
    "h": 0.039568345323741004
   }
+ },
+ "gui-files-dir.png": {
+  "title": "Import a folder: it keeps its structure inside the luggage",
+  "width": 1054,
+  "height": 834,
+  "press": {
+   "x": 0.35638045540796964,
+   "y": 0.6047287170263789,
+   "w": 0.6085151802656547,
+   "h": 0.039568345323741004
+  }
+ },
+ "gui-files-search.png": {
+  "title": "Search by name: the folders that hold a match open",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-files-tree.png": {
+  "title": "The files are a tree of folders: click a folder to open it",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-secrets-search.png": {
+  "title": "Search by name: the tree opens on the matches",
+  "width": 1054,
+  "height": 834,
+  "press": null
+ },
+ "gui-secrets-tree.png": {
+  "title": "A / in a name makes a group: the secrets are a tree",
+  "width": 1054,
+  "height": 834,
+  "press": null
  }
 }

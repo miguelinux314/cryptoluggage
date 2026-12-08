@@ -68,6 +68,36 @@ module.exports = [
     await click('Hide QR');
   }],
 
+  // Many secrets at once, from the sample csv of the manual (assets/examples/secrets.csv): the import, then the tree made of the `/` in
+  // the names, then a search.
+  ['secrets-many', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
+    await ev(`${tab('Secrets')}.click(), 1`);
+    await sleep(400);
+    const addbar = `document.querySelector('.addbar')`;
+    await click('Import secrets', addbar);
+    await until(`document.querySelector('.secretspanel input')`, 'the import panel');
+    await type(`document.querySelector('.secretspanel input')`, '~/Documents/more-secrets.csv');
+    await sleep(400);
+    await shot('gui-secrets-import.png', { title: 'Import secrets: a csv with the name and the text of each secret', press: button('Import', `document.querySelector('.secretspanel')`) });
+    await click('Import', `document.querySelector('.secretspanel')`);
+    await until(`/Imported \\d+ secret/.test(document.body.innerText)`, 'the import');
+    await sleep(400);
+    await click('Close');
+    const search = `[...document.querySelectorAll('input')].find((i) => i.offsetParent && i.type === 'text')`;
+    await type(search, '');
+    await sleep(400);
+    for (const group of ['web', 'forum', 'bank', 'wifi']) {
+      await ev(`${item(group)}.click(), 1`);
+      await sleep(250);
+    }
+    await shot('gui-secrets-tree.png', { title: 'A / in a name makes a group: the secrets are a tree' });
+    await type(search, 'git');
+    await sleep(500);
+    await shot('gui-secrets-search.png', { title: 'Search by name: the tree opens on the matches' });
+    await type(search, '');
+    await sleep(300);
+  }],
+
   ['secrets-csv', async ({ click, type, enter, until, ev, sleep, shot, button, tab, item, dump }) => {
     await ev(`${tab('Secrets')}.click(), 1`);
     await sleep(400);
@@ -83,13 +113,12 @@ module.exports = [
     await until(`document.querySelector('.secretspanel input')`, 'the import panel');
     await type(`document.querySelector('.secretspanel input')`, '~/Documents/secrets.csv');
     await sleep(400);
-    await shot('gui-secrets-import.png', { title: 'Import secrets: the csv that Export writes', press: button('Import', `document.querySelector('.secretspanel')`) });
     await click('Import', `document.querySelector('.secretspanel')`);
     await until(button('Overwrite and import'), 'the overwrite question');
     await sleep(400);
     await shot('gui-secrets-overwrite.png', { title: 'Secrets that already exist are only overwritten if you say so', press: button('Overwrite and import') });
     await click('Overwrite and import');
-    await until(`/Imported 1 secret/.test(document.body.innerText)`, 'the import');
+    await until(`/Imported \\d+ secret/.test(document.body.innerText)`, 'the import');
     await sleep(400);
     await click('Close');
   }],
@@ -130,6 +159,24 @@ module.exports = [
     await click('Import');
     await until(item('cryptoluggage.png'), 'the imported picture', 60000);
     await sleep(500);
+    await click('Dir', addbar);
+    await until(`document.querySelector('.importlist')`, 'the folder import panel');
+    await sleep(500);
+    await shot('gui-files-dir.png', { title: 'Import a folder: it keeps its structure inside the luggage', press: button('Import') });
+    await click('Import');
+    await until(item('archive'), 'the imported folder', 60000);
+    await sleep(500);
+    for (const folder of ['archive', 'contracts', 'photos']) {
+      await ev(`${item(folder)}.click(), 1`);
+      await sleep(300);
+    }
+    await shot('gui-files-tree.png', { title: 'The files are a tree of folders: click a folder to open it' });
+    const filesearch = `[...document.querySelectorAll('input')].find((i) => i.offsetParent && i.type === 'text')`;
+    await type(filesearch, 'lease');
+    await sleep(500);
+    await shot('gui-files-search.png', { title: 'Search by name: the folders that hold a match open' });
+    await type(filesearch, '');
+    await sleep(400);
     await ev(`${item('cryptoluggage.png')}.click(), 1`);
     await click('Display');
     await until(`document.querySelector('.previewbox img') && document.querySelector('.previewbox img').complete`, 'the picture');

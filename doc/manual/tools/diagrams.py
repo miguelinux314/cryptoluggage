@@ -274,7 +274,7 @@ def anatomy() -> str:
     # ④ the chunks: one block inside the file, with rows that all look alike
     s.box(bx0 + 12, 486, bw - 24, 368, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 506, "id …", size=11.5, anchor="start", mono=True, weight=700)
-    s.text(bx0 + 112, 506, "chunks", size=12.5, anchor="start", weight=700)
+    s.text(bx0 + 112, 506, "data chunks", size=12.5, anchor="start", weight=700)
     chunk = (("d90f…42", "b1 5c d8 20 e7 49 0f", ""), ("a8d4…63", "0d f7 93 4a 2b e1 ac", ""),
              ("3e77…b0", "e8 24 5b 90 d3 7f 0a", "secret"), ("7c3a…e1", "4a e9 07 c2 91 3d b6", "file"),
              ("f21c…07", "c2 6e 18 b9 4d a0 f3", ""), ("05be…9a", "77 03 ae f4 1b 9d 62", "file"),

@@ -139,26 +139,25 @@ The luggage holds one keyslot for each way you set up.</title>
 <text x="-52" y="83" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#7ad39a" text-anchor="start" font-weight="700">unlocking options</text>
 </g>
 <a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM</title>
-<rect x="40" y="197" width="40" height="40" rx="4" fill="none" stroke="#7ad39a" stroke-width="2"/>
-<path d="M48 197 v-7 M48 237 v7 M40 205 h-7 M80 205 h7" stroke="#7ad39a" stroke-width="2"/>
-<path d="M60 197 v-7 M60 237 v7 M40 217 h-7 M80 217 h7" stroke="#7ad39a" stroke-width="2"/>
-<path d="M72 197 v-7 M72 237 v7 M40 229 h-7 M80 229 h7" stroke="#7ad39a" stroke-width="2"/>
-<text x="60" y="221" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#7ad39a" text-anchor="middle" font-weight="700">TPM</text>
-<circle cx="46" cy="203" r="2" fill="#7ad39a"/>
-<text x="60" y="263" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">this machine</text>
+<rect x="40" y="289" width="40" height="40" rx="4" fill="none" stroke="#7ad39a" stroke-width="2"/>
+<path d="M48 289 v-7 M48 329 v7 M40 297 h-7 M80 297 h7" stroke="#7ad39a" stroke-width="2"/>
+<path d="M60 289 v-7 M60 329 v7 M40 309 h-7 M80 309 h7" stroke="#7ad39a" stroke-width="2"/>
+<path d="M72 289 v-7 M72 329 v7 M40 321 h-7 M80 321 h7" stroke="#7ad39a" stroke-width="2"/>
+<text x="60" y="313" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#7ad39a" text-anchor="middle" font-weight="700">TPM</text>
+<circle cx="46" cy="295" r="2" fill="#7ad39a"/>
+<text x="60" y="355" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">this machine</text>
 </a>
 <a href="@@using/passphrase.md@@" class="cl-dlink"><title>Passphrase</title>
 <circle cx="-30" cy="203" r="11" fill="none" stroke="#7ad39a" stroke-width="2"/><path d="M-52 243 C-52 221 -8 221 -8 243 Z" fill="none" stroke="#7ad39a" stroke-width="2" stroke-linejoin="round"/>
 <text x="-30" y="171" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">you</text>
 </a>
-<path d="M-6 217 L8 217" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round"/>
-<path d="M8 125 L8 309" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M-6 217 L30 217" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-grn-anatomy)"/>
+<path d="M8 125 L8 217" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M8 125 L138 125" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-grn-anatomy)"/>
 <text x="54" y="111" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">passphrase</text>
-<path d="M8 309 L30 309" fill="none" stroke="#4f9a6c" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-grn-anatomy)"/>
 <a href="@@using/fido2.md@@" class="cl-dlink"><title>Hardware key (FIDO2)</title>
-<rect x="48" y="279" width="24" height="16" rx="2" fill="none" stroke="#7ad39a" stroke-width="2"/><rect x="44" y="295" width="32" height="44" rx="8" fill="none" stroke="#7ad39a" stroke-width="2"/><circle cx="60" cy="319" r="8" fill="none" stroke="#7ad39a" stroke-width="2"/>
-<text x="60" y="355" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>
+<rect x="48" y="187" width="24" height="16" rx="2" fill="none" stroke="#7ad39a" stroke-width="2"/><rect x="44" y="203" width="32" height="44" rx="8" fill="none" stroke="#7ad39a" stroke-width="2"/><circle cx="60" cy="227" r="8" fill="none" stroke="#7ad39a" stroke-width="2"/>
+<text x="60" y="263" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="middle" font-weight="400">security key</text>
 </a>
 <path d="M100 125 L308 125" fill="none" stroke="#7ad39a" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M522 125 L486 125" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round"/>
@@ -177,19 +176,19 @@ The luggage holds one keyslot for each way you set up.</title>
 <text x="180.0" y="130" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">Argon2id</text>
 </a>
 <a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM 2.0 unseal: the chip hands the key out only on this machine&#10;(and, if you choose, only in this boot state).&#10;A copy of the file on another computer cannot use this keyslot.</title>
-<rect x="123.0" y="205" width="134" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
-<text x="190.0" y="222" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">TPM 2.0 unseal</text>
+<rect x="123.0" y="297" width="134" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
+<text x="190.0" y="314" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">TPM 2.0 unseal</text>
 </a>
-<rect x="112" y="265" width="193" height="88" rx="10" fill="#0c0c0c" stroke="#4f9a6c" stroke-width="1.4"/>
+<rect x="112" y="173" width="193" height="88" rx="10" fill="#0c0c0c" stroke="#4f9a6c" stroke-width="1.4"/>
 <a href="@@security/keyslots.md#the-fido2-slot@@" class="cl-dlink"><title>FIDO2 hmac-secret: the security key computes a secret that never leaves it,&#10;and only after a touch (and the PIN, if set).&#10;Stealing the file gives nothing; stealing the key alone still needs the PIN.</title>
-<rect x="128.0" y="273" width="160" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
-<text x="208.0" y="290" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">FIDO2 hmac-secret</text>
+<rect x="128.0" y="181" width="160" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
+<text x="208.0" y="198" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">FIDO2 hmac-secret</text>
 </a>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>HKDF-SHA256: derives the signing identity from the master key with a fixed label.&#10;The key that signs is never the key that decrypts.&#10;SHA-256 keeps about 128 bits of strength even against a quantum computer.</title>
-<rect x="154.0" y="321" width="108" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
-<text x="208.0" y="338" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">HKDF-SHA256</text>
+<rect x="154.0" y="229" width="108" height="24" rx="12" fill="#0c0c0c" stroke="#7ad39a" stroke-width="1.8"/>
+<text x="208.0" y="246" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14.4" fill="#7ad39a" text-anchor="middle" font-weight="700">HKDF-SHA256</text>
 </a>
-<path d="M208 298 L208 319" fill="none" stroke="#7ad39a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-grn-anatomy)"/>
+<path d="M208 206 L208 227" fill="none" stroke="#7ad39a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-grn-anatomy)"/>
 <path d="M342 217 L316 128" fill="none" stroke="#ff5500" stroke-width="3" stroke-linejoin="round"/>
 <circle cx="342" cy="217" r="4.5" fill="#ff5500"/>
 <path d="M452 217 L478 128" fill="none" stroke="#ff5500" stroke-width="3" stroke-linejoin="round"/>

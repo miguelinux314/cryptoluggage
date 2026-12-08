@@ -320,17 +320,16 @@ def anatomy() -> str:
     s.box(-64, ys[0] - 64, sx + 12 + 64, ys[2] + 66 - (ys[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
     s.text(-52, ys[0] - 42, "unlocking options", size=13, fill=GRN, anchor="start", weight=700)
     s.add('</g>')
-    s.go("using/tpm.md", "TPM"); s.tpm(60, ys[1], GRN); s.text(60, ys[1] + 46, "this machine", size=12, fill=DIM); s.end()
+    s.go("using/tpm.md", "TPM"); s.tpm(60, ys[2], GRN); s.text(60, ys[2] + 46, "this machine", size=12, fill=DIM); s.end()
     # you: the one human, with the two things you give (passphrase, key touch and PIN); the TPM needs nothing from you
     s.go("using/passphrase.md", "Passphrase")
     s.human(xh, ys[1], GRN); s.text(xh, ys[1] - 46, "you", size=12, fill=DIM)
     s.end()
-    s.line([(xh + 24, ys[1]), (8, ys[1])], stroke=GRN_DIM)
-    s.line([(8, ys[0]), (8, ys[2])], stroke=GRN_DIM)
+    s.line([(xh + 24, ys[1]), (30, ys[1])], arrow="grn", stroke=GRN_DIM)                   # into the security key
+    s.line([(8, ys[0]), (8, ys[1])], stroke=GRN_DIM)
     s.line([(8, ys[0]), (138, ys[0])], arrow="grn", stroke=GRN_DIM)                       # into the Argon2id pill
     s.text(54, ys[0] - 14, "passphrase", size=12, fill=DIM)
-    s.line([(8, ys[2]), (30, ys[2])], arrow="grn", stroke=GRN_DIM)
-    s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[2], GRN); s.text(60, ys[2] + 46, "security key", size=12, fill=DIM); s.end()
+    s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[1], GRN); s.text(60, ys[1] + 46, "security key", size=12, fill=DIM); s.end()
     # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
     px, hx, hw = sx + 30, sx + 54, 62                  # the lever pivot, the hub
     rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
@@ -340,10 +339,10 @@ def anatomy() -> str:
         s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         s.add(f'<circle cx="{sx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{GRN}" stroke-width="2"/>')
         s.add(f'<circle cx="{rc}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{ACC}" stroke-width="2"/>')
-    pillc(s, 180, ys[0], "A2", GRN); pillc(s, 190, ys[1], "TP", GRN)
-    s.box(112, ys[2] - 44, 193, 88, stroke=GRN_DIM, fill="#0c0c0c", r=10, width=1.4)      # FIDO2 and HKDF in one block
-    pillc(s, 208, ys[2] - 24, "HM", GRN); pillc(s, 208, ys[2] + 24, "HK", GRN)
-    s.line([(208, ys[2] - 11), (208, ys[2] + 10)], arrow="grn", stroke=GRN)                # FIDO2's secret goes through HKDF
+    pillc(s, 180, ys[0], "A2", GRN); pillc(s, 190, ys[2], "TP", GRN)
+    s.box(112, ys[1] - 44, 193, 88, stroke=GRN_DIM, fill="#0c0c0c", r=10, width=1.4)      # FIDO2 and HKDF in one block
+    pillc(s, 208, ys[1] - 24, "HM", GRN); pillc(s, 208, ys[1] + 24, "HK", GRN)
+    s.line([(208, ys[1] - 11), (208, ys[1] + 10)], arrow="grn", stroke=GRN)                # FIDO2's secret goes through HKDF
     for pivot, contact in ((px, sx + 4), (rp, rc - 4)):
         s.line([(pivot, ys[1]), (contact, ys[0] + 3)], stroke=ACC, width=3)
         s.add(f'<circle cx="{pivot}" cy="{ys[1]}" r="4.5" fill="{ACC}"/>')

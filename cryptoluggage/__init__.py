@@ -5,6 +5,7 @@ from .luggage import LuggageInUseError
 from .luggage import BadPasswordOrCorruptedException
 from .luggage import BadPathException
 from .luggage import InvalidLuggageParamsError
+from .luggage import LowMemoryKdfWarning
 from .luggage import LuggageIntegrityError
 from .luggage import PossibleRollbackDetected
 from .luggage import KeyslotError

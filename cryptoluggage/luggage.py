@@ -430,6 +430,11 @@ class InvalidLuggageParamsError(Exception):
     pass
 
 
+class LowMemoryKdfWarning(UserWarning):
+    """Issued when a Luggage is created with the low-memory Argon2id preset (create_new(low_memory=True)): the file then
+    costs an attacker far less memory per passphrase guess than a default one, so its passphrase has to be stronger."""
+
+
 class LuggageInUseError(Exception):
     """A luggage is being accessed, but it is already being
     open by another instance.
@@ -1077,6 +1082,11 @@ class LuggageParams:
     default_argon2_memory_cost_kib = 2 * 1024 * 1024  # 2 GiB
     default_argon2_time_cost = 1
     default_argon2_parallelism = 4
+    # The low-memory preset, for devices that cannot spare the default 2 GiB (create_new(low_memory=True),
+    # `cl create --low-memory`): RFC 9106 section 4's second recommended Argon2id option, 64 MiB and 3 passes. It costs an
+    # attacker about 11 times less per guess than the default (2 GiB x 1 pass), so it is never the default.
+    low_memory_argon2_memory_cost_kib = 64 * 1024
+    low_memory_argon2_time_cost = 3
     min_argon2_memory_cost_kib = 8 * 1024  # 8 MiB: RFC 9106's stated absolute minimum
     max_argon2_memory_cost_kib = 8 * 1024 * 1024  # 8 GiB: generous ceiling, bounds DoS on open
     min_argon2_time_cost = 1
@@ -1216,6 +1226,13 @@ class LuggageParams:
                 raise InvalidLuggageParamsError(
                     f"generation must be a non-negative int, got {generation!r}.")
         self.generation = generation
+
+    @property
+    def is_low_memory(self) -> bool:
+        """True iff these are the low-memory preset's Argon2id settings (LuggageParams.low_memory_argon2_*)."""
+        return (self.kdf == "argon2id"
+                and self.argon2_memory_cost_kib == self.low_memory_argon2_memory_cost_kib
+                and self.argon2_time_cost == self.low_memory_argon2_time_cost)
 
     @property
     def luggage_id_is_identity_key(self) -> bool:
@@ -5334,8 +5351,12 @@ class Luggage:
     @classmethod
     def create_new(cls, path, passphrase: "Passphrase", format_version: int = None, kdf: str = None,
                    argon2_memory_cost_kib: int = None, argon2_time_cost: int = None,
-                   argon2_parallelism: int = None) -> "Luggage":
+                   argon2_parallelism: int = None, low_memory: bool = False) -> "Luggage":
         """Create a new Luggage (encrypted DB) at target_path for the given master password.
+        :param low_memory: for a device that cannot spare the default 2 GiB of RAM: use the Argon2id low-memory preset
+          (LuggageParams.low_memory_argon2_memory_cost_kib / _time_cost: 64 MiB and 3 passes, RFC 9106's second
+          recommended option). It costs an attacker about 11 times less per passphrase guess, so a LowMemoryKdfWarning is
+          issued and the passphrase should be longer. Cannot be combined with explicit argon2_* values.
         :param format_version: on-disk format to create. Defaults to
           LuggageParams.current_format_version - the strongest format this cryptoluggage
           version supports (AES-256-GCM + authenticated manifest + envelope encryption, see
@@ -5378,6 +5399,19 @@ class Luggage:
                 "argon2_parallelism values sized to it instead. An existing pbkdf2 Luggage can "
                 "still be opened, re-keyed, or format-upgraded without restriction - only "
                 "CREATING a brand-new pbkdf2 Luggage is refused.")
+        if low_memory:
+            if argon2_memory_cost_kib is not None or argon2_time_cost is not None:
+                raise InvalidLuggageParamsError(
+                    "low_memory=True sets the Argon2id memory and time cost itself: do not also pass "
+                    "argon2_memory_cost_kib or argon2_time_cost.")
+            argon2_memory_cost_kib = LuggageParams.low_memory_argon2_memory_cost_kib
+            argon2_time_cost = LuggageParams.low_memory_argon2_time_cost
+            warnings.warn(
+                f"Low-memory luggage: Argon2id will use {argon2_memory_cost_kib // 1024} MiB and {argon2_time_cost} passes "
+                f"instead of {LuggageParams.default_argon2_memory_cost_kib // 1024} MiB and "
+                f"{LuggageParams.default_argon2_time_cost}, which makes each passphrase guess about 11 times cheaper for "
+                f"anyone holding the file. Use it only on a device that cannot spare the memory, with a longer passphrase "
+                f"or a FIDO2 / TPM key.", LowMemoryKdfWarning, stacklevel=2)
         return cls._create_new_impl(path, passphrase, format_version, kdf,
                                     argon2_memory_cost_kib, argon2_time_cost, argon2_parallelism)
 
@@ -6215,7 +6249,14 @@ class Luggage:
             # docstring); kdf/argon2_* are deliberately left unset so LuggageParams.__init__
             # resolves them to default_kdf/its own argon2 defaults - the library's current
             # strongest - rather than preserving whatever this Luggage used before.
-            params = LuggageParams(format_version=self.params.format_version)
+            # The one exception: a low-memory luggage stays low-memory. Raising it to 2 GiB would make the file
+            # unopenable on the very device it was made for.
+            if self.params.is_low_memory:
+                params = LuggageParams(format_version=self.params.format_version,
+                                       argon2_memory_cost_kib=LuggageParams.low_memory_argon2_memory_cost_kib,
+                                       argon2_time_cost=LuggageParams.low_memory_argon2_time_cost)
+            else:
+                params = LuggageParams(format_version=self.params.format_version)
         elif params.format_version != self.params.format_version:
             raise InvalidLuggageParamsError(
                 "change_passphrase cannot change format_version (migrating between formats "

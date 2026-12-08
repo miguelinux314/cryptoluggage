@@ -49,6 +49,9 @@ passphrase.
 
 The KDF only matters for passphrase-type slots. The defaults are deliberately generous because cryptoluggage is a
 single local tool with no server-side concurrency budget, and secrets are meant to last. They are **not tuned for
-constrained devices**: on a Raspberry Pi or phone pass explicit `argon2_memory_cost_kib` / `argon2_time_cost` /
-`argon2_parallelism` sized to the device.
+constrained devices**. For a device that cannot spare 2 GiB there is the **low-memory** option (`cl create --low-memory`,
+`Luggage.create_new(..., low_memory=True)`): 64 MiB and 3 passes, RFC 9106's second recommendation. It makes every guess
+about 11 times cheaper for an attacker, so it warns when used and is never the default; see
+[Devices with little RAM](../using/passphrase.md#devices-with-little-ram). Other sizes can be passed explicitly as
+`argon2_memory_cost_kib` / `argon2_time_cost` / `argon2_parallelism`.
 

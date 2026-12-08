@@ -46,6 +46,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import warnings
 
 from packaging.version import InvalidVersion
 from packaging.version import parse as parse_version
@@ -1091,7 +1092,10 @@ def print_luggage_info(info: dict = None, as_json: bool = False,
             _default_kdf = (info["kdf"] == "argon2id" and info.get("argon2_memory_cost_kib") == 2097152
                             and info.get("argon2_time_cost") == 1 and info.get("argon2_parallelism") == 4)
             if not _default_kdf:
-                rows.append(("KDF", info["kdf"]))
+                _low_memory = (info["kdf"] == "argon2id"
+                               and info.get("argon2_memory_cost_kib") == LuggageParams.low_memory_argon2_memory_cost_kib
+                               and info.get("argon2_time_cost") == LuggageParams.low_memory_argon2_time_cost)
+                rows.append(("KDF", info["kdf"] + (" (low-memory)" if _low_memory else "")))
                 if info["kdf"] == "argon2id":
                     rows.append(("  Argon2id memory cost", f"{info['argon2_memory_cost_kib']} KiB"))
                     rows.append(("  Argon2id time cost", str(info["argon2_time_cost"])))
@@ -1469,7 +1473,23 @@ def passphrase_bits(passphrase) -> float:
     return len(text) * math.log2(max(charset, 1))
 
 
-def print_strength_bar(passphrase) -> float:
+def print_low_memory_warning() -> None:
+    """The warning printed when a luggage is created with --low-memory, before the passphrase is asked for."""
+    memory_mib = LuggageParams.low_memory_argon2_memory_cost_kib // 1024
+    default_mib = LuggageParams.default_argon2_memory_cost_kib // 1024
+    print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
+        (_BOX_WARN_STYLE, "⚠ Low-memory luggage. "),
+        (_BOX_LABEL_STYLE,
+         f"Argon2id will use {memory_mib} MiB and {LuggageParams.low_memory_argon2_time_cost} passes instead of "
+         f"{default_mib} MiB and {LuggageParams.default_argon2_time_cost}: anyone who gets the file can try about 11 "
+         f"times more passphrases in the same time. Use it only if this device cannot spare 2 GiB of RAM, and "
+         f"choose a longer passphrase (the bar below counts the lower cost), or create the luggage with "
+         f"--tpm-machine / --tpm-os / --fido2-nopin / --fido2-pin, which have no passphrase to guess."),
+    ]), file=sys.stdout)
+    print()
+
+
+def print_strength_bar(passphrase, guesses_per_second: float = None) -> float:
     """Print a 16-column bar that fills with the passphrase's estimated strength (see
     passphrase_bits), colored red/amber/green, next to the bit estimate itself - in place of a
     long warning sentence. :return: the bit estimate, for a caller that wants to act on it."""
@@ -1480,7 +1500,7 @@ def print_strength_bar(passphrase) -> float:
             _BOX_WARN_STYLE if bits < 60 else _BOX_OK_STYLE)
     bar = "█" * filled + "░" * (_STRENGTH_BAR_WIDTH - filled)
     label = ("(empty)" if not passphrase else
-            f"~{bits:.0f} bits (est. {_format_crack_time(bits)} to crack)")
+            f"~{bits:.0f} bits (est. {_format_crack_time(bits, guesses_per_second)} to crack)")
     print_formatted_text(prompt_toolkit.formatted_text.FormattedText([
         (style, bar), ("", f"  {label}"),
     ]), file=sys.stdout)
@@ -5330,6 +5350,10 @@ def _build_invocation_parser():
     hardware_only.add_argument(
         "--tpm-os", action="store_true", default=False, dest="tpm_os",
         help="No passphrase: this machine's TPM, bound to boot chain.")
+    create_parser.add_argument(
+        "--low-memory", action="store_true", default=False, dest="low_memory",
+        help="For a device with little RAM: Argon2id with 64 MiB and 3 passes instead of 2 GiB and 1. A warning is "
+             "printed: every passphrase guess is about 11 times cheaper for whoever gets the file, so use a longer one.")
     info_parser = invocation_subparsers.add_parser(
         "info",
         description="Show information about a Luggage (or this machine) without opening it.")
@@ -5607,6 +5631,10 @@ def __main__():
         if options.fido2_removed:
             print(_FIDO2_REMOVED_MESSAGE)
             sys.exit(-1)
+        if options.low_memory and (options.fido2_nopin or options.fido2_pin or options.tpm_machine or options.tpm_os):
+            print("--low-memory only applies to a passphrase (it lowers the memory Argon2id needs): a luggage "
+                  "protected by a FIDO2 key or the TPM alone has no passphrase to make cheaper.")
+            sys.exit(-1)
         hardware_keyslot, hardware_mode = (
             ("fido", "nopin") if options.fido2_nopin else
             ("fido", "pin") if options.fido2_pin else
@@ -5620,8 +5648,12 @@ def __main__():
             passphrase = confirmed_passphrase = bytearray()
             luggage = _create_hardware_only_luggage(create_path, hardware_keyslot, hardware_mode, False)
         else:
+            if options.low_memory:
+                print_low_memory_warning()
             passphrase = getpass_bytes("Passphrase: ")
-            print_strength_bar(passphrase)
+            print_strength_bar(passphrase, _slot_guesses_per_second({
+                "kdf": "argon2id", "argon2_memory_cost_kib": LuggageParams.low_memory_argon2_memory_cost_kib,
+                "argon2_time_cost": LuggageParams.low_memory_argon2_time_cost}) if options.low_memory else None)
             confirmed_passphrase = getpass_bytes("Confirm passphrase: ")
         try:
             if hardware_keyslot is not None:
@@ -5632,8 +5664,10 @@ def __main__():
                     # format_version 2 - see ROADMAP.md): create_new()'s own default
                     # (LuggageParams.current_format_version, 2) is the only thing `cl create`
                     # can produce.
-                    luggage = cryptoluggage.Luggage.create_new(
-                        path=create_path, passphrase=passphrase)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", cryptoluggage.LowMemoryKdfWarning)      # printed above, in full
+                        luggage = cryptoluggage.Luggage.create_new(
+                            path=create_path, passphrase=passphrase, low_memory=options.low_memory)
                 except FileExistsError as ex:
                     # Still possible (TOCTOU): something created the file between the check
                     # above and this call. Same message either way.

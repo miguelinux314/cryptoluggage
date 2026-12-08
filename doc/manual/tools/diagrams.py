@@ -248,7 +248,7 @@ def anatomy() -> str:
     # ① row 0: the keyslots, inside the file
     s.box(bx0 + 12, 58, bw - 24, 294, stroke="#8a8a8a", r=8, width=1.6)
     s.text(bx0 + 26, 78, "id 0", size=11.5, anchor="start", mono=True, weight=700)
-    s.text(bx0 + 100, 78, "keyslots: one per way in", size=12.5, anchor="start", weight=700)
+    s.text(bx0 + 112, 78, "keyslots: one per way in", size=12.5, anchor="start", weight=700)
     for i, y in enumerate(ys, 1):
         s.go("security/keyslots.md", "Keyslots and the master key")
         s.box(inner + 4, y - 28, bw - 40, 56, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.4)
@@ -266,8 +266,8 @@ def anatomy() -> str:
     # ③ row 1: the central index
     s.go("security/format.md", "Central index (id 1)\nEncrypted with the master key. Says which random id holds\nwhich secret or file, and which rows are decoys.")
     s.box(bx0 + 12, 424, bw - 24, 48, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.6)
-    s.lock(bx0 + 32, 445)
-    s.text(bx0 + 52, 444, "id 1", size=11.5, anchor="start", mono=True, weight=700)
+    s.lock(bx0 + bw - 46, 445)                     # the lock at the right end, so the ids line up in one column
+    s.text(bx0 + 26, 444, "id 1", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 112, 444, "central index", size=12.5, anchor="start", weight=700)
     s.text(bx0 + 112, 461, "which id holds what · decoy list", size=10, fill=DIM, anchor="start")
     s.end()

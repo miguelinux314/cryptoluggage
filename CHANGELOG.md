@@ -1,5 +1,15 @@
 # Changelog for the cryptoluggage project
 
+## v4.0.1 - unreleased
+
+### Changed
+
+- Manual: the logo is text again, in a bundled monospace font so that it lines up on phones too (the README keeps a picture,
+  as GitHub draws it in its own fonts); what you type in the examples has its own colour; the anatomy diagram has the
+  decrypt blocks in one column and the secret and the document in a dashed RAM box; Signing, Keyslots, Maintenance and
+  Utilities have a CLI/GUI switch with screenshots (verify, removing a keyslot, compacting, generating a password).
+- `tools/release.sh` is now `tools/release.py` (the same steps and printed commands).
+
 ## v4.0.0 - 2026-12-07
 
 Security-hardening release; major version because of the breaking changes.

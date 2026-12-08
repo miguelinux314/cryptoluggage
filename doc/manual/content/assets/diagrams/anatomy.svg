@@ -202,14 +202,14 @@ The luggage holds one keyslot for each way you set up.</title>
 <text transform="translate(403.0 221) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">key</text>
 <text transform="translate(419.0 221) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
-<path d="M397.0 274 L397.0 309" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
+<path d="M397.0 274 L397.0 303" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
 <a href="@@security/keyslots.md@@" class="cl-dlink"><title>Keyslots and the master key&#10;256 random bits, in memory only.</title>
-<circle cx="397.0" cy="336" r="26" fill="#5a2000" stroke="#ff5500" stroke-width="2"/>
-<g transform="translate(397.0 336) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
-<text x="429.0" y="341" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="700">master key</text>
-<text x="429.0" y="355" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.9" fill="#9a9a9a" text-anchor="start" font-weight="400">in RAM only</text>
+<circle cx="397.0" cy="330" r="26" fill="#5a2000" stroke="#ff5500" stroke-width="2"/>
+<g transform="translate(397.0 330) scale(0.85)" fill="none" stroke="#ff5500" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>
+<text x="431.0" y="329" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="700">master</text>
+<text x="431.0" y="343" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.8" fill="#ff5500" text-anchor="start" font-weight="700">key</text>
 </a>
-<path d="M397.0 363 L397.0 406" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
+<path d="M397.0 357 L397.0 406" fill="none" stroke="#ff5500" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-acc-anatomy)"/>
 <path d="M514 460 L429.0 460" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <a href="@@security/crypto.md#primitives@@" class="cl-dlink"><title>AES-256-GCM: encrypts and authenticates every row.&#10;A key is one of 2^256 (about 10^77) possibilities. A billion computers, each trying a billion&#10;billion keys per second, would need about 4 x 10^42 years: some 3 x 10^32 ages of the universe.&#10;Even simply counting up to 2^256 needs more energy than a supernova gives (Schneier's estimate).&#10;A quantum computer only halves it, to 128 bits: still out of reach.&#10;Any change to a row is detected.</title>
 <rect x="366.0" y="408.0" width="62" height="104" rx="10" fill="#2a1a10" stroke="#ff5500" stroke-width="1.8"/>
@@ -237,7 +237,7 @@ The luggage holds one keyslot for each way you set up.</title>
 <text transform="translate(403.0 764) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#e6e6e6" text-anchor="middle" font-weight="700">contents</text>
 <text transform="translate(419.0 764) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
-<path d="M370.0 336 L341.0 336 L341.0 730" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/>
+<path d="M370.0 330 L341.0 330 L341.0 730" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6"/>
 <path d="M341.0 598 L365.0 598" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
 <path d="M341.0 730 L365.0 730" fill="none" stroke="#ff5500" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="2 6" marker-end="url(#head-acc-anatomy)"/>
 <g><title>Decrypted in memory only: nothing here is written to disk

@@ -355,13 +355,13 @@ def anatomy() -> str:
     # the hub gives the master key: it sits in the decrypt blocks' column, above the one that opens the index (no lower than
     # the keyslots), and the index row is read through that block like every other row
     ix = cx
-    idx_y, my = 460, 336
+    idx_y, my = 460, 330
     s.line([(cx, ys[1] + 53), (cx, my - 27)], arrow="acc", stroke=ACC)
     s.go("security/keyslots.md", "Keyslots and the master key\n256 random bits, in memory only.")
     s.add(f'<circle cx="{ix}" cy="{my}" r="26" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
     s.key(ix, my, size=0.85)
-    s.text(ix + 32, my + 5, "master key", size=11, fill=ACC, weight=700, anchor="start")
-    s.text(ix + 32, my + 19, "in RAM only", size=9.5, fill=DIM, anchor="start")
+    s.text(ix + 34, my - 1, "master", size=11, fill=ACC, weight=700, anchor="start")
+    s.text(ix + 34, my + 13, "key", size=11, fill=ACC, weight=700, anchor="start")
     s.end()
     s.line([(ix, my + 27), (ix, idx_y - 54)], arrow="acc", stroke=ACC)
     s.line([(bx0 + 12, idx_y), (ix + 32, idx_y)], arrow=True)                               # the index row goes in ...

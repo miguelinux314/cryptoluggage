@@ -4035,8 +4035,9 @@ def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
               "not recognised: install the tpm2-tools package for your distribution first, then run "
               "this again. (Nothing was guessed.)")
         sys.exit(-1)
+    script_hash = hashlib.sha256((script + "\n").encode("utf-8")).hexdigest()       # (not inside the f-string: Python < 3.12 forbids a backslash there)
     print(f"The install script is {len(script.splitlines())} lines (mostly the service's own Python source) "
-          f"and runs via sudo.\nSHA-256 {hashlib.sha256((script + '\n').encode('utf-8')).hexdigest()}\n"
+          f"and runs via sudo.\nSHA-256 {script_hash}\n"
           "Read exactly what will run with `cl tpm install --print-only`; piping it to `sha256sum` gives the "
           "same hash.\n")
     typed = prompt_toolkit.prompt(

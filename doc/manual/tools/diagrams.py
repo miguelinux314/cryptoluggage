@@ -146,8 +146,8 @@ class Svg:
         self.add(f'<g transform="translate({x} {y}) scale({s})" fill="none" stroke="{color}" stroke-width="3" stroke-linecap="round" '
                  f'stroke-linejoin="round"><circle cx="-12" cy="0" r="9"/><path d="M-3 0 H18 M11 0 v7 M18 0 v7"/></g>')
 
-    def lock(self, x, y):
-        self.add(f'<g transform="translate({x} {y})" fill="none" stroke="{DIM}" stroke-width="2" stroke-linecap="round">'
+    def lock(self, x, y, color=DIM):
+        self.add(f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round">'
                  f'<rect x="-9" y="-3" width="18" height="13" rx="2"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4"/></g>')
 
     def document(self, x, y):
@@ -237,36 +237,38 @@ def anatomy() -> str:
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
     s.view = (92, 14, 1224, 854)                         # cropped to the drawing: no margin of the canvas around it
-    ys = (125, 217, 309)                                # passphrase, TPM, security key = the three keyslot boxes
+    ky = (181, 245, 309)                                # the three keyslot cards
+    ls = (125, 205, 285)                                # your ways in: passphrase, security key, TPM (closer together)
     inner = bx0 + 16
+    lock_x = bx0 + 322                                  # the padlocks of every card stand in this column, in orange
 
     # headings
     s.text(bx0, 34, "luggage.lug", size=14, anchor="start", weight=700, mono=True)
     s.text(bx0 + 150, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
     s.box(bx0, 46, bw, 818, stroke=ACC, r=14, width=2)                     # the file: the GUI's own frame (2px accent, radius 14)
 
-    # ① row 0: the keyslots, inside the file
-    s.box(bx0 + 12, 58, bw - 24, 294, stroke="#8a8a8a", r=8, width=1.6)
-    s.text(bx0 + 26, 78, "id 0", size=11.5, anchor="start", mono=True, weight=700)
-    s.text(bx0 + 112, 78, "keyslots: one per way in", size=12.5, anchor="start", weight=700)
-    for i, y in enumerate(ys, 1):
+    # ① row -1: the open configuration, in the clear, on top
+    s.go("security/format.md", "Public parameters (id -1)\nNot encrypted, on purpose: the format version, the\nkey-derivation settings and the salt. They are needed\nto open the file, so they cannot be inside it.")
+    s.box(bx0 + 12, 58, bw - 24, 48, stroke="#8a8a8a", r=8, width=1.6)
+    s.text(bx0 + 26, 78, "id -1", size=11.5, anchor="start", mono=True, weight=700)
+    s.text(bx0 + 112, 78, "public parameters", size=12.5, anchor="start", weight=700)
+    s.text(bx0 + 112, 95, "salt · key-derivation cost · version", size=10, fill=DIM, anchor="start")
+    s.end()
+    # ② row 0: the keyslots, inside the file
+    s.box(bx0 + 12, 118, bw - 24, 234, stroke="#8a8a8a", r=8, width=1.6)
+    s.text(bx0 + 26, 138, "id 0", size=11.5, anchor="start", mono=True, weight=700)
+    s.text(bx0 + 112, 138, "keyslots: one per way in", size=12.5, anchor="start", weight=700)
+    for i, y in enumerate(ky, 1):
         s.go("security/keyslots.md", "Keyslots and the master key")
-        s.box(inner + 4, y - 28, bw - 40, 56, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.4)
-        s.lock(inner + 28, y); s.text(inner + 48, y + 5, f"keyslot {i}", size=12.5, anchor="start", weight=700)
+        s.box(inner + 4, y - 25, bw - 40, 50, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.4)
+        s.lock(lock_x, y - 1, ACC); s.text(inner + 22, y + 5, f"keyslot {i}", size=12.5, anchor="start", weight=700)
         s.key(inner + 168, y - 8, size=0.5); s.text(inner + 190, y - 5, "master key,", size=10, fill=ACC, anchor="start")
         s.text(inner + 190, y + 9, "wrapped", size=10, fill=ACC, anchor="start")
         s.end()
-    # ② row -1: the open configuration, in the clear (below the keyslots)
-    s.go("security/format.md", "Public parameters (id -1)\nNot encrypted, on purpose: the format version, the\nkey-derivation settings and the salt. They are needed\nto open the file, so they cannot be inside it.")
-    s.box(bx0 + 12, 364, bw - 24, 48, stroke="#8a8a8a", r=8, width=1.6)
-    s.text(bx0 + 26, 384, "id -1", size=11.5, anchor="start", mono=True, weight=700)
-    s.text(bx0 + 112, 384, "public parameters", size=12.5, anchor="start", weight=700)
-    s.text(bx0 + 112, 401, "salt · key-derivation cost · version", size=10, fill=DIM, anchor="start")
-    s.end()
     # ③ row 1: the central index
     s.go("security/format.md", "Central index (id 1)\nEncrypted with the master key. Says which random id holds\nwhich secret or file, and which rows are decoys.")
     s.box(bx0 + 12, 424, bw - 24, 48, stroke=ACC_DIM, fill="#2a1a10", r=8, width=1.6)
-    s.lock(bx0 + bw - 46, 445)                     # the lock at the right end, so the ids line up in one column
+    s.lock(lock_x, 447, ACC)
     s.text(bx0 + 26, 444, "id 1", size=11.5, anchor="start", mono=True, weight=700)
     s.text(bx0 + 112, 444, "central index", size=12.5, anchor="start", weight=700)
     s.text(bx0 + 112, 461, "which id holds what · decoy list", size=10, fill=DIM, anchor="start")
@@ -286,18 +288,18 @@ def anatomy() -> str:
                                     "secret": "Chunk holding a secret (id " + rid + ")\nEncrypted with the master key and bound to its own id.",
                                     "": "Decoy (id " + rid + ")\nLooks exactly like a real row, but holds nothing:\nnothing in the index refers to it."}[kind])
         s.box(bx0 + 22, y - 18, bw - 44, 36, stroke=ACC_DIM, fill="#2a1a10", dash="3 3", r=7, width=1.4)
-        s.lock(bx0 + 40, y - 3)
-        s.text(bx0 + 58, y + 4, "id " + rid, size=11, anchor="start", mono=True, weight=700)
-        s.text(bx0 + 184, y + 4, data if kind else "decoy", size=9.5, fill="#7a6a5a", anchor="start", mono=True)
+        s.lock(lock_x, y - 1, ACC)
+        s.text(bx0 + 40, y + 4, "id " + rid, size=11, anchor="start", mono=True, weight=700)
+        s.text(bx0 + 136, y + 4, data if kind else "decoy", size=9.5, fill="#7a6a5a", anchor="start", mono=True)
         s.end()
     s.text(bx0 + bw / 2, 846, "⋮", size=16, fill=DIM)
 
     # braces and descriptions
-    groups = ((58, 352, "① Keyslots", "AES-256-GCM", "AE",
+    groups = ((58, 106, "① Open configuration", "PLAIN, on purpose", None,
+               ("Format version, key-derivation", "settings and the salt."), "security/format.md"),
+              (118, 352, "② Keyslots", "AES-256-GCM", "AE",
                ("One per way in, each holding the", "master key wrapped by that way.", "Any one slot is enough."),
                "security/keyslots.md"),
-              (364, 412, "② Open configuration", "PLAIN, on purpose", None,
-               ("Format version, key-derivation", "settings and the salt."), "security/format.md"),
               (424, 472, "③ Central index", "AES-256-GCM", "AE",
                ("Which random id holds which", "item, and which are decoys.", "Rewritten whole on every write."),
                "security/format.md"),
@@ -308,7 +310,7 @@ def anatomy() -> str:
     for y0, y1, title, algo, code, lines, page in groups:
         brace(s, bx0 + bw + 22, y0, y1)
         ym = (y0 + y1) / 2
-        top = {"② Open configuration": 362, "③ Central index": 470}.get(title, ym - 18 - 9 * len(lines))
+        top = ym - 18 - 9 * len(lines)
         s.go(page, title.split(" ", 1)[1]); s.text(tx, top, title, size=14, anchor="start", weight=700); s.end()
         pill(s, tx, top + 24, algo, code, color=ACC if code else "#9a9a9a")
         for n, line in enumerate(lines):
@@ -318,45 +320,46 @@ def anatomy() -> str:
     # to the passphrase, the key or the chip) are green and inside one dashed box
     sx = 312                                            # contacts of your keys
     s.add('<g><title>Unlocking options: any one of them opens the luggage.\nThe luggage holds one keyslot for each way you set up.</title>')
-    s.box(-64, ys[0] - 64, sx + 12 + 64, ys[2] + 66 - (ys[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
-    s.text(-52, ys[0] - 42, "unlocking options", size=13, fill=GRN, anchor="start", weight=700)
+    s.box(-64, ls[0] - 64, sx + 12 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
+    s.text(-52, ls[0] - 42, "unlocking options", size=13, fill=GRN, anchor="start", weight=700)
     s.add('</g>')
-    s.go("using/tpm.md", "TPM"); s.tpm(60, ys[2], GRN); s.text(60, ys[2] + 46, "this machine", size=12, fill=DIM); s.end()
+    s.go("using/tpm.md", "TPM"); s.tpm(60, ls[2], GRN); s.text(60, ls[2] + 46, "this machine", size=12, fill=DIM); s.end()
     # you: the one human, with the two things you give (passphrase, key touch and PIN); the TPM needs nothing from you
     s.go("using/passphrase.md", "Passphrase")
-    s.human(xh, ys[1], GRN); s.text(xh, ys[1] - 46, "you", size=12, fill=DIM)
+    s.human(xh, ls[1], GRN); s.text(xh, ls[1] - 46, "you", size=12, fill=DIM)
     s.end()
-    s.line([(xh + 24, ys[1]), (30, ys[1])], arrow="grn", stroke=GRN_DIM)                   # into the security key
-    s.line([(8, ys[0]), (8, ys[1])], stroke=GRN_DIM)
-    s.line([(8, ys[0]), (138, ys[0])], arrow="grn", stroke=GRN_DIM)                       # into the Argon2id pill
-    s.text(54, ys[0] - 14, "passphrase", size=12, fill=DIM)
-    s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ys[1], GRN); s.text(60, ys[1] + 46, "security key", size=12, fill=DIM); s.end()
+    s.line([(xh + 24, ls[1]), (30, ls[1])], arrow="grn", stroke=GRN_DIM)                   # into the security key
+    s.line([(8, ls[0]), (8, ls[1])], stroke=GRN_DIM)
+    s.line([(8, ls[0]), (138, ls[0])], arrow="grn", stroke=GRN_DIM)                       # into the Argon2id pill
+    s.text(54, ls[0] - 14, "passphrase", size=12, fill=DIM)
+    s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ls[1], GRN); s.text(60, ls[1] + 44, "security key", size=12, fill=DIM); s.end()
     # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
     px, hx, hw = sx + 30, sx + 54, 62                  # the lever pivot, the hub
     rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
     assert rc + 20 == bx0
-    for y in ys:
+    for y in ls:
         s.line([(100, y), (sx - 4, y)], stroke=GRN, width=2.2)
-        s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         s.add(f'<circle cx="{sx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{GRN}" stroke-width="2"/>')
+    for y in ky:
+        s.line([(bx0 + 20, y), (rc + 4, y)], stroke=ACC, width=2.2)
         s.add(f'<circle cx="{rc}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{ACC}" stroke-width="2"/>')
-    pillc(s, 180, ys[0], "A2", GRN); pillc(s, 190, ys[2], "TP", GRN)
-    s.box(112, ys[1] - 44, 193, 88, stroke=GRN_DIM, fill="#0c0c0c", r=10, width=1.4)      # FIDO2 and HKDF in one block
-    pillc(s, 208, ys[1] - 24, "HM", GRN); pillc(s, 208, ys[1] + 24, "HK", GRN)
-    s.line([(208, ys[1] - 11), (208, ys[1] + 10)], arrow="grn", stroke=GRN)                # FIDO2's secret goes through HKDF
-    for pivot, contact in ((px, sx + 4), (rp, rc - 4)):
-        s.line([(pivot, ys[1]), (contact, ys[0] + 3)], stroke=ACC, width=3)
-        s.add(f'<circle cx="{pivot}" cy="{ys[1]}" r="4.5" fill="{ACC}"/>')
-    s.line([(px, ys[1]), (hx - 1, ys[1])], arrow="acc", stroke=ACC)
-    s.line([(rp, ys[1]), (hx + hw + 1, ys[1])], arrow="acc", stroke=ACC)
+    pillc(s, 180, ls[0], "A2", GRN); pillc(s, 190, ls[2], "TP", GRN)
+    s.box(112, ls[1] - 40, 193, 80, stroke=GRN_DIM, fill="#0c0c0c", r=10, width=1.4)      # FIDO2 and HKDF in one block
+    pillc(s, 208, ls[1] - 20, "HM", GRN); pillc(s, 208, ls[1] + 20, "HK", GRN)
+    s.line([(208, ls[1] - 7), (208, ls[1] + 6)], arrow="grn", stroke=GRN)                # FIDO2's secret goes through HKDF
+    for pivot, contact, top in ((px, sx + 4, ls[0]), (rp, rc - 4, ky[0])):
+        s.line([(pivot, ls[1]), (contact, top + 3)], stroke=ACC, width=3)
+        s.add(f'<circle cx="{pivot}" cy="{ls[1]}" r="4.5" fill="{ACC}"/>')
+    s.line([(px, ls[1]), (hx - 1, ls[1])], arrow="acc", stroke=ACC)
+    s.line([(rp, ls[1]), (hx + hw + 1, ls[1])], arrow="acc", stroke=ACC)
     cx = hx + hw / 2
-    dec(s, cx, ys[1], "key")
+    dec(s, cx, ls[1], "key")
 
     # the hub gives the master key: it sits in the decrypt blocks' column, above the one that opens the index (no lower than
     # the keyslots), and the index row is read through that block like every other row
     ix = cx
     idx_y, my = 448, 328
-    s.line([(cx, ys[1] + 53), (cx, my - 27)], arrow="acc", stroke=ACC)
+    s.line([(cx, ls[1] + 53), (cx, my - 27)], arrow="acc", stroke=ACC)
     s.go("security/keyslots.md", "Keyslots and the master key\n256 random bits, in memory only.")
     s.add(f'<circle cx="{ix}" cy="{my}" r="26" fill="{ACC_FILL}" stroke="{ACC}" stroke-width="2"/>')
     s.key(ix, my, size=0.85)
@@ -367,7 +370,7 @@ def anatomy() -> str:
     s.line([(bx0 + 12, idx_y), (ix + 32, idx_y)], arrow="acc", stroke=ACC)                               # the index row goes in ...
     dec(s, ix, idx_y, "index")
     s.line([(ix, idx_y + 53), (ix, 510), (bx0 + 12, 510)], arrow=True)                     # ... and out come the ids to read
-    s.text(ix + 40, 503, "rows to read", size=10, fill=DIM, anchor="start")
+    s.text(ix + 40, 524, "rows to read", size=10, fill=DIM, anchor="start")
     # the master key also opens the secret and the document, through two more decrypt blocks in the same column; what they
     # output lands in RAM, in a dashed box
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
@@ -399,7 +402,7 @@ def anatomy() -> str:
     s.line([(ix - 32, doc_y), (colx + 20, doc_y)], arrow=True)
     s.go("using/secrets.md", "Secrets"); s.secret_card(cardx, sec_y); s.text(colx, sec_y + 44, "secret", size=12, fill=DIM); s.end()
     s.go("using/files.md", "Files"); s.document(colx, doc_y); s.text(colx, doc_y + 42, "document", size=12, fill=DIM); s.end()
-    s.line([(colx - 20, doc_y), (xh, doc_y), (xh, ys[1] + 32)], arrow=True)
+    s.line([(colx - 20, doc_y), (xh, doc_y), (xh, ls[1] + 32)], arrow=True)
     s.line([(cardx, sec_y), (xh, sec_y)])
     return s.render()
 

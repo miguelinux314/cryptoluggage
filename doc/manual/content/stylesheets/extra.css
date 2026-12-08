@@ -321,6 +321,8 @@ body:has(.cl-hero) .md-tabs { display: none; }
 .cl-dot[aria-current="step"] { background: var(--cl-accent, #ff5600); }
 .cl-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
 .cl-track::-webkit-scrollbar { display: none; }
+.cl-track .cl-shot-title { display: none; }                                    /* the step title is the one above the carousel */
+.md-content__inner:not(:has(.cl-hero)) .cl-carousel { margin: 0 0 1em; }           /* in the manual: a run of pictures */
 .md-typeset .cl-track > .cl-shot { flex: 0 0 100%; width: auto; max-width: none; margin: 0; display: flex; justify-content: center; scroll-snap-align: center; }
 
 /* GUI mode, Install tab: the terminal and the note about starting the GUI share the column; the terminal scrolls inside itself, so the column never needs a bar */

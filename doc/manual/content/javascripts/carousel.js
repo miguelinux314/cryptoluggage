@@ -1,12 +1,12 @@
-/* Front page: the GUI pictures of a stage are a horizontal carousel, one picture at a time: a < and a > at its sides (also the
-   left and right keys), the step's title above it, and a dot for every picture below it. Without the script the pictures
-   stay in a column. */
+/* GUI pictures that show steps one after another are a horizontal carousel, one picture at a time: a < and a > at its sides, the
+   step's title above it, and a dot for every picture below it. On the front page that is all the pictures of a stage (the left
+   and right keys work too); in the manual it is each run of two or more pictures with no text between them. Without the script
+   the pictures stay in a column. */
 (function () {
-  if (!document.querySelector(".cl-hero")) return;
   var root = document.documentElement;
+  var front = !!document.querySelector(".cl-hero");
 
-  function build(pane) {
-    var shots = [].slice.call(pane.querySelectorAll("figure.cl-shot"));
+  function build(pane, shots) {
     if (shots.length < 2) return;
     var track = document.createElement("div");
     track.className = "cl-track";
@@ -67,10 +67,29 @@
     return b;
   }
 
-  [].forEach.call(document.querySelectorAll(".cl-pane-gui"), build);
+  if (front) {
+    [].forEach.call(document.querySelectorAll(".cl-pane-gui"), function (pane) {
+      build(pane, [].slice.call(pane.querySelectorAll("figure.cl-shot")));
+    });
+  } else {
+    // the manual: a run is pictures that follow one another, nothing but blank space between them
+    var seen = [];
+    [].forEach.call(document.querySelectorAll(".md-content__inner figure.cl-shot"), function (shot) {
+      if (seen.indexOf(shot) >= 0) return;
+      var run = [shot], next = shot.nextElementSibling;
+      while (next && next.matches("figure.cl-shot")) { run.push(next); next = next.nextElementSibling; }
+      seen = seen.concat(run);
+      if (run.length < 2) return;
+      var host = document.createElement("div");
+      run[0].parentNode.insertBefore(host, run[0]);
+      run.forEach(function (s) { host.appendChild(s); });
+      build(host, run);
+    });
+  }
 
   document.addEventListener("keydown", function (event) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (!front) return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     var tag = event.target && event.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;

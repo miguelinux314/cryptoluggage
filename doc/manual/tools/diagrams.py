@@ -245,7 +245,7 @@ def anatomy() -> str:
     # headings
     s.text(bx0, 34, "luggage.lug", size=14, anchor="start", weight=700, mono=True)
     s.text(bx0 + 150, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
-    s.box(bx0, 46, bw, 818, stroke=ACC, r=14, width=2)                     # the file: the GUI's own frame (2px accent, radius 14)
+    s.box(bx0, 46, bw, 818, stroke="#b0b0b0", r=14, width=2)               # the file: neutral, the orange is for what is encrypted
 
     # ① row -1: the open configuration, in the clear, on top
     s.go("security/format.md", "Public parameters (id -1)\nNot encrypted, on purpose: the format version, the\nkey-derivation settings and the salt. They are needed\nto open the file, so they cannot be inside it.")
@@ -319,8 +319,14 @@ def anatomy() -> str:
     # LEFT. What you have, and how it unlocks a keyslot. The unlocking options (you, the three factors and what each does
     # to the passphrase, the key or the chip) are green and inside one dashed box
     sx = 312                                            # contacts of your keys
+    # the program: one tall block between your keys, the file and the RAM; everything that decrypts is inside it, what goes in
+    # and out of it (your keys, the rows of the file, the secret and the document) crosses its border
+    s.go("using/index.md", "cryptoluggage\nThe program: it derives the keys, decrypts in memory only\nand writes the file. Your keys, the file and the RAM are outside it.")
+    s.box(330, 132, 494 - 330, 660, stroke=INK, fill="#131313", r=14, width=2)
+    s.text(344, 156, "cryptoluggage", size=13, anchor="start", weight=700, mono=True)
+    s.end()
     s.add('<g><title>Unlocking options: any one of them opens the luggage.\nThe luggage holds one keyslot for each way you set up.</title>')
-    s.box(-64, ls[0] - 64, sx + 12 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
+    s.box(-64, ls[0] - 64, sx + 8 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
     s.text(-52, ls[0] - 42, "unlocking options", size=13, fill=GRN, anchor="start", weight=700)
     s.add('</g>')
     s.go("using/tpm.md", "TPM"); s.tpm(60, ls[2], GRN); s.text(60, ls[2] + 46, "this machine", size=12, fill=DIM); s.end()
@@ -372,7 +378,7 @@ def anatomy() -> str:
     dec(s, ix, idx_y, "index")
     gap_y = cy[0] + 22                                  # between the first two chunk rows
     s.line([(ix, idx_y + 53), (ix, gap_y), (bx0 + 12, gap_y)], arrow=True)                  # ... and out come the ids to read
-    s.text(ix + 34, gap_y + 16, "rows to read", size=9.5, fill=DIM, anchor="start")
+    s.text(ix + 28, gap_y + 16, "rows to read", size=9, fill=DIM, anchor="start")
     # the master key also opens the secret and the document, through two more decrypt blocks in the same column; what they
     # output lands in RAM, in a dashed box
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]

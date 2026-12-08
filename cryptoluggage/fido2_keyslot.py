@@ -35,6 +35,7 @@ from collections import namedtuple
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from . import hostos
 from .luggage import (AEADKeyslotFactor, BadPasswordOrCorruptedException, KeyslotError,
                        KeyslotFactor, LuggageAEAD, _keyslot_wrap_aad)
 
@@ -140,7 +141,10 @@ def _derive_device_id(output2: bytes) -> str:
 def _classify_uv_capability(info) -> str:
     """One of "none" / "unconfigured" / "active" - the enrollment-time warning
     classification (ROADMAP.md, 2026-09-18 session), read straight off the no-touch
-    GET_INFO response key add --fido2 already has to make."""
+    GET_INFO response key add --fido2 already has to make. "unknown" when there is none to read (a key used through the
+    Windows WebAuthn API, see fido2_windows.py)."""
+    if getattr(info, "os_managed", False):
+        return "unknown"
     has_pin_capability = "clientPin" in info.options
     has_uv_capability = "uv" in info.options
     if not has_pin_capability and not has_uv_capability:
@@ -157,6 +161,7 @@ _UV_CAPABILITY_MESSAGES = {
     "none": "no PIN or biometric, touch-only.",
     "unconfigured": "no PIN set, touch-only. A PIN set later does not affect it; turning on Always UV would.",
     "active": "a PIN or biometric is set (a touch-only slot does not use it).",
+    "unknown": "Windows does not tell whether it has a PIN; Windows shows its own prompts.",
 }
 
 
@@ -312,6 +317,9 @@ def _describe_client_error(ex, cancellation: "_Cancellation" = None) -> str:
         return f"{code_name}: {cancellation.describe_timeout()}"
     if isinstance(cause, CtapError):
         return f"{code_name} ({cause.code.name})"
+    if isinstance(cause, OSError):
+        from . import fido2_windows              # the Windows WebAuthn API reports its failures as OS errors
+        return f"{code_name} (Windows error {fido2_windows.describe_os_error(cause)})"
     if isinstance(cause, str) and cause:
         # e.g. PinRequiredError("PIN required but not provided"), or
         # CONFIGURATION_UNSUPPORTED("User verification not configured/supported").
@@ -405,7 +413,14 @@ class Fido2Factor(AEADKeyslotFactor):
             def source():
                 _require_fido2()
                 from fido2.hid import CtapHidDevice
-                return list(CtapHidDevice.list_devices())
+                found = list(CtapHidDevice.list_devices())
+                if not found and hostos.is_windows():
+                    # Windows keeps FIDO devices from programs that are not elevated: they cannot be listed, so
+                    # Windows' own WebAuthn API (which shows its own prompts) is what is left (fido2_windows.py).
+                    from . import fido2_windows
+                    if fido2_windows.available():
+                        return [fido2_windows.WindowsWebAuthnDevice()]
+                return found
         devices = list(source())
         if not devices:
             self.last_error = "no FIDO2 security key found"
@@ -445,6 +460,8 @@ class Fido2Factor(AEADKeyslotFactor):
         from fido2.client import Fido2Client, ClientError, DefaultClientDataCollector
         from fido2.ctap2.extensions import HmacSecretExtension
         device = self._resolve_device()
+        if getattr(device, "os_managed", False):
+            return self._os_client(device)
         try:
             client = Fido2Client(
                 device,
@@ -459,10 +476,33 @@ class Fido2Factor(AEADKeyslotFactor):
         self._info_obj = client.info
         return client
 
+    def _os_client(self, device):
+        """The client of a key used through the Windows WebAuthn API: the same collector (so the same RP ID and origin in
+        the signed client data), no PIN interaction (Windows asks)."""
+        from . import fido2_windows
+        from fido2.client import DefaultClientDataCollector
+        try:
+            client = device.make_client(DefaultClientDataCollector(
+                origin=FIDO2_ORIGIN,
+                verify=lambda rp_id, origin: rp_id == FIDO2_RP_ID and origin == FIDO2_ORIGIN))
+        except fido2_windows.WindowsWebAuthnUnavailable as ex:
+            self.last_error = str(ex)
+            raise KeyslotError(str(ex)) from ex
+        self._client_obj = client
+        self._info_obj = device.info
+        return client
+
     def info(self):
         """This device's cached GET_INFO response (no touch)."""
         self._client()
         return self._info_obj
+
+    @property
+    def os_managed(self) -> bool:
+        """Whether the key is used through the operating system's own WebAuthn prompts (Windows without HID access):
+        there is no PIN to offer from here, no PIN-retry count to read, and a credential is never created. Meaningful
+        once the device has been resolved (after info())."""
+        return bool(getattr(self._device, "os_managed", False))
 
     def uv_capability(self) -> str:
         return _classify_uv_capability(self.info())
@@ -882,6 +922,10 @@ class Fido2Factor(AEADKeyslotFactor):
             self.interaction.phase = name
 
     def _create_credential(self):
+        if self.os_managed:
+            from . import fido2_windows
+            self.last_error = "a credential is not created through the Windows WebAuthn API"
+            raise KeyslotError(fido2_windows.OS_CREATE_REFUSED)
         _require_fido2()
         from fido2.client import ClientError
         client = self._client()

@@ -2094,6 +2094,26 @@ def _icat_bytes(contents: bytes, columns: "int | None" = None) -> bool:
     return True
 
 
+def _fido2_enrol_problem(info, pin: bool) -> "str | None":
+    """Why the key `info` (its GET_INFO answer) cannot be enrolled as a touch-only (or, with `pin`, touch + PIN) FIDO2
+    keyslot, as the line to show; None when it can."""
+    if "hmac-secret" not in info.extensions:
+        return ("This device does not support the hmac-secret extension, which "
+                "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+    if not info.options.get("rk"):
+        return ("This device does not support resident (discoverable) credentials, which "
+                "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+    if pin and not info.options.get("clientPin"):
+        return ("This key has no PIN set, so it cannot be a fido2-pin key. Set one with "
+                "`ykman fido access change-pin` and try again (or use --fido2-nopin). "
+                "No keyslot was enrolled.")
+    if not pin and info.options.get("alwaysUv"):
+        return ("This key enforces user verification (alwaysUv), so it cannot give a touch-only "
+                "slot. Use --fido2-pin, or turn alwaysUv off (`ykman fido config toggle-always-uv`). "
+                "No keyslot was enrolled.")
+    return None
+
+
 class Main:
     def __init__(self, luggage):
         self.luggage = luggage
@@ -3141,24 +3161,18 @@ class Main:
             if hint:
                 print(hint)
             return False
-        if "hmac-secret" not in info.extensions:
-            print("This device does not support the hmac-secret extension, which "
-                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
-            return False
-        if not info.options.get("rk"):
-            print("This device does not support resident (discoverable) credentials, which "
-                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
-            return False
-        if pin and not info.options.get("clientPin"):
-            print("This key has no PIN set, so it cannot be a fido2-pin key. Set one with "
-                  "`ykman fido access change-pin` and try again (or use --fido2-nopin). "
-                  "No keyslot was enrolled.")
-            return False
-        if not pin and info.options.get("alwaysUv"):
-            print("This key enforces user verification (alwaysUv), so it cannot give a touch-only "
-                  "slot. Use --fido2-pin, or turn alwaysUv off (`ykman fido config toggle-always-uv`). "
-                  "No keyslot was enrolled.")
-            return False
+        if factor.os_managed:
+            # Used through Windows' own prompts: nothing about the key can be read first (no GET_INFO), so none of the
+            # checks of _fido2_enrol_problem can be made; the key answers (or refuses) when it is asked, and its
+            # credential is never created.
+            print("The key is used through the Windows WebAuthn API: Windows chooses it and asks for the touch and the "
+                  "PIN itself. It must already hold cryptoluggage's credential (enrol it once on Linux, or from an "
+                  "administrator prompt).")
+        else:
+            problem = _fido2_enrol_problem(info, pin)
+            if problem:
+                print(problem)
+                return False
         product = factor.product_name or "this security key"
         print(f"Key: {product}, " + ("PIN set." if pin else uv_capability_message(factor.uv_capability())))
         if confirm:
@@ -3858,6 +3872,12 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         hint = _fido2_udev_diagnostic()
         if hint:
             print(hint)
+        return None
+    if factor.os_managed and not force_fido2:
+        # Windows' own prompt would pop up for every luggage with a hardware-key slot, whether or not a key is plugged in
+        # (nothing can be listed to tell).
+        _say_fido2_skipped(expanded_path, "on Windows the key is used through Windows' own prompt, so it is tried only "
+                                          "with --fido2")
         return None
     if not force_fido2:
         try:

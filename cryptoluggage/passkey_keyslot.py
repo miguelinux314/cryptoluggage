@@ -279,6 +279,11 @@ def _device_factor_class():
             from fido2.client import Fido2Client, ClientError, DefaultClientDataCollector
             from fido2.ctap2.extensions import HmacSecretExtension
             device = self._resolve_device()
+            if getattr(device, "os_managed", False):
+                self.last_error = "a passkey slot needs the key itself, not the Windows WebAuthn API"
+                raise KeyslotError("A passkey keyslot cannot be used through the Windows WebAuthn API yet (it needs the "
+                                   "key's own PIN protocol). Open this luggage in the browser page of `cl gui`, which "
+                                   "uses Windows' own prompts there, or with another way.")
             try:
                 client = Fido2Client(
                     device,

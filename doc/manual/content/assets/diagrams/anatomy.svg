@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="92 -30 1248 898"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker><marker id="head-grn-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#7ad39a"/></marker></defs>
 
 <g transform="translate(160 0)"><text x="526" y="34" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">/luggage.lug</text>
-<text x="690" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">single encrypted file</text>
+<text x="690" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">encrypted SQLite 3 file</text>
 <rect x="526" y="46" width="360" height="818" rx="14" fill="none" stroke="#b0b0b0" stroke-width="2"/>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Public parameters (id -1)&#10;Not encrypted, on purpose: the format version, the&#10;key-derivation settings and the salt. They are needed&#10;to open the file, so they cannot be inside it.</title>
 <rect x="538" y="58" width="336" height="48" rx="8" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>

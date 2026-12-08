@@ -259,7 +259,7 @@ def anatomy() -> str:
 
     # headings
     s.text(bx0, 34, "/luggage.lug", size=14, anchor="start", weight=700, mono=True)
-    s.text(bx0 + 164, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
+    s.text(bx0 + 164, 34, "encrypted SQLite 3 file", size=12, fill=DIM, anchor="start")
     s.box(bx0, 46, bw, 818, stroke="#b0b0b0", r=14, width=2)               # the file: neutral, the orange is for what is encrypted
 
     # ① row -1: the open configuration, in the clear, on top

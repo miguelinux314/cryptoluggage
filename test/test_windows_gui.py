@@ -236,6 +236,10 @@ class FakePystray:
 class TestWindowsTrayIcon(unittest.TestCase):
     def setUp(self):
         FakePystray.Icon.instances.clear()
+        # other test modules set this at import (no tray in the tests): here the tray is what is tested
+        env = unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_NO_TRAY": ""})
+        env.start()
+        self.addCleanup(env.stop)
         if "without_pystray" not in self._testMethodName:
             try:
                 import PIL  # noqa: F401

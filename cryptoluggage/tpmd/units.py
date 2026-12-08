@@ -20,14 +20,18 @@ reviewed was not the artifact that ended up running with tss access. Fixed here 
      executes the copy.
 """
 
-import grp
 import hashlib
 import os
 import platform
-import pwd
 import re
 import secrets
 import shlex
+
+try:
+    import grp
+    import pwd
+except ImportError:                    # Windows: there is no TPM service there, but this module is still read to say so
+    grp = pwd = None
 import shutil
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +110,8 @@ def invoking_username() -> str:
             "Refusing: this was invoked as root (euid 0). Run this as the user who will use "
             "the TPM keyslot - cryptoluggage asks for sudo itself, only for the one privileged "
             "step, via the generated script's own bootstrap.")
+    if pwd is None:
+        raise UnitsError("This system has no user database to look up (Windows).")
     name = pwd.getpwuid(os.getuid()).pw_name
     if not _DEBIAN_USERNAME_RE.match(name):
         raise UnitsError(f"Username {name!r} does not look like a valid Debian username.")
@@ -115,6 +121,8 @@ def invoking_username() -> str:
 def device_group_name(device_path: str = "/dev/tpmrm0") -> str:
     """The group that actually owns /dev/tpmrm0 on this machine - never assumed to be literally
     'tss'."""
+    if grp is None:
+        raise UnitsError("This system has no groups to look up (Windows).")
     try:
         gid = os.stat(device_path).st_gid
         name = grp.getgrgid(gid).gr_name

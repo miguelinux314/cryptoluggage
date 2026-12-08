@@ -26,7 +26,7 @@ import prompt_toolkit.document
 import prompt_toolkit.filters
 import prompt_toolkit.key_binding
 import prompt_toolkit.lexers
-from prompt_toolkit import print_formatted_text
+from prompt_toolkit import print_formatted_text as _prompt_toolkit_print
 from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.shortcuts import CompleteStyle
 import qrcode
@@ -543,6 +543,19 @@ def _shown_sections(sections: list) -> list:
               (_shown(row[0]), _shown(row[1]), *row[2:]) for row in section[1]],
              *section[2:]) for section in sections]
 
+
+
+def print_formatted_text(*args, **kwargs):
+    """prompt_toolkit's print_formatted_text, except where there is no console to colour: on Windows, with the output
+    redirected (a pipe, a file, a CI log), prompt_toolkit raises NoConsoleScreenBufferError. Then the same text is printed
+    without colours instead of crashing."""
+    try:
+        return _prompt_toolkit_print(*args, **kwargs)
+    except Exception as ex:
+        if type(ex).__name__ != "NoConsoleScreenBufferError":
+            raise
+        text = prompt_toolkit.formatted_text.to_plain_text(prompt_toolkit.formatted_text.to_formatted_text(args[0])) if args else ""
+        print(text, file=kwargs.get("file") or sys.stdout)
 
 def _print_box(sections: list, widths: tuple = None, label_style: str = None) -> None:
     """Print sections (a list of (title, rows) tuples) as a single sober, styled box - real

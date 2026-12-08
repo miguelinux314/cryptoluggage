@@ -166,7 +166,8 @@ class TestCommandWords(unittest.TestCase):
 
         import signal
         with as_windows(), unittest.mock.patch.object(signal, "SIGKILL", create=True):
-            del signal.SIGKILL                      # Windows has none
+            if hasattr(signal, "SIGKILL"):
+                del signal.SIGKILL                  # Windows has none
             asked = web.stop_other_guis(find=lambda: [7], kill=kill, wait=lambda _s: None, patience=0.4)
         self.assertEqual(asked, [7])
         self.assertEqual({number for _pid, number in sent}, {signal.SIGTERM})
@@ -229,6 +230,11 @@ class FakePystray:
 class TestWindowsTrayIcon(unittest.TestCase):
     def setUp(self):
         FakePystray.Icon.instances.clear()
+        if "without_pystray" not in self._testMethodName:
+            try:
+                import PIL  # noqa: F401
+            except ImportError:
+                self.skipTest("Pillow is not installed here (the `tray` extra installs it on Windows only)")
 
     def test_the_menu_and_what_its_entries_do(self):
         calls = []

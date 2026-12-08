@@ -92,7 +92,7 @@ class TestScriptsRunByNameGetTheirModeInTheImage(unittest.TestCase):
                     with self.subTest(containerfile.parent.name):
                         seen.append(containerfile.parent.name)
                         self.assertIn("--chmod=755", words)
-        self.assertEqual(seen, ["docs", "release"])
+        self.assertEqual(seen, ["appimage", "docs", "release"])
 
 
 @unittest.skipUnless(os.environ.get("CL_TEST_CONTAINERS") == "1", "set CL_TEST_CONTAINERS=1 (needs network)")

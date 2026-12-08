@@ -17,6 +17,7 @@
   as GitHub draws it in its own fonts); what you type in the examples has its own colour; the anatomy diagram has the
   decrypt blocks in one column, the master key above the index block, the unlocking options in a green dashed box, the chunks in their own block, and the secret and the document in a dashed RAM box; Signing, Keyslots, Maintenance and
   Utilities have a CLI/GUI switch with screenshots (verify, removing a keyslot, compacting, generating a password).
+- `cl gui`: the **Copy user** and **Copy pass** buttons are one **Copy...** button that offers the lines of the secret (`user:`, `pass:`, ...), like **QR code...**.
 - `tools/release.sh` is now `tools/release.py` (the same steps and printed commands).
 
 ## v4.0.0 - 2026-12-07

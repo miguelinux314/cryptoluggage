@@ -1,0 +1,69 @@
+name: Tests
+
+# The test suite on Linux, Windows and macOS on every push to master and dev (and by hand: `gh workflow run tests.yml --ref dev`).
+# GitHub-hosted runners for all three systems are what this is meant for; they cost nothing for a public repository.
+#
+#   Linux    the whole suite (about 10 minutes), Python 3.10 and 3.13: what the project is developed and tested on.
+#   Windows  the tests written to run there, then the library's core tests: an experiment until they have run once
+#            (the Windows support was written without a Windows machine).
+#   macOS    the library's core tests, the same experiment (macOS has never been tried; no TPM there, no hardware keys).
+#
+# "Experiment" jobs are allowed to fail: they show on the run page (and the badge of the run) without blocking anything. When
+# one is green twice in a row, remove its `continue-on-error`. Hardware tests need a real key or TPM and are skipped by default.
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e . pytest
+      - name: The whole suite
+        run: python -m pytest test/ -q -p no:cacheprovider
+
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true           # experiment, see above
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[tray]" pytest
+      - name: The tests written for Windows
+        run: python -m pytest test/test_windows_core.py test/test_windows_gui.py test/test_windows_fido2.py test/test_windows_tray_service.py -q -p no:cacheprovider
+      - name: The core tests of the library
+        run: python -m pytest test/test_luggage_io.py test/test_secrets.py test/test_fs.py test/test_no_overwrite.py test/test_low_memory.py -q -p no:cacheprovider
+
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true           # experiment, see above
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install --upgrade pip && python -m pip install -e . pytest
+      - name: The core tests of the library
+        run: python -m pytest test/test_luggage_io.py test/test_secrets.py test/test_fs.py test/test_no_overwrite.py test/test_low_memory.py -q -p no:cacheprovider

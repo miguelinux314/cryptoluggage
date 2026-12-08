@@ -23,11 +23,12 @@ import shlex
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 
 import cryptoluggage
-from cryptoluggage import gui_place
+from cryptoluggage import gui_place, hostos
 from cryptoluggage.luggage import (_SQLITE_SIDE_SUFFIXES, _note_gui_luggage, _occupied_for_a_new_file,
                                    _rollback_detector_path_for, _witness_new_luggage_ids, public_luggage_id,
                                    publish_new_file)
@@ -88,8 +89,13 @@ def cl_command() -> list:
     appimage = os.environ.get("APPIMAGE")      # run from the AppImage: its file is the command (sys.argv[0] is inside its mount)
     if appimage and os.path.isfile(appimage) and os.access(appimage, os.X_OK):
         return [os.path.abspath(appimage)]
+    if hostos.is_windows() and getattr(sys, "frozen", False):
+        return [sys.executable]                  # a bundled cl.exe: the program itself, there is no interpreter to run it
     started = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
-    if os.path.basename(started) == "cl" and os.path.isfile(started) and os.access(started, os.X_OK):
+    name = os.path.basename(started)
+    if hostos.is_windows():
+        name = name[:-4] if name.lower().endswith(".exe") else name       # the script launcher is cl.exe
+    if name == "cl" and os.path.isfile(started) and os.access(started, os.X_OK):
         return [started]
     return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "cryptoluggage"]
 
@@ -97,7 +103,9 @@ def cl_command() -> list:
 def shell_word(path: str) -> str:
     """`path` as one quoted shell word. Under the account's home directory it is written `~/...` (what a shell of the
     user expands to that very directory), so that it does not carry the user name: the GUI's public gate state shows it
-    to any local client."""
+    to any local client. On Windows the word is quoted for cmd.exe and PowerShell, and the profile is not abbreviated."""
+    if hostos.is_windows():
+        return subprocess.list2cmdline([path])
     account = (gui_place.account_home() or "").rstrip(os.sep)
     if account and os.path.isabs(account) and path.startswith(account + os.sep):
         return "~/" + shlex.quote(path[len(account) + 1:].lstrip(os.sep))
@@ -108,11 +116,14 @@ def _found_as_plain_cl(program: str) -> bool:
     """Whether typing `cl` runs `program` in an ordinary terminal of the user. This process cannot see that terminal's
     PATH (a service's own, or an activated virtual environment's, says nothing about it), so only the places that are
     on it as a rule count; anywhere else, the full name is shown too."""
-    places = ["/usr/local/bin", "/usr/bin", "/bin"]
-    account = gui_place.account_home()
-    if account:
-        places.insert(0, os.path.join(account, ".local", "bin"))
-    found = shutil.which("cl", path=os.pathsep.join(places))
+    if hostos.is_windows():
+        found = shutil.which("cl")           # the PATH of this process: a service has the user's too
+    else:
+        places = ["/usr/local/bin", "/usr/bin", "/bin"]
+        account = gui_place.account_home()
+        if account:
+            places.insert(0, os.path.join(account, ".local", "bin"))
+        found = shutil.which("cl", path=os.pathsep.join(places))
     try:
         return found is not None and os.path.samefile(found, program)
     except OSError:
@@ -170,7 +181,7 @@ def examine(path: str) -> "Found | None":
     if not stat.S_ISREG(info.st_mode):
         return found("is not a regular file", info)
     try:
-        if info.st_uid != os.getuid() or os.stat(os.path.dirname(path)).st_uid != os.getuid():
+        if not hostos.owned_by_this_user(info) or not hostos.owned_by_this_user(os.stat(os.path.dirname(path))):
             return found("belongs to another user, or its directory does", info)
         luggage_id = public_luggage_id(path)
     except Exception as ex:
@@ -297,14 +308,20 @@ def _remove_staging(staging: str) -> None:
         _say(f"Could not remove {staging} ({ex.strerror or ex}): delete it by hand.")
 
 
+def available_kinds() -> tuple:
+    """KINDS, less the ones this operating system cannot do (a TPM on Windows)."""
+    return tuple(entry for entry in KINDS if not (hostos.is_windows() and entry[0].startswith("tpm")))
+
+
 def ask_kind() -> str:
     from cryptoluggage.__main__ import _ask_line
+    kinds = available_kinds()
     print("Set up the GUI (cl gui) of this machine. How will it be unlocked?")
-    for number, (kind, text) in enumerate(KINDS, 1):
+    for number, (kind, text) in enumerate(kinds, 1):
         print(f"  {number}  {kind:12} {text}")
-    names = [kind for kind, _ in KINDS]
+    names = [kind for kind, _ in kinds]
     while True:
-        answer = _ask_line("Way to unlock", note=f"1-{len(KINDS)} or its name; empty cancels").strip().lower()
+        answer = _ask_line("Way to unlock", note=f"1-{len(kinds)} or its name; empty cancels").strip().lower()
         if not answer:
             raise SetupError("Cancelled.")
         if answer in names:
@@ -483,10 +500,10 @@ def create_gui_luggage(path: str, record=None, replacing: "Found | None" = None)
     try:
         made = _make_directories(directory)
         info = os.stat(directory)
-        if info.st_uid != os.getuid():          # its owner could replace the file
+        if not hostos.owned_by_this_user(info):          # its owner could replace the file
             raise SetupError(f"{directory} belongs to another user, so nothing is created there.")
         kind = ask_kind()
-        if info.st_mode & 0o077:
+        if info.st_mode & 0o077 and not hostos.is_windows():     # (Windows has no such bits to tighten: see hostos)
             os.chmod(directory, 0o700)
         staging = tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=directory)
         draft = os.path.join(staging, os.path.basename(path))

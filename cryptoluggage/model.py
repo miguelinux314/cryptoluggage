@@ -59,14 +59,14 @@ class Node:
     @property
     def path(self):
         if self.parent is None:
-            return str(os.sep)
+            return "/"                  # a stored path always uses "/", whatever the system's own separator is
 
         elements = [self.name]
         s = self
         while s.parent is not None:
             elements.append(s.parent.name if s.parent.parent is not None else '')
             s = s.parent
-        return os.sep.join(reversed(elements))
+        return "/".join(reversed(elements))
 
 
 class Dir(Node):

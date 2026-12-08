@@ -44,7 +44,7 @@ def blocking() -> bool:
 def opted_in() -> bool:
     """Whether this run asked for the tests that use real hardware."""
     return (os.environ.get("CRYPTOLUGGAGE_HW_TESTS") == "1"
-            or (os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"))
+            or (hasattr(os, "geteuid") and os.geteuid() == 0 and os.environ.get("CRYPTOLUGGAGE_SUDO_TESTS") == "1"))
 
 
 @contextlib.contextmanager

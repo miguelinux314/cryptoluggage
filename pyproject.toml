@@ -37,6 +37,13 @@ classifiers = [
     "Topic :: Utilities",
 ]
 
+[project.optional-dependencies]
+# The tray icon of `cl gui` on Windows (cryptoluggage/tray_windows.py); on Linux the icon needs no Python package.
+tray = [
+    "pystray; sys_platform == 'win32'",
+    "Pillow; sys_platform == 'win32'",
+]
+
 [project.urls]
 Homepage = "https://github.com/miguelinux314/cryptoluggage"
 Documentation = "https://miguelinux314.github.io/cryptoluggage/"

@@ -54,6 +54,7 @@ from packaging.version import parse as parse_version
 import cryptography
 import cryptoluggage
 from cryptoluggage import boot_media
+from cryptoluggage import hostos
 from cryptoluggage import autofire
 from cryptoluggage import model
 from cryptoluggage import cli_groups
@@ -271,7 +272,9 @@ def _system_info_rows(check_updates: bool = False) -> list:
     # fast and side-effect-free by default, matching every other System info row.
     from cryptoluggage.tpm_keyslot import select_backend, DaemonBackend
     backend = select_backend()
-    if backend is None:
+    if backend is None and hostos.is_windows():
+        rows.append(("TPM support", "not available on Windows"))
+    elif backend is None:
         rows.append(("TPM support", "unavailable (see `cl tpm info`)"))
     elif isinstance(backend, DaemonBackend):
         rows.append(("TPM support", "available (cryptoluggage-tpmd)", _BOX_OK_STYLE))
@@ -1247,8 +1250,9 @@ def getpass_bytes(prompt: str = "Password: ") -> bytearray:
     drops the reference, the original characters stay in memory until (and even after) GC.
     See README's memory-hygiene notes for the limits of this.
 
-    POSIX only, and only when stdin is a real tty (uses termios to disable echo while reading
-    raw bytes from it). On a platform without termios (e.g. Windows), or when stdin is not a
+    POSIX, and only when stdin is a real tty (uses termios to disable echo while reading
+    raw bytes from it). On Windows, on a console, the keys are read one character at a time (msvcrt) and
+    encoded at once, which has the same guarantee. When stdin is not a
     tty (e.g. piped input, as the Docker-sandboxed legacy migration tool supports), falls back
     to getpass.getpass() and immediately copies its result into a bytearray - that fallback
     does NOT get the same guarantee, since the str getpass.getpass() returns already exists
@@ -1261,7 +1265,8 @@ def getpass_bytes(prompt: str = "Password: ") -> bytearray:
         return buf
 
     if termios is None:
-        return _fallback()
+        typed = hostos.read_secret_bytes(prompt, lambda text: (sys.stderr.write(text), sys.stderr.flush()))
+        return _fallback() if typed is None else typed
 
     fd = sys.stdin.fileno()
     try:
@@ -2089,6 +2094,26 @@ def _icat_bytes(contents: bytes, columns: "int | None" = None) -> bool:
     return True
 
 
+def _fido2_enrol_problem(info, pin: bool) -> "str | None":
+    """Why the key `info` (its GET_INFO answer) cannot be enrolled as a touch-only (or, with `pin`, touch + PIN) FIDO2
+    keyslot, as the line to show; None when it can."""
+    if "hmac-secret" not in info.extensions:
+        return ("This device does not support the hmac-secret extension, which "
+                "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+    if not info.options.get("rk"):
+        return ("This device does not support resident (discoverable) credentials, which "
+                "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
+    if pin and not info.options.get("clientPin"):
+        return ("This key has no PIN set, so it cannot be a fido2-pin key. Set one with "
+                "`ykman fido access change-pin` and try again (or use --fido2-nopin). "
+                "No keyslot was enrolled.")
+    if not pin and info.options.get("alwaysUv"):
+        return ("This key enforces user verification (alwaysUv), so it cannot give a touch-only "
+                "slot. Use --fido2-pin, or turn alwaysUv off (`ykman fido config toggle-always-uv`). "
+                "No keyslot was enrolled.")
+    return None
+
+
 class Main:
     def __init__(self, luggage):
         self.luggage = luggage
@@ -2703,6 +2728,9 @@ class Main:
         forced = parse_bool_flag(force)
         result = self.luggage.compact(force=forced)
         if not result["compacted"]:
+            if result.get("unsupported"):
+                print(result["unsupported"])
+                return
             if forced:      # compaction ran, and the rebuilt copy was not smaller: the file was kept
                 print(f"Nothing to compact: the file ({_format_size_human(result['size_before'])}) cannot be made "
                       f"smaller.")
@@ -3133,24 +3161,18 @@ class Main:
             if hint:
                 print(hint)
             return False
-        if "hmac-secret" not in info.extensions:
-            print("This device does not support the hmac-secret extension, which "
-                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
-            return False
-        if not info.options.get("rk"):
-            print("This device does not support resident (discoverable) credentials, which "
-                  "cryptoluggage needs - it cannot be used as a FIDO2 keyslot.")
-            return False
-        if pin and not info.options.get("clientPin"):
-            print("This key has no PIN set, so it cannot be a fido2-pin key. Set one with "
-                  "`ykman fido access change-pin` and try again (or use --fido2-nopin). "
-                  "No keyslot was enrolled.")
-            return False
-        if not pin and info.options.get("alwaysUv"):
-            print("This key enforces user verification (alwaysUv), so it cannot give a touch-only "
-                  "slot. Use --fido2-pin, or turn alwaysUv off (`ykman fido config toggle-always-uv`). "
-                  "No keyslot was enrolled.")
-            return False
+        if factor.os_managed:
+            # Used through Windows' own prompts: nothing about the key can be read first (no GET_INFO), so none of the
+            # checks of _fido2_enrol_problem can be made; the key answers (or refuses) when it is asked, and its
+            # credential is never created.
+            print("The key is used through the Windows WebAuthn API: Windows chooses it and asks for the touch and the "
+                  "PIN itself. It must already hold cryptoluggage's credential (enrol it once on Linux, or from an "
+                  "administrator prompt).")
+        else:
+            problem = _fido2_enrol_problem(info, pin)
+            if problem:
+                print(problem)
+                return False
         product = factor.product_name or "this security key"
         print(f"Key: {product}, " + ("PIN set." if pin else uv_capability_message(factor.uv_capability())))
         if confirm:
@@ -3332,6 +3354,9 @@ class Main:
             return False
 
         backend = select_backend()
+        if backend is None and hostos.is_windows():
+            print(f"{hostos.TPM_UNSUPPORTED_ON_WINDOWS} No keyslot was enrolled.")
+            return False
         if backend is None:
             print("No TPM access route is available on this machine: neither "
                   "cryptoluggage-tpmd's socket nor direct /dev/tpmrm0 access. Run "
@@ -3848,6 +3873,12 @@ def _try_fido2_open(expanded_path, legacy, no_fido2, force_fido2, accept_rollbac
         if hint:
             print(hint)
         return None
+    if factor.os_managed and not force_fido2:
+        # Windows' own prompt would pop up for every luggage with a hardware-key slot, whether or not a key is plugged in
+        # (nothing can be listed to tell).
+        _say_fido2_skipped(expanded_path, "on Windows the key is used through Windows' own prompt, so it is tried only "
+                                          "with --fido2")
+        return None
     if not force_fido2:
         try:
             retries = factor.pin_retries()
@@ -3900,7 +3931,9 @@ def _tpm_status_report() -> str:
     lines = []
     backend = select_backend()
     if backend is None:
-        if os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
+        if hostos.is_windows():
+            lines.append(f"TPM support: UNAVAILABLE - {hostos.TPM_UNSUPPORTED_ON_WINDOWS}")
+        elif os.environ.get("CRYPTOLUGGAGE_NO_TPM") == "1":
             lines.append("TPM support: disabled (CRYPTOLUGGAGE_NO_TPM=1).")
         elif os.path.exists(protocol.SOCKET_PATH):
             lines.append(
@@ -3952,6 +3985,9 @@ def _tpm_status_report() -> str:
 def _cli_tpm_install(print_only: bool, uninstall: bool = False) -> None:
     """CLI-only (ROADMAP.md): installing a system service from inside an unlocked Luggage
     session is the wrong place for a consequential, privilege-escalating action."""
+    if hostos.is_windows():
+        print(hostos.TPM_UNSUPPORTED_ON_WINDOWS)
+        sys.exit(-1)
     if uninstall:
         _cli_tpm_uninstall(print_only=print_only)
         return
@@ -4028,6 +4064,9 @@ def _installer_unsupported_reason(device_group: str) -> "str | None":
 
 
 def _cli_tpm_uninstall(print_only: bool) -> None:
+    if hostos.is_windows():
+        print(hostos.TPM_UNSUPPORTED_ON_WINDOWS)
+        sys.exit(-1)
     from cryptoluggage.tpmd import units
     script = units.build_uninstall_script()
     if print_only:
@@ -5185,16 +5224,7 @@ def _open_luggage_resource(luggage_path):
 
 def _terminal_window_size():
     """(rows, columns, width_px, height_px) of the controlling terminal, or None if unknown."""
-    import fcntl, struct, termios
-    for fd in (1, 0, 2):
-        try:
-            rows, cols, x_pixels, y_pixels = struct.unpack(
-                "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
-        except (OSError, ImportError):
-            continue
-        if rows and cols:
-            return rows, cols, x_pixels, y_pixels
-    return None
+    return hostos.terminal_window_size()
 
 
 # The one-shot commands whose stdout is a document meant to be redirected or piped (`cl sign
@@ -5495,6 +5525,7 @@ def _run_help_or_exit(words, verbose: bool, via_help: bool = True) -> None:
 
 def __main__():
     global _BOX_PRELUDE
+    hostos.prepare_console()
     # A truncated --help (`--he`, `--hel`) is still a request for help: without this it fell through to
     # argparse's plain, unboxed usage text (argparse accepts unique abbreviations).
     argv = ["--help" if (a.startswith("--he") and "--help".startswith(a)) else a for a in sys.argv[1:]]

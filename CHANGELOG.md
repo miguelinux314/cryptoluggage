@@ -4,6 +4,14 @@
 
 ### Added
 
+- Windows support (written and covered by tests that replace the platform on Linux; **not run on Windows yet**, so it may fail
+  there): one platform module (`cryptoluggage/hostos.py`) for what differs; the terminal size and the hidden passphrase prompt
+  on a Windows console; `cl gui` and its set-up under `%LOCALAPPDATA%\cryptoluggage`, with no owner checks where Windows has none;
+  other `cl gui` processes found and stopped without `/proc`; a tray icon from `pystray` (`pip install cryptoluggage[tray]`) and
+  `cl tray install` / `uninstall` as a login entry in the user's Run key; a hardware key through Windows' own WebAuthn dialogs
+  (the same keyslot, salts and credential as on Linux; the credential is never created that way; needs `--fido2` on `cl open`);
+  stored paths are `/a/b` on every system. Not on Windows: TPM keyslots (refused with a message), compaction, `0600`.
+  Draft GitHub Actions workflow and PyInstaller script for `cl.exe` (`.github/workflows/windows.yml`, `container/windows/`).
 - `cl create --low-memory` and `Luggage.create_new(..., low_memory=True)`: a luggage whose passphrase is derived with Argon2id
   at 64 MiB and 3 passes (RFC 9106's second recommendation) instead of 2 GiB and 1, for devices that cannot spare the memory.
   It makes each passphrase guess about 11 times cheaper for whoever holds the file, so creating one prints a warning (and

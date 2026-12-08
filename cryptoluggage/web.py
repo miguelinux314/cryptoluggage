@@ -30,6 +30,7 @@ import json
 import math
 import os
 import queue
+import re
 import secrets as _secrets
 import shutil
 import signal
@@ -45,7 +46,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cryptoluggage
-from cryptoluggage import gui_place, gui_setup
+from cryptoluggage import gui_place, gui_setup, hostos
 from cryptoluggage.luggage import (OverwriteRefuseError, SymlinkRefusedError, open_plaintext_for_write,
                                    publish_new_file, _SQLITE_SIDE_SUFFIXES)
 from cryptoluggage.serve import Server, ServeError, _symlink_error
@@ -899,6 +900,8 @@ class App:
         out = {"state": "locked" if exists else "no_gui", "version": cryptoluggage.__version__,
                "session_active": self.session_active,
                "retry_after": self.throttle.retry_after(), "locked_out": self.throttle.locked_out}
+        if hostos.is_windows():
+            out["tpm_supported"] = False       # the page does not offer TPM keyslots (absent: it does)
         if self.program is not None:
             out["program"] = self.program
         if exists:
@@ -2049,21 +2052,100 @@ STOP_WAIT_SECONDS = 5           # how long another instance gets to close its lu
 EXIT_WAIT_SECONDS = 15          # ... and how long this one gets
 
 
+def _program_name(word: str) -> str:
+    """The file name of a program in a command line, without its folder (and, on Windows, without `.exe`, case folded)."""
+    if not hostos.is_windows():
+        return os.path.basename(word)
+    name = re.split(r"[\\/]", word)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
 def _is_gui_command(words: list) -> bool:
     """Whether the command line `words` is a running `cl gui` (not `cl gui setup` or `cl gui reset`, which a person is
     typing into): the `cl` script or `-m cryptoluggage`, run directly or by a python interpreter."""
-    if words and os.path.basename(words[0]).startswith("python"):
+    if words and _program_name(words[0]).startswith("python"):
         words = words[1:]
         while words and words[0].startswith("-") and words[0] != "-m":
             words = words[1:]
         if words[:2] == ["-m", "cryptoluggage"]:
             words = ["cl", *words[2:]]
-    return (len(words) >= 2 and os.path.basename(words[0]) == "cl" and words[1] == "gui"
+    return (len(words) >= 2 and _program_name(words[0]) == "cl" and words[1] == "gui"
             and words[2:3] not in (["setup"], ["reset"]))
 
 
+def split_windows_command_line(text: str) -> list:
+    """The words of a Windows command line (what CommandLineToArgvW gives, for the cases that matter here): spaces
+    separate, a double quote groups, backslashes are plain unless they come before a quote."""
+    words, current, quoted, started, index = [], [], False, False, 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            count = 0
+            while index < len(text) and text[index] == "\\":
+                count, index = count + 1, index + 1
+            if index < len(text) and text[index] == '"':
+                current.append("\\" * (count // 2))
+                if count % 2:
+                    current.append('"')
+                    index += 1
+                started = True
+                continue
+            current.append("\\" * count)
+            started = True
+            continue
+        if char == '"':
+            quoted, started = not quoted, True
+        elif char in " \t" and not quoted:
+            if started:
+                words.append("".join(current))
+                current, started = [], False
+        else:
+            current.append(char)
+            started = True
+        index += 1
+    if started:
+        words.append("".join(current))
+    return words
+
+
+def _windows_gui_pids(run=subprocess.run) -> list:
+    """other_gui_pids on Windows: the command lines of this user's session, from the system's process table (PowerShell's
+    CIM query: nothing in the standard library reads another process's command line). Empty when that cannot be asked."""
+    try:
+        session = hostos.windows_session_id()
+    except (AttributeError, OSError):
+        session = None
+    if session is None:
+        return []
+    query = ("Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq %d } | "
+             "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress" % session)
+    try:
+        done = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True, text=True,
+                   timeout=20)
+        table = json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return _gui_pids_in(table if isinstance(table, list) else [table])
+
+
+def _gui_pids_in(table: list) -> list:
+    """The ids of the `cl gui` processes in [{"ProcessId": n, "CommandLine": text}, ...], this one left out."""
+    found = []
+    for row in table:
+        try:
+            pid, line = int(row["ProcessId"]), row.get("CommandLine")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if pid != os.getpid() and isinstance(line, str) and _is_gui_command(split_windows_command_line(line)):
+            found.append(pid)
+    return found
+
+
 def other_gui_pids(proc: str = "/proc") -> list:
-    """The process ids of this user's other running `cl gui` instances. Empty where there is no /proc."""
+    """The process ids of this user's other running `cl gui` instances. Empty where there is no /proc (and, on
+    Windows, where the process table cannot be read)."""
+    if hostos.is_windows():
+        return _windows_gui_pids()
     found = []
     try:
         names = os.listdir(proc)
@@ -2086,23 +2168,27 @@ def other_gui_pids(proc: str = "/proc") -> list:
 
 def stop_other_guis(find=other_gui_pids, kill=os.kill, wait=time.sleep, patience: float = STOP_WAIT_SECONDS) -> list:
     """Ask every other `cl gui` of this user to stop (SIGTERM: it closes its luggages) and kill the ones still there
-    after `patience` seconds. Returns the ids it signalled."""
+    after `patience` seconds. Returns the ids it signalled. (On Windows there is no polite signal: os.kill ends the
+    process at once, so the second round only finds what was already gone.)"""
+    polite, forced = hostos.terminate_signals()
+    gone = OSError if hostos.is_windows() else (ProcessLookupError, PermissionError)
+
     def send(pid, number):
         try:
             kill(pid, number)
-        except (ProcessLookupError, PermissionError):
+        except gone:
             pass
 
     asked = find()
     for pid in asked:
-        send(pid, signal.SIGTERM)
+        send(pid, polite)
     left, waited = set(asked), 0.0
     while left and waited < patience:
         wait(0.2)
         waited += 0.2
         left &= set(find())             # looked up again each time: a number that is no longer a cl gui is left alone
     for pid in left:
-        send(pid, signal.SIGKILL)
+        send(pid, forced)
     return asked
 
 
@@ -2135,6 +2221,7 @@ class TrayLink:
         self.app, self.url, self.command = app, url, command
         self.on_exit, self.on_lock = on_exit, on_lock
         self.process = None
+        self._windows_icon = None
         self._thread = None
         self._pass_state = False
         self._stopped = False
@@ -2146,6 +2233,8 @@ class TrayLink:
     def start(self) -> bool:
         if os.environ.get("CRYPTOLUGGAGE_NO_TRAY"):
             return False
+        if self.command is None and hostos.is_windows():
+            return self._start_windows_icon()
         if self.command is None:
             python = SYSTEM_PYTHON if os.path.exists(SYSTEM_PYTHON) else shutil.which("python3")
             if not python or not os.path.exists(TRAY_SCRIPT):
@@ -2157,6 +2246,28 @@ class TrayLink:
         self._thread = threading.Thread(target=self._feed, name="tray-feed", daemon=True)
         self._thread.start()
         return True
+
+    def _start_windows_icon(self) -> bool:
+        """The Windows icon (tray_windows.py) lives in this process, not in a helper: the feed thread only has to tell it
+        when the GUI opens and closes. Without pystray and Pillow there is no icon, and the reason goes to stderr."""
+        from cryptoluggage import tray_windows
+        try:
+            self._windows_icon = tray_windows.WindowsTray(self.url, self.state(), on_lock=self.on_lock,
+                                                          on_exit=self.on_exit)
+            self._windows_icon.start()
+        except tray_windows.TrayNotAvailable as ex:
+            print(f"cl gui: no tray icon ({ex})", file=sys.stderr)
+            return False
+        except Exception as ex:                  # a tray that cannot be shown must never stop the GUI
+            print(f"cl gui: no tray icon ({type(ex).__name__}: {ex})", file=sys.stderr)
+            return False
+        self._thread = threading.Thread(target=self._feed_windows_icon, name="tray-feed", daemon=True)
+        self._thread.start()
+        return True
+
+    def _feed_windows_icon(self) -> None:
+        while not self.app.stop_requested.wait(self.POLL_SECONDS):
+            self._windows_icon.set_state(self.state())
 
     def _launch(self) -> bool:
         command = self.command + (["--state", self.state()] if self._pass_state else [])
@@ -2218,6 +2329,8 @@ class TrayLink:
         with self._process_lock:
             self._stopped = True
             process, self.process = self.process, None
+        if self._windows_icon is not None:
+            self._windows_icon.stop()
         if process is None:
             return
         try:
@@ -2290,6 +2403,8 @@ def main(argv, port=DEFAULT_PORT, webui_path=None) -> int:
         def _terminate(signum, frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, _terminate)
+        if hasattr(signal, "SIGBREAK"):              # Windows: Ctrl+Break, and what a console close sends
+            signal.signal(signal.SIGBREAK, _terminate)
     except ValueError:                               # not the main thread (tests)
         pass
     reaper = threading.Thread(target=_reaper, args=(httpd,), daemon=True)

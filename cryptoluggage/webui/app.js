@@ -19,6 +19,11 @@ const KEY_KINDS = [
   ['tpm-session', 'TPM, session', "this machine's TPM; works until the next reboot"],
 ];
 const CREATE_KINDS = KEY_KINDS.filter(([kind]) => kind !== 'tpm-session');
+// What this machine's server cannot do at all (the gate state says so): TPM keyslots are not offered on Windows.
+const PLATFORM = { tpm: true };
+const usableKind = (kind) => PLATFORM.tpm || !kind.startsWith('tpm');
+const usableGroups = (groups) => groups.map(([title, kinds]) => [title, kinds.filter((kind) => usableKind(Array.isArray(kind) ? kind[0] : kind))])
+  .filter(([, kinds]) => kinds.length);
 // Passkeys (passkey.js): a way to unlock the GUI and luggages, to create them and to add as a keyslot (the PASSKEY HOOK 2-4 marks).
 // ---------------------------------------------------------------- tiny DOM helpers
 function el(tag, attrs, ...children) {
@@ -870,6 +875,7 @@ async function showGate(message) {
     if (here !== screenNumber) return undefined;
     return render(el('div', { class: 'panel' }, el('h2', { text: 'Cannot reach the server' }), el('div', { class: 'box error', text: err.message })));
   }
+  PLATFORM.tpm = gate.tpm_supported !== false;
   if (here !== screenNumber) return undefined;
   appVersion = gate.version || appVersion;
   if (gate.state === 'no_gui') return showNoGui(gate, message);
@@ -1360,7 +1366,7 @@ function createFlow() {
   unlockSetupView({
     title: 'Creating new luggage', hint: 'Unlock method', note: '(More unlock methods can be added after creation)', actionText: 'Create luggage',
     failText: 'Nothing was created.', allowEmpty: true, pathField: true,
-    groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']], ['Remote', ['passkey']]],
+    groups: usableGroups([['Interactive', ['password', 'fido2-nopin', 'fido2-pin']], ['Automatic', ['tpm-machine', 'tpm-os', 'none']], ['Remote', ['passkey']]]),
     texts: {
       'none': ['The luggage opens by itself; nothing to type.', 'Anyone who can read the file can open it and see everything in it.'],
       'password': ['Type a passphrase to open the luggage.', 'If you forget it, the data cannot be recovered. Leave it empty for no passphrase.'],
@@ -2388,8 +2394,8 @@ function keysTab(view, leftRoot, rightRoot) {
 
   async function addKey() {
     const way = (value) => [value, WAYS.label[value], WAYS.tip[value]];
-    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: [['Interactive', ['password', 'fido2-nopin', 'fido2-pin'].map(way)],
-      ['Automatic', ['tpm-machine', 'tpm-os', 'tpm-session'].map(way)], ['Remote', ['passkey'].map(way)]] });
+    const kind = await rightPanel({ title: 'Add a keyslot', kind: 'choice', groups: usableGroups([['Interactive', ['password', 'fido2-nopin', 'fido2-pin'].map(way)],
+      ['Automatic', ['tpm-machine', 'tpm-os', 'tpm-session'].map(way)], ['Remote', ['passkey'].map(way)]]) });
     if (!kind) return;
     await guarded(async () => {
       let r;

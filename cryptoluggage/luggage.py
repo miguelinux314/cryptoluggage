@@ -22,6 +22,7 @@ import os
 import pickle
 import platform
 import platformdirs
+import posixpath
 import portalocker
 import re
 import secrets
@@ -54,6 +55,7 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from portalocker.exceptions import AlreadyLocked
 
 from . import gui_place
+from . import hostos
 from . import model
 
 # A passphrase can be a plain str (as always), or an already-bytes-like buffer (bytes/
@@ -2777,7 +2779,7 @@ class EncryptedFS(model.Dir):
         if target_name in target_dir.children:
             raise OverwriteRefuseError(
                 target_name,
-                os.path.join(target_dir.path, target_name))
+                posixpath.join(target_dir.path, target_name))
 
         # Get file contents
         try:
@@ -3060,12 +3062,13 @@ class EncryptedFS(model.Dir):
             dirnames[:] = pruned_dirnames
 
             dirpath = os.path.abspath(dirpath)
-            target_dir_path = os.path.join(
-                os.sep, virtual_path,
-                dirpath.replace(os.path.dirname(os.path.abspath(dir_path)) + os.sep, ""))
+            # (the folders of the disk are told apart by os.sep, the stored ones always by "/")
+            target_dir_path = posixpath.join(
+                "/", virtual_path,
+                dirpath.replace(os.path.dirname(os.path.abspath(dir_path)) + os.sep, "").replace(os.sep, "/"))
 
             for file_name in filenames:
-                target_file_path = os.path.join(target_dir_path, file_name)
+                target_file_path = posixpath.join(target_dir_path, file_name)
                 self.insert_disk_file(
                     virtual_path=target_file_path,
                     file_or_path=os.path.join(dirpath, file_name))
@@ -3116,7 +3119,7 @@ class EncryptedFS(model.Dir):
         # abspath, not realpath: a symbolic link as the LAST component of the destination must stay visible, so that
         # open_plaintext_for_write can refuse it (a link in a parent directory is still followed as usual).
         output_path = os.path.abspath(os.path.expanduser(output_path))
-        while virtual_path and virtual_path[0] == os.sep:
+        while virtual_path and virtual_path[0] == "/":
             virtual_path = virtual_path[1:]
         print(f"Exporting {virtual_path or '/'} into {output_path}...")
         try:
@@ -3127,7 +3130,7 @@ class EncryptedFS(model.Dir):
                 if os.path.isfile(output_path):
                     raise ValueError(f"Cannot export directory {virtual_path} to existing file {output_path}")
                 else:
-                    output_path = os.path.join(output_path, os.path.basename(virtual_path))
+                    output_path = os.path.join(output_path, posixpath.basename(virtual_path))
                     _refuse_special_file(output_path)
                     os.makedirs(output_path, exist_ok=True)
 
@@ -3138,7 +3141,7 @@ class EncryptedFS(model.Dir):
                 while remaining_elements:
                     current_element = remaining_elements.pop()
                     current_path = current_element.path.replace(virtual_path, "")
-                    while current_path and current_path[0] == os.sep:
+                    while current_path and current_path[0] == "/":
                         current_path = current_path[1:]
                     try:
                         for child in current_element.children.values():
@@ -3154,7 +3157,7 @@ class EncryptedFS(model.Dir):
             else:
                 # Export a file
                 if os.path.isdir(output_path):
-                    target = os.path.join(output_path, os.path.basename(virtual_path))
+                    target = os.path.join(output_path, posixpath.basename(virtual_path))
                     _write_new_plaintext_file(target, contents, overwrite=overwrite)
                 else:
                     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -3280,11 +3283,11 @@ class EncryptedFS(model.Dir):
         """
         # if any(c not in string.printable for c in virtual_path):
         #     raise ValueError(f"Virtual path '{virtual_path}' contains non-printable characters")
-        parents, file_name = os.path.split(virtual_path)
+        parents, file_name = posixpath.split(virtual_path)
         parent_names = []
         # (nothing but slashes is the root: normpath keeps two leading ones, and "//" splits into itself)
-        while parents and os.path.normpath(parents).strip(os.sep):
-            parents, parent_name = os.path.split(os.path.normpath(parents))
+        while parents and posixpath.normpath(parents).strip("/"):
+            parents, parent_name = posixpath.split(posixpath.normpath(parents))
             parent_names.append(parent_name)
         if not file_name and parent_names:
             file_name = parent_names[0]
@@ -3422,7 +3425,7 @@ class EncryptedFS(model.Dir):
 
     def __setitem__(self, virtual_path, value):
         """Save a file or directory to the virtual path, creating parent dirs as necessary.
-        Virtual path splitting is based on os.path. Virtual paths may optionally include a leading os.sep.
+        Virtual path splitting is based on posixpath: a virtual path always uses "/", on every system. Virtual paths may optionally include a leading "/".
         If a directory is inserted, its contents are inserted recursively.
 
         :param virtual_path: a str-like object that points to a file in the Luggage's
@@ -3764,6 +3767,8 @@ class Luggage:
         counter to measure a cooldown against - it never auto-compacts. compact(force=True)
         still works for it.
         """
+        if hostos.is_windows():
+            return False                    # compact() cannot swap the file in there (see its comment)
         if self.params.format_version == 1:
             return False
         file_size = os.path.getsize(self.path)
@@ -3847,6 +3852,14 @@ class Luggage:
         """
         if getattr(self, "db_conn", None) is None:
             raise LuggageClosedError("Cannot compact a closed Luggage.")
+        if hostos.is_windows():
+            # Windows does not let a file be replaced while it is open, and this Luggage has it open (and locked): the
+            # swap below would fail after the copy was built. Doing it would mean closing the Luggage's own lock for a
+            # moment, which this design avoids on purpose. So nothing is done, and nothing is changed. (Deleted
+            # content is still erased in place: secure_delete is on.)
+            size = os.path.getsize(self.path)
+            return {"compacted": False, "size_before": size, "size_after": size, "reclaimable_before": 0,
+                    "unsupported": "Compacting is not available on Windows yet: the file keeps its size."}
         # Compaction commits (and VACUUM cannot run inside a transaction): it must never find someone else's changes.
         self._refuse_unfinished_write()
 

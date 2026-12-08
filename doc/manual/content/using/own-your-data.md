@@ -57,11 +57,11 @@ What it does and does not do:
 
 ```cl-example
 @fresh
-! printf 'github,"user: me\npass: hunter2"\n' > accounts.csv
 ! cl create vault.lug
-! cl secret import vault.lug accounts.csv
+! cp "$CL_DOCS_ASSETS/examples/secrets.csv" secrets.csv
+! cl secret import vault.lug secrets.csv
 $ cl secret export vault.lug backup.csv
-$ cat backup.csv
+$ head -n 5 backup.csv
 ```
 
 **Files** go back out as ordinary files, with their folders. `cl file extract` takes a path inside the luggage and a
@@ -69,10 +69,12 @@ destination.
 
 ```cl-example
 @fresh
-! echo one > a.txt
 ! cl create vault.lug
-! cl file import vault.lug a.txt /a.txt
+! sh "$CL_DOCS_ASSETS/examples/make-files.sh"
+! cl file import vault.lug archive /
+! cl file import vault.lug work /
 $ cl file extract vault.lug / dump
+$ ls dump
 ```
 
 </div>

@@ -39,6 +39,11 @@ injected or swapped by someone with write access (but no passphrase) is found.
 ```cl-example
 @fresh
 ! cl create vault.lug
+! cp "$CL_DOCS_ASSETS/examples/secrets.csv" secrets.csv
+! cl secret import vault.lug secrets.csv
+! sh "$CL_DOCS_ASSETS/examples/make-files.sh"
+! cl file import vault.lug archive /
+! cl file import vault.lug work /
 $ cl luggage check vault.lug
 ```
 

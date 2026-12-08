@@ -4144,8 +4144,13 @@ class TestCrackTimeEstimate(unittest.TestCase):
                               "doc", "manual", "content", "security")
         text = "".join(open(os.path.join(manual, name), encoding="utf-8").read()
                        for name in ("index.md", "post-quantum.md"))
-        for word in ("Grover", "quantum", "Argon2id", "time-to-crack"):
+        for word in ("Grover", "quantum", "Argon2id"):
             self.assertIn(word, text)
+        # the strength bar's own explanation (the guesses against the exact derivation cost, halved for a quantum attacker)
+        # is on the passphrase page of the user manual
+        passphrase = open(os.path.join(os.path.dirname(manual), "using", "passphrase.md"), encoding="utf-8").read()
+        for word in ("strength bar", "derivation cost", "quantum"):
+            self.assertIn(word, passphrase)
 
     def test_print_strength_bar_shows_empty_for_an_empty_passphrase(self):
         for empty in ("", bytearray(), b""):

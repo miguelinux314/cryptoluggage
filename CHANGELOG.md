@@ -2,6 +2,15 @@
 
 ## v4.0.1 - unreleased
 
+### Added
+
+- `cl create --low-memory` and `Luggage.create_new(..., low_memory=True)`: a luggage whose passphrase is derived with Argon2id
+  at 64 MiB and 3 passes (RFC 9106's second recommendation) instead of 2 GiB and 1, for devices that cannot spare the memory.
+  It makes each passphrase guess about 11 times cheaper for whoever holds the file, so creating one prints a warning (and
+  the library issues a `LowMemoryKdfWarning`), the strength bar counts the lower cost, `cl info` shows `argon2id
+  (low-memory)`, and changing the passphrase keeps the setting. Not the default; documented under "Devices with little RAM"
+  in the passphrase page.
+
 ### Changed
 
 - Manual: the logo is text again, in a bundled monospace font so that it lines up on phones too (the README keeps a picture,

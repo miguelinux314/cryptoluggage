@@ -27,6 +27,35 @@ remember and hard to guess.
 
 To change the one you have, see [Passphrase and export](own-your-data.md#change-the-passphrase).
 
+## Devices with little RAM
+
+By default unlocking a passphrase keyslot takes **2 GiB of memory** for a moment (Argon2id, one pass). A small single-board
+computer, an old phone or a tiny virtual machine may not have that to spare, and the unlock then fails for lack of memory.
+For those devices, and only those, create the luggage with the low-memory option:
+
+```
+cl create vault.lug --low-memory
+```
+
+It asks Argon2id for **64 MiB and 3 passes** instead (the second option RFC 9106 recommends when memory is short). Everything
+else is the same: the file opens with the same commands, on any machine.
+
+!!! warning "A low-memory luggage is easier to attack"
+    The 2 GiB are what make each guess expensive for someone who steals the file, because they have to buy that memory
+    for every guess they run in parallel. With 64 MiB and 3 passes every guess costs about **11 times less**. `cl` says so
+    when you create one, and its strength bar already counts the lower cost. Pick a longer passphrase to make up for it
+    (add a word or two), or protect the luggage with a security key or the TPM instead of a passphrase
+    (`cl create vault.lug --fido2-nopin`, `--tpm-machine`; see [keyslots](keyslots.md)), which has nothing to guess.
+
+Good to know:
+
+- It is a choice made **when the luggage is created**, and it is never the default. `cl info vault.lug` shows
+  `KDF  argon2id (low-memory)` for such a file.
+- Changing the passphrase (`key pass`) **keeps** the low-memory setting, so the file stays openable on the small device.
+- A passphrase added later with `key add --pass` gets the default cost: on the small device that slot cannot be opened
+  (it runs out of memory), though the first one still can.
+- In Python: `Luggage.create_new(path, passphrase, low_memory=True)` does the same and issues a `LowMemoryKdfWarning`.
+
 ## Add a second passphrase, and remove one
 
 <div class="cl-panes" markdown>

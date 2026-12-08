@@ -251,15 +251,15 @@ def anatomy() -> str:
     s = Svg(W, H, "anatomy")
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
-    s.view = (92, 14, 1248, 854)                         # cropped to the drawing: no margin of the canvas around it
+    s.view = (92, -30, 1248, 898)                         # cropped to the drawing: no margin of the canvas around it
     ky = (176, 248, 320)                                # the three keyslot cards ...
     ls = ky                                             # ... and, level with each, your ways in: passphrase, security key, TPM
     inner = bx0 + 16
     lock_x = bx0 + 322                                  # the padlocks of every card stand in this column, in orange
 
     # headings
-    s.text(bx0, 34, "luggage.lug", size=14, anchor="start", weight=700, mono=True)
-    s.text(bx0 + 150, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
+    s.text(bx0, 34, "/luggage.lug", size=14, anchor="start", weight=700, mono=True)
+    s.text(bx0 + 164, 34, "single encrypted file", size=12, fill=DIM, anchor="start")
     s.box(bx0, 46, bw, 818, stroke="#b0b0b0", r=14, width=2)               # the file: neutral, the orange is for what is encrypted
 
     # ① row -1: the open configuration, in the clear, on top
@@ -336,17 +336,17 @@ def anatomy() -> str:
     sx = 312                                            # contacts of your keys
     # the program: one tall block, as tall as the file, between your keys, the file and the RAM; everything that decrypts is inside
     # it, what goes in and out of it (your keys, the rows of the file, the secret and the document) crosses its border; the
-    # small padlock of the logo fills its top
+    # small padlock of the logo and the name stand above it, outside the box
     bl, br = sx + 34, sx + 192
     assert br + 22 == bx0
     s.go("using/index.md", "cryptoluggage\nThe program: it derives the keys, decrypts in memory only\nand writes the file. Your keys, the file and the RAM are outside it.")
-    s.box(bl, 46, br - bl, 818, stroke=INK, fill="#131313", r=14, width=2)
-    s.text(bl + 14, 70, "cryptoluggage", size=13, anchor="start", weight=700, mono=True)
-    padlock(s, (bl + br) / 2, 80)
+    padlock(s, (bl + br) / 2, -22, size=4.0)
+    s.text((bl + br) / 2, 94, "cryptoluggage", size=13, weight=700, mono=True)
+    s.box(bl, 112, br - bl, 752, stroke=INK, fill="#131313", r=14, width=2)
     s.end()
     s.add('<g><title>Unlocking options: any one of them opens the luggage.\nThe luggage holds one keyslot for each way you set up.</title>')
     s.box(-64, ls[0] - 64, sx + 8 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
-    s.text(-52, ls[0] - 42, "unlocking options", size=13, fill=GRN, anchor="start", weight=700)
+    s.text(-64 + (sx + 72) / 2, ls[0] - 72, "unlocking options", size=13, fill=GRN, weight=700)
     s.add('</g>')
     s.go("using/tpm.md", "TPM"); s.tpm(60, ls[2], GRN); s.text(60, ls[2] + 46, "this machine", size=12, fill=DIM); s.end()
     # you: the one human, with the two things you give (passphrase, key touch and PIN); the TPM needs nothing from you
@@ -397,7 +397,7 @@ def anatomy() -> str:
     dec(s, ix, idx_y, "index")
     gap_y = cy[0] + 22                                  # between the first two chunk rows
     s.line([(ix, idx_y + 53), (ix, gap_y), (bx0 + 12, gap_y)], arrow=True)                  # ... and out come the ids to read
-    s.text(ix + 34, gap_y + 16, "rows to read", size=9, fill=DIM, anchor="start")
+    s.text(br - 8, gap_y + 16, "rows to read", size=9, fill=DIM, anchor="end")
     # the master key also opens the secret and the document, through two more decrypt blocks in the same column; what they
     # output lands in RAM, in a dashed box
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
@@ -422,8 +422,8 @@ def anatomy() -> str:
     ram_top, ram_bot = sec_y - 66, doc_y + 62
     s.add(f'<g><title>Decrypted in memory only: nothing here is written to disk\nunless you extract it yourself.</title>')
     s.box(-64, ram_top, sx + 8 + 64, ram_bot - ram_top, stroke="#8a8a8a", dash="7 5", r=12, width=1.6)
-    s.text(-50, ram_top + 22, "RAM", size=14, anchor="start", weight=700)
-    s.text(-6, ram_top + 22, "never written to disk", size=10.5, fill=DIM, anchor="start")
+    s.text(-64 + (sx + 72) / 2, ram_top - 10, '<tspan font-size="17.5" font-weight="700" fill="%s">RAM</tspan>  never written to disk' % INK,
+           size=10.5, fill=DIM)
     s.add('</g>')
     s.line([(ix - 32, sec_y), (cardx + 196 + 2, sec_y)], arrow=True)
     s.line([(ix - 32, doc_y), (colx + 20, doc_y)], arrow=True)

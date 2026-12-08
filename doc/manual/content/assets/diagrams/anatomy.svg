@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="92 14 1248 854"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker><marker id="head-grn-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#7ad39a"/></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="92 -30 1248 898"><defs><marker id="head-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8a8a8a"/></marker><marker id="head-acc-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#ff5500"/></marker><marker id="head-grn-anatomy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#7ad39a"/></marker></defs>
 
-<g transform="translate(160 0)"><text x="526" y="34" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">luggage.lug</text>
-<text x="676" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">single encrypted file</text>
+<g transform="translate(160 0)"><text x="526" y="34" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">/luggage.lug</text>
+<text x="690" y="34" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">single encrypted file</text>
 <rect x="526" y="46" width="360" height="818" rx="14" fill="none" stroke="#b0b0b0" stroke-width="2"/>
 <a href="@@security/format.md@@" class="cl-dlink"><title>Public parameters (id -1)&#10;Not encrypted, on purpose: the format version, the&#10;key-derivation settings and the salt. They are needed&#10;to open the file, so they cannot be inside it.</title>
 <rect x="538" y="58" width="336" height="48" rx="8" fill="none" stroke="#8a8a8a" stroke-width="1.6"/>
@@ -141,33 +141,33 @@
 <text x="948" y="701.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">so rows cannot be swapped.</text>
 <text x="948" y="719.0" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15.0" fill="#9a9a9a" text-anchor="start" font-weight="400">Real and decoy rows look alike.</text>
 <a href="@@using/index.md@@" class="cl-dlink"><title>cryptoluggage&#10;The program: it derives the keys, decrypts in memory only&#10;and writes the file. Your keys, the file and the RAM are outside it.</title>
-<rect x="346" y="46" width="158" height="818" rx="14" fill="#131313" stroke="#e6e6e6" stroke-width="2"/>
-<text x="360" y="70" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="start" font-weight="700">cryptoluggage</text>
-<text xml:space="preserve" x="379.3" y="85.3" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="63.7" lengthAdjust="spacingAndGlyphs">               ;▄▄▄▄▄▄▄</text>
-<text xml:space="preserve" x="379.3" y="90.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="74.8" lengthAdjust="spacingAndGlyphs">           ,▄#▀└-     └*▀▄⌂</text>
-<text xml:space="preserve" x="379.3" y="96.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="80.3" lengthAdjust="spacingAndGlyphs">          ▄█└:,═^`  `&quot;─,.,▀█,</text>
-<text xml:space="preserve" x="379.3" y="101.3" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">         █▀╓≥^          `╦r╙█∩</text>
-<text xml:space="preserve" x="379.3" y="106.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">        ▐█ ▓⌂             ╫w║█</text>
-<text xml:space="preserve" x="379.3" y="112.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
-<text xml:space="preserve" x="379.3" y="117.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
-<text xml:space="preserve" x="379.3" y="122.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
-<text xml:space="preserve" x="379.3" y="128.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="83.1" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
-<text xml:space="preserve" x="379.3" y="133.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]░╣ßM╣▓M╬╬╬╬å╫╣╣╬╬╬R╬▓╣╣╣▓Ω╬</text>
-<text xml:space="preserve" x="379.3" y="138.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     Ü░▓MU╜%│^└└]░Γ╘Ö░░░u≥╙▀┬▀▓h╫</text>
-<text xml:space="preserve" x="379.3" y="144.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]░▓░÷]╟¿»╔╦╚H░╦╪H╦┌┴╓,░*q▓U╫</text>
-<text xml:space="preserve" x="379.3" y="149.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]j▓my]⌂A╝░⌂r&#x27;&#x27;&#x27;.j²&quot;]╩!näí▓Uj</text>
-<text xml:space="preserve" x="379.3" y="154.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]j▓M░╠░┬╫░░░∞``.┘»!9¼%Hr]▓U]</text>
-<text xml:space="preserve" x="379.3" y="160.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]░▓U\╓∞─╫░*░░,.&quot;t^ïS┴░░╘]▓░]</text>
-<text xml:space="preserve" x="379.3" y="165.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ]░▓╚╪╙░y╫░ - `&quot;░≡r*╨⌂²Duì▓░r</text>
-<text xml:space="preserve" x="379.3" y="170.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ] ║M░░:)r``╔,»,┐H~ `,`H&#x27;]⌡-|</text>
-<text xml:space="preserve" x="379.3" y="176.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">       ╟M*&quot;^»═«░]*ⁿh╘U^*º«,⌐|&quot;╬░:</text>
-<text xml:space="preserve" x="379.3" y="181.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔</text>
-<text xml:space="preserve" x="379.3" y="186.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.6" fill="#ff5500" textLength="91.4" lengthAdjust="spacingAndGlyphs">     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩</text>
+<text xml:space="preserve" x="385.3" y="-17.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="55.4" lengthAdjust="spacingAndGlyphs">               ;▄▄▄▄▄▄▄</text>
+<text xml:space="preserve" x="385.3" y="-12.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="65.0" lengthAdjust="spacingAndGlyphs">           ,▄#▀└-     └*▀▄⌂</text>
+<text xml:space="preserve" x="385.3" y="-8.1" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="69.8" lengthAdjust="spacingAndGlyphs">          ▄█└:,═^`  `&quot;─,.,▀█,</text>
+<text xml:space="preserve" x="385.3" y="-3.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">         █▀╓≥^          `╦r╙█∩</text>
+<text xml:space="preserve" x="385.3" y="1.2" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">        ▐█ ▓⌂             ╫w║█</text>
+<text xml:space="preserve" x="385.3" y="5.8" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
+<text xml:space="preserve" x="385.3" y="10.5" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
+<text xml:space="preserve" x="385.3" y="15.1" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
+<text xml:space="preserve" x="385.3" y="19.8" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="72.2" lengthAdjust="spacingAndGlyphs">        █▌▐▌              ▐▌▐█</text>
+<text xml:space="preserve" x="385.3" y="24.4" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]░╣ßM╣▓M╬╬╬╬å╫╣╣╬╬╬R╬▓╣╣╣▓Ω╬</text>
+<text xml:space="preserve" x="385.3" y="29.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     Ü░▓MU╜%│^└└]░Γ╘Ö░░░u≥╙▀┬▀▓h╫</text>
+<text xml:space="preserve" x="385.3" y="33.7" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]░▓░÷]╟¿»╔╦╚H░╦╪H╦┌┴╓,░*q▓U╫</text>
+<text xml:space="preserve" x="385.3" y="38.3" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]j▓my]⌂A╝░⌂r&#x27;&#x27;&#x27;.j²&quot;]╩!näí▓Uj</text>
+<text xml:space="preserve" x="385.3" y="43.0" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]j▓M░╠░┬╫░░░∞``.┘»!9¼%Hr]▓U]</text>
+<text xml:space="preserve" x="385.3" y="47.6" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]░▓U\╓∞─╫░*░░,.&quot;t^ïS┴░░╘]▓░]</text>
+<text xml:space="preserve" x="385.3" y="52.2" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ]░▓╚╪╙░y╫░ - `&quot;░≡r*╨⌂²Duì▓░r</text>
+<text xml:space="preserve" x="385.3" y="56.9" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ] ║M░░:)r``╔,»,┐H~ `,`H&#x27;]⌡-|</text>
+<text xml:space="preserve" x="385.3" y="61.5" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">       ╟M*&quot;^»═«░]*ⁿh╘U^*º«,⌐|&quot;╬░:</text>
+<text xml:space="preserve" x="385.3" y="66.2" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     r]╢wµµ╔≤≥rrµwµΩ╔╔mæ≤≤╗≥≥w╬░╔</text>
+<text xml:space="preserve" x="385.3" y="70.8" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="4.0" fill="#ff5500" textLength="79.5" lengthAdjust="spacingAndGlyphs">     ª╨≡╨dσh*τ*j▓ÑDD╬█M*h*hdd╨╨K╩</text>
+<text x="425.0" y="94" font-family="'Roboto Mono', 'DejaVu Sans Mono', monospace" font-size="16.2" fill="#e6e6e6" text-anchor="middle" font-weight="700">cryptoluggage</text>
+<rect x="346" y="112" width="158" height="752" rx="14" fill="#131313" stroke="#e6e6e6" stroke-width="2"/>
 </a>
 <g><title>Unlocking options: any one of them opens the luggage.
 The luggage holds one keyslot for each way you set up.</title>
 <rect x="-64" y="112" width="384" height="274" rx="12" fill="none" stroke="#4f9a6c" stroke-width="1.6" stroke-dasharray="7 5"/>
-<text x="-52" y="134" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#7ad39a" text-anchor="start" font-weight="700">unlocking options</text>
+<text x="128.0" y="104" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16.2" fill="#7ad39a" text-anchor="middle" font-weight="700">unlocking options</text>
 </g>
 <a href="@@using/tpm.md@@" class="cl-dlink"><title>TPM</title>
 <rect x="40" y="300" width="40" height="40" rx="4" fill="none" stroke="#7ad39a" stroke-width="2"/>
@@ -248,7 +248,7 @@ The luggage holds one keyslot for each way you set up.</title>
 <text transform="translate(435.0 448) rotate(-90)" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#ff5500" text-anchor="middle" font-weight="700">AES-256-GCM</text>
 </a>
 <path d="M413.0 501 L413.0 514 L538 514" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
-<text x="447.0" y="530" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9a9a9a" text-anchor="start" font-weight="400">rows to read</text>
+<text x="496" y="530" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.2" fill="#9a9a9a" text-anchor="end" font-weight="400">rows to read</text>
 <path d="M548 624 L496 624" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M548 712 L496 712" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M548 756 L496 756" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round"/>
@@ -273,8 +273,7 @@ The luggage holds one keyslot for each way you set up.</title>
 <g><title>Decrypted in memory only: nothing here is written to disk
 unless you extract it yourself.</title>
 <rect x="-64" y="514" width="384" height="260" rx="12" fill="none" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="7 5"/>
-<text x="-50" y="536" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17.5" fill="#e6e6e6" text-anchor="start" font-weight="700">RAM</text>
-<text x="-6" y="536" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="start" font-weight="400">never written to disk</text>
+<text x="128.0" y="504" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13.1" fill="#9a9a9a" text-anchor="middle" font-weight="400"><tspan font-size="17.5" font-weight="700" fill="#e6e6e6">RAM</tspan>  never written to disk</text>
 </g>
 <path d="M381.0 580 L228 580" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>
 <path d="M381.0 712 L148 712" fill="none" stroke="#8a8a8a" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head-anatomy)"/>

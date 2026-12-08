@@ -195,7 +195,8 @@ body:has(.cl-hero) .md-content__inner::after { display: none; }   /* no gap betw
 .md-typeset .cl-shot-title { padding: .5em .7em 0; max-width: none; font-size: .78rem; font-weight: 700; font-style: normal; text-align: left; margin: 0 0 .35em; color: var(--cl-term-fg); }
 .cl-shot-link { display: block; }
 .cl-shot-frame { position: relative; display: block; line-height: 0; }
-.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { margin-right: 52px; }   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
+.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { margin-right: 52px; }
+.md-content__inner:not(:has(.cl-hero)) .cl-shot-frame { zoom: .8; }   /* the GUI's text a little smaller than the page's boxes */   /* the gutter of the arrows (GUTTER in cl_hooks.py) */
 .cl-shot-frame img { display: block; max-width: 100%; height: auto; }   /* the picture is the GUI's own frame and nothing else */
 /* The manual's own pointer (not the GUI's): an arrow, in a blue the GUI never uses, at the one button that is pushed. */
 .cl-arrow { position: absolute; line-height: 0; pointer-events: none; filter: drop-shadow(0 0 3px rgba(0, 0, 0, .7)); }

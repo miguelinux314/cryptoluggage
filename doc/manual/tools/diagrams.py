@@ -224,11 +224,26 @@ def dec(s, cx, cy, what, h=104):
     s.end()
 
 
+def padlock(s, cx, y0, size=4.6):
+    """The padlock of the logo (the CLI's own ASCII art) in small type, centred on `cx`, its top at `y0`."""
+    import ast, html
+    # read from the source, so that this generator needs nothing of the package (not even its dependencies) installed
+    source = ast.parse((Path(__file__).resolve().parents[3] / "cryptoluggage" / "__main__.py").read_text(encoding="utf-8"))
+    art = next(n.value for n in source.body if isinstance(n, ast.Assign) and n.targets[0].id == "_LOGO_PADLOCK_LOCKED"
+               if isinstance(n.targets[0], ast.Name))
+    rows = [r.rstrip() for r in ast.literal_eval(art)]
+    cw, step = size * 0.602, size * 1.16                # one cell: the font's advance, and a row height that leaves no gaps
+    x0 = cx - max(len(r) for r in rows) * cw / 2
+    for k, row in enumerate(rows):
+        s.add(f'<text xml:space="preserve" x="{x0:.1f}" y="{y0 + (k + 1) * step:.1f}" {MONO} font-size="{size}" fill="{ACC}" '
+              f'textLength="{len(row) * cw:.1f}" lengthAdjust="spacingAndGlyphs">{html.escape(row)}</text>')
+
+
 def anatomy() -> str:
     """Three vertical zones. Left: you and your keys; a selector picks the factor and the keyslot, and a decrypt block
     gives the master key; a second decrypt block opens the data. Middle: ONE block, the file, with the keyslots INSIDE it.
     Right: braces with what each part is, how it is protected and what it holds."""
-    bx0, bw = 502, 360                                  # the file block
+    bx0, bw = 526, 360                                  # the file block
     tx = bx0 + bw + 62                                  # the descriptions on the right
     shift = 160
     W, H = tx + 270 + shift, 895
@@ -236,7 +251,7 @@ def anatomy() -> str:
     s = Svg(W, H, "anatomy")
     s.legend = False                                    # the names are on the arrows
     s.shift = shift
-    s.view = (92, 14, 1224, 854)                         # cropped to the drawing: no margin of the canvas around it
+    s.view = (92, 14, 1248, 854)                         # cropped to the drawing: no margin of the canvas around it
     ky = (176, 248, 320)                                # the three keyslot cards ...
     ls = ky                                             # ... and, level with each, your ways in: passphrase, security key, TPM
     inner = bx0 + 16
@@ -319,11 +334,15 @@ def anatomy() -> str:
     # LEFT. What you have, and how it unlocks a keyslot. The unlocking options (you, the three factors and what each does
     # to the passphrase, the key or the chip) are green and inside one dashed box
     sx = 312                                            # contacts of your keys
-    # the program: one tall block between your keys, the file and the RAM; everything that decrypts is inside it, what goes in
-    # and out of it (your keys, the rows of the file, the secret and the document) crosses its border
+    # the program: one tall block, as tall as the file, between your keys, the file and the RAM; everything that decrypts is inside
+    # it, what goes in and out of it (your keys, the rows of the file, the secret and the document) crosses its border; the
+    # small padlock of the logo fills its top
+    bl, br = sx + 34, sx + 192
+    assert br + 22 == bx0
     s.go("using/index.md", "cryptoluggage\nThe program: it derives the keys, decrypts in memory only\nand writes the file. Your keys, the file and the RAM are outside it.")
-    s.box(330, 132, 494 - 330, 660, stroke=INK, fill="#131313", r=14, width=2)
-    s.text(344, 156, "cryptoluggage", size=13, anchor="start", weight=700, mono=True)
+    s.box(bl, 46, br - bl, 818, stroke=INK, fill="#131313", r=14, width=2)
+    s.text(bl + 14, 70, "cryptoluggage", size=13, anchor="start", weight=700, mono=True)
+    padlock(s, (bl + br) / 2, 80)
     s.end()
     s.add('<g><title>Unlocking options: any one of them opens the luggage.\nThe luggage holds one keyslot for each way you set up.</title>')
     s.box(-64, ls[0] - 64, sx + 8 + 64, ls[2] + 66 - (ls[0] - 64), stroke=GRN_DIM, dash="7 5", r=12, width=1.6)
@@ -340,9 +359,9 @@ def anatomy() -> str:
     s.text(54, ls[0] - 14, "passphrase", size=12, fill=DIM)
     s.go("using/fido2.md", "Hardware key (FIDO2)"); s.fido(60, ls[1], GRN); s.text(60, ls[1] - 38, "security key", size=12, fill=DIM); s.end()
     # selectors: only one input at a time reaches the decrypt hub (the lever touches one contact), same on the keyslot side
-    px, hx, hw = sx + 30, sx + 54, 62                  # the lever pivot, the hub
-    rp, rc = hx + hw + 24, hx + hw + 54                 # lever pivot and contacts on the keyslot side
-    assert rc + 20 == bx0
+    px, hx, hw = sx + 46, sx + 70, 62                  # the lever pivot, the hub
+    rp, rc = hx + hw + 24, hx + hw + 46                 # lever pivot and contacts on the keyslot side
+    assert rc + 36 == bx0
     for y in ls:
         s.line([(100, y), (sx - 4, y)], stroke=GRN, width=2.2)
         s.add(f'<circle cx="{sx}" cy="{y}" r="4.5" fill="#0c0c0c" stroke="{GRN}" stroke-width="2"/>')
@@ -378,7 +397,7 @@ def anatomy() -> str:
     dec(s, ix, idx_y, "index")
     gap_y = cy[0] + 22                                  # between the first two chunk rows
     s.line([(ix, idx_y + 53), (ix, gap_y), (bx0 + 12, gap_y)], arrow=True)                  # ... and out come the ids to read
-    s.text(ix + 28, gap_y + 16, "rows to read", size=9, fill=DIM, anchor="start")
+    s.text(ix + 34, gap_y + 16, "rows to read", size=9, fill=DIM, anchor="start")
     # the master key also opens the secret and the document, through two more decrypt blocks in the same column; what they
     # output lands in RAM, in a dashed box
     doc_rows = [y for (rid, data, kind), y in zip(chunk, cy) if kind == "file"]
@@ -398,13 +417,13 @@ def anatomy() -> str:
         s.line([(trunk, y - kin), (ix - 32, y - kin)], stroke=ACC, dash="2 6", width=2.2, arrow="acc")
     # what comes out is human-readable, only in RAM (a dashed box: it is never written to disk), the secret and the document in
     # one column, and goes back to you
-    colx = 110                                          # the centre of that column
+    colx = 128                                          # the centre of that column
     cardx = colx - 98
     ram_top, ram_bot = sec_y - 66, doc_y + 62
     s.add(f'<g><title>Decrypted in memory only: nothing here is written to disk\nunless you extract it yourself.</title>')
-    s.box(colx - 120, ram_top, 240, ram_bot - ram_top, stroke="#8a8a8a", dash="7 5", r=12, width=1.6)
-    s.text(colx - 106, ram_top + 22, "RAM", size=14, anchor="start", weight=700)
-    s.text(colx - 62, ram_top + 22, "never written to disk", size=10.5, fill=DIM, anchor="start")
+    s.box(-64, ram_top, sx + 8 + 64, ram_bot - ram_top, stroke="#8a8a8a", dash="7 5", r=12, width=1.6)
+    s.text(-50, ram_top + 22, "RAM", size=14, anchor="start", weight=700)
+    s.text(-6, ram_top + 22, "never written to disk", size=10.5, fill=DIM, anchor="start")
     s.add('</g>')
     s.line([(ix - 32, sec_y), (cardx + 196 + 2, sec_y)], arrow=True)
     s.line([(ix - 32, doc_y), (colx + 20, doc_y)], arrow=True)

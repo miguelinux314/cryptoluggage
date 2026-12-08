@@ -3,13 +3,13 @@ name: Docs
 # Builds the manual in the same container used locally (`make docs`) and publishes the HTML to the `gh-pages` branch.
 # The sources (doc/manual/) are the only thing kept on the main branches; the built site lives only on gh-pages.
 # One-time repository setting: Settings > Pages > Source = "Deploy from a branch" > gh-pages / (root).
-# Runs on every push to the main branch and on every version tag: no path filter, because GitHub could not evaluate one
+# Runs on every push to the main branch and on every release tag (vX.Y.Z): no path filter, because GitHub could not evaluate one
 # after a forced push (nothing started), and the examples cache makes an unchanged manual quick. Also by hand:
 # `gh workflow run docs.yml`.
 on:
   push:
     branches: [main, master]
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]       # releases only: a checkpoint tag (v4.0.1-dev-2) or a candidate (v4.1.0-rc1) does not publish the manual
   workflow_dispatch:
 
 permissions:

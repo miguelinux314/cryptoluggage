@@ -28,6 +28,9 @@
 - `make release` on the branch `dev` makes a checkpoint (`tools/release.py`): the version `.devN` goes up by one and is committed, the commit is tagged `v<X.Y.Z>-dev-<N>`, and
   the sdist, the wheel, the AppImage and the built manual are stored under `releases/<version>/` with notes (the unreleased changelog and the commits since the previous
   checkpoint). Local only: nothing is pushed or published.
+- GitHub workflows: `build.yml` and `windows.yml` build the sdist, wheel, AppImage, manual and the Windows program on every push to `master` and `dev` (kept as run artifacts,
+  nothing published); `release.yml` turns a pushed `v*` tag into a GitHub release: `vX.Y.Z` is the one marked "Latest", checkpoints (`-dev-N`) and candidates (`-rcN`) are
+  "Pre-release" and never "Latest"; `docs.yml` publishes the manual only for `vX.Y.Z` tags.
 - Windows (written without a Windows machine, not run on one): the core, the web interface, a login-started tray icon and FIDO2 through the Windows WebAuthn
   interface; no TPM and no enforced file permissions there; a draft CI workflow and PyInstaller script. See "Operating systems" in the manual.
 - Manual: the Secrets and Files pages are one operation per section (add, import, group, search, show; add, look around, show, extract, move or delete),

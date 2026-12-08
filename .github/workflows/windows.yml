@@ -11,6 +11,7 @@ on:
   push:
     branches: [master, dev]
   workflow_dispatch:
+  workflow_call:                # release.yml builds the same things for a tag
 
 permissions:
   contents: read

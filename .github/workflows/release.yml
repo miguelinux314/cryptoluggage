@@ -1,0 +1,76 @@
+name: Release
+
+# A pushed tag v* makes a GitHub release with everything built for it (the sdist, the wheel, the AppImage, the Windows
+# program and the built manual, with checksums and the changelog as notes):
+#   v4.1.0          a stable release: marked "Latest", the one the repository page shows and offers for download
+#   v4.1.0-rc1      a candidate, and
+#   v4.0.1-dev-3    a checkpoint of dev (`make release` on dev makes the tag): both are marked "Pre-release", never "Latest"
+# Nothing goes to PyPI from here. The manual of a stable release is published by docs.yml (not for the other tags).
+# The Windows program is attached when its build worked (it is still a draft); the release does not wait for it to pass.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    uses: ./.github/workflows/build.yml
+
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  publish:
+    needs: [linux, windows]
+    if: ${{ always() && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect the files and the notes
+        run: |
+          set -eu
+          mkdir -p out
+          cp artifacts/cryptoluggage-linux-*/*.whl artifacts/cryptoluggage-linux-*/*.tar.gz artifacts/cryptoluggage-linux-*/*.AppImage out/
+          (cd artifacts/cryptoluggage-manual-* && zip -qr "$GITHUB_WORKSPACE/out/cryptoluggage-${TAG#v}-manual.zip" .)
+          if ls -d artifacts/cryptoluggage-windows-* >/dev/null 2>&1; then
+            (cd artifacts/cryptoluggage-windows-* && zip -qr "$GITHUB_WORKSPACE/out/cryptoluggage-${TAG#v}-windows-x86_64.zip" .)
+          fi
+          (cd out && sha256sum * > SHA256SUMS)
+          ls -l out
+          # notes: the changelog section of the version (for v4.0.1-dev-3 and v4.0.1-rc1, that of 4.0.1)
+          base=$(printf '%s' "${TAG#v}" | sed -E 's/(-dev-[0-9]+|-?rc[0-9]+)$//')
+          python3 - "$base" > notes.md <<'PY'
+          import re, sys
+          base = sys.argv[1]
+          lines, on = [], False
+          for line in open("CHANGELOG.md", encoding="utf-8").read().splitlines():
+              if line.startswith(f"## v{base} "):
+                  on = True
+              elif line.startswith("## v"):
+                  on = False
+              elif on:
+                  lines.append(line)
+          print("\n".join(lines).strip("\n") or f"(no changelog section for {base})")
+          PY
+      - name: Publish
+        run: |
+          set -eu
+          if printf '%s' "$TAG" | grep -Eq -- '-(dev|rc|a|b)[-0-9]|\.dev'; then
+            flags="--prerelease --latest=false"
+            echo "Checkpoint or candidate of dev: not for general use. It is a pre-release and is never marked Latest." | cat - notes.md > n && mv n notes.md
+          else
+            flags="--latest"
+          fi
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" out/* --title "cryptoluggage ${TAG#v}" --notes-file notes.md $flags

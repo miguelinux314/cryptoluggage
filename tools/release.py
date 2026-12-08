@@ -182,6 +182,7 @@ def checkpoint(args, container: str, version_now: str) -> int:
   manual:   mkdir -p ~/tmp/manual-{version} && tar -xzf {rel}/manual-{version}.tar.gz -C ~/tmp/manual-{version} && python3 -m http.server -d ~/tmp/manual-{version}/manual 8001
   AppImage: chmod +x {rel}/{appimage.name if appimage else '<the AppImage>'} && {rel}/{appimage.name if appimage else '<the AppImage>'} --appimage-extract-and-run info --quiet
   wheel:    python3 -m venv ~/tmp/venv-{version} && ~/tmp/venv-{version}/bin/pip install {rel}/*.whl && ~/tmp/venv-{version}/bin/cl info --quiet
+  publish:  git push origin dev && git push origin {tag}   # your step: GitHub builds it and makes a PRE-RELEASE (never "Latest"; release.yml)
   undo:     git tag -d {tag} && git reset --hard {before[:12]}   # drops the checkpoint commit (only before you commit anything else)""")
     return 0
 
@@ -266,6 +267,8 @@ def main() -> int:
     print(f"""
 == Commands for you to run when everything is checked (none was run):
 
+  # (pushing the tag also starts release.yml on GitHub, which builds everything there and makes the release marked "Latest";
+  #  step 3 below replaces it with the files built here)
   # 1. the tag goes on the commit the artifacts were built from (-f moves it if it exists locally)
   git tag -f -a v{version} {sha[:12]} -m "cryptoluggage v{version}"
   # 2. GitHub: the branch(es) and the tag (the manual's pages deploy by themselves from the push). One line that works

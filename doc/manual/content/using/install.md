@@ -19,10 +19,17 @@ $ cl info --quiet
 To upgrade, `pip install --upgrade cryptoluggage`. A luggage made by an older version keeps opening; `cl info <luggage>`
 says what format it is.
 
-## One file, no Python (AppImage)
+## Option: one file, no Python (AppImage)
 
-`make appimage` (podman or docker) builds `dist/cryptoluggage-<version>-x86_64.AppImage`: the command line and the web
-interface in a single executable file, with its own Python. Make it executable and run it like `cl`:
+If you cannot or do not want to install Python packages, the **AppImage** is the command line and the web interface in a
+single executable file, with its own Python inside. It is an option, not the recommended way: use the package above when
+you can, because the AppImage leaves some things out (summary below).
+
+**Get it** from the [GitHub releases](https://github.com/miguelinux314/cryptoluggage/releases) page: the file is called
+`cryptoluggage-<version>-x86_64.AppImage`, and `SHA256SUMS` next to it lets you check the download
+(`sha256sum -c SHA256SUMS`). Or build it yourself with `make appimage` (podman or docker), which writes it to `dist/`.
+
+**Use it** like `cl`: make it executable, then put the command after its name.
 
 ```console
 $ chmod +x cryptoluggage-*-x86_64.AppImage
@@ -30,12 +37,19 @@ $ ./cryptoluggage-*-x86_64.AppImage info --quiet
 $ ./cryptoluggage-*-x86_64.AppImage gui setup
 ```
 
-It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12, Ubuntu 22.10 and later). If your system lacks FUSE, add
-`--appimage-extract-and-run` before the command. A FIDO2 key still needs the access rights described below.
+If your system lacks FUSE, add `--appimage-extract-and-run` before the command. To upgrade, download the new file: there
+is no updater, and your luggages are not touched.
 
-The AppImage leaves out what needs the rest of the system: the **tray icon** (it uses the system's GTK) and the
-**TPM broker** (it needs `tpm2-tools` and a service installed as root). It finds a broker that is already installed
-on the machine, but install and update the broker with the package: doing it from the AppImage is untested.
+!!! warning "Limitations of the AppImage, in short"
+    - **Linux on x86-64 only**, with glibc 2.36 or newer (Debian 12, Ubuntu 22.10 and later). Elsewhere, use the package.
+    - **No tray icon** (`cl tray`): it needs the system's GTK. `cl gui` itself is included.
+    - **No TPM setup from it.** The broker needs `tpm2-tools` and a service installed as root, so install and update it
+      with the package. The AppImage finds a broker that is already installed on the machine; using a TPM keyslot through
+      it is **untested**.
+    - **FIDO2 keys are included but untested through the AppImage.** The access rights described below still apply.
+    - **File paths are typed.** The native file chooser is left out.
+    - **How much was checked:** it builds, and `info --quiet` and `--help` run from it (with `--appimage-extract-and-run`).
+      **Not verified:** `cl gui` end to end from the AppImage, running it directly through FUSE, other distributions.
 
 ## What else a hardware key or the TPM needs
 

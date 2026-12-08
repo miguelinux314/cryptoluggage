@@ -43,6 +43,8 @@ Every part links to the page that explains it. [All of it, in detail](security/i
 === "0. Install cl"
 
     Install using pip. Add support for TPM and FIDO2 chips via apt (or your package manager).
+    No Python? A single-file [AppImage](using/install.md#option-one-file-no-python-appimage) is an option, with some
+    limits (no tray icon, no TPM setup).
 
     ```cl-example
     @recorded pip-install

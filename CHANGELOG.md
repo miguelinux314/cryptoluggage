@@ -25,6 +25,11 @@
   as GitHub draws it in its own fonts); what you type in the examples has its own colour; the anatomy diagram has the
   decrypt blocks in one column, the master key above the index block, the unlocking options in a green dashed box, the chunks in their own block, and the secret and the document in a dashed RAM box; Signing, Keyslots, Maintenance and
   Utilities have a CLI/GUI switch with screenshots (verify, removing a keyslot, compacting, generating a password).
+- `make release` on the branch `dev` makes a checkpoint (`tools/release.py`): the version `.devN` goes up by one and is committed, the commit is tagged `v<X.Y.Z>-dev-<N>`, and
+  the sdist, the wheel, the AppImage and the built manual are stored under `releases/<version>/` with notes (the unreleased changelog and the commits since the previous
+  checkpoint). Local only: nothing is pushed or published.
+- Windows (written without a Windows machine, not run on one): the core, the web interface, a login-started tray icon and FIDO2 through the Windows WebAuthn
+  interface; no TPM and no enforced file permissions there; a draft CI workflow and PyInstaller script. See "Operating systems" in the manual.
 - Manual: the Secrets and Files pages are one operation per section (add, import, group, search, show; add, look around, show, extract, move or delete),
   each with its own CLI and GUI example, on sample luggages with a dozen invented secrets and a small tree of files (`doc/manual/content/assets/examples`).
   The `/` in a secret name as the way to group them is documented. In the manual, runs of GUI pictures are carousels with their arrows beside the caption,

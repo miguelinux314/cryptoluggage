@@ -16,7 +16,7 @@ import tempfile
 import time
 
 import cryptoluggage
-from cryptoluggage import gui_place, gui_setup
+from cryptoluggage import gui_place, gui_setup, hostos
 
 UNIT_NAME = "cryptoluggage-gui.service"
 MARKER = "# Installed by `cl tray install`"
@@ -325,6 +325,9 @@ def _set_up_or_check_gui(run: _Installation, gui_path: str) -> None:
 
 
 def install(print_only: bool = False) -> int:
+    if hostos.is_windows():
+        from cryptoluggage import tray_service_windows
+        return tray_service_windows.install(print_only=print_only)
     try:
         if print_only:
             return _print_install()
@@ -407,6 +410,9 @@ def _print_install() -> int:
 
 
 def uninstall(print_only: bool = False) -> int:
+    if hostos.is_windows():
+        from cryptoluggage import tray_service_windows
+        return tray_service_windows.uninstall(print_only=print_only)
     if print_only:
         print("cl tray uninstall would (nothing is changed now):\n"
               f"  systemctl --user disable --now {UNIT_NAME}\n  remove {unit_path()}\n"

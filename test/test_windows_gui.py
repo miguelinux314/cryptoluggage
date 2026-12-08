@@ -81,7 +81,8 @@ class TestKindsOfUnlock(unittest.TestCase):
         with as_windows():
             kinds = [kind for kind, _ in gui_setup.available_kinds()]
         self.assertEqual(kinds, ["password", "fido2-nopin", "fido2-pin", "none"])
-        self.assertEqual([kind for kind, _ in gui_setup.available_kinds()], [kind for kind, _ in gui_setup.KINDS])
+        if sys.platform != "win32":                  # (on Windows itself the real answer is the short list)
+            self.assertEqual([kind for kind, _ in gui_setup.available_kinds()], [kind for kind, _ in gui_setup.KINDS])
 
     def test_the_question_is_numbered_over_what_is_offered(self):
         output = io.StringIO()
@@ -165,10 +166,15 @@ class TestCommandWords(unittest.TestCase):
             raise OSError(87, "The parameter is incorrect")
 
         import signal
-        with as_windows(), unittest.mock.patch.object(signal, "SIGKILL", create=True):
-            if hasattr(signal, "SIGKILL"):
-                del signal.SIGKILL                  # Windows has none
-            asked = web.stop_other_guis(find=lambda: [7], kill=kill, wait=lambda _s: None, patience=0.4)
+        had = getattr(signal, "SIGKILL", None)
+        if had is not None:
+            del signal.SIGKILL                      # Windows has none
+        try:
+            with as_windows():
+                asked = web.stop_other_guis(find=lambda: [7], kill=kill, wait=lambda _s: None, patience=0.4)
+        finally:
+            if had is not None:
+                signal.SIGKILL = had
         self.assertEqual(asked, [7])
         self.assertEqual({number for _pid, number in sent}, {signal.SIGTERM})
 

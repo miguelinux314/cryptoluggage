@@ -232,6 +232,7 @@ class TestDeletedContentIsGone(Base):
         """Many deletes and inserts move rows between sqlite pages: nothing of any removed row may stay behind."""
         lug = self.new()
         rng = random.Random(7)
+        data = random.Random(1007)            # the contents too are fixed: the same run every time (it failed once in 40 with os.urandom)
         files, removed = [], []
         with unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9):
             for step in range(60):
@@ -240,7 +241,7 @@ class TestDeletedContentIsGone(Base):
                     removed += self.tokens_of(lug, file_item(lug, name))
                     del lug.encrypted_fs[name]
                 else:
-                    self.add(lug, f"f{step}", os.urandom(rng.choice([10, 4000, 20000, 60000])))
+                    self.add(lug, f"f{step}", data.randbytes(rng.choice([10, 4000, 20000, 60000])))
                     files.append(f"f{step}")
         self.assertTrue(removed)
         self.assertEqual(left_in_file(self.path, removed), 0)

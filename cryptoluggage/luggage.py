@@ -33,6 +33,7 @@ import stat
 import struct
 import sys
 import tempfile
+import types
 import threading
 import time
 import urllib.parse
@@ -436,6 +437,31 @@ class LowMemoryKdfWarning(UserWarning):
     """Issued when a Luggage is created with the low-memory Argon2id preset (create_new(low_memory=True)): the file then
     costs an attacker far less memory per passphrase guess than a default one, so its passphrase has to be stronger."""
 
+
+
+def _luggage_lock(path: str) -> "portalocker.Lock":
+    """The lock (not yet acquired) that says "a process has the Luggage at `path` open".
+
+    On Linux it is a lock on the Luggage file itself, as always. Elsewhere that does not work: Windows locks are mandatory,
+    so sqlite's own reads and writes of the same file fail ("disk I/O error"), and on macOS the BSD flock and the fcntl
+    locks sqlite takes conflict ("database is locked"). There the lock is on a small file of its own, in the cache folder
+    of the user (not next to the Luggage: nothing is left beside it), named after the identity of the Luggage file (device
+    and inode, so a link or another path to the same file is the same lock). CRYPTOLUGGAGE_LOCK_FILE=1 uses it on Linux
+    too (the tests do, to check that it behaves like the lock on the file)."""
+    if sys.platform.startswith("linux") and os.environ.get("CRYPTOLUGGAGE_LOCK_FILE") != "1":
+        return portalocker.Lock(filename=path, mode="r")
+    info = os.stat(path)
+    identity = f"{info.st_dev}:{info.st_ino}" if info.st_ino else os.path.realpath(path)
+    name = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:40] + ".lock"
+    folder = os.path.join(platformdirs.user_cache_dir("cryptoluggage"), "locks")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    except OSError:
+        folder = os.path.join(tempfile.gettempdir(), "cryptoluggage-locks-" + str(os.getuid() if hasattr(os, "getuid") else 0))
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    lock = portalocker.Lock(filename=os.path.join(folder, name), mode="a")
+    lock.luggage_identity = (info.st_dev, info.st_ino)               # which file this Luggage has open (compact checks it)
+    return lock
 
 class LuggageInUseError(Exception):
     """A luggage is being accessed, but it is already being
@@ -3947,7 +3973,9 @@ class Luggage:
     def _refuse_to_replace_another_file(self, target: str) -> None:
         """compact() swaps its copy in for `target`: only while that is still the file this Luggage has open. Another
         one put there meanwhile (a synchronisation client, a restore) is not ours to replace."""
-        opened = os.fstat(self.lock.fh.fileno())
+        identity = getattr(self.lock, "luggage_identity", None)         # set when the lock is on a file of its own
+        opened = os.fstat(self.lock.fh.fileno()) if identity is None else types.SimpleNamespace(
+            st_dev=identity[0], st_ino=identity[1])
         try:
             there = os.lstat(target)
         except FileNotFoundError:
@@ -3973,7 +4001,7 @@ class Luggage:
         try:
             self.db_conn.close()
 
-            new_lock = portalocker.Lock(filename=self.path, mode="r")
+            new_lock = _luggage_lock(self.path)
             new_lock.acquire(timeout=0.1)
             new_conn = sqlite3.connect(self.path)
             new_conn.cursor().execute("PRAGMA secure_delete = ON")
@@ -7243,7 +7271,7 @@ class Luggage:
           is not None, matching self.params.format_version.
         """
         assert not hasattr(self, "lock")
-        self.lock = portalocker.Lock(filename=self.path, mode="r")
+        self.lock = _luggage_lock(self.path)
         try:
             self.lock.acquire(timeout=0.1)
         except portalocker.AlreadyLocked as ex:

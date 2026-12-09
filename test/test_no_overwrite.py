@@ -38,6 +38,9 @@ from cryptoluggage import luggage as library
 from cryptoluggage.fido2_keyslot import Fido2Factor
 from cryptoluggage.luggage import OverwriteRefuseError
 
+if sys.platform == "win32":                  # these are about what POSIX leaves on disk (FIFOs, links, modes, SIGALRM)
+    raise unittest.SkipTest("POSIX file-system hazards: not run on Windows")
+
 _REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PASS = "correct horse battery staple 1"
 SERVE_KINDS = ("password", "none", "passkey", "fido2-nopin", "fido2-pin", "tpm-machine", "tpm-os")

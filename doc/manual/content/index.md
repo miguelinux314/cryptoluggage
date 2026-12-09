@@ -48,11 +48,20 @@ Every part links to the page that explains it. [All of it, in detail](security/i
 
     ```cl-example
     @recorded pip-install
+    ```
+
+    ```cl-example
     @fake-tpm-install
     $ cl tpm install    # optional, only for the TPM keyslot: asks for sudo
     % cut ^--- install script | ^Type exactly => [... the root script it will run ...]
     > INSTALL
+    ```
+
+    ```cl-example
     $ cl info --quiet
+    ```
+
+    ```cl-example
     $ cl help
     ```
 
@@ -106,6 +115,9 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     ^| user: me@example.org{enter}pass: correct-horse-1{enter}{ctrl+s}
     ^ secret ls *.org
     ^ quit
+    ```
+
+    ```cl-example
     $ cl secret cat luggage.lug example.org
     ```
 
@@ -200,6 +212,10 @@ Every part links to the page that explains it. [All of it, in detail](security/i
     @fido2
     $ cl key add luggage.lug --fido2-pin
     > TRUST
+    ```
+
+    ```cl-example
+    @fido2
     $ cl secret cat luggage.lug example.org
     ```
 

@@ -55,7 +55,7 @@ def _refuse(what: str, value) -> None:
         log = os.environ.get(REFUSED_LOG_VARIABLE)
         if log:
             with open(log, "a") as handle:
-                handle.write(f"{what} {os.fsdecode(os.fspath(value))!r} (process {os.getpid()}: {sys.argv[:3]})\n")
+                handle.write(f"{what} {os.fsdecode(os.fspath(value))!r} (process {os.getpid()}: {sys.argv[:3]}) TEST={os.environ.get('PYTEST_CURRENT_TEST')}\n")
     elif not extra_forbidden or _inside(value, list(extra_forbidden)) is None:
         return
     raise RealUserFolderTouched(13, f"the tests may not touch the real per-user folder ({what})")

@@ -1,6 +1,7 @@
 name: Tests (Linux)
 
-# The whole suite on Linux, Python 3.10 and 3.13 (about 10 minutes): what the project is developed and tested on.
+# The whole suite on Linux, Python 3.10 and 3.13 (about 10 minutes on a desk machine; on GitHub's runner it took over an hour in one job, so the
+# test files are dealt out to four jobs per Python): what the project is developed and tested on.
 # One workflow per system so that each has its own badge (green/red) in the README; nothing blocks on any of them.
 # On a failure the whole traceback of every failing test is in the log (`gh run view --log-failed`), and the JUnit report is
 # kept as an artifact for 30 days. By hand: `gh workflow run tests-linux.yml --ref dev`.
@@ -23,6 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.10", "3.13"]
+        shard: [0, 1, 2, 3]            # the test files are dealt out to four jobs that run side by side
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,11 +32,27 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         run: python -m pip install --upgrade pip && python -m pip install -e . pytest
-      - name: The whole suite
-        run: python -m pytest test/ -ra --tb=long -p no:cacheprovider --junitxml=junit-linux-${{ matrix.python }}.xml
+      - name: The test files of this shard
+        run: |
+          python - <<'PY' > shard.txt
+          import glob, os
+          # the biggest files first, each to the shard that has the least so far: the same answer in every job
+          files = sorted(glob.glob("test/test_*.py"), key=lambda f: (-os.path.getsize(f), f))
+          shards, load = [[] for _ in range(4)], [0] * 4
+          for f in files:
+              k = load.index(min(load))
+              shards[k].append(f)
+              load[k] += os.path.getsize(f)
+          print("\n".join(sorted(shards[int(os.environ["SHARD"])])))
+          PY
+          cat shard.txt
+        env:
+          SHARD: ${{ matrix.shard }}
+      - name: The suite (this shard)
+        run: python -m pytest $(cat shard.txt) -ra --tb=long -p no:cacheprovider --junitxml=junit-linux-${{ matrix.python }}-${{ matrix.shard }}.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: junit-linux-${{ matrix.python }}
+          name: junit-linux-${{ matrix.python }}-${{ matrix.shard }}
           path: junit-linux*.xml
           retention-days: 30

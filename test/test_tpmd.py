@@ -1497,7 +1497,9 @@ class TestInstalledLayoutLaunch(unittest.TestCase):
         env = {
             "LISTEN_FDS": "1", "NOTIFY_SOCKET": notify.path,
             "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
-            "CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT": "1",
+            # the daemon stops this many seconds after its READY if nobody has connected: a slow machine (CI) can take longer
+            # than 1 s from READY to the client's connect, so it is 5 (STOPPING=1 below then takes 5 s, not 1)
+            "CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT": "5",
         }
         fd = listener.fileno()
         # LISTEN_PID must equal the daemon's own pid and the listener must be fd 3: a tiny

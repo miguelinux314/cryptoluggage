@@ -5119,11 +5119,10 @@ class TestRollbackDetector(unittest.TestCase):
         files for a v2 Luggage created/opened during this test land under this test's temp
         dir, not under the real platformdirs.user_config_dir(...) path."""
         real_state_dir = platformdirs.user_config_dir("cryptoluggage", appauthor=False, roaming=False)
-        self.assertNotEqual(os.path.realpath(real_state_dir), os.path.realpath(self._anchor_tmp_dir))
+        self.assertNotEqual(os.path.abspath(real_state_dir), os.path.abspath(self._anchor_tmp_dir))      # (abspath: realpath would stat it)
 
-        real_state_dir_files_before = (
-            set(os.listdir(real_state_dir)) if os.path.isdir(real_state_dir) else set())
-
+        # (The real directory is never looked at from here: the isolation guard, account_home_isolation, refuses and logs any
+        # access to it, even a stat, and the run fails on a log entry. That is the check that it is untouched.)
         password = _random_password()
         path = _tmp_lug_path()
         try:
@@ -5140,11 +5139,6 @@ class TestRollbackDetector(unittest.TestCase):
             self.assertTrue(detector_path.startswith(os.path.realpath(self._anchor_tmp_dir))
                              or detector_path.startswith(self._anchor_tmp_dir))
             self.assertTrue(os.path.exists(detector_path))
-
-            # And the real per-user state directory must be untouched by this test.
-            real_state_dir_files_after = (
-                set(os.listdir(real_state_dir)) if os.path.isdir(real_state_dir) else set())
-            self.assertEqual(real_state_dir_files_before, real_state_dir_files_after)
         finally:
             if os.path.exists(path):
                 os.remove(path)

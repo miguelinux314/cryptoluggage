@@ -13,12 +13,15 @@ cd /tmp/work
 # One directory with an executable `cl` and everything it needs (the package's data: web interface, icons).
 pyinstaller --noconfirm --clean --name cl --onedir --console \
     --collect-submodules cryptoluggage --collect-data cryptoluggage \
-    --collect-submodules fido2 --collect-submodules prompt_toolkit \
+    --collect-submodules fido2 --collect-data fido2 --collect-submodules prompt_toolkit \
     --exclude-module tkinter --exclude-module gi \
     --add-data /tmp/src/cryptoluggage/tpmd/server.py:cryptoluggage/tpmd \
     --add-data /tmp/src/cryptoluggage/tpmd/protocol.py:cryptoluggage/tpmd \
     --add-data /tmp/src/cryptoluggage/tpmd/tpm_ops.py:cryptoluggage/tpmd \
     /usr/local/share/cl_entry.py >/tmp/pyinstaller.log 2>&1 || { tail -40 /tmp/pyinstaller.log; exit 1; }
+
+# fido2 reads this file as soon as its client is loaded: without it no FIDO2 key can open anything
+find dist/cl -name public_suffix_list.dat | grep -q . || { echo "the bundle lacks fido2's public_suffix_list.dat" >&2; exit 1; }
 
 APPDIR=/tmp/work/cryptoluggage.AppDir
 mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps"

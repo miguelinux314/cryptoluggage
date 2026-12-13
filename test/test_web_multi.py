@@ -429,7 +429,9 @@ class TestOpeningTwice(Multi):
 
     def test_still_the_same_one_after_compaction_gave_the_path_a_new_file(self):
         path, lid = self.open_new("a.lug", secret="A" * 100000)
-        self.call("secrets.delete", lid, name="whose")
+        # without the rebuild a removal now does, so that there is something to compact
+        with unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact):
+            self.call("secrets.delete", lid, name="whose")
         inode = os.stat(path).st_ino
         self.assertTrue(self.call("luggage.compact", lid, force=True)["compacted"])
         self.assertNotEqual(os.stat(path).st_ino, inode)
@@ -750,7 +752,8 @@ class TestFilesOfHeldLuggagesAreNotTouched(Multi):
     def test_the_new_file_that_compaction_is_swapping_in_is_not_touched(self):
         _, id_a = self.open_new("a.lug")
         b, id_b = self.open_new("b.lug", secret="B" * 100000)
-        self.call("secrets.delete", id_b, name="whose")
+        with unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact):
+            self.call("secrets.delete", id_b, name="whose")
         requests = self.readers(id_a, b)
         old = os.stat(b).st_ino
         entered, release = threading.Event(), threading.Event()

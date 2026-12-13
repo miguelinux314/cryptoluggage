@@ -27,6 +27,10 @@ class TestCompactionDirectory(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
+        # a removal does not rebuild the file here: these tests delete content to leave room for compaction
+        patch = mock.patch.object(L.Luggage, "_compact_after_removal", L.Luggage._maybe_auto_compact)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def path(self, *parts):
         return os.path.join(self.dir, *parts)

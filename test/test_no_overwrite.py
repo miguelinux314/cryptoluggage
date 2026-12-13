@@ -906,7 +906,9 @@ class TestCompaction(Base):
         lug = cheap_create_new(path, pw())
         lug.encrypted_fs.insert_disk_file("/big", io.BytesIO(os.urandom(3 * 1024 * 1024)))
         lug.secrets["kept"] = "value"
-        del lug.encrypted_fs["/big"]
+        # without the rebuild a removal now does: the tests need the room to still be there
+        with unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact):
+            del lug.encrypted_fs["/big"]
         return lug
 
     def test_a_luggage_opened_through_a_link_keeps_the_link(self):

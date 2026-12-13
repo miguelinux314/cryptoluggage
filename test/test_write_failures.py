@@ -92,7 +92,9 @@ class _CompactionBase(Base):
     def setUp(self):
         super().setUp()
         patches = [unittest.mock.patch.object(sqlite3, "connect", _injectable_connect),
-                   unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9)]
+                   unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9),
+                   # a removal does not rebuild the file here: these tests delete content to leave room for compaction
+                   unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact)]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -630,9 +632,11 @@ class TestCompactionLeftovers(Base):
 
     def setUp(self):
         super().setUp()
-        patch = unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (unittest.mock.patch.object(Luggage, "compaction_cooldown_generations", 10 ** 9),
+                      # as in _CompactionBase: the delete below must leave the room for the compaction to be killed
+                      unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def luggage_to_compact(self):
         lug = self.new()

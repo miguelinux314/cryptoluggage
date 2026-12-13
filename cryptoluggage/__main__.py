@@ -5828,7 +5828,6 @@ def __main__():
     index = 0
     speed = 1
     main = Main(luggage=luggage)
-    session = prompt_toolkit.PromptSession(completer=_PromptCompleter(main), complete_while_typing=False)
     # Show the same System info/Luggage info boxes `info` prints, once, right as the
     # interactive session starts - immediate context (format version, KDF, size, signature
     # chain...) about the Luggage just opened/created, without the user having to ask.
@@ -5840,6 +5839,8 @@ def __main__():
         # `cl create` ends here: the human has seen the creation/keyslot output, and must open the
         # Luggage again before adding anything, which re-checks the passphrase or key just set.
         main._close_and_exit(f"Luggage created at {os.path.abspath(luggage.path)}.")
+    # Only now: it needs a console, which `cl create` run from a script on Windows does not have.
+    session = prompt_toolkit.PromptSession(completer=_PromptCompleter(main), complete_while_typing=False)
     while True:
         try:
             prompt = "Luggage"

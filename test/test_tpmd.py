@@ -1476,7 +1476,7 @@ def secrets_hex():
 
 class TestInstalledLayoutLaunch(unittest.TestCase):
     """ROADMAP.md's `python3 -I` bug: launch the INSTALLED-layout payload (tpmd.py + siblings
-    in a flat directory, no cryptoluggage package importable) under `python3 -I -B -P` with a
+    in a flat directory, no cryptoluggage package importable) under `python3 -I -B` with a
     faked LISTEN_FDS/LISTEN_PID/NOTIFY_SOCKET, and require the READY=1 datagram, a real hello
     answer over the inherited fd-3 listener, then STOPPING=1 and a clean exit at idle. Touches
     no privileged resource: a temp dir, a socketpair-equivalent listener, the fake tpm2-tools."""
@@ -1497,9 +1497,7 @@ class TestInstalledLayoutLaunch(unittest.TestCase):
         env = {
             "LISTEN_FDS": "1", "NOTIFY_SOCKET": notify.path,
             "CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR,
-            # the daemon stops this many seconds after its READY if nobody has connected: a slow machine (CI) can take longer
-            # than 1 s from READY to the client's connect, so it is 5 (STOPPING=1 below then takes 5 s, not 1)
-            "CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT": "5",
+            "CRYPTOLUGGAGE_TPMD_IDLE_TIMEOUT": "1",
         }
         fd = listener.fileno()
         # LISTEN_PID must equal the daemon's own pid and the listener must be fd 3: a tiny
@@ -1512,7 +1510,7 @@ class TestInstalledLayoutLaunch(unittest.TestCase):
             "os.dup2(int(sys.argv[1]), 3)\n"
             "os.set_inheritable(3, True)\n"
             "os.environ['LISTEN_PID'] = str(os.getpid())\n"
-            "os.execv(sys.argv[2], [sys.argv[2], '-I', '-B', '-P', sys.argv[3]])\n")
+            "os.execv(sys.argv[2], [sys.argv[2], '-I', '-B', sys.argv[3]])\n")
         proc = subprocess.Popen(
             [sys.executable, "-c", launcher, str(fd), sys.executable,
              os.path.join(layout, "tpmd.py")],
@@ -2270,7 +2268,9 @@ class TestDaemonBackendContract(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPMD_TOOLDIR": _FAKE_TPM2_DIR}):
             thread = threading.Thread(
                 target=server.serve_forever, args=(listener,),
-                kwargs={"idle_timeout": 1.0, "ready_notify": False}, daemon=True)
+                # 5 s: between two requests the direct unseal below runs, and on a loaded machine that took over 1 s, so
+                # the daemon had idled out before the next request
+                kwargs={"idle_timeout": 5.0, "ready_notify": False}, daemon=True)
             thread.start()
             backend = DaemonBackend(sock_path)
             for bind in ("none", "machine", "os"):

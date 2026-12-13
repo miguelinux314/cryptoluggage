@@ -67,10 +67,14 @@ $ cl luggage backup -h
 
 ### compact
 
-Deleting removes the data from the file at once (see [Deleting](../security/format.md#deleting)). The space it took
-is free *inside* the file: later changes use it again, but the file does not shrink by itself. Compaction shrinks it.
-It runs **automatically** once at least 25 changes have passed since the last one *and* at least 10 % of the file is
-reclaimable, as the last step of the change that gets there, so that change takes longer. It writes a complete new
+Compaction rebuilds the file without what is no longer in it. It runs **automatically** as the last step of a change:
+
+- after **every delete, overwrite, keyslot revocation and passphrase change**, so that no piece of what was removed
+  stays behind (see [Deleting](../security/format.md#deleting)). The time it takes grows with the size of the file;
+- and otherwise, to give room back, once at least 25 changes have passed since the last one *and* at least 10 % of the
+  file is reclaimable.
+
+Not on Windows, where it is not available yet. It writes a complete new
 copy next to the Luggage and swaps it in, so it needs free disk space for that copy (a synced folder may start
 uploading it). Compaction is atomic: the old file or the new one, never half. Run it by hand any time (`--lazy` obeys
 the thresholds):

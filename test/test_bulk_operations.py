@@ -277,7 +277,9 @@ class TestInterruptedImports(BulkBase):
                     with self.assertRaises(KeyboardInterrupt):
                         lug.encrypted_fs["in"] = source
                 finally:
-                    lug.db_conn = real
+                    # (undoing the import removes content, which rebuilds the file and replaces the connection)
+                    if isinstance(lug.db_conn, CommitThenInterrupt):
+                        lug.db_conn = real
                 self.assertEqual(all_files(lug), before)
                 self.assert_consistent(lug).close()
 

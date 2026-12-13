@@ -2434,7 +2434,10 @@ class SecretsDict(sortedcontainers.SortedDict):
                 else:
                     super().__delitem__(key)
             raise
-        luggage._maybe_auto_compact()
+        if had_key:
+            luggage._compact_after_removal()
+        else:
+            luggage._maybe_auto_compact()
 
     def __delitem__(self, key):
         luggage = self.luggage
@@ -2449,7 +2452,7 @@ class SecretsDict(sortedcontainers.SortedDict):
             if luggage._discard_failed_write():
                 super().__setitem__(key, old_value)
             raise
-        luggage._maybe_auto_compact()
+        luggage._compact_after_removal()
 
     def set_many(self, new_values: dict) -> None:
         """Set several secrets with ONE write, all or nothing. Setting them one at a time rewrites all the secrets and
@@ -2472,7 +2475,10 @@ class SecretsDict(sortedcontainers.SortedDict):
                     elif name in self:
                         super().__delitem__(name)
             raise
-        luggage._maybe_auto_compact()
+        if previous:
+            luggage._compact_after_removal()
+        else:
+            luggage._maybe_auto_compact()
 
     def write_to_db(self, commit=True):
         """Write all the secrets to the database.
@@ -3530,8 +3536,7 @@ class EncryptedFS(model.Dir):
             raise
         # Right AFTER (never inside) the try/except above - see insert_disk_file's identical
         # fix and _maybe_auto_compact's own docstring (2026-10-11, found by a security review).
-        if self.luggage.params.format_version == 2:
-            self.luggage._maybe_auto_compact()
+        self.luggage._compact_after_removal()
 
     def __contains__(self, virtual_path):
         """
@@ -3629,6 +3634,8 @@ class Luggage:
     # that cooldown has elapsed.
     compaction_cooldown_generations = 25
     compaction_min_reclaimable_fraction = 0.10
+    # Set by a removal until a rebuilt file has replaced the one that may still hold pieces of it (_compact_after_removal).
+    _removal_pending = False
 
     @staticmethod
     def _role_for_id(token_id: int) -> str:
@@ -3821,13 +3828,28 @@ class Luggage:
         next mutating operation tries again.
         """
         try:
-            if self._compaction_is_due():
+            if self._removal_pending and not hostos.is_windows():
+                self.compact(force=True)
+            elif self._compaction_is_due():
                 self.compact()
         except Exception as ex:
             outcome = ("The Luggage itself is unaffected." if self.db_conn is not None else
                        "Everything written is saved, but the Luggage had to be closed: open it again.")
+            if self._removal_pending:
+                outcome += " Pieces of what was removed may stay in the file until a later compaction succeeds."
             warnings.warn(f"Automatic compaction of {self.path} failed and was skipped "
                           f"({type(ex).__name__}: {ex}). {outcome}", stacklevel=2)
+
+    def _compact_after_removal(self) -> None:
+        """Call right after the commit of an operation that removed or replaced something of the user's (a secret, a
+        file, a keyslot, a passphrase): rebuilds the file at once, whatever _compaction_is_due says.
+
+        secure_delete erases what sqlite frees, but not every copy: when sqlite rebalances its b-tree pages it can leave
+        a piece of a row in the unused space of a page still in use, where it outlives the row (seen with plain sqlite3,
+        about 1 % of layouts). Only a rebuilt file (VACUUM INTO) is free of them. Not done on Windows, where compact()
+        cannot swap the file in."""
+        self._removal_pending = True
+        self._maybe_auto_compact()
 
     def compact(self, force: bool = False) -> dict:
         """Reclaim unused space in this Luggage's file (sqlite pages freed by deletes/updates
@@ -3899,6 +3921,7 @@ class Luggage:
             self._v2_remove_unreferenced()
 
         self._remove_compaction_leftovers()
+        for_removal = self._removal_pending
 
         target = self._compaction_target()
         self._refuse_to_replace_another_file(target)
@@ -3925,8 +3948,9 @@ class Luggage:
 
             # VACUUM rebuilds every b-tree and is not idempotent: on a file with nothing (or almost nothing) to
             # reclaim, the rebuilt copy can come out a page or two LARGER (seen: 12.5 MiB -> 12.5 MiB, -8192 B).
-            # Swapping it in would make the file bigger, so keep the original when the copy is not smaller.
-            if os.path.getsize(tmp_path) >= size_before:
+            # Swapping it in would make the file bigger, so keep the original when the copy is not smaller. Unless
+            # something was removed: then the copy is wanted for what it no longer holds (_compact_after_removal).
+            if os.path.getsize(tmp_path) >= size_before and not self._removal_pending:
                 return {"compacted": False, "size_before": size_before, "size_after": size_before,
                         "reclaimable_before": reclaimable_before}
 
@@ -3955,12 +3979,14 @@ class Luggage:
                         record.close()
                 finally:
                     if swapped:
+                        self._removal_pending = False       # the file is now the rebuilt one
                         self._reconnect_after_swap()
 
         # Record that a compaction actually ran, so the cooldown restarts from here (see
         # _compaction_is_due). format_version 1 has no manifest to record it in, and never
-        # auto-compacts anyway.
-        if self.params.format_version == 2:
+        # auto-compacts anyway. Nor after a removal: that rebuild leaves nothing to reclaim, so the cooldown has nothing to
+        # hold back, and every removal would cost one more write.
+        if self.params.format_version == 2 and not for_removal:
             with self._write_transaction() as cursor:
                 index = CentralIndex.read(cursor, self.master_aead, format_version=2)
                 index.last_compacted_generation = index.generation
@@ -4888,6 +4914,8 @@ class Luggage:
             # orphan local-state entry is inert, never a correctness issue (ROADMAP.md).
             from cryptoluggage.tpm_keyslot import forget_local_auth_secret
             forget_local_auth_secret(self.params.luggage_id, slot_id)
+        # A piece of the old keyslot row would still open with what was just revoked.
+        self._compact_after_removal()
 
     def _cleanup_expired_session_tpm_keyslots(self) -> list:
         """Automatic, best-effort: permanently remove any of THIS Luggage's own session-scoped
@@ -5069,7 +5097,8 @@ class Luggage:
         switch_to_new_key()
         # The master key did not change, so the signing key the rollback record is signed with
         # did not either - unlike the non-envelope path, there is nothing to re-sign here.
-        self._maybe_auto_compact()
+        # A piece of the old keyslot row would still open with the old passphrase.
+        self._compact_after_removal()
 
     def _read_rollback_detector(self):
         """Read this machine's local rollback-detector record for this Luggage (if any), and
@@ -6393,6 +6422,8 @@ class Luggage:
         # No rollback-detector record to rewrite: that anchor is format_version >= 2 only (it
         # keys off luggage_id and the manifest generation, neither of which format_version 1
         # has), and the format_version >= 2 re-key path returned long before here.
+        # Pieces of the old rows are under the old passphrase's key.
+        self._compact_after_removal()
 
     def upgrade_format(self, passphrase: "Passphrase", new_format_version: int = 2,
                        kdf: str = None, argon2_memory_cost_kib: int = None,

@@ -37,8 +37,13 @@ flowchart LR
 ## Deleting
 
 What is deleted or replaced leaves the file **in the same transaction**: its rows are deleted, and SQLite overwrites
-them with zeros (`secure_delete`, set on every connection). After the change, the master key finds nothing of the old
-content in the file. This does not reach beyond the file as it is now: older copies (backups, the history kept by a
+them with zeros (`secure_delete`, set on every connection). That alone is not enough: when SQLite has moved rows
+between its pages earlier, a piece of a removed row (still encrypted) can be left in the unused part of a page. So
+**after a delete, an overwrite, a keyslot revocation or a passphrase change the file is rebuilt**
+([compaction](../using/maintenance.md#compact)), and the copy, which has none of it, replaces the file. The master key
+then finds nothing of the old content in it. **Not on Windows**, where compaction is not available yet: there such pieces
+can stay. They can also stay if the process is killed, or the rebuild fails (no room for the copy: a warning says so),
+until a later rebuild. None of this reaches beyond the file as it is now: older copies (backups, the history kept by a
 synced folder) still hold it, and so may blocks that the filesystem or an SSD has not reused yet, including those of
 SQLite's rollback journal, which holds the old rows until the change is committed and is then deleted, not wiped.
 

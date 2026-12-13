@@ -970,7 +970,8 @@ class TestV2PublicAPI(unittest.TestCase):
                 del l.encrypted_fs["/a.txt"]
 
                 self.assertNotIn("a.txt", l.encrypted_fs.root.children)
-                index_after = CentralIndex.read(l.db_conn.cursor(), l.master_aead, format_version=2)
+                cursor = l.db_conn.cursor()         # the delete rebuilt the file: another connection
+                index_after = CentralIndex.read(cursor, l.master_aead, format_version=2)
                 self.assertNotIn(item_id, index_after.items)
                 self.assertNotIn(node_id, index_after.all_node_ids)
                 self.assertIsNone(cursor.execute("SELECT 1 FROM token_store WHERE id = ?", (node_id,)).fetchone())
@@ -1090,6 +1091,7 @@ class TestV2PublicAPI(unittest.TestCase):
                 del l.encrypted_fs["/big.bin"]
 
                 self.assertNotIn("big.bin", l.encrypted_fs.root.children)
+                cursor = l.db_conn.cursor()         # the delete rebuilt the file: another connection
                 remaining = {row[0] for row in cursor.execute("SELECT id FROM token_store")}
                 self.assertFalse(remaining & set(links))
                 cursor.execute("SELECT COUNT(*) FROM token_store")
@@ -8050,9 +8052,25 @@ class TestCompaction(unittest.TestCase):
     check + os.replace() + reconnect, gated behind a generation cooldown AND a
     reclaimable-space threshold."""
 
+    def setUp(self):
+        # A removal does not rebuild the file here (test_scrub_on_removal.py covers that): these tests are about the
+        # thresholds, and delete content to leave room to reclaim.
+        patch = self._removals_leave_their_room()
+        patch.__enter__()
+        self.addCleanup(patch.__exit__, None, None, None)
+
+    @staticmethod
+    def _removals_leave_their_room():
+        return unittest.mock.patch.object(Luggage, "_compact_after_removal", Luggage._maybe_auto_compact)
+
     @staticmethod
     def _make_churned_luggage(path, password, format_version, n_files=20, n_deleted=18,
                               file_size=20000):
+        with TestCompaction._removals_leave_their_room():
+            return TestCompaction._churn(path, password, format_version, n_files, n_deleted, file_size)
+
+    @staticmethod
+    def _churn(path, password, format_version, n_files, n_deleted, file_size):
         """Create a Luggage and churn it (write n_files files, delete n_deleted of them) so it
         ends up with a large sqlite freelist - i.e. real reclaimable space. Returns the open
         Luggage. Automatic compaction may well have fired along the way; tests that care

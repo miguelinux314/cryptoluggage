@@ -19,6 +19,11 @@
   (low-memory)`, and changing the passphrase keeps the setting. Not the default; documented under "Devices with little RAM"
   in the passphrase page.
 
+### Fixed
+
+- The AppImage lacked a data file of the `fido2` library, so a Luggage with a security-key slot did not open and `cl`
+  said that the Luggage file did not exist. A missing file other than the Luggage is now named as such.
+
 ### Changed
 
 - **A delete, an overwrite, a keyslot revocation and a passphrase change now rebuild the file (compact it) at once**, so

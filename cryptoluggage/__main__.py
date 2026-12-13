@@ -4485,9 +4485,12 @@ def _open_luggage_or_exit(luggage_path, legacy=False, no_fido2=False, force_fido
         print(f"Luggage at {luggage_path!r} seems to be already open. "
               f"Close any other cryptoluggage instances using it and try again.")
         sys.exit(-1)
-    except FileNotFoundError:
-        print(f"Luggage file {luggage_path!r} does not exist. "
-              f"Use the 'create' command to create a new one.")
+    except FileNotFoundError as ex:
+        if os.path.exists(expanded_path):       # something else is missing: say what, not that the Luggage is
+            print(f"Cannot open {luggage_path!r}: a file needed to open it is missing ({ex.filename or ex}).")
+        else:
+            print(f"Luggage file {luggage_path!r} does not exist. "
+                  f"Use the 'create' command to create a new one.")
         sys.exit(-1)
     except (InvalidLuggageParamsError, cryptoluggage.LuggageIntegrityError) as ex:
         print(f"Cannot open {luggage_path!r}: {ex}")

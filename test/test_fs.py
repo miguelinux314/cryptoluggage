@@ -26,6 +26,7 @@ class TestFS(unittest.TestCase):
         """Test file insertions from paths
         """
         tmp_id, tmp_path = tempfile.mkstemp()
+        os.close(tmp_id)    # Windows cannot remove an open file
         try:
             os.remove(tmp_path)
             with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
@@ -48,6 +49,7 @@ class TestFS(unittest.TestCase):
         """Test file insertion from open files
         """
         tmp_id, tmp_path = tempfile.mkstemp()
+        os.close(tmp_id)    # Windows cannot remove an open file
         try:
             os.remove(tmp_path)
             l = Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True)
@@ -60,6 +62,7 @@ class TestFS(unittest.TestCase):
                     assert l.encrypted_fs[path] == f.read()
 
             assert set(l.encrypted_fs["a"].root.children.keys()) == set(("b", "c", "d"))
+            l.close()
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -68,6 +71,7 @@ class TestFS(unittest.TestCase):
         """Test subdirs provide similar functionality as the root
         """
         tmp_id, tmp_path = tempfile.mkstemp()
+        os.close(tmp_id)    # Windows cannot remove an open file
         try:
             os.remove(tmp_path)
             with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
@@ -182,6 +186,7 @@ class TestFS(unittest.TestCase):
         paths = ["/a.txt", "a/b.txt", "a/c/d.txt"]
         
         tmp_id, tmp_path = tempfile.mkstemp()
+        os.close(tmp_id)    # Windows cannot remove an open file
         try:
             os.remove(tmp_path)
             with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:
@@ -202,6 +207,7 @@ class TestFS(unittest.TestCase):
         paths = ["/a/a.txt", "a/b.txt", "a/c.txt", "a/d.txt", "a/e.txt"]
         
         tmp_id, tmp_path = tempfile.mkstemp()
+        os.close(tmp_id)    # Windows cannot remove an open file
         try:
             os.remove(tmp_path)
             with Luggage._create_new_for_tests(path=tmp_path, passphrase=self.test_password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True) as l:

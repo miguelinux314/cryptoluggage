@@ -50,9 +50,13 @@ if [[ "$TYPED" != "$CONFIRMATION_SENTENCE" ]]; then
 fi
 
 BACKUP_PATH="${LUGGAGE_PATH}.bak"
-# An existing backup is never replaced: conv=excl creates the file exclusively, so it also refuses a link (dangling or
-# not) and a FIFO, in one step.
-if ! (umask 077 && dd if="$LUGGAGE_PATH" of="$BACKUP_PATH" bs=1M conv=excl status=none); then
+# An existing backup is never replaced: O_EXCL creates the file exclusively, so it also refuses a link (dangling or
+# not) and a FIFO, in one step. (Python rather than dd: dd's conv=excl is GNU only, macOS does not have it.)
+if ! python3 -I -c 'import os, shutil, sys
+with open(sys.argv[1], "rb") as source:
+    target = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(target, "wb") as copy:
+        shutil.copyfileobj(source, copy)' "$LUGGAGE_PATH" "$BACKUP_PATH"; then
     echo "Error: could not write $BACKUP_PATH (does it exist already? Move it away first)." >&2
     echo "Nothing was migrated." >&2
     exit 1

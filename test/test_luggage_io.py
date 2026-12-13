@@ -27,6 +27,7 @@ class TestCreation(unittest.TestCase):
             password = ''.join(random.choices(string.printable, k=password_length))
 
             tmp_id, tmp_path = tempfile.mkstemp()
+            os.close(tmp_id)    # Windows cannot remove an open file
 
             try:
                 os.remove(tmp_path)
@@ -58,6 +59,7 @@ class TestCreation(unittest.TestCase):
             password = ''.join(random.choices(string.printable, k=password_length))
 
             tmp_id, tmp_path = tempfile.mkstemp()
+            os.close(tmp_id)    # Windows cannot remove an open file
 
             try:
                 os.remove(tmp_path)
@@ -69,7 +71,7 @@ class TestCreation(unittest.TestCase):
                                     f"(concurrency)")
                 except cryptoluggage.LuggageInUseError:
                     pass
-                _ = l1
+                l1.close()
             finally:
                 os.remove(tmp_path)
 

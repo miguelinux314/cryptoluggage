@@ -8,7 +8,8 @@ each side; the Linux side is what the package always did.
 Nothing here needs a Windows library to be imported: the Windows calls (ctypes, msvcrt) are imported inside the
 function that uses them, so this module imports everywhere and the tests can run both sides by replacing `is_windows`.
 
-Windows is implemented but has not been run on a Windows machine yet: see the manual's "Operating systems" page.
+Windows is implemented and has automated tests on Windows, but nobody has used it there by hand: see the manual's
+"Operating systems" page.
 """
 import os
 import sys

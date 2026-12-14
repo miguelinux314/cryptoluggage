@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""`cl tray install` / `cl tray uninstall` on Windows (draft: written without a Windows machine, not yet run on one).
+"""`cl tray install` / `cl tray uninstall` on Windows (written without a Windows machine: tested there only by
+the automated tests, never used by hand).
 
 The Linux side (tray_service.py) makes `cl gui` a systemd user service. Windows has no equivalent that needs no
 administrator, so this does the nearest thing: a value in the current user's Run key

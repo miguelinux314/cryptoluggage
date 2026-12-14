@@ -1,6 +1,6 @@
 name: Tests (Windows)
 
-# Windows: the tests written to run there, then the library's core tests. Experimental: the Windows support was written without a Windows machine.
+# Windows: the tests written to run there, then the library's core tests. Experimental: nobody has used cryptoluggage on Windows by hand.
 # One workflow per system so that each has its own badge (green/red) in the README; nothing blocks on any of them.
 # On a failure the whole traceback of every failing test is in the log (`gh run view --log-failed`), and the JUnit report is
 # kept as an artifact for 30 days. By hand: `gh workflow run tests-windows.yml --ref dev`.

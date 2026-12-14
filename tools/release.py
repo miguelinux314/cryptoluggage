@@ -58,11 +58,11 @@ def build(target: str, sha: str, work: Path, container: str) -> None:
 
 
 DEV_VERSION = re.compile(r"^(\d+\.\d+\.\d+)\.dev(\d+)$")
-WINDOWS_NOTE = """## Not in this checkpoint: Windows
+WINDOWS_NOTE = """## Not in this local checkpoint: Windows and macOS
 
-There is no Windows executable here: it has to be built on Windows (`container/windows/build.ps1`, or the draft
-`.github/workflows/windows.yml`), and nothing of the Windows support has been run on Windows. What a tester on Windows should
-do is in the manual: `using/platforms.md` (page "Operating systems").
+Their programs have to be built on those systems (`container/windows/build.ps1`, `container/macos/build.sh`); GitHub builds
+and tests them when the tag is pushed. Nobody has used cryptoluggage on either by hand: see the manual, `using/platforms.md`
+(page "Operating systems").
 """
 
 

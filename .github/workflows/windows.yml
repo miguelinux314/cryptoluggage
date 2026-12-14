@@ -1,8 +1,8 @@
 name: Windows
 
 # Builds and tests on Windows on every push to master and dev, and by hand (`gh workflow run windows.yml --ref dev`).
-# STILL A DRAFT: written without a Windows machine, so the first runs are expected to show what Windows says; fix what
-# they report. Nothing is published: the program is kept as an artifact of the run (30 days).
+# Nothing is published from here (release.yml attaches the program to a release): it is kept as an artifact of the run
+# (30 days).
 #
 # It builds cl.exe / clw.exe with PyInstaller (which has to run on Windows) and tests the result end to end. The tests on Windows
 # (and on Linux and macOS) are in tests-linux.yml, tests-windows.yml and tests-macos.yml.

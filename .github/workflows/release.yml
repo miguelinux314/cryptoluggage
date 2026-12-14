@@ -1,12 +1,13 @@
 name: Release
 
 # A pushed tag v* makes a GitHub release with everything built for it (the sdist, the wheel, the AppImage, the Windows
-# program and the built manual, with checksums and the changelog as notes):
+# and macOS programs and the built manual, with checksums and the changelog as notes):
 #   v4.1.0          a stable release: marked "Latest", the one the repository page shows and offers for download
 #   v4.1.0-rc1      a candidate, and
 #   v4.0.1-dev-3    a checkpoint of dev (`make release` on dev makes the tag): both are marked "Pre-release", never "Latest"
 # Nothing goes to PyPI from here. The manual of a stable release is published by docs.yml (not for the other tags).
-# The Windows program is attached when its build worked (it is still a draft); the release does not wait for it to pass.
+# The Windows and macOS programs are attached when their build and end-to-end test passed; the release goes out without
+# them otherwise.
 on:
   push:
     tags: ["v*"]
@@ -25,8 +26,11 @@ jobs:
   windows:
     uses: ./.github/workflows/windows.yml
 
+  macos:
+    uses: ./.github/workflows/macos.yml
+
   publish:
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     if: ${{ always() && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     env:
@@ -45,6 +49,9 @@ jobs:
           (cd artifacts/cryptoluggage-manual-* && zip -qr "$GITHUB_WORKSPACE/out/cryptoluggage-${TAG#v}-manual.zip" .)
           if ls -d artifacts/cryptoluggage-windows-* >/dev/null 2>&1; then
             (cd artifacts/cryptoluggage-windows-* && zip -qr "$GITHUB_WORKSPACE/out/cryptoluggage-${TAG#v}-windows-x86_64.zip" .)
+          fi
+          if ls artifacts/cryptoluggage-macos-*/*.tar.gz >/dev/null 2>&1; then
+            cp artifacts/cryptoluggage-macos-*/*.tar.gz out/
           fi
           (cd out && sha256sum * > SHA256SUMS)
           ls -l out

@@ -1,4 +1,4 @@
-"""DRAFT, never run on Windows. What the Windows build is checked with after it is built or installed: no passphrase
+"""Never run on Windows, and not run by any workflow (tools/image_e2e.py is what tests the built program). What the Windows build is checked with after it is built or installed: no passphrase
 prompt, no hardware, no browser. Exit status 0 when every step works; each step prints a line.
 
     python container/windows/smoke.py            (the installed package)

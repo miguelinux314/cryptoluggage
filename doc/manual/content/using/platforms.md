@@ -1,22 +1,22 @@
 # Operating systems
 
-cryptoluggage is developed and tested on **Linux**. Everything else below is stated as what has been done, not what is hoped.
+cryptoluggage is developed and used on **Linux**. Everything else below is stated as what has been done, not what is hoped.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Library, `cl` commands, interactive shell, `.lug` files | tested | not tested | written, not run on Windows |
-| Passphrase keyslots | tested | not tested | written, not run on Windows |
-| [Hardware key (FIDO2)](fido2.md) | tested, real key | not tested | written (through Windows' own prompts), not run on Windows |
-| [Web interface](gui.md) (`cl gui`) | tested | not tested | written, not run on Windows |
-| [Tray icon and background service](gui.md#tray-icon-and-background-service) | tested | no | written (a login entry and `pystray`), not run on Windows |
+| Library, `cl` commands, `.lug` files | tested | automated tests only | automated tests only |
+| Passphrase keyslots | tested | automated tests only | automated tests only |
+| [Hardware key (FIDO2)](fido2.md) | tested, real key | no real key tried | no real key tried (through Windows' own prompts) |
+| [Web interface](gui.md) (`cl gui`) | tested | not tried | automated tests only |
+| [Tray icon and background service](gui.md#tray-icon-and-background-service) | tested | no | automated tests only |
 | [TPM keyslots](tpm.md) | tested, real TPM | no | no: refused with a message |
 | Files created `0600` (the `.lug`, exports, extracted files) | yes | yes | not enforced, see [Limits](../security/limits.md#file-permissions) |
+| [Prebuilt program](install.md#prebuilt) | x86-64 | Apple Silicon | x86-64 |
 
 - **tested**: used and covered by the test suite on that system.
-- **not tested**: never run there. It may work or not.
-- **written, not run on Windows**: the code for Windows exists and its Windows branches are exercised by the test suite on
-  Linux with the system differences replaced (no `fcntl`, no `pwd`, no `getuid`, a stand-in for the Windows API). Nothing has
-  been run on Windows itself yet: it may well fail there, and a report is welcome.
+- **automated tests only**: tests of it run on GitHub's machines of that system, with stand-ins for hardware. No person has
+  used it there: it may well fail, and a report is welcome.
+- **not tried**, **no real key tried**: never run there. It may work or not.
 - **no**: needs something only Linux has: D-Bus and systemd for the tray icon and the background service on Linux,
   `tpm2-tools`, systemd and Unix sockets for the TPM.
 
@@ -27,8 +27,8 @@ cryptoluggage is developed and tested on **Linux**. Everything else below is sta
   `%LOCALAPPDATA%\cryptoluggage` (never the roaming folder). Compacting a luggage (`cl compact`, and the automatic one) is not
   done: Windows does not let a file that is open be replaced, so the file keeps its size after deletions (deleted content is
   still erased in place).
-- **Passphrase prompt.** Typed without echo, a character at a time, into a mutable buffer as on Linux. Without a console
-  (input piped in) it falls back to Python's `getpass`, whose text cannot be wiped afterwards.
+- **Passphrase prompt.** Typed without echo, a character at a time, into a mutable buffer as on Linux. Input piped or
+  redirected into `cl` is read from there, as on Linux, and its copies in memory cannot all be wiped.
 - **TPM.** TPM keyslots are not available; `cl tpm`, `key add --tpm-*` and the TPM choices of the web interface say so
   and do nothing. A luggage that has a TPM slot (made on Linux) still opens with its other keyslots.
 - **Hardware key (FIDO2).** Windows keeps a program that is not run as administrator from talking to a security key

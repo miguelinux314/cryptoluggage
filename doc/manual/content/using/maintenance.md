@@ -67,12 +67,19 @@ $ cl luggage backup -h
 
 ### compact
 
-Compaction rebuilds the file without what is no longer in it. It runs **automatically** as the last step of a change:
+Compaction rebuilds the file without what is no longer in it, so that no piece of what was removed stays behind (see
+[Deleting](../security/format.md#deleting)). It copies the whole file, so the time it takes grows with its size. It runs
+**by itself** as the last step of a change:
 
-- after **every delete, overwrite, keyslot revocation and passphrase change**, so that no piece of what was removed
-  stays behind (see [Deleting](../security/format.md#deleting)). The time it takes grows with the size of the file;
+- **at once** after a keyslot revocation or a passphrase change;
+- **at once** after any delete or overwrite in a Luggage smaller than 50 MiB, where it takes under a second;
+- in a bigger one, when deletes and overwrites of secrets and files have piled up: **25 of them**, or **10 % of the
+  file** free. Until then pieces of what was removed can stay in the file;
 - and otherwise, to give room back, once at least 25 changes have passed since the last one *and* at least 10 % of the
   file is reclaimable.
+
+To not wait, add `--purge` to `secret rm` or `file rm`, or run `compact` afterwards. In Python, `lug.purge()` rebuilds
+the file if removals are waiting, and `lug.pending_removals()` says how many are.
 
 Not on Windows, where it is not available yet. It writes a complete new
 copy next to the Luggage and swaps it in, so it needs free disk space for that copy (a synced folder may start

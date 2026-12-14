@@ -38,11 +38,16 @@ flowchart LR
 
 What is deleted or replaced leaves the file **in the same transaction**: its rows are deleted, and SQLite overwrites
 them with zeros (`secure_delete`, set on every connection). That alone is not enough: when SQLite has moved rows
-between its pages earlier, a piece of a removed row (still encrypted) can be left in the unused part of a page. So
-**after a delete, an overwrite, a keyslot revocation or a passphrase change the file is rebuilt**
-([compaction](../using/maintenance.md#compact)), and the copy, which has none of it, replaces the file. The master key
-then finds nothing of the old content in it. **Not on Windows**, where compaction is not available yet: there such pieces
-can stay. They can also stay if the process is killed, or the rebuild fails (no room for the copy: a warning says so),
+between its pages earlier, a piece of a removed row (still encrypted) can be left in the unused part of a page. Only a
+rebuilt file has none ([compaction](../using/maintenance.md#compact)): the copy replaces the file, and the master key
+then finds nothing of the old content in it.
+
+The file is rebuilt **at once** after a keyslot revocation or a passphrase change, and after a delete or an overwrite in
+a Luggage smaller than 50 MiB. **A bigger one waits**, because rebuilding copies all of it: until 25 deletes and
+overwrites have piled up, or 10 % of the file is free, whoever can open the Luggage and examines the file can find
+pieces of what was removed. `--purge` on `secret rm` and `file rm`, `lug.purge()` and `cl compact` rebuild it right away.
+
+**Not on Windows**, where compaction is not available yet: there such pieces can stay. They can also stay if the process is killed, or the rebuild fails (no room for the copy: a warning says so),
 until a later rebuild. None of this reaches beyond the file as it is now: older copies (backups, the history kept by a
 synced folder) still hold it, and so may blocks that the filesystem or an SSD has not reused yet, including those of
 SQLite's rollback journal, which holds the old rows until the change is committed and is then deleted, not wiped.

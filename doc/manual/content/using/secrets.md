@@ -227,7 +227,8 @@ $ cl secret set -h
 
 ### rm
 
-Deletes the secret.
+Deletes the secret. In a Luggage over 50 MiB, pieces of it can stay in the file until it is next compacted: add
+`--purge` to do that right away (see [Compact](maintenance.md#compact)).
 
 ```cl-example
 $ cl secret rm -h

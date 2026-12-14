@@ -21,7 +21,7 @@ What cryptoluggage does **not** do, stated plainly.
 **A Luggage holding about 1 GiB works. That is the largest size tested: nothing is claimed beyond it.** It is not
 built to be enormous. Every change rewrites the whole central index, whose size grows with the number of files and
 stored blocks, so **changes get slower as a Luggage grows, and many small files cost more than a few large ones**.
-A change that deletes or replaces something also rewrites the whole file (not on Windows).
+Now and then a delete or an overwrite also rewrites the whole file (not on Windows).
 
 Measured at 1 GiB of content, plus 1000 secrets, in two shapes:
 
@@ -46,8 +46,9 @@ Measured at 1 GiB of content, plus 1000 secrets, in two shapes:
 | first change of a Luggage last written by an earlier version (once) | 8 s | 8 s |
 
 For comparison, changing a secret took 0.7 s with 60 MiB stored and 1.8 s with 250 MiB (16 files in both).
-The rows for changing a secret and for deleting are so high because the file is compacted right after, which
-copies all of it: see [Maintenance](../using/maintenance.md#compact).
+The rows for changing a secret and for deleting include rewriting the whole file (compaction). In a Luggage of this
+size that happens only now and then, or with `--purge`, and the other times those changes are faster: see
+[Maintenance](../using/maintenance.md#compact).
 
 **The machine:** one fast desktop (a recent 12-core processor, plenty of RAM, fast NVMe storage), Linux, Python 3.13.
 It was busy with other work all along, except for the three rows just
@@ -72,11 +73,11 @@ every row is 4 KiB, and a file takes at least one. Leave free, next to the Lugga
 
 - for an ordinary change, up to about 100 MiB for SQLite's journal;
 - for a delete, a journal about as big as what is deleted (690 to 860 MiB when deleting 512 MiB);
-- for compaction and `backup`, a second copy of about the size of the file. Compaction runs **by itself** as the
-  last step of every delete and of every change that replaces something (not on Windows), so those need this room
-  too (see [Maintenance](../using/maintenance.md#compact)).
+- for compaction and `backup`, a second copy of about the size of the file. Compaction runs **by itself** as the last
+  step of some changes (not on Windows), so any delete or overwrite may need this room (see
+  [Maintenance](../using/maintenance.md#compact)).
 
-**A synced folder** has all of this to deal with. A delete or a replacement rewrites the whole file, which the
+**A synced folder** has all of this to deal with. A compaction rewrites the whole file, which the
 synchronization may well send again in full. Any other change, besides the content, rewrites the index (about 5 MiB with
 16 large files, 12 MiB with 65,536 files) and, for changes to files, the file tree.
 

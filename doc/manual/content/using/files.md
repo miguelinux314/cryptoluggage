@@ -136,7 +136,8 @@ other: select it and **Extract directory...** takes everything out, straight int
 <div class="cl-pane cl-pane-cli" markdown>
 
 `file mv` moves or renames a file or a folder. `file rm` deletes it after asking you to type how many elements will go (a folder takes everything below it with
-it), and what is deleted leaves the file at once (see [Deleting](../security/format.md#deleting), also for what that does not cover).
+it). In a Luggage over 50 MiB, pieces of what is deleted can stay in the file until it is next compacted: add `--purge`
+to do that right away (see [Deleting](../security/format.md#deleting), also for what that does not cover).
 
 ```cl-example
 $ cl file mv vault.lug /archive/photos /pictures

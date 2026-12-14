@@ -2076,7 +2076,10 @@ class CentralIndex:
 
     def __init__(self, generation: int = 0, nonce_counter: int = 0,
                  last_compacted_generation: int = 0, keyslots_digest: str = "",
-                 all_node_ids: list = None, items: dict = None, decoy_node_ids: list = None):
+                 all_node_ids: list = None, items: dict = None, decoy_node_ids: list = None,
+                 pending_removals: int = 0):
+        # Removals since the file was last rebuilt (see Luggage._compact_after_data_removal). Older versions drop it.
+        self.pending_removals = pending_removals if type(pending_removals) is int and pending_removals > 0 else 0
         self.generation = generation
         self.nonce_counter = nonce_counter
         self.last_compacted_generation = last_compacted_generation
@@ -2099,6 +2102,8 @@ class CentralIndex:
                   "items": self.items}
         if self.decoy_node_ids is not None:
             result["decoy_node_ids"] = sorted(self.decoy_node_ids)
+        if self.pending_removals:
+            result["pending_removals"] = self.pending_removals
         return result
 
     @classmethod
@@ -2109,7 +2114,8 @@ class CentralIndex:
         return cls(generation=obj["generation"], nonce_counter=obj["nonce_counter"],
                    last_compacted_generation=obj["last_compacted_generation"],
                    keyslots_digest=obj["keyslots_digest"], all_node_ids=obj["all_node_ids"],
-                   items=obj["items"], decoy_node_ids=obj.get("decoy_node_ids"))
+                   items=obj["items"], decoy_node_ids=obj.get("decoy_node_ids"),
+                   pending_removals=obj.get("pending_removals", 0))
 
     def dumps(self) -> bytes:
         return json.dumps(self.to_jsonable(), sort_keys=True).encode("utf-8")
@@ -2435,7 +2441,7 @@ class SecretsDict(sortedcontainers.SortedDict):
                     super().__delitem__(key)
             raise
         if had_key:
-            luggage._compact_after_removal()
+            luggage._compact_after_data_removal()
         else:
             luggage._maybe_auto_compact()
 
@@ -2452,7 +2458,7 @@ class SecretsDict(sortedcontainers.SortedDict):
             if luggage._discard_failed_write():
                 super().__setitem__(key, old_value)
             raise
-        luggage._compact_after_removal()
+        luggage._compact_after_data_removal()
 
     def set_many(self, new_values: dict) -> None:
         """Set several secrets with ONE write, all or nothing. Setting them one at a time rewrites all the secrets and
@@ -2476,7 +2482,7 @@ class SecretsDict(sortedcontainers.SortedDict):
                         super().__delitem__(name)
             raise
         if previous:
-            luggage._compact_after_removal()
+            luggage._compact_after_data_removal()
         else:
             luggage._maybe_auto_compact()
 
@@ -3536,7 +3542,7 @@ class EncryptedFS(model.Dir):
             raise
         # Right AFTER (never inside) the try/except above - see insert_disk_file's identical
         # fix and _maybe_auto_compact's own docstring (2026-10-11, found by a security review).
-        self.luggage._compact_after_removal()
+        self.luggage._compact_after_data_removal()
 
     def __contains__(self, virtual_path):
         """
@@ -3840,6 +3846,58 @@ class Luggage:
             warnings.warn(f"Automatic compaction of {self.path} failed and was skipped "
                           f"({type(ex).__name__}: {ex}). {outcome}", stacklevel=2)
 
+    removal_compact_below_bytes = 50 * 1024 * 1024  # a smaller file is rebuilt after every removal
+    removal_compact_count = 25                      # a bigger one, after this many of secrets or files
+
+    def _compact_after_data_removal(self) -> None:
+        """_compact_after_removal for a secret or a file, which in a big Luggage can wait: rebuilding copies the whole
+        file. A file smaller than removal_compact_below_bytes is rebuilt at once (under a second). A bigger one counts
+        the removal in its index and is rebuilt when removal_compact_count have piled up, or what is free in it reaches
+        compaction_min_reclaimable_fraction. purge() does it on demand, and any other compaction does it too.
+        Keyslots and passphrases never wait: a leftover could let an old one work."""
+        due = True
+        if not hostos.is_windows():
+            try:
+                due = self._removal_is_due()
+            except Exception:       # it could not be counted: rebuild now rather than lose track of it
+                due = True
+        if due:
+            self._compact_after_removal()
+        else:
+            self._maybe_auto_compact()
+
+    def _removal_is_due(self) -> bool:
+        """Count one removal, and say whether the file is to be rebuilt now (see _compact_after_data_removal)."""
+        if self.params.format_version != 2:
+            return True
+        size = os.path.getsize(self.path)
+        if size < self.removal_compact_below_bytes:
+            return True
+        self._refuse_unfinished_write()
+        with self._write_transaction() as cursor:
+            index = CentralIndex.read(cursor, self.master_aead, format_version=2)
+            index.pending_removals += 1
+            index.write(cursor, self.master_aead, format_version=2)
+        return (index.pending_removals >= self.removal_compact_count
+                or self.reclaimable_bytes() >= self.compaction_min_reclaimable_fraction * size)
+
+    def pending_removals(self) -> int:
+        """How many removals the file has not been rebuilt for yet: until it is, pieces of what they removed may still
+        be in it, readable by whoever can open this Luggage. purge() rebuilds it."""
+        if getattr(self, "db_conn", None) is None:
+            raise LuggageClosedError("This Luggage is closed.")
+        if self.params.format_version != 2:
+            return 0
+        return CentralIndex.read(self.db_conn.cursor(), self.master_aead, format_version=2).pending_removals
+
+    def purge(self) -> bool:
+        """Rebuild the file now if it has removals waiting for that, so that nothing of what they removed stays in it.
+
+        :return: whether it was rebuilt (False: nothing was waiting, or on Windows, where it cannot be done)."""
+        if not (self.pending_removals() or self._removal_pending):
+            return False
+        return self.compact(force=True)["compacted"]
+
     def _compact_after_removal(self) -> None:
         """Call right after the commit of an operation that removed or replaced something of the user's (a secret, a
         file, a keyslot, a passphrase): rebuilds the file at once, whatever _compaction_is_due says.
@@ -3921,7 +3979,7 @@ class Luggage:
             self._v2_remove_unreferenced()
 
         self._remove_compaction_leftovers()
-        for_removal = self._removal_pending
+        for_removal = self._removal_pending or self.pending_removals() > 0
 
         target = self._compaction_target()
         self._refuse_to_replace_another_file(target)
@@ -3950,7 +4008,7 @@ class Luggage:
             # reclaim, the rebuilt copy can come out a page or two LARGER (seen: 12.5 MiB -> 12.5 MiB, -8192 B).
             # Swapping it in would make the file bigger, so keep the original when the copy is not smaller. Unless
             # something was removed: then the copy is wanted for what it no longer holds (_compact_after_removal).
-            if os.path.getsize(tmp_path) >= size_before and not self._removal_pending:
+            if os.path.getsize(tmp_path) >= size_before and not for_removal:
                 return {"compacted": False, "size_before": size_before, "size_after": size_before,
                         "reclaimable_before": reclaimable_before}
 
@@ -3986,10 +4044,11 @@ class Luggage:
         # _compaction_is_due). format_version 1 has no manifest to record it in, and never
         # auto-compacts anyway. Nor after a removal: that rebuild leaves nothing to reclaim, so the cooldown has nothing to
         # hold back, and every removal would cost one more write.
-        if self.params.format_version == 2 and not for_removal:
+        if self.params.format_version == 2 and (self.pending_removals() or not for_removal):
             with self._write_transaction() as cursor:
                 index = CentralIndex.read(cursor, self.master_aead, format_version=2)
                 index.last_compacted_generation = index.generation
+                index.pending_removals = 0
                 index.write(cursor, self.master_aead, format_version=2)
 
         return {"compacted": True, "size_before": size_before,

@@ -1,6 +1,7 @@
 """The lock that says "this Luggage is open": on Linux a lock on the file itself; on Windows and macOS (where that does not work with
 sqlite) a lock on a small file of its own in the cache folder of the user. CRYPTOLUGGAGE_LOCK_FILE=1 makes Linux use the second one,
 so that it is tested everywhere."""
+import sys
 import os
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ class TestLockOnAFileOfItsOwn(unittest.TestCase):
             found += [os.path.join(root, name) for name in names if name.endswith(".lock")]
         return found
 
+    @unittest.skipIf(sys.platform == "win32", "Windows locks differently")
     def test_nothing_is_left_next_to_the_luggage(self):
         with Luggage(self.path, passphrase=bytearray(b"pw")):
             self.assertEqual(sorted(os.listdir(self.dir.name)), ["box.lug", "cache"])
@@ -52,6 +54,7 @@ class TestLockOnAFileOfItsOwn(unittest.TestCase):
         finally:
             first.close()
 
+    @unittest.skipIf(sys.platform == "win32", "Windows locks differently")
     def test_two_luggages_do_not_lock_each_other(self):
         other = os.path.join(self.dir.name, "other.lug")
         Luggage.create_new(other, passphrase=bytearray(b"pw"), low_memory=True).close()

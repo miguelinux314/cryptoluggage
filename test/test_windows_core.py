@@ -177,6 +177,17 @@ class TestSecretTyping(unittest.TestCase):
         fallback.assert_called_once_with("P: ")
 
 
+class TestPromptLines(unittest.TestCase):
+    def test_a_windows_path_keeps_its_backslashes(self):
+        with as_windows():
+            self.assertEqual(hostos.split_command_line(r'icp C:\Users\me\a.txt "/my docs/a.txt"'),
+                             ["icp", r"C:\Users\me\a.txt", "/my docs/a.txt"])
+
+    def test_elsewhere_a_backslash_escapes(self):
+        with unittest.mock.patch.object(hostos, "is_windows", return_value=False):
+            self.assertEqual(hostos.split_command_line(r"scat my\ secret"), ["scat", "my secret"])
+
+
 class TestTpmIsRefusedOnWindows(unittest.TestCase):
     def test_no_backend_whatever_the_environment_says(self):
         with as_windows(), unittest.mock.patch.dict(os.environ, {"CRYPTOLUGGAGE_TPM_BACKEND": "direct"}):

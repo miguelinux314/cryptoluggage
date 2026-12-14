@@ -943,7 +943,7 @@ class TestFido2KeyslotReview(unittest.TestCase):
 
     def test_fido2_keyslots_present_gate_survives_uri_special_characters_in_path(self):
         base = tempfile.mkdtemp(prefix="cryptoluggage-fido2-odd ")
-        path = os.path.join(base, "odd?name#100%.lug")
+        path = os.path.join(base, "odd#100%.lug" if sys.platform == "win32" else "odd?name#100%.lug")
         self._paths.append(path)
         luggage = Luggage._create_new_for_tests(path=path, passphrase=_random_password(),
                                      format_version=2, kdf="pbkdf2", allow_pbkdf2=True)

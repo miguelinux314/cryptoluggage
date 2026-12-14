@@ -26,6 +26,10 @@
   said that the Luggage file did not exist. A missing file other than the Luggage is now named as such.
 - On Windows, a passphrase piped or redirected into `cl` is read from there, as on Linux, instead of from the console.
 - The information box says that security-key support is not available when the `fido2` library is incomplete.
+- A failed open (a wrong passphrase, a damaged file) closes its database connection at once instead of leaving the file
+  open until it happened to be cleaned up.
+- On Windows, the backslashes of a path typed at the `cl open` prompt are no longer dropped.
+- `secret export` and `secret import` always use UTF-8, instead of the system's code page on Windows.
 
 ### Changed
 

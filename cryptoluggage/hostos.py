@@ -12,6 +12,7 @@ Windows is implemented and has automated tests on Windows, but nobody has used i
 "Operating systems" page.
 """
 import os
+import shlex
 import sys
 
 
@@ -125,6 +126,17 @@ def terminal_window_size() -> "tuple | None":
         if rows and cols:
             return rows, cols, x_pixels, y_pixels
     return None
+
+
+def split_command_line(line: str) -> list:
+    """shlex.split for what is typed at the program's own prompt. On Windows a backslash is an ordinary character (it
+    separates folders there), so it escapes nothing: quote a name with spaces."""
+    lexer = shlex.shlex(line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if is_windows():
+        lexer.escape = ""
+    return list(lexer)
 
 
 def prepare_console() -> None:

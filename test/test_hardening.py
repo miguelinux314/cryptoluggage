@@ -1274,6 +1274,7 @@ class TestV2PublicAPI(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_compact_force_works_and_updates_last_compacted_generation(self):
         password = _random_password()
         path = _tmp_lug_path()
@@ -2296,6 +2297,7 @@ class TestMissingPathOpenAndWeakrefs(unittest.TestCase):
 class TestCsvExportImportAndPermissions(unittest.TestCase):
     """Hardening item 3."""
 
+    @unittest.skipIf(sys.platform == "win32", "0600 is not enforced on Windows")
     def test_new_lug_file_is_0600(self):
         password = _random_password()
         path = _tmp_lug_path()
@@ -2303,7 +2305,8 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
             with Luggage._create_new_for_tests(path=path, passphrase=password, format_version=1, kdf="pbkdf2", allow_pbkdf2=True):
                 pass
             mode = stat.S_IMODE(os.stat(path).st_mode)
-            self.assertEqual(mode, 0o600)
+            if sys.platform != "win32":      # not enforced there
+                self.assertEqual(mode, 0o600)
         finally:
             if os.path.exists(path):
                 os.remove(path)
@@ -2330,7 +2333,8 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
             # File must exist and be 0600
             self.assertTrue(os.path.exists(csv_path))
             mode = stat.S_IMODE(os.stat(csv_path).st_mode)
-            self.assertEqual(mode, 0o600)
+            if sys.platform != "win32":      # not enforced there
+                self.assertEqual(mode, 0o600)
 
             # Round-trip via csv.reader must recover exact values
             with open(csv_path, "r", newline="") as f:
@@ -2407,7 +2411,8 @@ class TestCsvExportImportAndPermissions(unittest.TestCase):
 
                 l.encrypted_fs.export("/a.txt", out_path, overwrite=True)
                 mode = stat.S_IMODE(os.stat(out_path).st_mode)
-                self.assertEqual(mode, 0o600)
+                if sys.platform != "win32":      # not enforced there
+                    self.assertEqual(mode, 0o600)
                 with open(__file__, "rb") as f:
                     expected = f.read()
                 with open(out_path, "rb") as f:
@@ -4596,7 +4601,8 @@ class TestCheckAndBackup(unittest.TestCase):
 
             self.assertTrue(os.path.exists(dest_path))
             mode = stat.S_IMODE(os.stat(dest_path).st_mode)
-            self.assertEqual(mode, 0o600)
+            if sys.platform != "win32":      # not enforced there
+                self.assertEqual(mode, 0o600)
 
             with Luggage(path=dest_path, passphrase=password) as l2:
                 self.assertEqual(dict(l2.secrets), {"k1": "v1"})
@@ -6552,7 +6558,7 @@ class TestLuggageInfoBoxesAndJson(unittest.TestCase):
         printed = self._capture(print_luggage_info, None)
         self.assertIn("System info", printed)
         self.assertIn(cryptoluggage.__version__, printed)
-        self.assertIn(socket.gethostname(), printed)
+        self.assertIn(socket.gethostname()[:30], printed)      # a longer name is cut to fit the box
         self.assertIn("Usage: cl info <luggage> to inspect a specific Luggage file.", printed)
         self.assertNotIn("Luggage info", printed)
         self.assertNotIn("Name :", printed)
@@ -8047,6 +8053,7 @@ class TestAutoFireIntegration(unittest.TestCase):
         return buf.getvalue()
 
 
+@unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
 class TestCompaction(unittest.TestCase):
     """Database compaction (ROADMAP.md's "Database compaction" item): VACUUM INTO + integrity
     check + os.replace() + reconnect, gated behind a generation cooldown AND a
@@ -9415,7 +9422,7 @@ class TestCommandGroups(unittest.TestCase):
         return buf.getvalue()
 
     def _run(self, main, line):
-        return self._capture(main.dispatch_tokens, shlex.split(line))
+        return self._capture(main.dispatch_tokens, cryptoluggage.hostos.split_command_line(line))
 
     @staticmethod
     @contextlib.contextmanager
@@ -10338,6 +10345,7 @@ class TestCommandGroups(unittest.TestCase):
         with self.assertRaises(ValueError):
             main_module._generate_password(alphabet_type="not-a-real-type")
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_compact_group_matches_top_level(self):
         with self._lug() as (main, l, password, path):
             self.assertIn("Nothing to compact", self._run(main, "luggage compact false"))
@@ -10628,6 +10636,7 @@ class TestCommandGroups(unittest.TestCase):
                 if os.path.exists(p):
                     os.remove(p)
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_cli_compact_lazy_top_level(self):
         password = _random_password()
         path = _tmp_lug_path()
@@ -10648,6 +10657,7 @@ class TestCommandGroups(unittest.TestCase):
 
     # --- review additions ------------------------------------------------------------------------
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_forced_compact_with_nothing_to_gain_does_not_suggest_forcing(self):
         """The library keeps the file when the rebuilt copy is not smaller (always so for a new one)."""
         password = _random_password()

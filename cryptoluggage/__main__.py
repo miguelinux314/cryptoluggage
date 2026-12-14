@@ -2304,7 +2304,7 @@ class Main:
           outright.
         """
         replace = parse_bool_flag(replace)
-        with open(os.path.expanduser(csv_path), "r") as secrets_file:
+        with open(os.path.expanduser(csv_path), "r", newline="", encoding="utf-8-sig") as secrets_file:
             raw_rows = list(csv.reader(secrets_file))
         rows = []
         for row_number, row in enumerate(raw_rows, start=1):
@@ -2352,7 +2352,7 @@ class Main:
         except FileExistsError:
             print(f"{csv_path!r} already exists; it is not overwritten. Nothing was exported.")
             return False
-        with os.fdopen(fd, "w", newline="") as secrets_file:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as secrets_file:
             writer = csv.writer(secrets_file)
             for name, value in rows_to_write:
                 writer.writerow([name, value])
@@ -4640,7 +4640,7 @@ class _PromptCompleter(prompt_toolkit.completion.Completer):
         quote = raw[:1] if raw[:1] in ("'", '"') else ""
         word = raw[len(quote):]
         try:
-            done = shlex.split(text[:start])
+            done = hostos.split_command_line(text[:start])
         except ValueError:
             return
         if raw.startswith("-"):
@@ -5897,7 +5897,7 @@ def __main__():
             index += speed
             speed = -speed if not 0 < index < len(prompt) - 1 else speed
 
-            commands = shlex.split(
+            commands = hostos.split_command_line(
                 session.prompt(formatted_text, auto_suggest=prompt_toolkit.auto_suggest.AutoSuggestFromHistory()))
             if not commands:
                 continue

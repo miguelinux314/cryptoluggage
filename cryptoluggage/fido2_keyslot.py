@@ -89,9 +89,10 @@ def _require_fido2():
     function in this module that touches the `fido2` package calls this first."""
     try:
         import fido2
-    except ImportError as ex:
+        import fido2.client     # reads a data file of the package: a build without it cannot use any key
+    except (ImportError, OSError) as ex:
         raise Fido2NotAvailableError(
-            "The 'fido2' package is not installed. It is a normal (non-optional) "
+            f"The 'fido2' package is not installed or is incomplete ({ex}). It is a normal (non-optional) "
             "dependency of cryptoluggage >= 4.0.0 - 'pip install \"fido2>=2.0,<3\"', or "
             "reinstall cryptoluggage, to restore hardware-key support.") from ex
     # fido2's own top-level package exposes no __version__ attribute - ask the installed

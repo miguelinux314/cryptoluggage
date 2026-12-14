@@ -264,7 +264,7 @@ def _system_info_rows(check_updates: bool = False) -> list:
         # is rare - a broken venv, an offline install, or a manually removed package - but
         # worth a clear line here rather than a raw ImportError the first time a FIDO2
         # command actually needs it.
-        rows.append(("FIDO2 key support", f"not installed ({ex})", _BOX_WARN_STYLE))
+        rows.append(("FIDO2 key support", f"not available ({ex})", _BOX_WARN_STYLE))
     else:
         rows.append(("FIDO2 key support", "available", _BOX_OK_STYLE))
     # TPM support: which access route is currently available, WITHOUT actually touching the
@@ -1256,6 +1256,23 @@ except ImportError:
     termios = None
 
 
+def _windows_piped_line() -> "bytearray | None":
+    """One line of a stdin that is a pipe or a file, on Windows: getpass there reads the console whatever stdin is,
+    unlike on POSIX. None anywhere else."""
+    if not hostos.is_windows():
+        return None
+    try:
+        mode = os.fstat(sys.stdin.fileno()).st_mode
+    except (AttributeError, OSError, ValueError):
+        return None
+    if not (stat.S_ISFIFO(mode) or stat.S_ISREG(mode)):
+        return None
+    line = sys.stdin.buffer.readline()
+    if not line:
+        raise EOFError
+    return bytearray(line.rstrip(b"\r\n"))
+
+
 def getpass_bytes(prompt: str = "Password: ") -> bytearray:
     """Read a passphrase from the terminal into a mutable bytearray, without ever
     constructing an immutable Python str for it, so the caller can explicitly zero the
@@ -1272,6 +1289,9 @@ def getpass_bytes(prompt: str = "Password: ") -> bytearray:
     and cannot itself be scrubbed.
     """
     def _fallback():
+        piped = _windows_piped_line()
+        if piped is not None:
+            return piped
         s = getpass.getpass(prompt)
         buf = bytearray(s.encode("utf-8"))
         del s

@@ -1,4 +1,4 @@
-# DRAFT, never run: written without a Windows machine. Builds the Windows program with PyInstaller (which has to run on
+# Builds the Windows program with PyInstaller (which has to run on
 # Windows to make a Windows executable): dist\cl\cl.exe (console) and dist\cl\clw.exe (the same program without a
 # console window, which `cl tray install` prefers for the login entry).
 #

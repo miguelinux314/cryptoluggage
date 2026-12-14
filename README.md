@@ -13,6 +13,7 @@
     - Passphrases.
     - FIDO2 hardware keys.
     - TPM bindings: session, OS, machine.
+- **Prebuilt programs** for Linux, Windows and macOS, no Python needed: [downloads](https://github.com/miguelinux314/cryptoluggage/releases).
 - **Developer and agent ready**: [embed in your projects](https://miguelinux314.github.io/cryptoluggage/using/agents/projects/) and workflows.
 
 [![Linux](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-linux.yml/badge.svg?branch=dev)](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-linux.yml) [![Windows](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-windows.yml/badge.svg?branch=dev)](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-windows.yml) [![macOS](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-macos.yml/badge.svg?branch=dev)](https://github.com/miguelinux314/cryptoluggage/actions/workflows/tests-macos.yml)

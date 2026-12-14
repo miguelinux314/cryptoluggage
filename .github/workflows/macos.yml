@@ -1,7 +1,8 @@
 name: macOS
 
 # Builds the macOS program on every push to master and dev, and by hand, and tests what was packaged end to end. Nothing
-# is published: the archive is kept as an artifact of the run (30 days). Apple Silicon only, not signed.
+# is published from here (release.yml attaches the archive to a release): it is kept as an artifact of the run (30 days).
+# Apple Silicon only, not signed.
 on:
   push:
     branches: [master, dev]

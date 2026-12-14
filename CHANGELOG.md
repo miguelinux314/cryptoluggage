@@ -29,7 +29,7 @@
 - A failed open (a wrong passphrase, a damaged file) closes its database connection at once instead of leaving the file
   open until it happened to be cleaned up.
 - Where the output's encoding has no box-drawing characters (a Windows pipe or console in a legacy code page, a
-  non-UTF-8 locale), borders are drawn with `+ - |` instead of turning into `?` or ending the command with an error.
+  non-UTF-8 locale), borders are drawn with `+ - |` instead of turning into `?`.
 - On Windows, the backslashes of a path typed at the `cl open` prompt are no longer dropped.
 - `secret export` and `secret import` always use UTF-8, instead of the system's code page on Windows.
 

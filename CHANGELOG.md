@@ -29,9 +29,12 @@
 
 ### Changed
 
-- **A delete, an overwrite, a keyslot revocation and a passphrase change now rebuild the file (compact it) at once**, so
-  these changes take longer the bigger the Luggage is. `secure_delete` alone was not enough: SQLite can leave a piece of
-  a removed row (still encrypted) in the unused part of a page. Not on Windows, where compaction is not available.
+- **Deletes and overwrites now rebuild the file (compact it)**, because `secure_delete` alone was not enough: SQLite can
+  leave a piece of a removed row (still encrypted) in the unused part of a page. A keyslot revocation and a passphrase
+  change do it at once, and so does any delete in a Luggage under 50 MiB. A bigger one, where the copy takes seconds,
+  waits until 25 deletes or overwrites of secrets and files have piled up, or 10 % of the file is free.
+  `secret rm --purge`, `file rm --purge`, `Luggage.purge()` and `cl compact` do it right away. Not on Windows, where
+  compaction is not available.
 - Manual: the logo is text again, in a bundled monospace font so that it lines up on phones too (the README keeps a picture,
   as GitHub draws it in its own fonts); what you type in the examples has its own colour; the anatomy diagram has the
   decrypt blocks in one column, the master key above the index block, the unlocking options in a green dashed box, the chunks in their own block, and the secret and the document in a dashed RAM box; Signing, Keyslots, Maintenance and

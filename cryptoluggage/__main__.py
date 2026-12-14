@@ -2358,9 +2358,22 @@ class Main:
                 writer.writerow([name, value])
 
     @autofire.method("srm", "rmsecret", category="secrets", surfaces="shell")
-    def delete_secret(self, secret_key):
-        """Delete a secret from the luggage given its name or its index."""
+    def delete_secret(self, secret_key, purge=False):
+        """Delete a secret from the luggage given its name or its index.
+
+        :param purge: rebuild the file at once, so that nothing of the secret stays in it (a big Luggage otherwise
+          waits for more removals).
+        """
         del self.luggage.secrets[self.parse_secret_name_or_index(secret_key)]
+        if parse_bool_flag(purge):
+            self._purge()
+
+    def _purge(self):
+        """What --purge does after a removal."""
+        if hostos.is_windows():
+            print("--purge is not available on Windows yet: the file is not rebuilt there.")
+            return
+        self.luggage.purge()
 
     @autofire.method("smv", "mvsecret", category="secrets", surfaces="shell")
     def rename_secret(self, secret_key, new_name):
@@ -2528,9 +2541,12 @@ class Main:
             return False
 
     @autofire.method("frm", "rm", category="files", surfaces="shell")
-    def delete_node(self, virtual_path):
+    def delete_node(self, virtual_path, purge=False):
         """Delete virtual_path from the luggage's filesystem.
         If virtual_path is a directory, all descendents are deleted recursively.
+
+        :param purge: rebuild the file at once, so that nothing of what is deleted stays in it (a big Luggage otherwise
+          waits for more removals).
         """
         try:
             target_node = self.luggage.encrypted_fs.get_node(virtual_path)
@@ -2545,6 +2561,8 @@ class Main:
                 f"Type {deleting_nodes} to confirm: "):
             del self.luggage.encrypted_fs[virtual_path]
             print(f"Deleted {target_node.path}.")
+            if parse_bool_flag(purge):
+                self._purge()
         else:
             print("Typed text did not match. (Nothing was deleted)")
             return False
@@ -3708,12 +3726,14 @@ class Main:
         expanded = self._dispatch_expanding(cmd, args)
         if expanded is not NotImplemented:
             return expanded
-        if name in _TRAILING_TOKENS_REJOIN and len(args) > 1 and not any(
-                a.startswith("--") for a in args):
+        flags = [a for a in args if a == "--purge"]             # may follow a name with spaces
+        words = [a for a in args if a != "--purge"]
+        if name in _TRAILING_TOKENS_REJOIN and len(words) > 1 and not any(
+                a.startswith("--") for a in words):
             # Accept spaces in secret names unquoted (e.g. `scat my secret`) - autofire
             # itself doesn't support variadic args, so the trailing tokens are rejoined
             # into one here rather than in each command's own body.
-            args = [" ".join(args)]
+            args = [" ".join(words), *flags]
         return cmd.func(**cli_groups.bind_arguments(cmd, args))
 
     # --- several arguments and wildcards at the prompt ---------------------------------------------

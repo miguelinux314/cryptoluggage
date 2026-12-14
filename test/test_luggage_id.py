@@ -4,6 +4,7 @@ to PCRs alone does not) and the rollback detector finds its record by it, so an 
 used to open without a warning.
 
 The first duty of the check is to refuse nothing legitimately made. Fake TPM and software security key only."""
+import sys
 import contextlib
 import hashlib
 import io
@@ -146,6 +147,7 @@ class TestLegitimateLuggagesOpen(Base):
                      fido2_device=server._fido2_device) as luggage:
             self.assertEqual(luggage._unlocked_slot_type, "fido2")
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_hardware_only_creation_with_the_tpm(self):
         server = serve.Server(None, None, log=io.StringIO())
         server.emit = lambda event: None
@@ -154,6 +156,7 @@ class TestLegitimateLuggagesOpen(Base):
         with self.open_by_tpm() as luggage:
             self.assertEqual(luggage._unlocked_slot_type, "tpm2")
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_a_pcr_only_tpm_slot(self):
         self.pcr_only_tpm_luggage()
         with self.open_by_tpm() as luggage:
@@ -163,6 +166,8 @@ class TestLegitimateLuggagesOpen(Base):
         """Written by the development code of before this check (see the fixtures' generator)."""
         for fixture, how in (("v2_passphrase_before_id_check.lug", {"passphrase": V2_FIXTURE_PASS, "try_tpm": False}),
                              ("v2_pcr_only_tpm_before_id_check.lug", {"passphrase": None, "try_tpm": True})):
+            if how["try_tpm"] and sys.platform == "win32":
+                continue        # TPM keyslots are Linux only
             with self.subTest(fixture):
                 path = os.path.join(self.dir, fixture)
                 shutil.copyfile(os.path.join(FIXTURES, fixture), path)
@@ -225,6 +230,7 @@ class TestAnIdThatIsNotTheKeysIsRefused(Base):
             luggage.secrets["k"] = "rotated value"
         shutil.copyfile(self.path + ".snapshot", self.path)
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_the_rollback_that_used_to_pass(self):
         bad = self.bad_ids()
         self.rolled_back_copy()
@@ -244,6 +250,7 @@ class TestAnIdThatIsNotTheKeysIsRefused(Base):
         with self.assertRaises(PossibleRollbackDetected):
             self.open_by_tpm()
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_the_lock_is_released_after_a_refusal(self):
         self.pcr_only_tpm_luggage()
         original = sha256(self.path)
@@ -271,6 +278,7 @@ class TestAnIdThatIsNotTheKeysIsRefused(Base):
                         Luggage(self.path, PASS, try_tpm=False, try_fido2=False)
                 shutil.copyfile(self.path + ".good", self.path)
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_the_other_unlock_path_of_the_library_checks_it(self):
         self.pcr_only_tpm_luggage()
         luggage_id = "0123456789abcdef" * 324
@@ -278,6 +286,7 @@ class TestAnIdThatIsNotTheKeysIsRefused(Base):
         with contextlib.closing(sqlite3.connect(self.path)) as conn, self.assertRaises(LuggageIntegrityError):
             Luggage._v2_unlock(conn.cursor(), [Tpm2Factor()], luggage_id)
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_cl_open_and_cl_info_check_say_what_is_wrong(self):
         bad = self.bad_ids()
         self.pcr_only_tpm_luggage()
@@ -295,6 +304,7 @@ class TestAnIdThatIsNotTheKeysIsRefused(Base):
                     self.assertIn("Cannot open", out.getvalue())
                     self.assertIn(message, out.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "TPM keyslots are Linux only")
     def test_cl_gui_says_what_is_wrong(self):
         bad = self.bad_ids()
         self.pcr_only_tpm_luggage()

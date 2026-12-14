@@ -300,7 +300,7 @@ class TestInterruptedImports(BulkBase):
                           lambda: lug.enroll_keyslot(L.PassphraseFactor("another-throwaway")),
                           lambda: lug.revoke_keyslot(lug.list_keyslots()[0]["slot_id"]),
                           lambda: lug.change_passphrase("another-throwaway"),
-                          lambda: lug.compact(force=True)):
+                          *([] if sys.platform == "win32" else [lambda: lug.compact(force=True)])):
                 with self.assertRaises((RuntimeError, L.KeyslotError)):
                     write()
                 self.assertEqual(table(lug), before)
@@ -330,6 +330,7 @@ class TestInterruptedImports(BulkBase):
         self.assertEqual(all_files(lug), {"already": b"here"})
         self.assert_clean(lug)
 
+    @unittest.skipIf(sys.platform == "win32", "needs SIGKILL")
     def test_a_killed_import_leaves_whole_batches(self):
         lug = self.prepared()
         source, expected = self.disk_tree(23)

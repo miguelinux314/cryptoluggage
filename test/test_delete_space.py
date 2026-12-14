@@ -286,6 +286,7 @@ class TestDecoyPoolAndGrowth(Base):
             self.assertEqual(self.decoy_count(lug), 12)
             lug.check()
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_add_delete_cycles_do_not_grow_the_file(self):
         lug = self.new()
         sizes, rows, compacted = [], [], []
@@ -338,6 +339,7 @@ class TestDecoyPoolAndGrowth(Base):
         self.assertEqual(chain_of(lug, item), ids)
         self.assertEqual(lug._v2_read_file_content(item), b"no tree entry " * 1000)
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_a_broken_chain_stops_the_full_pass_without_deleting_anything(self):
         lug = self.new()
         self.add(lug, "victim", os.urandom(30000))
@@ -648,6 +650,7 @@ class TestKilledProcess(Base):
         os.kill(os.getpid(), signal.SIGKILL)
     """)
 
+    @unittest.skipIf(sys.platform == "win32", "needs SIGKILL")
     def test_killed_at_each_step_of_a_delete(self):
         lug = self.new()
         big = os.urandom(3 * 1024 * 1024)
@@ -796,6 +799,7 @@ class TestLuggagesFromBeforeThisChange(Base):
                 self.assert_clean(reopened)
                 reopened.close()
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_compact_removes_what_was_left_over(self):
         lug = self.open_fixture()
         stale = self.left_over(lug)
@@ -807,6 +811,7 @@ class TestLuggagesFromBeforeThisChange(Base):
         lug.close()
         self.assert_contents(self.open_fixture())
 
+    @unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
     def test_a_failed_cleanup_leaves_the_file_as_it_was(self):
         lug = self.open_fixture()
         before = table(lug)
@@ -972,6 +977,7 @@ class TestDecoyList(Base):
                 self.assertEqual(lug._v2_read_file_content("alias"), shared)
                 self.assertTrue(set(ids[start:]) <= set(table(lug)))
                 lug.check()
+                lug.close()
 
     def test_replacing_an_item_whose_chain_another_entry_enters(self):
         lug = self.new()

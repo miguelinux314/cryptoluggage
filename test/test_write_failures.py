@@ -173,6 +173,7 @@ class _CompactionBase(Base):
         return total
 
 
+@unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
 class TestCompactionFailsAtEveryStep(_CompactionBase):
     @staticmethod
     def forced(lug, arm):
@@ -318,6 +319,9 @@ class TestEveryWriteWhenTheCommitFails(_CheapKeys):
         return operations
 
     def prepare(self, version):
+        previous, self._prepared = getattr(self, "_prepared", None), None
+        if previous is not None:
+            previous.close()
         if os.path.exists(self.path):
             os.remove(self.path)
         if version == 2:
@@ -328,6 +332,7 @@ class TestEveryWriteWhenTheCommitFails(_CheapKeys):
             self.addCleanup(lug.close)
         lug.encrypted_fs.insert_disk_file("d/one", io.BytesIO(b"one" * 3000))
         lug.secrets["s"] = "value"
+        self._prepared = lug
         return lug
 
     @staticmethod
@@ -449,7 +454,7 @@ class TestUnfinishedWritesAreRefused(_CheapKeys):
                   lambda: lug.enroll_keyslot(L.PassphraseFactor(OTHER_PASSWORD)),
                   lambda: lug.revoke_keyslot(lug.list_keyslots()[0]["slot_id"]),
                   lambda: lug.change_passphrase(OTHER_PASSWORD),
-                  lambda: lug.compact(force=True),
+                  *([] if sys.platform == "win32" else [lambda: lug.compact(force=True)]),   # does nothing there
                   lambda: lug.backup(os.path.join(self.dir, "backup.lug")),
                   lambda: lug.clone_to(os.path.join(self.dir, "clone.lug"), OTHER_PASSWORD),
                   lambda: lug._save_params(lug.params, lug.db_conn)]
@@ -609,6 +614,7 @@ class TestMovingTheRoot(Base):
         self.assertEqual(all_folders(lug), {"d", "d/inner"})
 
 
+@unittest.skipIf(sys.platform == "win32", "compaction is not available on Windows")
 class TestCompactionLeftovers(Base):
     KILLED = textwrap.dedent("""
         import os, signal, sys

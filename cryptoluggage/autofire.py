@@ -50,10 +50,11 @@ import enum
 import inspect
 import itertools
 import os
-import shlex
 import sys
 import textwrap
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
+
+from cryptoluggage import hostos
 
 ALL_SURFACES = frozenset({"shell", "cli"})
 _method_order = itertools.count()
@@ -489,7 +490,7 @@ class AutoFire:
 
     def dispatch_line(self, line: str) -> Any:
         """shlex-split line and dispatch it. Raises UnknownCommandError("") on a blank line."""
-        parts = shlex.split(line)
+        parts = hostos.split_command_line(line)
         if not parts:
             raise UnknownCommandError("")
         return self.dispatch(parts[0], *parts[1:])

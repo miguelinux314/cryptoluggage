@@ -26,10 +26,10 @@ jobs:
         run: make dist CONTAINER=podman
       - name: AppImage
         run: make appimage CONTAINER=podman
-      - name: The AppImage starts
+      - name: The AppImage works end to end
         run: |
           chmod +x dist/*.AppImage
-          dist/*.AppImage --appimage-extract-and-run info --quiet
+          python3 tools/image_e2e.py dist/*.AppImage
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v4

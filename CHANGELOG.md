@@ -23,6 +23,8 @@
 
 - The AppImage lacked a data file of the `fido2` library, so a Luggage with a security-key slot did not open and `cl`
   said that the Luggage file did not exist. A missing file other than the Luggage is now named as such.
+- On Windows, a passphrase piped or redirected into `cl` is read from there, as on Linux, instead of from the console.
+- The information box says that security-key support is not available when the `fido2` library is incomplete.
 
 ### Changed
 

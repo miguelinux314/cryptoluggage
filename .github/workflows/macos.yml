@@ -1,0 +1,33 @@
+name: macOS
+
+# Builds the macOS program on every push to master and dev, and by hand, and tests what was packaged end to end. Nothing
+# is published: the archive is kept as an artifact of the run (30 days). Apple Silicon only, not signed.
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: sh container/macos/build.sh
+      - name: The packaged program works end to end
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf dist/cryptoluggage-*-macos-*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          python tools/image_e2e.py "$RUNNER_TEMP/unpacked/cl/cl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryptoluggage-macos-${{ github.ref_name }}
+          path: dist/*.tar.gz
+          retention-days: 30

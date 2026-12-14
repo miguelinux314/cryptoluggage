@@ -81,17 +81,16 @@ class TestConsolePreparation(unittest.TestCase):
     def test_windows_streams_replace_what_they_cannot_encode_and_linux_is_left_alone(self):
         class Stream(io.TextIOWrapper):
             pass
-        for windows, expected in ((True, "replace"), (False, "strict")):
+        for windows, otherwise in ((True, "replace"), (False, "strict")):
             raw = io.BytesIO()
             stream = Stream(raw, encoding="cp1252", errors="strict")
             with unittest.mock.patch.object(hostos, "is_windows", return_value=windows), \
                     unittest.mock.patch.object(sys, "stdout", stream), unittest.mock.patch.object(sys, "stderr", stream):
                 hostos.prepare_console()
-                self.assertEqual(stream.errors, expected)
-                if windows:
-                    stream.write("\u250c\u2500")                   # box drawing: not in cp1252
-                    stream.flush()
-                    self.assertEqual(raw.getvalue(), b"??")
+                self.assertTrue(stream.errors.startswith("cl-borders:") and stream.errors.endswith(otherwise))
+                stream.write("\u250c\u2500")                       # box drawing: not in cp1252
+                stream.flush()
+                self.assertEqual(raw.getvalue(), b"+-")
 
     def test_a_stream_that_cannot_be_reconfigured_is_left_alone(self):
         with as_windows(), unittest.mock.patch.object(sys, "stdout", object()), \

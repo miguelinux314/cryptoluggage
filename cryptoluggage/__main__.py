@@ -397,6 +397,9 @@ def _print_logo(open: bool = False, padlock: bool = True, width: int = None) -> 
     # LAST line must not carry one of its own too - joined with "\n" between lines only, same
     # as _print_box's own last fragment ("...╯", no trailing "\n").
     art = _LOGO_PADLOCK_OPEN if open else _LOGO_PADLOCK_LOCKED
+    encoding = getattr(sys.stdout, "encoding", None)
+    if padlock and not hostos.can_encode(hostos.fit_borders("".join(art), encoding), encoding):
+        padlock = False             # most of its strokes would come out as "?": the wordmark alone
     lines = [*_LOGO_LINES, "", *art] if padlock else [*_LOGO_LINES]
     if width is not None:
         # Centred over `width` columns (the box that follows it).
@@ -549,6 +552,13 @@ def print_formatted_text(*args, **kwargs):
     """prompt_toolkit's print_formatted_text, except where there is no console to colour: on Windows, with the output
     redirected (a pipe, a file, a CI log), prompt_toolkit raises NoConsoleScreenBufferError. Then the same text is printed
     without colours instead of crashing."""
+    target = kwargs.get("file") or sys.stdout
+    if not hostos.shows_borders(target):
+        # prompt_toolkit encodes by itself, with "?" for what it cannot, so the borders are replaced before it sees them
+        args = tuple(prompt_toolkit.formatted_text.FormattedText(
+            (style, hostos.fit_borders(text, target.encoding), *rest)
+            for style, text, *rest in prompt_toolkit.formatted_text.to_formatted_text(arg, auto_convert=True))
+            for arg in args)
     try:
         return _prompt_toolkit_print(*args, **kwargs)
     except Exception as ex:

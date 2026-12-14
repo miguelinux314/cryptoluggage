@@ -11,9 +11,11 @@ function that uses them, so this module imports everywhere and the tests can run
 Windows is implemented and has automated tests on Windows, but nobody has used it there by hand: see the manual's
 "Operating systems" page.
 """
+import codecs
 import os
 import shlex
 import sys
+import unicodedata
 
 
 def is_windows() -> bool:
@@ -139,15 +141,79 @@ def split_command_line(line: str) -> list:
     return list(lexer)
 
 
+# ---------------------------------------------------------------- box drawing on an output that cannot encode it
+# Decided by the output's encoding alone: a UTF-8 terminal whose font lacks a glyph cannot be told apart.
+
+_BORDER_SAMPLE = "\u2500\u2502\u250c\u2510\u2514\u2518\u251c\u2524\u252c\u2534\u253c\u256d\u256e\u256f\u2570"
+_SQUARE_CORNERS = dict(zip("\u256d\u256e\u256f\u2570", "\u250c\u2510\u2518\u2514"))    # rounded -> square
+
+
+def can_encode(text: str, encoding: str) -> bool:
+    """Whether `encoding` holds every character of `text`. A stream with no encoding (a StringIO) holds anything."""
+    if not encoding:
+        return True
+    try:
+        text.encode(encoding)
+    except (UnicodeError, LookupError):
+        return False
+    return True
+
+
+def shows_borders(stream) -> bool:
+    return can_encode(_BORDER_SAMPLE, getattr(stream, "encoding", None))
+
+
+def _is_box_drawing(char: str) -> bool:
+    return "\u2500" <= char <= "\u257f"
+
+
+def _plain_border(char: str, encoding: str) -> str:
+    """The nearest thing `encoding` has to a box-drawing character: one character, so that boxes stay aligned."""
+    square = _SQUARE_CORNERS.get(char)
+    if square and can_encode(square, encoding):      # old DOS code pages have the square corners only
+        return square
+    words = set(unicodedata.name(char, "").split())
+    if "HORIZONTAL" in words and not words & {"VERTICAL", "UP", "DOWN"}:
+        return "=" if "DOUBLE" in words else "-"
+    if "VERTICAL" in words and not words & {"HORIZONTAL", "LEFT", "RIGHT"}:
+        return "|"
+    return "+"
+
+
+def fit_borders(text: str, encoding: str) -> str:
+    """`text` with the box-drawing characters that `encoding` lacks replaced; everything else is left as it is."""
+    return "".join(_plain_border(char, encoding) if _is_box_drawing(char) and not can_encode(char, encoding) else char
+                   for char in text)
+
+
+def _border_errors(encoding: str, otherwise: str) -> str:
+    """Register, and name, an encoding error handler: box drawing falls back to plain characters, and anything else that
+    cannot be encoded goes to the `otherwise` handler, so that nothing but the borders changes."""
+    name = f"cl-borders:{encoding}:{otherwise}"
+
+    def handle(error):
+        char = error.object[error.start]                   # one at a time: a run may mix borders and the rest
+        if _is_box_drawing(char):
+            return _plain_border(char, encoding), error.start + 1
+        return codecs.lookup_error(otherwise)(
+            UnicodeEncodeError(error.encoding, error.object, error.start, error.start + 1, error.reason))
+
+    codecs.register_error(name, handle)
+    return name
+
+
 def prepare_console() -> None:
-    """Windows: what the program prints holds characters (box drawing, the padlock marks) that a console or a pipe in a
-    legacy code page cannot encode, and a UnicodeEncodeError in the middle of a box would end a command. The streams keep
-    their encoding but replace what it cannot show. Linux: nothing (its streams are UTF-8 or say otherwise on purpose)."""
-    if not is_windows():
-        return
+    """Make the standard streams cope with what the program prints (box drawing, the padlock marks) when their encoding
+    cannot hold it (a Windows console or pipe in a legacy code page, a non-UTF-8 locale): borders are drawn with plain
+    characters. On Windows anything else it cannot show is replaced too, since a UnicodeEncodeError in the middle of a box
+    would end a command; elsewhere the stream treats it as it did before."""
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")
+            otherwise = "replace" if is_windows() else (stream.errors or "strict")
+            if not shows_borders(stream) and not otherwise.startswith("cl-borders:"):
+                stream.reconfigure(errors=_border_errors(stream.encoding, otherwise))
+            elif is_windows():
+                stream.reconfigure(errors="replace")
         except (AttributeError, ValueError, OSError):
             pass                           # not a text stream with that method (a replaced stream, no console at all)
 
